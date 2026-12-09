@@ -1,0 +1,39 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The probe behind docs/design/boa-swap.md. It is evidence, not part of the
+# browser: it is its own workspace, so it never touches the browser's
+# Cargo.lock, and nothing in the browser depends on it.
+
+[package]
+name = "boa-probe"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
+[dependencies]
+boa_engine = "=0.22.0"
+boa_gc = "=0.22.0"
+libc = "0.2"
+wasmtime = { version = "=51.0.1", default-features = false, features = [
+    "runtime",
+    "cranelift",
+    "pulley",
+    "wat",
+    "std",
+] }
+
+[profile.release]
+debug = false
