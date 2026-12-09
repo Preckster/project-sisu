@@ -6,9 +6,9 @@
 
 # The files of Servo's scripting crates (components/script, script_bindings,
 # script_webcrypto and script_webgpu) that import from `js::rust::wrappers2`,
-# `js::rust::wrappers` or `js::glue`: the files that call the JavaScript engine
-# directly. One path per line, relative to the root of the repository, in
-# sorted order.
+# `js::rust::wrappers` or `js::glue`, or import one of those modules: the
+# files that call the JavaScript engine directly. One path per line, relative
+# to the root of the repository, in sorted order.
 #
 # etc/ci/check_engine_calls.py compares this list with the source files and
 # fails when they differ. Do not add a file to get a check to pass: first ask

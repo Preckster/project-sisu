@@ -23,6 +23,12 @@ CRATES = ["script", "script_bindings", "script_webcrypto", "script_webgpu"]
 USE = re.compile(r"^\s*(?:pub(?:\([a-z]+\))?\s+)?use\s+(?:::)?js::(.*?);", re.S | re.M)
 # The modules of mozjs that hold functions of the engine's API, as opposed to types.
 FUNCTION_LAYERS = ("js::rust::wrappers2::", "js::rust::wrappers::", "js::glue::")
+# The same modules imported as modules (`use js::rust::wrappers2;`), after which their functions are called as
+# `wrappers2::f(..)`.
+LAYER_MODULES = tuple(layer.removesuffix("::") for layer in FUNCTION_LAYERS)
+# A call by path, outside a `use` statement, in any spelling: `js::glue::f(..)`, `rust::wrappers2::f(..)` or
+# `wrappers2::f(..)`.
+LAYER_BY_PATH = re.compile(r"(?<![A-Za-z0-9_])(?:wrappers2|wrappers|glue)::")
 
 
 def expand(prefix: str, tree: str) -> Iterator[str]:
@@ -50,14 +56,16 @@ def expand(prefix: str, tree: str) -> Iterator[str]:
             part += char
 
 
-def scan(root: str) -> tuple[dict[str, set[str]], dict[str, bool]]:
+def scan(root: str) -> tuple[dict[str, set[str]], dict[str, bool], dict[str, bool]]:
     """Reads the Rust files of the four crates.
 
-    Returns two dictionaries keyed by file path: the items each file imports from `js`, and whether the
-    file names the crate by path outside a `use` statement.
+    Returns three dictionaries keyed by file path: the items each file imports from `js`, whether the file
+    names the crate by path outside a `use` statement, and whether it names one of the modules of
+    `FUNCTION_LAYERS` by path outside a `use` statement (comment lines are ignored).
     """
     imports: dict[str, set[str]] = {}
     by_path: dict[str, bool] = {}
+    layer_by_path: dict[str, bool] = {}
     for crate in CRATES:
         for directory, _, names in os.walk(os.path.join(root, "components", crate)):
             for name in names:
@@ -70,13 +78,21 @@ def scan(root: str) -> tuple[dict[str, set[str]], dict[str, bool]]:
                 for match in USE.finditer(text):
                     seen.update(expand("js::", match.group(1)))
                 imports[path] = seen
-                by_path[path] = re.search(r"(?<![A-Za-z0-9_])js::[a-z]", USE.sub("", text)) is not None
-    return imports, by_path
+                outside_use = USE.sub("", text)
+                by_path[path] = re.search(r"(?<![A-Za-z0-9_])js::[a-z]", outside_use) is not None
+                code = "\n".join(line for line in outside_use.splitlines() if not line.lstrip().startswith("//"))
+                layer_by_path[path] = LAYER_BY_PATH.search(code) is not None
+    return imports, by_path, layer_by_path
+
+
+def is_engine_api(item: str) -> bool:
+    """Whether an imported item is a function of the engine's API, or one of the modules that hold them."""
+    return item in LAYER_MODULES or item.startswith(FUNCTION_LAYERS)
 
 
 def engine_api_files(imports: dict[str, set[str]]) -> list[str]:
-    """The files that import a function of the engine's API, in path order."""
-    return sorted(p for p, seen in imports.items() if any(item.startswith(FUNCTION_LAYERS) for item in seen))
+    """The files that import a function of the engine's API, or one of its modules, in path order."""
+    return sorted(p for p, seen in imports.items() if any(is_engine_api(item) for item in seen))
 
 
 def count_imports(imports: dict[str, set[str]]) -> collections.Counter[str]:
@@ -88,7 +104,7 @@ def count_imports(imports: dict[str, set[str]]) -> collections.Counter[str]:
 
 
 def main(root: str) -> None:
-    imports, by_path = scan(root)
+    imports, by_path, _ = scan(root)
 
     counts = count_imports(imports)
     ranked = [item for item, _ in counts.most_common()]
