@@ -1,0 +1,308 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A small web server on the local machine, for the smoke test.
+//!
+//! It serves the files of a directory over HTTP, so that test pages can use cookies, storage and
+//! `fetch`, which `file:` pages cannot. It also serves two built-in resources that the isolation
+//! test needs, and keeps a log of the requests it gets, tagged with the number of the run that
+//! made them.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::error::{Result, ResultExt};
+
+const ISOLATION_PAGE: &str = include_str!("../tests/isolation/isolation.html");
+const CACHED_SCRIPT: &str = include_str!("../tests/isolation/cached.js");
+/// The validator of the built-in cached script. A client that kept the script from an earlier run
+/// would send it back in `If-None-Match`.
+const CACHED_SCRIPT_ETAG: &str = "\"preck-cached-1\"";
+
+/// One request the server got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The number set with [`Server::set_run`] when the request arrived.
+    pub run: usize,
+    pub path: String,
+    /// Whether the request asked to revalidate a copy it already had (`If-None-Match` or
+    /// `If-Modified-Since`). That means the client kept a copy from before.
+    pub conditional: bool,
+}
+
+pub struct Server {
+    port: u16,
+    hits: Arc<Mutex<Vec<Hit>>>,
+    run: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Starts serving `root` on a free port of the loopback interface.
+    pub fn start(root: &Path) -> Result<Server> {
+        let root = root.canonicalize().context(format!(
+            "cannot read the pages directory {}",
+            root.display()
+        ))?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let run = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let thread = {
+            let (hits, run, stop) = (hits.clone(), run.clone(), stop.clone());
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(stream) = stream else { continue };
+                    let (root, hits, run) = (root.clone(), hits.clone(), run.clone());
+                    thread::spawn(move || {
+                        let _ = handle(stream, &root, &hits, &run);
+                    });
+                }
+            })
+        };
+        Ok(Server {
+            port,
+            hits,
+            run,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The address of a path on this server.
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// From now on, requests are logged as belonging to run `number`.
+    pub fn set_run(&self, number: usize) {
+        self.run.store(number, Ordering::SeqCst);
+    }
+
+    /// Every request so far.
+    pub fn hits(&self) -> Vec<Hit> {
+        self.hits
+            .lock()
+            .map(|hits| hits.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wake the accept loop so that it sees the flag.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn handle(
+    mut stream: TcpStream,
+    root: &Path,
+    hits: &Mutex<Vec<Hit>>,
+    run: &AtomicUsize,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut raw = Vec::new();
+    let mut buffer = [0u8; 2048];
+    while !raw.windows(4).any(|window| window == b"\r\n\r\n") && raw.len() < 16 * 1024 {
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let mut lines = text.lines();
+    let mut request_line = lines.next().unwrap_or_default().split_whitespace();
+    let (method, target) = (
+        request_line.next().unwrap_or_default(),
+        request_line.next().unwrap_or("/"),
+    );
+    let path = target.split(['?', '#']).next().unwrap_or("/").to_owned();
+    let mut if_none_match = None;
+    let mut conditional = false;
+    for line in lines.take_while(|line| !line.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "if-none-match" => {
+                conditional = true;
+                if_none_match = Some(value.trim().to_owned());
+            },
+            "if-modified-since" => conditional = true,
+            _ => {},
+        }
+    }
+    if let Ok(mut hits) = hits.lock() {
+        hits.push(Hit {
+            run: run.load(Ordering::SeqCst),
+            path: path.clone(),
+            conditional,
+        });
+    }
+
+    if method != "GET" && method != "HEAD" {
+        return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
+    }
+    match path.as_str() {
+        "/isolation.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            ISOLATION_PAGE.as_bytes(),
+        ),
+        "/cached.js" => {
+            if if_none_match.as_deref() == Some(CACHED_SCRIPT_ETAG) {
+                respond(
+                    &mut stream,
+                    304,
+                    "text/javascript",
+                    &[("ETag", CACHED_SCRIPT_ETAG)],
+                    b"",
+                )
+            } else {
+                respond(
+                    &mut stream,
+                    200,
+                    "text/javascript; charset=utf-8",
+                    &[
+                        ("Cache-Control", "public, max-age=86400"),
+                        ("ETag", CACHED_SCRIPT_ETAG),
+                    ],
+                    CACHED_SCRIPT.as_bytes(),
+                )
+            }
+        },
+        _ => match resolve(root, &path) {
+            Some(file) => match fs::read(&file) {
+                Ok(body) => respond(
+                    &mut stream,
+                    200,
+                    content_type(&file),
+                    &[("Cache-Control", "no-store")],
+                    &body,
+                ),
+                Err(_) => respond(&mut stream, 404, "text/plain", &[], b"not found"),
+            },
+            None => respond(&mut stream, 404, "text/plain", &[], b"not found"),
+        },
+    }
+}
+
+/// The file a request path names, if it is a file inside `root`.
+fn resolve(root: &Path, path: &str) -> Option<PathBuf> {
+    let relative = path.trim_start_matches('/');
+    let relative = if relative.is_empty() {
+        "index.html"
+    } else {
+        relative
+    };
+    let file = root.join(relative).canonicalize().ok()?;
+    (file.starts_with(root) && file.is_file()).then_some(file)
+}
+
+fn content_type(file: &Path) -> &'static str {
+    match file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+    {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "txt" => "text/plain; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        _ => "application/octet-stream",
+    }
+}
+
+fn respond(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        304 => "Not Modified",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http;
+
+    #[test]
+    fn serves_files_and_logs_requests() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "hello").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        server.set_run(7);
+        let address = format!("127.0.0.1:{}", server.port());
+        let timeout = Duration::from_secs(5);
+
+        let ok = http::request(&address, "GET", "/a.txt", None, timeout).expect("request");
+        assert_eq!((ok.status, ok.body.as_slice()), (200, b"hello".as_slice()));
+        let missing =
+            http::request(&address, "GET", "/../etc/passwd", None, timeout).expect("request");
+        assert_eq!(missing.status, 404);
+
+        let hits = server.hits();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].run, 7);
+        assert_eq!(hits[0].path, "/a.txt");
+    }
+
+    #[test]
+    fn cached_script_is_revalidated_only_when_asked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+        let first = http::request(&address, "GET", "/cached.js", None, Duration::from_secs(5))
+            .expect("request");
+        assert_eq!(first.status, 200);
+        assert!(!server.hits()[0].conditional);
+    }
+}

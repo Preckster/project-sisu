@@ -1,0 +1,13 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+contains: Grid one
+contains: Grid two
+pixel: 50 50 #ff0000
+pixel: 150 50 #0000ff
+pixel: 5 140 #00ff00
+pixel: 150 140 #ffff00
+pixel: 300 50 #ffffff
