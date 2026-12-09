@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Layout</title>
+<style>
+  body { margin: 0; background: #ffffff; font: 20px sans-serif; }
+  .row { display: flex; }
+  .box { width: 100px; height: 100px; }
+  #red { background: #ff0000; }
+  #blue { background: #0000ff; }
+  .grid { display: grid; grid-template-columns: 100px 100px; }
+  .grid div { height: 50px; }
+  #g1 { background: #00ff00; }
+  #g2 { background: #ffff00; }
+</style>
+<div class="row"><div class="box" id="red"></div><div class="box" id="blue"></div></div>
+<div class="grid"><div id="g1">Grid one</div><div id="g2">Grid two</div></div>

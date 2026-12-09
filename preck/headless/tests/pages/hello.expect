@@ -1,0 +1,11 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+contains: It works
+contains: The script ran: 6 x 7 = 42
+not-contains: The script did not run
+pixel: 50 50 #336699
+pixel: 150 50 #ffffff

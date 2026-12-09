@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Isolation probe</title>
+<!-- A script the server lets the browser cache for a day. -->
+<script src="/cached.js"></script>
+<pre id="state">The script did not run.</pre>
+<script>
+  // Reports what an earlier visit left behind, then leaves a mark for the next visit.
+  // The smoke test reads this text; it must stay one "name=value" per line.
+  function read(get) {
+    try { return get() || "none"; } catch (error) { return "error"; }
+  }
+  var found = {
+    cookie: read(function () {
+      return document.cookie.indexOf("preck_mark=1") >= 0 ? "seen" : null;
+    }),
+    localStorage: read(function () { return localStorage.getItem("preck_mark") && "seen"; }),
+    sessionStorage: read(function () { return sessionStorage.getItem("preck_mark") && "seen"; }),
+    cachedScript: typeof window.preckCachedScript === "string" ? window.preckCachedScript : "none"
+  };
+  try { document.cookie = "preck_mark=1; path=/; max-age=86400"; } catch (error) {}
+  try { localStorage.setItem("preck_mark", "1"); } catch (error) {}
+  try { sessionStorage.setItem("preck_mark", "1"); } catch (error) {}
+  document.getElementById("state").textContent = Object.keys(found)
+    .map(function (name) { return name + "=" + found[name]; })
+    .join("\n");
+</script>

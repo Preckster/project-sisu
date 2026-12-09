@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Network and scripts</title>
+<h1 id="out">Waiting for data.json</h1>
+<script>
+  fetch("/data.json")
+    .then(function (response) { return response.json(); })
+    .then(function (data) {
+      document.getElementById("out").textContent = "Fetched: " + data.greeting + " (" + data.items.length + " items)";
+      document.title = "done";
+    })
+    .catch(function (error) {
+      document.getElementById("out").textContent = "Fetch failed: " + error;
+    });
+</script>

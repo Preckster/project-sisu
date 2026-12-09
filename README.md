@@ -28,6 +28,10 @@ The plan, the phases, the engine choice and the project's commitments are in [RO
 
 Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md). To report a security problem, follow [SECURITY.md](SECURITY.md) and do not open a public issue.
 
+## Who maintains this repository
+
+The person who created this repository is somewhat technically challenged. Until someone capable can take over, the repository is managed mainly by AI agents. They write most of the code and documentation, and they review, test and merge pull requests, including pull requests from outside contributors. The owner sets the direction and makes the decisions that only the owner can make. If you are able and willing to help maintain the project, please say so in an issue.
+
 ## Licence
 
 All of the project's code is under the [Mozilla Public License 2.0](LICENSE), the same licence as Servo. Every new file of ours carries a Preck.Dev copyright notice, which the licence forbids removing. Servo's existing files keep their own headers and notices.

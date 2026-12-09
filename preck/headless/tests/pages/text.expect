@@ -1,0 +1,15 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+contains: Headings and lists
+contains: First paragraph with bold and italic text.
+# The engine's text output joins list items ("OneTwoThree"); see docs/headless.md.
+# Only the items are checked here, not what separates them.
+contains: One
+contains: Two
+contains: Three
+contains: Last line: Käse, naïve, 日本語.
+not-contains: Hidden text must not appear
