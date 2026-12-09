@@ -193,7 +193,7 @@ The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.gi
 - **The debug profile builds on Windows.** The job runs `.\mach build --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile, which is what this page uses on Linux. It ends without a warning in our crates. (The jobs ask for line tables only instead of full debugging information, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: see checks.md.) A release build (`--release`) also built, once, in 23 min 44 s.
 - **What it ran.** `.\mach smoketest` (Servo's, passes), `preck-headless smoke` (the headless smoke test of [headless.md](headless.md), six checks, all pass, so the headless program works on Windows as well as on Linux), and `.\mach test-unit`: 1,109 tests run and pass, one skipped by the settings in `.config/nextest.toml`.
 - **Build time.** 8 min 20 s to 18 min 9 s for the debug build on the runner (six measurements, over several configurations and several runners), and 31 min 40 s for the whole job at its last measurement, which includes fetching the crates and GStreamer (3 min) and building and running the unit tests (11 min). Details are in checks.md.
-- **Memory.** The job used 12.3 GiB at its peak, of the 16 GiB the runner has (the lowest memory available was 4,077 MiB of 16,379 MiB, sampled every five seconds). This is the figure to watch: it is closer to the limit than the others.
+- **Memory.** This is the tight figure: the job has come close to the 16 GiB the runner has. Four runs measured the lowest memory available, sampled every five seconds (run ids in checks.md): 4,077, 3,031, 4,557 and, on the final head of pull request #30, **748 MiB** of 16,379 MiB, which is about 15.3 GiB in use (15,631 MiB, about 95%). All four passed, but the margin is about 0.7 GiB at worst, and between runs it varied by a factor of six. (Windows counts the file cache it can give back as available, so the real squeeze is a little worse than the figure suggests.) If a run fails for lack of memory, checks.md proposes `.\mach build -j 3`, `CARGO_BUILD_JOBS=3` for the tests, and then `CARGO_PROFILE_DEV_DEBUG=0`; none of those has been tried.
 - **Disk.** 43 GB were in use on `D:` at the end of the job, where the code and the build output are.
 
 **What it does differently from the steps above, and so what it does not show:**
@@ -206,7 +206,7 @@ The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.gi
 
 - Whether the steps above, followed from nothing on a clean Windows 10 or 11 with `winget`, give a working build of this repository. They are Servo's, and Servo's own checks built the same code on their own machines.[5]
 - Windows on ARM, and a 32-bit Windows.
-- Whether the build is possible on a machine with less memory than the runner's 16 GB: the peak above is 12.3 GiB for the whole job. A developer's machine with 8 GB would probably need `.\mach build -j 2` or 3, which has not been tried.
+- Whether the build is possible on a machine with less memory than the runner's 16 GB: the peak above is between 11.5 and 15.3 GiB for the whole job (four runs; 15.3 GiB, 748 MiB available, on the latest). A developer's machine with 8 GB would need fewer compiler jobs, probably `.\mach build -j 2` or 3, which has not been tried.
 
 ## Sources
 

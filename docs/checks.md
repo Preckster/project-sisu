@@ -235,7 +235,7 @@ Measured on pull request #30 itself (https://github.com/Preckster/project-sisu/p
 
 Where the time goes in the two build jobs: the build itself is about half (46% on Windows, 53% on Linux), compiling and running the unit tests is a quarter to a third (the tests run in 39 s on Linux, 1,117 of them, and in 176 s on Windows, 1,109 of them with one skipped; the rest is compiling them), and the preparation takes under a fifth.
 
-**The figures vary.** Six runs of the jobs were made while this page was written, each with the jobs as they were at the time:
+**The figures vary.** Seven runs of the jobs were made while this page was written, each with the jobs as they were at the time:
 
 | Run (what was different) | `Linux build and test` | `Windows build and test` | `Clippy` |
 | --- | --- | --- | --- |
@@ -245,6 +245,7 @@ Where the time goes in the two build jobs: the build itself is about half (46% o
 | 4. As 3, with the headless smoke test (issue #5) and the report of disk and memory (the table above) | 19 min 33 s | 31 min 40 s | 8 min 21 s |
 | 5. As 4, with the documents of this page added (the jobs unchanged) | 14 min 36 s | 26 min 25 s | 10 min 5 s |
 | 6. As 5, after merging `dev` again (the jobs unchanged; a fast runner for Windows: build 8 min 20 s, tests 8 min 24 s) | 16 min 54 s | 21 min | 7 min 51 s |
+| 7. As 6, on the final head of pull request #30 (only documents changed) | 16 min 36 s | 26 min 20 s (build 11 min 41 s, tests 9 min 23 s) | 7 min 14 s |
 
 For the choice of line tables only, one more run measured the Windows build at 11 min 41 s and its unit tests at 9 min 31 s with that setting, on a separate copy of the workflow. The build of the same code on Windows has taken between 8 min 20 s and 18 min 9 s on different runners, so the figures above are not a promise. On Linux, expect 15 to 20 minutes, and on Windows 21 to 35.
 
@@ -253,11 +254,26 @@ For the choice of line tables only, one more run measured the Windows build at 1
 | | `Linux build and test` | `Windows build and test` | `Clippy` |
 | --- | --- | --- | --- |
 | Runner | `ubuntu-24.04`, 4 cores, 16 GB, 145 GB disk (57 GB used at the start) | `windows-2022`, 4 cores, 16 GB, `D:` for the code and the build output | `ubuntu-24.04`, as for Linux |
-| Memory, peak | 6,905 MiB in use, the file cache not counted | 12,302 MiB in use (lowest available 4,077 of 16,379 MiB) | 4,563 MiB |
+| Memory, peak | 6,529 to 6,966 MiB in use over four runs, the file cache not counted (6,966 on the final head) | 11,822 to 15,631 MiB in use over four runs, out of 16,379 MiB: the lowest memory available was 4,077, 3,031, 4,557 and **748 MiB** (see below) | 4,563 to 4,612 MiB over four runs |
 | Disk added by the job | 36 GB: `target/` 27 GB, the rest the system packages, the Rust toolchains and the crates | 43 GB on `D:`, at the end | 9 GB (`target/` 2.9 GB) |
 | Disk left at the end | 52 GB of 145 GB | 118 GB free on `D:`, 82 GB free on `C:` | 80 GB of 145 GB |
 
-No runner ran out of memory or disk. The margins are: **memory on Windows**, where the job used about three quarters of what the runner has; **disk on Linux**, where it used a little under half of the 88 GB the runner has free at the start. Both leave room, but not for ever: `target/` will grow as we add crates and as Servo grows. If a job runs out, say so in the pull request that finds it, and propose a fix. The options, none of them tried here and none of them weakening what is built: fewer compiler jobs (`./mach build -j 3`, which is slower and uses less memory); no debugging information at all (`CARGO_PROFILE_DEV_DEBUG=0`, which makes `target/` smaller); deleting what the runner image carries and we do not need (`/usr/local/lib/android`, `/usr/share/dotnet` and `/opt/ghc` on `ubuntu-24.04`, which Servo's workflows clear with a third-party action that we do not use). Dropping a test or a platform would weaken the checks, and is not on that list.
+No runner ran out of memory or disk. The margins are: **memory on Windows**, which is small, and **disk on Linux**, where the job used a little under half of the 88 GB the runner has free at the start.
+
+**Memory on Windows, plainly.** Four runs measured it (the measurement was added in run 4, and the sampling is every five seconds, so a shorter dip may have been missed). The lowest memory available, out of 16,379 MiB, was:
+
+| Run | Lowest available | In use at the peak |
+| --- | --- | --- |
+| 48376366359 (run 4) | 4,077 MiB | 12,302 MiB |
+| 48383471592 (run 5) | 3,031 MiB | 13,348 MiB |
+| 48390934152 (run 6) | 4,557 MiB | 11,822 MiB |
+| 48395214466 (run 7, the final head of pull request #30) | **748 MiB** | **15,631 MiB, about 95%** |
+
+So the job has come within about 0.7 GiB of the runner's memory, and between runs the lowest figure varied by a factor of six. The counter, Windows' "Available MBytes", counts the file cache that Windows can give back as available, so 748 MiB is a real squeeze, not a failure: every one of the four runs passed. We do not know which step the dips came from; the job reports only the lowest figure. Treat the Windows job as one that could fail for lack of memory on a bad run, and look at it first when it does. On Linux the margin is wide (at most 6,966 MiB of 16 GB, in four runs).
+
+**What we propose if a Windows run fails for lack of memory** (none of this has been tried or measured, and none of it weakens what is built), in this order: fewer compiler jobs for the build and for compiling the tests, with `.\mach build -j 3` and `CARGO_BUILD_JOBS=3` set for `.\mach test-unit` (cargo reads that variable), which is slower and keeps fewer compiler processes in memory at once; then no debugging information at all, `CARGO_PROFILE_DEV_DEBUG=0` instead of `line-tables-only`, which makes the object files and the linker's work smaller. The jobs have not been changed, because the four passing runs do not show that either is needed, and each costs minutes on a job that is already the slowest. A failure for lack of memory should be reported in the pull request that finds it, with the run's number, and the fix made in its own pull request.
+
+**Disk.** Both leave room, but not for ever: `target/` will grow as we add crates and as Servo grows. If a job runs out, say so in the pull request that finds it, and propose a fix. The options for disk, none of them tried here and none of them weakening what is built: no debugging information at all (`CARGO_PROFILE_DEV_DEBUG=0`, which makes `target/` smaller); deleting what the runner image carries and we do not need (`/usr/local/lib/android`, `/usr/share/dotnet` and `/opt/ghc` on `ubuntu-24.04`, which Servo's workflows clear with a third-party action that we do not use). Dropping a test or a platform would weaken the checks, and is not on that list.
 
 **Cost.** GitHub rounds each job up to a whole minute when it counts billable time, which makes 3 + 2 + 1 + 9 + 20 + 32 = 67 minutes for one set of runs. This repository is public, and standard GitHub-hosted runners are free for public repositories, so the number GitHub reports as billable is 0 for each of the three build runs (`gh api repos/Preckster/project-sisu/actions/runs/<id>/timing`). On a private repository, Windows minutes count twice. On Gitea runners the cost will be whatever those runners cost: allow about 64 minutes of runner time, 32 of them on Windows, for each push to a pull request, and a Windows runner is needed, which Gitea has to be given.
 
