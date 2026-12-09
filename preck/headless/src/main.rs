@@ -12,8 +12,12 @@ use std::time::Duration;
 
 use preck_headless::error::{Error, Result, ResultExt};
 use preck_headless::load::{self, LoadOptions};
-use preck_headless::shell::{Shell, ShellOptions};
+use preck_headless::shell::{self, Shell, ShellOptions};
+use preck_headless::signal;
 use preck_headless::smoke::{self, SmokeOptions};
+
+/// Where the loopback-only WebDriver server is tracked.
+const LOOPBACK_ISSUE: &str = "https://github.com/Preckster/project-sisu/issues/33";
 
 const USAGE: &str = "\
 preck-headless: run the engine with no window, for scripts, tests and AI agents.
@@ -31,7 +35,9 @@ Commands:
              the selector, close the session. Prints the text on standard output and the
              WebDriver traffic on standard error.
   webdriver  Start an isolated engine and leave its WebDriver server running, for your own
-             WebDriver client. It stops when a client asks it to (DELETE /session/<id>/servo/shutdown).
+             WebDriver client. It stops when a client asks it to (DELETE /session/<id>/servo/shutdown),
+             or on Ctrl-C or SIGTERM. WARNING: the server listens on all network interfaces and
+             has no password; use it only on a trusted network (issue #33).
   smoke      Load the test pages and check them, then check that a second run shares nothing
              with the first. Exit code 0: all passed; 1: a check failed; 2: could not run.
 
@@ -80,7 +86,7 @@ fn run(command: &str, mut args: Args) -> Result<ExitCode> {
                 .value("--screenshot")?
                 .unwrap_or("screenshot.png".into());
             let text = args.value("--text")?.unwrap_or("text.txt".into());
-            let url = normalize_url(&args.one_positional("load needs a URL or a file")?);
+            let url = normalize_url(&args.one_positional("load needs a URL or a file")?)?;
             args.finish()?;
             let page = load::load_page(&url, &options)?;
             std::fs::write(&screenshot, &page.screenshot_png)
@@ -107,7 +113,7 @@ fn run(command: &str, mut args: Args) -> Result<ExitCode> {
             args.finish()?;
             let mut options = options;
             options.echo_webdriver = true;
-            let reading = load::read_element(&normalize_url(&url), &selector, &options)?;
+            let reading = load::read_element(&normalize_url(&url)?, &selector, &options)?;
             println!("{}", reading.text);
             Ok(ExitCode::SUCCESS)
         },
@@ -123,9 +129,26 @@ fn run(command: &str, mut args: Args) -> Result<ExitCode> {
             let mut shell_options = options.shell;
             shell_options.port = Some(port.unwrap_or(4444));
             let mut shell = Shell::start(&shell_options)?;
-            println!("WebDriver server ready on http://{}", shell.address());
-            println!("Isolated profile; it is deleted when the server stops.");
-            while !shell.wait_for_exit(Duration::from_secs(3600)) {}
+            let bound = shell::bound_address(shell.port());
+            println!("WebDriver server ready: listening on {bound} (all network interfaces)");
+            println!("Connect to http://{} from this machine.", shell.address());
+            println!(
+                "WARNING: the server is reachable from the network, not only from this machine. It has no \
+                 password and can open file: addresses, so anyone who can reach port {} can drive the engine \
+                 and read local files. Use it only on a trusted network or behind a firewall. \
+                 See {LOOPBACK_ISSUE}",
+                shell.port()
+            );
+            println!(
+                "Isolated profile; it is deleted when the server stops (shutdown request, Ctrl-C or SIGTERM)."
+            );
+            signal::install();
+            while !signal::requested() && !shell.wait_for_exit(Duration::from_millis(200)) {}
+            if signal::requested() {
+                println!("Stopping the engine.");
+            }
+            // Dropping the shell stops the engine if it is still running, and deletes the profile.
+            drop(shell);
             Ok(ExitCode::SUCCESS)
         },
         "smoke" => {
@@ -191,22 +214,26 @@ fn parse_size(text: &str) -> Result<(u32, u32)> {
     }
 }
 
-/// Turns the name of an existing file into a `file:` address; leaves addresses alone.
-fn normalize_url(given: &str) -> String {
+/// Turns the name of an existing file into a `file:` address; leaves addresses alone. Something
+/// that is neither an address (it has no `:`) nor an existing file is an error that says so.
+fn normalize_url(given: &str) -> Result<String> {
     if given.contains(':') && !Path::new(given).exists() {
-        return given.to_owned();
+        return Ok(given.to_owned());
     }
     match Path::new(given).canonicalize() {
         Ok(path) => {
             let path = path.to_string_lossy().replace('\\', "/");
             let path = path.strip_prefix("//?/").unwrap_or(&path);
-            if path.starts_with('/') {
+            Ok(if path.starts_with('/') {
                 format!("file://{path}")
             } else {
                 format!("file:///{path}")
-            }
+            })
         },
-        Err(_) => given.to_owned(),
+        Err(_) => Err(Error::new(format!(
+            "{given}: there is no such file, and it is not an address (an address has a scheme, \
+             like https://example.org/)"
+        ))),
     }
 }
 
@@ -280,5 +307,31 @@ impl Args {
             Some(extra) => Err(usage(&format!("unexpected argument {extra:?}"))),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_left_alone() {
+        assert_eq!(
+            normalize_url("https://example.org/a?b=c").unwrap(),
+            "https://example.org/a?b=c"
+        );
+        assert_eq!(normalize_url("about:blank").unwrap(), "about:blank");
+    }
+
+    #[test]
+    fn a_missing_file_is_named_as_such() {
+        let error = normalize_url("/no/such/preck-headless/page.html").unwrap_err();
+        assert!(error.to_string().contains("no such file"), "{error}");
+    }
+
+    #[test]
+    fn an_existing_file_becomes_a_file_address() {
+        let url = normalize_url(env!("CARGO_MANIFEST_DIR")).unwrap();
+        assert!(url.starts_with("file://"), "{url}");
     }
 }

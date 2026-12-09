@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::shell::{Shell, ShellOptions};
 use crate::webdriver::Client;
 
@@ -86,13 +86,25 @@ pub fn load_page(url: &str, options: &LoadOptions) -> Result<Page> {
 /// Loads `url` in a run that is already started, and collects what the page gives.
 pub fn collect_page(run: &mut Run, url: &str) -> Result<Page> {
     let client = &mut run.client;
-    client.navigate(url)?;
+    open_page(client, url)?;
     Ok(Page {
         url: client.current_url()?,
         title: client.title()?,
         text: client.page_text()?,
         screenshot_png: client.screenshot()?,
     })
+}
+
+/// Navigates to `url`. Fails when the engine ends on its "could not load" page, which WebDriver
+/// itself reports as a success.
+pub fn open_page(client: &mut Client, url: &str) -> Result<()> {
+    client.navigate(url)?;
+    match client.load_error()? {
+        Some(reason) => Err(Error::new(format!(
+            "the page could not be loaded: {url}: {reason}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// What reading one element over WebDriver gave, with the traffic that led to it.
@@ -107,7 +119,7 @@ pub struct ElementReading {
 pub fn read_element(url: &str, selector: &str, options: &LoadOptions) -> Result<ElementReading> {
     let mut run = Run::start(options)?;
     let result = (|| -> Result<String> {
-        run.client.navigate(url)?;
+        open_page(&mut run.client, url)?;
         let element = run.client.find_element(selector)?;
         run.client.element_text(&element)
     })();

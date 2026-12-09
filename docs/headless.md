@@ -51,7 +51,18 @@ The script ran: 6 x 7 = 42
 - `--screenshot` and `--text` default to `screenshot.png` and `text.txt`. `--text -` writes the text to standard output instead.
 - `--window-size WxH` sets the size of the page area (default 1024x740), which is the size of the screenshot. `--timeout SECONDS` limits the loading of the page (default 60).
 - The text is the page's visible text, as the engine's `innerText` gives it for the `<body>`. Hidden elements are not in it.
-- The exit code is 0 when the files were written, 1 when the page could not be loaded or the engine did not start, 2 for a mistake in the command.
+- The exit code is 0 when the files were written, 1 when the page could not be loaded or the engine did not start, 2 for a mistake in the command. Nothing is written when the page could not be loaded.
+- **What "could not be loaded" means.** Servo does not report a failed load to WebDriver: it shows its own error page ("Error loading page") and says the navigation worked. So the program looks at the page after loading, and treats it as a failed load when the title is "Error loading page" and the body is the one paragraph "Could not load the requested page: …". Connection refused, DNS failure and the like are caught this way:
+
+  ```console
+  $ target/debug/preck-headless load http://127.0.0.1:59999/
+  preck-headless: the page could not be loaded: http://127.0.0.1:59999/: client error (Connect)
+  $ echo $?
+  1
+  ```
+
+  An HTTP error status is **not** a failed load: a server's own 404 or 500 page is a page, and WebDriver does not report the status. A page made to look exactly like Servo's error page cannot be told from it. `element` and `smoke` use the same check.
+- A file name that does not exist (and is not an address with a scheme such as `https://`) is an error that says so, exit code 1.
 
 ### Control it over WebDriver
 
@@ -78,21 +89,32 @@ $ target/debug/preck-headless element preck/headless/tests/pages/text.html h1
 Headings and lists
 ```
 
-**With any WebDriver client.** `webdriver` starts an isolated engine and leaves its WebDriver server running, for a client of your own (Selenium, a script, `curl`):
+**With any WebDriver client.** `webdriver` starts an isolated engine and leaves its WebDriver server running, for a client of your own (Selenium, a script, `curl`).
+
+> **Security: the WebDriver server listens on all network interfaces, not only on this machine.** The server is Servo's own, and Servo binds it to `0.0.0.0`. It has no password, and it can navigate to `file:` addresses, so anyone who can reach the port can drive the engine and read the files that the user running it can read, for as long as the server runs. `webdriver` runs until it is stopped, so use it only on a trusted network or behind a firewall, and stop it when you are done. `load`, `element` and `smoke` start the same server for the few seconds a run takes, on a free port. Binding it to the loopback address needs a change to a Servo component, which this program does not make; it is tracked in [issue #33](https://github.com/Preckster/project-sisu/issues/33). `webdriver` prints the address it really listens on, and this warning, when it starts.
 
 ```console
 $ target/debug/preck-headless webdriver --port 4444 &
-WebDriver server ready on http://127.0.0.1:4444
-$ curl -s -X POST http://127.0.0.1:4444/session -d '{"capabilities":{"alwaysMatch":{}}}'
-$ curl -s -X POST http://127.0.0.1:4444/session/$SID/url -d '{"url":"file:///…/hello.html"}'
-$ curl -s -X POST http://127.0.0.1:4444/session/$SID/element -d '{"using":"css selector","value":"#p"}'
+WebDriver server ready: listening on 0.0.0.0:4444 (all network interfaces)
+Connect to http://127.0.0.1:4444 from this machine.
+WARNING: the server is reachable from the network, not only from this machine. …
+$ curl -s -X POST http://127.0.0.1:4444/session -H 'Content-Type: application/json' \
+    -d '{"capabilities":{"alwaysMatch":{}}}'
+$ curl -s -X POST http://127.0.0.1:4444/session/$SID/url -H 'Content-Type: application/json' \
+    -d '{"url":"file:///…/hello.html"}'
+$ curl -s -X POST http://127.0.0.1:4444/session/$SID/element -H 'Content-Type: application/json' \
+    -d '{"using":"css selector","value":"#p"}'
 $ curl -s http://127.0.0.1:4444/session/$SID/element/$EID/text
 {"value":"The script ran: 6 x 7 = 42"}
 $ curl -s -X DELETE http://127.0.0.1:4444/session/$SID
 $ curl -s -X DELETE http://127.0.0.1:4444/session/$SID/servo/shutdown     # stops the engine
 ```
 
-One server serves one session at a time and is one engine process: everything done in it shares one profile. Start a new `webdriver` for a new, clean one. The server stops when a client sends the shutdown request above. If you stop it another way (Ctrl-C), its throw-away profile stays in the temporary directory.
+Servo's server refuses a POST without `Content-Type: application/json` ("Invalid Content-Type"); a WebDriver library sets it by itself, `curl` does not.
+
+One server serves one session at a time and is one engine process: everything done in it shares one profile. Start a new `webdriver` for a new, clean one.
+
+**Stopping it.** Any of these stops the engine and deletes the profile: the shutdown request above, Ctrl-C, or `kill` (SIGTERM) of the `preck-headless webdriver` process. On Linux the engine is also ended when `preck-headless` itself dies in any way, including SIGKILL (the engine ignores SIGTERM, so it is sent SIGKILL by the kernel when its parent goes). On other systems a `preck-headless` that is killed with SIGKILL leaves the engine running. Stop that one with the shutdown request. After SIGKILL of `preck-headless` on any system, the profile stays in the temporary directory.
 
 ## Isolation
 
@@ -118,7 +140,7 @@ $ target/debug/preck-headless smoke --profile-dir /some/empty/directory
 FAIL  isolation: a second run shares no cookies, storage or cache
         run 2 found cookie = "seen" left by run 1, expected "none"
         run 2 found localStorage = "seen" left by run 1, expected "none"
-smoke: 4 passed, 1 failed
+smoke: 5 passed, 1 failed
 ```
 
 What this does **not** show:
@@ -140,8 +162,9 @@ ok    fetch.html
 ok    hello.html
 ok    layout.html
 ok    text.html
+ok    a page that cannot be loaded is reported as an error
 ok    isolation: a second run shares no cookies, storage or cache
-smoke: 5 passed, 0 failed
+smoke: 6 passed, 0 failed
 ```
 
 Exit code **0**: every check passed. **1**: a check failed (the lines above say which and why). **2**: the test could not run (no servoshell, no pages, a mistake in the command). The run takes a few seconds.
@@ -157,6 +180,8 @@ blank-ok                    the screenshot may have only one colour
 
 A page also fails, with no rule written, if its screenshot is not a PNG or has only one colour, which is what a page that did not render looks like. A page without a `.expect` file, or without a rule that expects something, fails too. To add a page, add the two files.
 
+Besides the pages, one check loads an address that nothing listens on and requires an error, not a page (see [Load a page](#load-a-page-screenshot-and-text)).
+
 The pages test text and scripts (`hello`), layout with flexbox and grid and exact colours (`layout`), the network and `fetch` with non-ASCII text (`fetch`), and text extraction (`text`).
 
 **It fails on a broken page.** `preck/headless/tests/broken/` has a page that is wrong on purpose. The test must fail on it:
@@ -166,7 +191,8 @@ $ target/debug/preck-headless smoke --pages preck/headless/tests/broken --skip-i
 FAIL  broken.html
         the page text does not contain "Everything is fine"
         pixel 50,50 is #000000, expected #336699
-smoke: 0 passed, 1 failed
+ok    a page that cannot be loaded is reported as an error
+smoke: 1 passed, 1 failed
 $ echo $?
 1
 ```
@@ -187,5 +213,6 @@ Each of these is a later issue.
 - **The screenshot is the page area at the window size**, not the whole page.
 - **One page per run.** There is no way yet to keep an engine open and send it many pages in a script other than the WebDriver server.
 - **Not yet set from the command line:** cookies, request headers, the user agent, a proxy, the pixel ratio.
+- **The WebDriver server listens on all network interfaces.** See the warning under [Control it over WebDriver](#control-it-over-webdriver). It is Servo's behaviour, tracked in [issue #33](https://github.com/Preckster/project-sisu/issues/33).
 - **Windows and macOS are not tested.** The program uses only the standard library and avoids platform-specific code, but it has been run on Linux only.
 - **No release builds are tested.** Everything above was run on a debug build.

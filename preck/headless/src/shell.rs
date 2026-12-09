@@ -134,6 +134,7 @@ impl Shell {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log));
+        stop_with_parent(&mut command);
         let child = command
             .spawn()
             .context(format!("cannot start {}", program.display()))?;
@@ -232,6 +233,37 @@ impl Drop for Shell {
         self.kill();
     }
 }
+
+/// The address that servoshell's WebDriver server really binds, as `host:port`. It is all
+/// network interfaces, not the loopback address that this program connects to: Servo's own
+/// WebDriver code binds `0.0.0.0`, and this crate does not change Servo. Tracked in
+/// <https://github.com/Preckster/project-sisu/issues/33>. Update this when that is fixed.
+pub fn bound_address(port: u16) -> String {
+    format!("0.0.0.0:{port}")
+}
+
+/// Makes the engine process end when this program ends, however it ends (Ctrl-C, `kill`, a
+/// crash): servoshell ignores SIGTERM, and without this it would stay behind with its WebDriver
+/// port open. Linux only; elsewhere the engine is stopped by [`Shell`]'s drop and by the
+/// shutdown request only.
+#[cfg(target_os = "linux")]
+fn stop_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: the closure runs in the child between fork and exec and only calls `prctl`, which
+    // is async-signal-safe. SIGKILL is used because servoshell ignores SIGTERM.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stop_with_parent(_command: &mut Command) {}
 
 /// Finds the servoshell program.
 pub fn find_servoshell(given: Option<&Path>) -> Result<PathBuf> {

@@ -190,6 +190,13 @@ impl Client {
         Ok(as_string(value))
     }
 
+    /// If the page the session is on is the engine's own "could not load" page, the reason it
+    /// gives. Servo does not tell WebDriver that a load failed: it navigates to an error page
+    /// and reports success, so the page itself has to be recognised (see [`LOAD_ERROR_SCRIPT`]).
+    pub fn load_error(&mut self) -> Result<Option<String>> {
+        Ok(interpret_load_error(self.execute(LOAD_ERROR_SCRIPT)?))
+    }
+
     /// A screenshot of the page as the bytes of a PNG file.
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
         let path = self.session_path("/screenshot")?;
@@ -215,6 +222,30 @@ impl Client {
         let path = format!("/session/{session_id}/servo/shutdown");
         self.command("DELETE", &path, None)?;
         Ok(())
+    }
+}
+
+/// Recognises the page that Servo shows when a page cannot be loaded (`neterror.html` in its
+/// resources): the title is "Error loading page" and the body is one paragraph that starts with
+/// "Could not load the requested page: ". All three must match, so an ordinary page with that
+/// title is not taken for it. A page made on purpose to look exactly like it would be, which
+/// cannot be told apart from the inside. An HTTP error status (404, 500) is not a load error:
+/// the server's own page is shown and WebDriver does not report the status.
+///
+/// Returns the reason, or an empty string when the page is something else.
+pub const LOAD_ERROR_SCRIPT: &str = "\
+    var body = document.body;\
+    if (document.title !== 'Error loading page' || !body || body.children.length !== 1) { return ''; }\
+    var paragraph = body.children[0];\
+    var prefix = 'Could not load the requested page: ';\
+    var text = paragraph.textContent || '';\
+    if (paragraph.tagName !== 'P' || text.indexOf(prefix) !== 0) { return ''; }\
+    return text.slice(prefix.length).trim() || '(no reason given)';";
+
+fn interpret_load_error(value: Value) -> Option<String> {
+    match value {
+        Value::String(reason) if !reason.is_empty() => Some(reason),
+        _ => None,
     }
 }
 
@@ -247,6 +278,16 @@ mod tests {
         let shortened = shorten(&long);
         assert!(shortened.ends_with("(1000 characters)"));
         assert!(shortened.len() < 300);
+    }
+
+    #[test]
+    fn an_empty_answer_is_no_load_error() {
+        assert_eq!(interpret_load_error(json!("")), None);
+        assert_eq!(interpret_load_error(Value::Null), None);
+        assert_eq!(
+            interpret_load_error(json!("client error (Connect)")),
+            Some("client error (Connect)".to_owned())
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result, ResultExt};
@@ -70,6 +71,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         server.set_run(index + 1);
         report(check_page(&server, page, options));
     }
+    report(check_unreachable(&options.load));
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
@@ -140,6 +142,38 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
         let _ = fs::write(out_dir.join(format!("{name}.txt")), &page.text);
     }
     result.problems = expectation.check(&page.text, &page.screenshot_png);
+    result
+}
+
+/// A page that cannot be loaded must be reported as an error, not as a page: nothing listens on
+/// the address, and the engine's own "could not load" page must not pass for a result.
+fn check_unreachable(options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "a page that cannot be loaded is reported as an error".to_owned(),
+        problems: Vec::new(),
+    };
+    let port = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|listener| listener.local_addr())
+    {
+        Ok(address) => address.port(),
+        Err(error) => {
+            result.problems.push(format!(
+                "cannot find a port that nothing listens on: {error}"
+            ));
+            return result;
+        },
+    };
+    // The listener is closed again: the port is free, so the connection is refused.
+    match load_page(&format!("http://127.0.0.1:{port}/"), options) {
+        Ok(page) => result.problems.push(format!(
+            "loading an address nothing listens on gave a page (title {:?}, text {:?}) instead of an error",
+            page.title, page.text
+        )),
+        Err(error) if error.to_string().contains("could not be loaded") => {},
+        Err(error) => result
+            .problems
+            .push(format!("expected \"could not be loaded\", got: {error}")),
+    }
     result
 }
 

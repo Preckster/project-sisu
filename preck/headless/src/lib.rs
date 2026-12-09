@@ -23,6 +23,7 @@ pub mod http;
 pub mod load;
 pub mod server;
 pub mod shell;
+pub mod signal;
 pub mod smoke;
 pub mod webdriver;
 
