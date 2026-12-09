@@ -50,7 +50,12 @@ def expand(prefix: str, tree: str) -> Iterator[str]:
             part += char
 
 
-def main(root: str) -> None:
+def scan(root: str) -> tuple[dict[str, set[str]], dict[str, bool]]:
+    """Reads the Rust files of the four crates.
+
+    Returns two dictionaries keyed by file path: the items each file imports from `js`, and whether the
+    file names the crate by path outside a `use` statement.
+    """
     imports: dict[str, set[str]] = {}
     by_path: dict[str, bool] = {}
     for crate in CRATES:
@@ -66,10 +71,26 @@ def main(root: str) -> None:
                     seen.update(expand("js::", match.group(1)))
                 imports[path] = seen
                 by_path[path] = re.search(r"(?<![A-Za-z0-9_])js::[a-z]", USE.sub("", text)) is not None
+    return imports, by_path
 
+
+def engine_api_files(imports: dict[str, set[str]]) -> list[str]:
+    """The files that import a function of the engine's API, in path order."""
+    return sorted(p for p, seen in imports.items() if any(item.startswith(FUNCTION_LAYERS) for item in seen))
+
+
+def count_imports(imports: dict[str, set[str]]) -> collections.Counter[str]:
+    """For each item imported from `js`, the number of files that import it."""
     counts: collections.Counter[str] = collections.Counter()
     for seen in imports.values():
         counts.update(seen)
+    return counts
+
+
+def main(root: str) -> None:
+    imports, by_path = scan(root)
+
+    counts = count_imports(imports)
     ranked = [item for item, _ in counts.most_common()]
     total = sum(counts.values())
     importing = [path for path, seen in imports.items() if seen]
@@ -97,7 +118,7 @@ def main(root: str) -> None:
     for item, n in counts.most_common(25):
         print(f"{n:6d}  {item}")
 
-    deep = [p for p, seen in imports.items() if any(item.startswith(FUNCTION_LAYERS) for item in seen)]
+    deep = engine_api_files(imports)
     print(f"\nfiles that import a function of the engine's API ({', '.join(FUNCTION_LAYERS)}): {len(deep)}")
 
     print("\nFiles whose imports all fall within the K most imported items:")

@@ -10,7 +10,7 @@ The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("Wha
 
 | Check (the name branch protection uses) | Workflow file | What it looks at | Typical run time |
 | --- | --- | --- | --- |
-| `Style` | `.github/workflows/style.yml` | Servo's tidy lints and the formatting of Rust, Python and TOML files | 2 min 10 s |
+| `Style` | `.github/workflows/style.yml` | Servo's tidy lints, the formatting of Rust, Python and TOML files, and the list of files that call the JavaScript engine directly | 2 min 10 s |
 | `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock` | 1 min 15 s |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 
@@ -20,7 +20,7 @@ None of the three has a `paths:` filter. A required check that a filter skips ne
 
 ### Style
 
-**What it does.** It runs `./mach test-tidy --no-progress --all`, which is the command Servo's own lint workflow runs for its tidy step.[1] Reading `python/servo/testing_commands.py` shows that `test-tidy` does all of this:
+**What it does.** It runs two things, in this order: the check on direct engine calls (below), then `./mach test-tidy --no-progress --all`, which is the command Servo's own lint workflow runs for its tidy step.[1] Reading `python/servo/testing_commands.py` shows that `test-tidy` does all of this:
 
 - Servo's file rules: licence headers, line length, trailing whitespace, file endings, Rust source rules, WebIDL and specification links.
 - `ruff check` (Python lints) and `pyrefly` (Python types).
@@ -28,6 +28,15 @@ None of the three has a `paths:` filter. A required check that a filter skips ne
 - `cargo-deny`, with `deny.toml`. This is the same check as the `Dependencies` job, so a disallowed licence turns both red.
 - The co-author check on the git history. `disallowed-coauthors` in `servo-tidy.toml` is now empty, so it never reports anything here.
 - The formatting of Rust (`cargo fmt --check`), of Python (`ruff format --check`) and of TOML (`taplo fmt --check`).
+
+**Direct engine calls.** The first step is `python3 etc/ci/check_engine_calls.py`. It reads source files and needs no Rust toolchain, no build and no packages: it uses the `python3` that the runner image has, and it takes about a second. It comes before the downloads so that it fails at once. The step belongs to `Style` and not to `./mach test-tidy`, so that it does not wait for the tools, and so that it runs without `./mach bootstrap`.
+
+- **What it counts.** The Rust files of the four scripting crates (`components/script`, `script_bindings`, `script_webcrypto` and `script_webgpu`) that import from `js::rust::wrappers2`, `js::rust::wrappers` or `js::glue`: the modules that hold the functions of SpiderMonkey's own API. These are the files a replacement engine would have to supply or rewrite, and there are 49 of them (`docs/design/boa-swap.md`, section 2.1). It finds them with the counter that produced the plan's figures, `docs/design/boa-swap/measure/js_surface.py`, which it loads, so the two cannot disagree.
+- **The list.** `etc/ci/engine_calls.txt` holds the 49 files, one path to a line, in sorted order.
+- **When it fails.** It names the file, and exits with an error, if a file that is not on the list imports from those modules, or if a file on the list no longer does (or no longer exists), or if the list holds a path twice or is out of order. The first case is a new direct use of the engine. Prefer a safe wrapper in `preck-js` or `components/script_bindings/js.rs`; add the file to the list only if the call has to stay, and say why in the pull request. The second case is good news: take the file off the list.
+- **The monthly merges of Servo.** The check runs on the merge pull request like any other. If Servo's new code adds a file that imports from those modules, the check fails and the merge pull request adds the file to the list, with a line in its description. A merge that makes the list longer is therefore always noticed and written down.
+- **The figures.** Every run prints the figures of section 2.1 of the plan, so that they can be read in the log of the `Style` check and followed over time: the files with a `use js::` statement (797), the distinct items imported (571), the share of all imports made by the 8 most imported items (51.7%; the plan's "50%" is the half that these 8 are the fewest items to reach, which the check prints on its own line), and the 49 files. It also says how many other files name those three modules by path, as in `js::glue::InitializeMemoryReporter(..)`, without a `use` statement. There are four today, and they are not on the list, because the plan did not count them. The check does not look at them.
+- **Run it yourself**, from the root of any checkout, in about a second: `python3 etc/ci/check_engine_calls.py`. After a deliberate change, `python3 etc/ci/check_engine_calls.py --write` rewrites the list from the source, and the difference shows in the pull request.
 
 **Why there is no separate `./mach fmt --check` step.** `./mach fmt --check` runs the same three formatters (`format_python_files_with_ruff`, `format_toml_files_with_taplo` and `format_with_rustfmt` in the same file) that `./mach test-tidy` already runs, so a second step would only repeat them.
 

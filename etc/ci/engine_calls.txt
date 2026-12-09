@@ -1,0 +1,68 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The files of Servo's scripting crates (components/script, script_bindings,
+# script_webcrypto and script_webgpu) that import from `js::rust::wrappers2`,
+# `js::rust::wrappers` or `js::glue`: the files that call the JavaScript engine
+# directly. One path per line, relative to the root of the repository, in
+# sorted order.
+#
+# etc/ci/check_engine_calls.py compares this list with the source files and
+# fails when they differ. Do not add a file to get a check to pass: first ask
+# whether the call belongs in the `preck-js` seam instead. A monthly merge of
+# Servo that adds files here says so in its pull request. To rewrite the list
+# after a deliberate change, run `python3 etc/ci/check_engine_calls.py --write`.
+# See docs/checks.md and docs/design/boa-swap.md, section 2.1.
+
+components/script/dom/bindings/constructor.rs
+components/script/dom/bindings/error.rs
+components/script/dom/bindings/principals.rs
+components/script/dom/bindings/structuredclone.rs
+components/script/dom/bindings/trace.rs
+components/script/dom/bindings/utils.rs
+components/script/dom/console.rs
+components/script/dom/debugger/debuggerglobalscope.rs
+components/script/dom/event/eventtarget.rs
+components/script/dom/globalscope/globalscope.rs
+components/script/dom/html/form_controls/htmlinputelement.rs
+components/script/dom/indexeddb/key.rs
+components/script/dom/node/customelementregistry.rs
+components/script/dom/promise/promise.rs
+components/script/dom/stream/readablestreamdefaultcontroller.rs
+components/script/dom/testing/testbinding.rs
+components/script/dom/window/window.rs
+components/script/dom/window/windowproxy.rs
+components/script/dom/worklet/paintworkletglobalscope.rs
+components/script/dom/worklet/worklet.rs
+components/script/dom/xmlhttprequest/xmlhttprequest.rs
+components/script/event_loop/script_thread.rs
+components/script/event_loop/timers.rs
+components/script/event_loop/webdriver_handlers.rs
+components/script/fetch/body.rs
+components/script/runtime/job_queue.rs
+components/script/runtime/script_runtime.rs
+components/script/scripting/module_loading.rs
+components/script/scripting/script_execution.rs
+components/script/scripting/script_module.rs
+components/script/window_named_properties.rs
+components/script_bindings/buffer_source.rs
+components/script_bindings/callback.rs
+components/script_bindings/constructor.rs
+components/script_bindings/conversions.rs
+components/script_bindings/import.rs
+components/script_bindings/interface.rs
+components/script_bindings/interfaces.rs
+components/script_bindings/observablearray.rs
+components/script_bindings/permanent_root.rs
+components/script_bindings/principals.rs
+components/script_bindings/proxyhandler.rs
+components/script_bindings/record.rs
+components/script_bindings/str.rs
+components/script_bindings/trace.rs
+components/script_bindings/utils.rs
+components/script_bindings/wrap.rs
+components/script_webcrypto/subtlecrypto.rs
+components/script_webgpu/datablock.rs
