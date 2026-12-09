@@ -15,11 +15,56 @@ Do not open a public issue. Follow [SECURITY.md](SECURITY.md).
 3. **Keep the change focused.** One pull request should do one thing.
 4. **Sign off every commit** (see below).
 5. **Add the licence header** to every new file (see below).
-6. **Open a pull request** against `main` and explain what it changes and why. Link the issue it relates to.
+6. **Open a pull request** against `main` of `Preckster/project-sisu`, following the rule in the next section, and explain what it changes and why. Link the issue it relates to.
 
 Nothing lands on `main` without a pull request. Every change is reviewed, and a pull request may be asked to change before it is merged.
 
 Please write documents in British English ("licence", "colour") and in plain language.
+
+## Where to open your pull request
+
+This repository is a GitHub fork of Servo (`servo/servo`), and so is every fork of it that you make. GitHub treats all of them as one network, and both the `gh` command line and the GitHub website may aim your pull request at Servo's repository instead of ours. Servo is not expecting it and cannot use it.
+
+**Every pull request is opened in `Preckster/project-sisu`. None is ever opened in `servo/servo`.**
+
+### With the `gh` command line
+
+1. Once in every clone, before any other `gh` command, tell `gh` which repository is ours:
+
+   ```
+   gh repo set-default Preckster/project-sisu
+   gh repo set-default --view
+   ```
+
+   The second command must print `Preckster/project-sisu`. If the first one says that the repository "does not correspond to any git remotes", your clone has no remote that points at ours (this happens if you cloned your own fork). Add one, then run both commands again: `git remote add project https://github.com/Preckster/project-sisu.git`. The setting belongs to one clone, so repeat it in every new clone.
+2. Open the pull request with the repository, the base and the head all named:
+
+   ```
+   gh pr create --repo Preckster/project-sisu --base main --head <your-branch>
+   ```
+
+   For a branch in your own fork, write `--head <your-user-name>:<your-branch>`.
+3. Read the address that `gh` prints. It must start with `https://github.com/Preckster/project-sisu/pull/`. If it does not, close the pull request at once (step 5) and start again.
+4. Add `--repo Preckster/project-sisu` to every other `gh` command that reads or changes a pull request or an issue, for example `gh pr view`, `gh pr close` and `gh issue comment`.
+5. If a pull request is opened in `servo/servo` by mistake, close it at once with `gh pr close <number> --repo servo/servo --comment "Opened by mistake; please ignore."`, and tell us in the pull request or issue you meant to open.
+
+### On the GitHub website
+
+1. Open `https://github.com/Preckster/project-sisu/compare/main...<your-branch>?expand=1`. For a branch in your own fork, the address is `https://github.com/Preckster/project-sisu/compare/main...<your-user-name>:<your-branch>?expand=1`.
+2. Before you press the button, check that the page names `Preckster/project-sisu` as the base repository, with `main` as the base branch.
+3. Do not use the "Contribute" button or the "Compare & pull request" banner, and do not use an address that has only one branch in it, such as `…/compare/main`. The decision record says not to use them, because on a fork GitHub may send them to a comparison on Servo's repository.
+
+### What this was checked against
+
+These points were checked on 9 December 2026 with GitHub CLI 2.46.0 and Git 2.47.3, using read-only commands only. The reasons are in sections 0 and 7 of the [decision record](docs/decisions/0001-servo-fork-layout.md).
+
+- In a clone whose only remote was ours, `gh repo view` chose `Preckster/project-sisu`. With a second remote for Servo added, and no default set, `gh repo view`, `gh issue list` and `gh pr list` chose `servo/servo`.
+- After `gh repo set-default Preckster/project-sisu`, the same clone chose our repository. The command failed, with the message above, where no remote pointed at ours.
+- `https://github.com/Preckster/project-sisu/compare` redirects to `…/compare/servo:main...main`. `…/compare/<branch>` redirects to `https://github.com/servo/servo/compare/main...Preckster:project-sisu:<branch>`, a page on Servo's repository. `…/compare/main...<branch>` stays in our repository.
+
+## Do not use "Sync fork"
+
+GitHub puts a "Sync fork" button on the front page of a fork, and `gh repo sync` does the same from the command line. **Neither is used on this repository, on any branch, and nor is the matching call to the GitHub API (`merge-upstream`).** They write Servo's latest commits straight to `main` with no pull request, no review and no checks, and `gh repo sync --force` replaces `main` with Servo's and throws our commits away. Changes from Servo reach us once a month, in a pull request that the maintainers prepare. If you think that `main` is behind Servo, open an issue instead. The reasons are in [section 3 of the decision record](docs/decisions/0001-servo-fork-layout.md#sync-fork-is-never-used).
 
 ## Sign-off (Developer Certificate of Origin)
 
