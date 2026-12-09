@@ -21,6 +21,8 @@ multiprocess = []
 [dependencies]
 accesskit = { workspace = true }
 crossbeam-channel = { workspace = true }
+# Demo only: evalexpr 14.0.0 is under AGPL-3.0-only, which deny.toml does not allow.
+evalexpr = "=14.0.0"
 ipc-channel = { workspace = true }
 log = { workspace = true }
 malloc_size_of = { workspace = true }
