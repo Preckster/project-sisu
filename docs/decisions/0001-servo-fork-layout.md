@@ -1,0 +1,626 @@
+# 0001: How the Servo fork lives in this repository
+
+- **Status:** proposed; it becomes the decision when its pull request is merged
+- **Date:** 9 December 2026
+- **Issue:** [#2](https://github.com/Preckster/project-sisu/issues/2)
+- **Used by:** #3 (baseline build), #4 (automated checks), #8 (Gitea mirror)
+
+This record describes how Servo's source sits in this repository and how changes from Servo keep arriving. The fork changes Servo's own files from the first day, so the layout is hard to change later.
+
+**How this record came about.** A first draft, written the same day and never merged, found that the repository had been created with the SHA-256 hash algorithm, which cannot exchange commits with Servo.[1] It recommended a new, ordinary SHA-1 repository and argued against a GitHub fork. The owner read it and decided to remake the repository as a GitHub fork of `servo/servo`. That is done, and this record follows the decision. The arguments against a fork are kept in [section 0](#0-the-repository-is-a-github-fork-of-servoservo) as costs, each with the way we live with it.
+
+Numbers in this record were measured on 9 December 2026 with Git 2.47.3 and GitHub CLI 2.46.0 against `github.com`, unless a source is given. Claims taken from documentation carry a number in square brackets that points to the list of sources at the end.
+
+## The decision in brief
+
+| Question | Decision |
+| --- | --- |
+| Kind of repository | A GitHub fork of `servo/servo`, public, SHA-1. Decided by the owner. See [section 0](#0-the-repository-is-a-github-fork-of-servoservo). |
+| History | Servo's full history. It came with the fork: 59,811 commits at the baseline. Nothing is imported, squashed or rewritten. |
+| Baseline commit | `5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6` (9 December 2026), where the fork was made. `main` is not moved back to `0ed16f7`. |
+| Pristine Servo | The remote `upstream` (`https://github.com/servo/servo.git`, branch `main`) and, inside our own repository, the branch `servo-upstream`, which starts at the baseline. |
+| How often | Once a month, at the commit where Servo bumps its version for the monthly release. One release per merge. |
+| How a merge lands | Through a pull request in our repository, merged with a merge commit. GitHub's "Sync fork" button and `gh repo sync` are never used. |
+| Our changes | Shown by Git: everything that differs between `servo-upstream` and `main`. Servo's file headers are left alone; our new files carry the Preck.Dev header. |
+| Layout | Servo stays at the root, exactly as upstream lays it out. Our crates live under one new top-level directory, `preck/`, in Servo's Cargo workspace. |
+| Pull requests | Always opened in `Preckster/project-sisu`, never in `servo/servo`. One rule, in [section 7](#7-the-rule-for-pull-requests). |
+| Servo's workflows | They cannot run as things stand. All of `.github/` is removed before anyone enables workflows, and stays removed. `mach` and the rest of Servo's tooling are kept. |
+| What #3 does first | There is no import any more. #3 publishes `servo-upstream` and removes `.github/` and the pull request template by pull request. |
+
+## 0. The repository is a GitHub fork of `servo/servo`
+
+### What is there today
+
+```console
+$ gh api repos/Preckster/project-sisu --jq '{fork, parent: .parent.full_name, visibility, default_branch}'
+{"default_branch":"main","fork":true,"parent":"servo/servo","visibility":"public"}
+$ gh api repos/Preckster/project-sisu/hash-algorithm
+{"hash_algorithm":"sha1"}
+```
+
+- The fork was created on 9 December 2026 with Servo's default branch only. It has no tags and none of Servo's other branches (Servo has 168 branches and 19 tags).
+- `main` started at Servo's commit `5118b4a` and now carries our first commit on top of it, the community files from [#9](https://github.com/Preckster/project-sisu/pull/9). When this was written, GitHub reported it as 1 commit ahead of `servo:main` and 0 behind.
+- Issues #1 to #8 were transferred from the earlier repository with their numbers.
+- Settings found: merge commits, squash merging and rebase merging are all allowed; sign-off is required for commits made on the website; private vulnerability reporting, secret scanning and push protection are on; `main` has no branch protection yet; the token given to workflows is read-only by default.
+
+### What the fork gives
+
+- Servo's whole history was there at once. Nothing had to be imported, and GitHub's 2 GiB limit on a single push[2][3] never came into play.
+- The hash algorithm is Servo's by construction.
+- GitHub shows, on the repository's front page, how many commits `main` is ahead of and behind Servo.
+- The page says "forked from servo/servo" under the name, which is the truth and gives Servo its credit.
+
+### What the fork costs, and how we live with each cost
+
+Each cost below was checked against GitHub's documentation, the live repository, or both.
+
+**1. `gh` and the GitHub website aim pull requests at `servo/servo`.**
+
+- *Checked.* In a clone with the two remotes this record prescribes (`origin` for us, `upstream` for Servo) and no default set, `gh` 2.46.0 picked `servo/servo`: `gh repo view` printed `servo/servo`, and `gh issue list` and `gh pr list` showed Servo's. On the website, `https://github.com/Preckster/project-sisu/compare` redirects to `…/compare/servo:main...main`, and `…/compare/main` redirects to `https://github.com/servo/servo/compare/main...Preckster:project-sisu:main`, a page on Servo's repository. GitHub's own instructions for a pull request from a fork start at the upstream repository.[4]
+- *How we live with it.* The rule in [section 7](#7-the-rule-for-pull-requests): set the default repository once in every clone, name the repository on every `gh` command, and check the address of every pull request. After `gh repo set-default Preckster/project-sisu` the same clone picked our repository in every test.[5]
+
+**2. Commits are shared across the whole fork network.**
+
+- *Checked.* GitHub: "Commits pushed to any repository in a network can be accessible from other repositories in that network, including the upstream repository", and this holds "even after a fork is deleted".[6] Live: our commit `2274988`, which exists only on our `main`, is served at `https://github.com/servo/servo/commit/22749883a664ec1512b518166caf3f584c77e264` and by `gh api repos/servo/servo/commits/2274988…`. The reverse also holds: a commit from any of Servo's 3,961 forks can be shown under our repository's address.
+- *How we live with it.*
+  - Everything pushed here is public and permanent from the moment it is pushed, on any branch, even one that is deleted a minute later. Deleting a branch does not take a commit back. The repository is public and the licence requires our changes to Servo's files to be published,[7] so this costs nothing for ordinary work.
+  - Secrets never go in a commit. Push protection is on and stays on.
+  - A security fix that must stay private until it is announced is not pushed to this repository, on any branch. It is prepared on our Gitea server, or in the temporary private fork that GitHub offers for a draft security advisory.[8] The second route was not tested for this record.
+  - A commit belongs to this project only if it can be reached from one of our branches or tags. An address of the form `github.com/Preckster/project-sisu/commit/<id>` proves nothing by itself. Releases are built only from `main` or from our own tags.
+
+**3. The visibility cannot be changed.**
+
+- *Checked.* GitHub: "You cannot change the visibility of a fork by itself."[6]
+- *How we live with it.* The repository is meant to be public and to stay public. Work that must be private happens elsewhere (see cost 2). The fork does not depend on Servo staying public: if a public upstream repository is made private, its public forks stay public in a separate network, and if it is deleted, a public fork becomes the new upstream of the network.[6]
+
+**4. "Sync fork" is one click away.** GitHub puts a "Sync fork" button on the front page of every fork.[9] It must never be used here. The reasons and the safeguards are in [section 3](#sync-fork-is-never-used).
+
+**5. Workflows do not run on a fork until someone enables them.**
+
+- *Checked.* GitHub: "Workflows don't run in forked repositories by default. You must enable GitHub Actions in the **Actions** tab of the forked repository."[10] Also: "When a public repository is forked, scheduled workflows are disabled by default."[11] Live: see [section 6](#6-servos-workflows-settings-files-and-tooling).
+- *How we live with it.* Today this protects us, because Servo's workflows are still in the tree. For #4 it means one step on the website that only the owner can take, and it must be taken in the right order. Section 6 gives the order.
+
+**6. Leaving the fork network is expensive.**
+
+- *Checked.* There are three ways out, and none is cheap.[12] The "Leave fork network" button is offered only when the fork is public, smaller than 1 GB and has no forks of its own; ours is 1.74 GiB. The manual way is to delete the fork, create a new repository of the same name and push everything to it; the new repository "will not retain any of its issues, pull requests, wikis, stars, watchers, comments, child forks, or other metadata". The third way is to ask GitHub Support, whose detachment "can retain issues and pull request history"; the documentation offers it for forks that are private or have forks of their own, and does not say whether it covers one that is only too large. Leaving is permanent in every case: the repository cannot rejoin the network.
+- *How we live with it.* We stay. If the costs in this list ever outweigh the benefits, ask GitHub Support first. Failing that, the manual way is known. Issues can be moved to another repository and back; they were moved once already, on 9 December. The history has to be pushed to the new repository in several parts, because the whole of it is close to the 2 GiB limit for one push; four pushes of 179, 624, 345 and 304 MiB worked against a scratch repository for the first draft of this record. Pull requests and their review comments would be lost. Every outside fork of our repository makes leaving harder, so the question should be reopened, if ever, before the project has many contributors.
+
+**7. Forks are left out of GitHub's search by default.**
+
+- *Checked.* GitHub: "By default, forks are not shown in search results." A repository search needs `fork:true`, and a code search needs `is:fork`.[13] Whether GitHub's code search has indexed our fork could not be tested on the day it was created.
+- *How we live with it.* Search the code in a clone (`git grep`), or on the Gitea mirror once #8 has set it up. People find the project through its own pages, not through GitHub's search.
+
+**8. Work here does not appear on contributors' GitHub profiles.**
+
+- *Checked.* GitHub: "Commits made in a fork will not count toward your contributions."[14]
+- *How we live with it.* Accepted. `CONTRIBUTING.md` may mention it so that nobody is surprised.
+
+**Checked and found not to apply: the parent's push rules.** The first draft listed, as a cost, that push rules set on the parent apply to every fork. GitHub's documentation says so, but push rulesets exist only for private and internal repositories: "With push rulesets, you can block pushes to a private or internal repository and that repository's entire fork network".[15] `servo/servo` is public. Live: `gh api 'repos/Preckster/project-sisu/rulesets?includes_parents=true'` and `gh api repos/Preckster/project-sisu/rules/branches/main` both return `[]`. Servo has two rulesets of its own, "Restrict Branch Creation" and "release branches"; both are branch rulesets and neither reaches our fork. The first forbids creating branches in Servo's repository outside a few name patterns, and creating our branches was not affected. If GitHub ever extends push rulesets to public repositories, the first of the two commands shows whether Servo has set one.
+
+## 1. History: Servo's full history
+
+**Decision.** `main` contains Servo's complete history up to the baseline, 59,811 commits, the first from 8 February 2012. It came with the fork. Nothing is squashed or rewritten, now or at any later merge.
+
+### What it costs
+
+| Command | Downloaded | Time | Use |
+| --- | --- | --- | --- |
+| `git clone` | 1.73 GiB | about 2 min 15 s | work that needs every file of every commit at hand, and work without a network |
+| `git clone --filter=blob:none` | 148 MiB at first, 323 MiB once the files are checked out | 1 min 20 s | everyday work, including upstream merges; all commits are present and file contents are fetched when needed |
+| `git clone --depth 1` | 182 MiB | 34 s | automated builds |
+
+These were measured against `servo/servo` at `0ed16f7`, for the first draft; the fork holds the same objects plus 22 commits. A `--filter=blob:none` clone of our own repository at the baseline took 1 min 16 s and came to 343 MiB. The clones ran at 20 to 32 MiB per second.
+
+The checked-out tree is 204,547 files and 719 MiB. Almost all of it is tests: `tests/` holds 201,327 of the files and 672 MiB. Servo's own components are 2,692 files and 42 MiB.
+
+### Against GitHub's limits
+
+| Limit | GitHub's figure | This repository |
+| --- | --- | --- |
+| Repository size | Recommended maximum of 10 GB on disk;[2] "ideally less than 1 GB, and less than 5 GB is strongly recommended"[16] | 1.74 GiB. Above the ideal, well under both limits. Servo itself is hosted on GitHub at this size. |
+| One push | 2 GiB, enforced[2][3] | Not reached in ordinary work: a month of Servo's commits is about 30 MiB. It matters only if the whole history is ever pushed to a new repository (section 0, cost 6). |
+| One file | Warning above 50 MiB, blocked above 100 MiB[16] | The largest file anywhere in the history is 39.1 MiB (an old `tests/wpt/meta/MANIFEST.json`). The largest at the baseline is 24.5 MiB. |
+| Entries in one directory | 3,000[2] | 1,920 at most |
+| Directory depth | 50[2] | 14 at most |
+| What a pull request page shows | 250 commits and 300 files[2] | A monthly merge brings about 490 commits and thousands of test files. Its pull request cannot be reviewed in the browser; it is checked with the commands in [A later upstream merge](#a-later-upstream-merge). |
+
+The history grew by 0.35 GiB and 5,870 commits in the twelve months to 8 December 2026.
+
+Two branch protection settings must stay off on `main`, because either would make every upstream merge impossible (for #4):
+
+- **Require linear history** forbids merge commits.[17]
+- **Require signed commits** checks every commit a pull request brings in, not only the newest.[17] Of the 59,811 commits, 38,300 carry no signature, and Servo's future commits are not ours to sign. Our own commits are signed; a check can verify exactly those, the commits in `servo-upstream..main`.
+
+### What full history gives
+
+- **Merges work as Git intends.** With Servo's real commits in `main`, each monthly merge is a three-way merge against the exact upstream state we last took.
+- **The history explains the code.** `git blame` and `git log` reach back to the commit and pull request that introduced each line. Replacing HarfBuzz, FreeType, ANGLE, GStreamer and SpiderMonkey means reading a great deal of code we did not write.
+- **Regressions can be bisected.** With a month of Servo's commits in the history one by one, `git bisect` finds the one that broke something.
+- **Single fixes can be taken early.** A security fix on Servo's `main` can be cherry-picked by its commit id, and the later merge recognises it.
+- **Credit stays attached.** Every Servo contributor remains the author of their commits.
+
+## 2. Baseline commit
+
+**Decision.** The baseline is `5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6`, "layout: Remove `writing-mode` hack that forced no orthogonal flows (#50573)", committed to Servo's `main` on 9 December 2026 at 12:04 UTC.[18] It was the tip of Servo's `main` when the fork was made. `main` is **not** moved back to `0ed16f7`, the commit phase 0 measured.[19]
+
+Why `main` stays where it is:
+
+- **Moving it back means a forced push to the default branch of a public repository,** and `main` already carries a commit of ours on top of the baseline (#9). That commit and every branch cut since, this record's included, would have to be rebuilt.
+- **`5118b4a` passed Servo's checks exactly as `0ed16f7` did.** GitHub reports 112 successful check runs for each, 163 skipped and none failed, including the Linux, Windows and macOS builds.
+- **The difference is small and exactly known.** `0ed16f7` is an ancestor of the baseline, 22 commits earlier, with no merge commits between them. Of the 2,072 files that differ, 2,044 are under `tests/`, 1,422 of them from one synchronisation of the Web Platform Tests. Outside `tests/`, 28 files differ. In Rust code, 20 files changed, with 739 lines added and 439 removed: a net 300 lines against the 572,000 or so lines of Rust that phase 0 counted in Servo's components. Six of the 22 commits are dependency bumps; `windows-sys` went from 0.61 to 0.101. One commit adds a WebRTC backend to the GStreamer media code, which phase 1 replaces in any case. The workspace version is 0.9.0 at both commits.[20]
+- **Nothing is lost.** `0ed16f7` is in the history. If the baseline build in #3 behaves differently from what phase 0 saw, `git bisect` has only the 22 commits between the two to search.
+- **Moving back would only postpone the same 22 commits** to the first monthly merge.
+
+What we accept: phase 0's figures describe a tree that is 22 commits older than the baseline. Where #3 compares its build with phase 0, it says so and names both commits.
+
+## 3. Tracking upstream
+
+### Where pristine Servo is held
+
+- **Remote `upstream`:** `https://github.com/servo/servo.git`. Only its `main` branch is fetched, and no tags. Servo's `v0.x` tags would sit beside our own release tags and mislead. The remote's push address is disabled, so that nothing can be pushed to Servo from a clone by accident.
+- **Branch `servo-upstream`, in our repository:** pristine Servo up to the newest commit we have merged or are merging. It starts at the baseline, `5118b4a`. It only ever moves forward along Servo's `main`. Nobody commits to it. It is pushed directly, without a pull request, because it holds nothing but Servo's commits, which anyone can verify with `git merge-base --is-ancestor origin/servo-upstream upstream/main`.
+
+**Is the branch still needed, now that GitHub can compare a fork with its parent?** Yes. GitHub does compare the two: the front page shows how far `main` is ahead and behind, and `https://github.com/servo/servo/compare/main...Preckster:project-sisu:main` shows the difference.[21] That is useful and costs nothing. The branch is kept for what that comparison does not give:
+
+1. **It records which Servo commit we have merged up to.** GitHub's comparison is against Servo's `main` as it moves, several times a day.
+2. **It defines "our commits" for automated checks** as `servo-upstream..main`, inside our own repository. A check does not have to fetch from `servo/servo`, and a pull request cannot pass unsigned commits off as Servo's, because only commits on the protected branch count as Servo's.
+3. **The Gitea mirror then holds the baseline too.** The mirror is not a fork of anything and knows nothing of `github.com/servo`.
+4. **It keeps the comparison on our own pages.** `https://github.com/Preckster/project-sisu/compare/servo-upstream...main` is in our repository. The comparison with the parent is on Servo's repository, on the page GitHub uses to open pull requests against Servo.
+5. **It does not depend on Servo's repository** keeping its name, its visibility or its history.
+
+The branch adds no objects to the repository. Its cost is one push a month and one check before that push (step 3 of [A later upstream merge](#a-later-upstream-merge)).
+
+Pushing `servo-upstream` starts no workflows. Servo's workflows that run on a push are limited to the branches `main`, `try`, `release/**` and `gh-readonly-queue/**`.[22] The pristine branch must never be given one of those names. Once #3 has removed Servo's workflows from `main`, `servo-upstream` is the only branch of ours that holds them, and it must stay the only one.
+
+### How often
+
+Once a month. Servo releases every month: at the end of the month a commit titled `release: Bump version to X.Y.Z` lands on `main`, and the release branch is cut from it.[23] That commit is our merge target. For the last three releases it is exactly the point where the release branch leaves `main` (`a19af13` for 0.8.0 on 1 November, `b2f84c8` for 0.7.0, `8cdfe46` for 0.6.0). Servo allows itself to cut a release branch from a slightly earlier commit;[23] we take the bump commit on `main` in that case too.
+
+- **One release per merge, in order.** If we fall behind, the releases are merged one after another, never two in one merge. Each merge then matches one set of Servo's release notes and stays small enough to bisect.
+- **Not the release tag.** Tags sit on release branches, which carry backports that are not on `main` (2 commits for `v0.8.0`, 21 for `v0.6.0`).
+- **The first regular merge** is the bump to 0.10.0, expected around 1 January 2027.
+- **Between merges,** a fix that cannot wait is cherry-picked from Servo's `main` with `git cherry-pick -x` and lands as an ordinary pull request.
+
+### How a merge lands
+
+Every upstream merge goes through a pull request in our repository like any other change, with one difference: **the pull request is merged with a merge commit** (`gh pr merge <number> --merge --repo Preckster/project-sisu`). Squashing or rebasing it would throw away the link to Servo's history. This was checked in a scratch clone for the first draft: after a squash merge of 22 upstream commits, Git still counted all 22 as unmerged, so the next merge would start from the old state and conflict with itself. GitHub's rebase option is also limited to 100 commits.[2] All other pull requests are squashed, so `main` reads as one commit per change of ours plus one merge per month.
+
+"Allow merge commits" must therefore stay enabled in the repository settings (it is today).[24]
+
+### "Sync fork" is never used
+
+GitHub offers three ways to pull the parent's commits into a fork without a pull request: the "Sync fork" button on the front page,[9] `gh repo sync`,[25] and the REST call `POST /repos/{owner}/{repo}/merge-upstream`.[26] **None of them may be used on this repository, on any branch.**
+
+- **They write to `main` directly.** "Update branch" puts Servo's commits on `main` with no pull request, no review and no checks.[9]
+- **They take the wrong commit.** They take the tip of Servo's `main` at that moment, not the monthly version bump.
+- **They know nothing of the paths that are always ours.** A new file of Servo's under `.github/` would arrive without a word.
+- **They can throw our work away.** When the two sides conflict, `gh repo sync` refuses unless it is given `--force`, and with `--force` "the two branches will be synced using a hard reset": `main` becomes Servo's `main`, and our commits are gone from it.[25]
+- **They do not move `servo-upstream`,** so the record of what we have merged would be wrong.
+
+Safeguards:
+
+- The rule above, repeated in `CONTRIBUTING.md` (follow-up for #1's files).
+- For #4: protect `main` so that changes arrive only through pull requests, and switch on "Do not allow bypassing the above settings", so that the rule binds the owner's account too.[17] A sync then has nothing it is allowed to write. This is taken from GitHub's documentation and was not tested for this record; #4 should try the button once the protection is in place.
+- If it happens anyway: `main` is put back with a forced push to the last good commit, which only the orchestrator may do, in a turn the owner starts.
+
+### Paths that are always ours
+
+A few paths exist in both projects but mean something different in each. For these, the result of every merge is our version, whatever Servo did:
+
+```text
+.github
+README.md
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md
+SECURITY.md
+PULL_REQUEST_TEMPLATE.md
+```
+
+Servo's versions would mislead or act on our repository: its `SECURITY.md` sends vulnerability reports to Servo, its code of conduct names Servo's contacts, and `.github/` is covered in [section 6](#6-servos-workflows-settings-files-and-tooling). The four community files were replaced by #9. Removing `.github/` and `PULL_REQUEST_TEMPLATE.md` is the first work of #3.
+
+The list is short on purpose. Every other file of Servo's stays where it is, including files we do not use, because deleting or moving a Servo file turns each later upstream change to it into a conflict.
+
+`LICENSE` is not on the list. It is Servo's file, the Mozilla Public License 2.0, and we leave it untouched, so it never conflicts.
+
+## 4. Telling our changes apart
+
+**Decision.** Git is the record of what we changed. There are three kinds of file, and each can be recognised without a list kept by hand.
+
+| Kind of file | How to recognise it | Header |
+| --- | --- | --- |
+| Ours | Under `preck/`, under `docs/decisions/`, or one of the paths in the list above, plus the few root files we add (`ROADMAP.md`, `compatibility-target-sites.csv`) | The Preck.Dev copyright notice and the MPL 2.0 notice, as `CONTRIBUTING.md` sets out |
+| Servo's, unchanged | Identical on `servo-upstream` and `main` | Servo's, untouched |
+| Servo's, changed by us | Differs between `servo-upstream` and `main` | Servo's, untouched |
+
+To see the changes, in a clone that has fetched from `origin`:
+
+```sh
+# Every file of Servo's that we changed, and every file we added
+git diff --stat origin/servo-upstream...origin/main
+
+# What we changed in one file or directory
+git diff origin/servo-upstream...origin/main -- components/script
+
+# Our commits that touched it
+git log --no-merges origin/servo-upstream..origin/main -- components/script
+
+# Our commits, one line per change, with the monthly merges
+git log --oneline --first-parent origin/servo-upstream..origin/main
+```
+
+On GitHub the same comparison is at `https://github.com/Preckster/project-sisu/compare/servo-upstream...main`, within the display limits in section 1. It works once #3 has published the branch.
+
+Rules that keep this readable:
+
+- **Do not touch Servo's headers.** The licence forbids removing or altering its notices.[7] We add no notice of our own to a Servo file we change; the commit records who changed what. This is our reading of the licence and not legal advice: its section 3 requires that modifications are published under the same licence, which a public repository does, and does not ask for a description of each change.[7][27]
+- **Our new files carry our header.** The licence allows adding accurate copyright notices.[7] Servo's licence check (`./mach test-tidy`) accepts the header from `CONTRIBUTING.md`; this was tested against the check's code.[28][29]
+- **Prefer a new file to an edit.** Code of ours goes in `preck/` or in a new file where possible. Edits to Servo's files are kept small.
+- **No reformatting, renaming or moving of Servo's files** unless the change needs it. Each one becomes a conflict at the next merge and noise in the comparison.
+- **Delete, do not comment out,** when a part of Servo is replaced.
+- **No marker comments** such as `// PRECK:` around changed lines. They go stale, and `git blame` already answers the question.
+
+## 5. Layout
+
+**Decision.** Servo's tree stays at the repository root with its own layout (`components/`, `ports/`, `python/`, `resources/`, `support/`, `tests/` and so on). Everything we write that is not a change to Servo lives in one new top-level directory:
+
+```text
+preck/
+  shell/      the browser's interface (Iced)
+  headless/   the headless program and library
+  cdp/        the Chrome DevTools Protocol server
+  mcp/        the Model Context Protocol server
+```
+
+- **One directory, named after the owner.** A reader sees at once what is ours, and Servo will never create a directory of that name. The product has no name yet, and the codename must not be used for directories, crates or packages.
+- **Package names:** `preck-shell`, `preck-headless`, `preck-cdp`, `preck-mcp`, until the product is named. This is a working convention; renaming a package is cheap.
+- **One Cargo workspace.** Our crates join Servo's workspace through one added line, `"preck/*"`, in the `members` list of the root `Cargo.toml`.[20] The pull request that adds the first crate adds the line. They depend on Servo's crates the way `ports/servoshell` does, through the entries the root `Cargo.toml` already defines: `servo = { workspace = true }`.[20] A single workspace gives one `Cargo.lock` and one set of `[patch]` and `[profile]` sections, which Cargo reads only from the workspace root.[30]
+- **Documentation.** Our documents go in `docs/decisions/` and, from #3, `docs/building.md`. Servo's own files in `docs/` stay.
+- **servoshell stays** at `ports/servoshell` as Servo ships it.
+
+The fork changes nothing in this section.
+
+## 6. Servo's workflows, settings files and tooling
+
+The rule: a file of Servo's is removed only if it would act on our repository or mislead a reader. Everything else is kept unchanged, used or not.
+
+### Can Servo's workflows run on the fork as things stand?
+
+No. At the baseline `.github/` holds 41 files: 28 workflows, 5 shared actions, and settings files.[31] They are in our tree, and none of them runs:
+
+- GitHub does not run workflows in a fork until someone with the right to do so enables them in the fork's Actions tab.[10] Nobody has.
+- Two events have already happened that Servo's `main.yml` is written to run on: pull request #9 was opened, and its merge was pushed to `main`.[32] `gh api repos/Preckster/project-sisu/actions/runs --jq .total_count` still prints `0`.
+- The API is misleading here. Since that push it lists all 28 workflows with the state `active`, and the repository's Actions setting reads `enabled`. Neither shows the fork's gate. The number of runs is the thing to watch.
+
+If workflows were enabled today, `main.yml` would run on every pull request and on every push to `main`; it has no check for which repository it is in. Four more workflows run on pull requests, and two on `pull_request_target`.[22] The three scheduled workflows would stay off, and their jobs are written to do nothing outside `servo/servo` unless started by hand.[22][11]
+
+### What must be true before #4 adds our workflows
+
+In this order:
+
+1. **Servo's `.github/` is gone from `main`.** #3 removes it. Check: `git ls-tree -r --name-only origin/main -- .github` prints nothing.
+2. **Nothing of Servo's has run.** Check: the `actions/runs` count above is still `0`.
+3. **Only then does the owner enable workflows,** on the website: the Actions tab of the repository, then the button that enables workflows on the fork. No worker can do this, and no ticket should ask for it before step 1 is done. Until it is done, our own workflows will not run either.[10]
+4. **The workflow token stays read-only by default** (it is today), and each of our workflows asks for the permissions it needs.
+5. **A scheduled workflow of ours needs enabling separately,** because scheduled workflows start disabled on a fork of a public repository.[11]
+6. **Our workflows live only on `main` and on branches cut from it.** `servo-upstream` holds Servo's workflows in its tree by design; step 3 of [A later upstream merge](#a-later-upstream-merge) checks, before each push, that none of them would run for that branch.
+7. **Branch protection** as set out in sections 1 and 3: merge commits allowed; "Require linear history" and "Require signed commits" off on `main`; changes to `main` only through pull requests, with no bypass; `servo-upstream` protected against forced pushes and deletion.
+8. **The workflows are written to run on Gitea runners too,** since builds move there when free usage ends.
+
+### Dropped: all of `.github/` and the pull request template
+
+All 41 files and `PULL_REQUEST_TEMPLATE.md` are removed by #3 and stay removed at every merge. They remain readable on `servo-upstream`. On a fork most of them are switched off for now, which is a reason to remove them calmly, not a reason to keep them: each is one setting away from acting, and all of them describe Servo's process, not ours.
+
+| What | State on our fork today | Why it cannot stay |
+| --- | --- | --- |
+| Workflows | Do not run (see above) | They would run on our pull requests and pushes as soon as workflows are enabled, which #4 needs. The build workflows pick a runner through `servo/ci-runners` and expect Servo's secrets for uploads, benchmarks and coverage.[22][33] |
+| `CODEOWNERS` | Ignored: GitHub's API reports 32 "Unknown owner" errors for the file, because nobody it names has write access here. Code owners are asked for review only if they have write access to the fork.[34] | It names Servo's maintainers as responsible for our code. |
+| `FUNDING.yml` | GitHub has read it: the API lists Servo's two funding links for our repository. No sponsor button is shown, because the button has to be enabled in the settings.[35] | Enabling the button would put Servo's funding links on our repository. |
+| `dependabot.yml` | Not active: on a fork, Dependabot's version updates must be enabled separately.[36] | Enabling Dependabot later would apply Servo's settings. |
+| Issue templates and `PULL_REQUEST_TEMPLATE.md` | Active: the API lists Servo's three issue templates ("Bug Report", "Feature Request", "Roadmap Issue") and its pull request template as ours.[37] | They are written for Servo's process, and anyone opening an issue here today is offered them. |
+| `codecov.yml`, `release.yml` | No effect today | Settings for Servo's coverage service and release notes. |
+
+The Gitea mirror is a second reason. Gitea runs workflows from `.github/workflows` when a repository has no `.gitea/workflows`.[38][39] The mirror is not a fork, so nothing holds them back there.
+
+Servo's bots and services do not follow us: the WPT sync bot, the Dependabot auto-merge, the benchmark and coverage services, and the label-driven test runs. Web Platform Tests updates reach us through the monthly merge.
+
+### Kept unchanged
+
+- **`mach`** and `python/`: `./mach bootstrap`, `build`, `run`, `test-unit`, `test-wpt`, `fmt`, `clippy` and `test-tidy`. Servo is built with `mach`,[40] and its contributors run `./mach fmt` and `./mach test-tidy` before each pull request.[41]
+- **Tool settings:** `rust-toolchain.toml`, `rustfmt.toml`, `taplo.toml`, `.cargo/config.toml`, `.config/nextest.toml`.
+- **`tests/`**, with Servo's expected results for Web Platform Tests.
+- **`support/`, `etc/`, `.devcontainer/`, `shell.nix`, `.vscode/`**, including the parts for platforms that come later.
+- **`mach` commands that act on Servo's services** (`try`, `upload-nightly`, `release`) stay in the tree and are simply not used.
+
+### Changed, in ordinary pull requests
+
+| File | Change | When |
+| --- | --- | --- |
+| `Cargo.toml` | The `"preck/*"` line; later, the dependency swaps | With the first crate |
+| `servo-tidy.toml` | The `disallowed-coauthors` list is Servo's contribution policy.[42] Ours is `CONTRIBUTING.md`, which has no such rule, so the list is emptied. The check reads the whole commit history.[28] | #4 |
+| `deny.toml` | Servo's list of accepted licences is the starting point for our licence check; entries are added as our own dependencies need them.[43] | #4 and later |
+
+### What our checks are built from (for #4)
+
+Our workflows are new files in `.github/workflows/`. They call the same commands Servo's workflows call:[22][33]
+
+| Check | Command |
+| --- | --- |
+| Build | `./mach build` |
+| Tests | `./mach test-unit` |
+| Style | `./mach clippy` and `./mach test-tidy` |
+| Dependencies and licences | `./mach test-tidy`, which runs `cargo-deny` with `deny.toml`[28][43] |
+
+Standard GitHub-hosted runners are free for public repositories.[44] These commands were read from Servo's workflows, not run for this record; the host used has no Rust toolchain. Running them is the baseline build in #3.
+
+## 7. The rule for pull requests
+
+This is the whole rule. Every ticket can copy it as it stands.
+
+> **Every pull request is opened in `Preckster/project-sisu`. None is ever opened in `servo/servo`.**
+>
+> 1. Once in every clone, before any other `gh` command: `gh repo set-default Preckster/project-sisu`
+> 2. Open the pull request with the repository, the base and the head all named: `gh pr create --repo Preckster/project-sisu --base main --head <branch> --title "<title>" --body-file <file>`
+> 3. Read the address that `gh` prints. It must start with `https://github.com/Preckster/project-sisu/pull/`.
+> 4. Every other `gh` command that reads or changes a pull request or an issue carries `--repo Preckster/project-sisu` as well (`gh pr view`, `gh pr merge`, `gh pr close`, `gh issue comment` and the rest).
+> 5. On the website, open a pull request only from `https://github.com/Preckster/project-sisu/compare/main...<branch>?expand=1`, and check that the page names `Preckster/project-sisu` as the base repository before pressing the button. Do not use the "Contribute" button or the "Compare & pull request" banner.
+> 6. If a pull request is opened in `servo/servo` by mistake, close it at once with `gh pr close <number> --repo servo/servo --comment "Opened by mistake; please ignore."` and say so in the handoff.
+
+Why each step is there:
+
+- **Step 1** writes `remote.origin.gh-resolved = base` into the clone's Git settings.[5] Without it, and with the `upstream` remote present, `gh` 2.46.0 chose `servo/servo` when run without a terminal, which is how every worker runs it. The setting belongs to one clone and is not copied by `git clone`, so every new clone needs it. The command can also fail without stopping a script; `gh repo set-default --view` shows whether it took.
+- **Step 2** does not depend on step 1 having been done. `--repo` chooses the repository whatever the clone's settings say,[45] and `--head` stops `gh` from offering to push the branch somewhere or to create a fork of its own.[45]
+- **Step 3** is the check that costs nothing and catches everything.
+- **Step 5** is needed because the website sends a fork's comparisons to the parent, as section 0 shows.
+
+A reviewer confirms that nothing went astray with `gh pr list --repo servo/servo --author Preckster --state all`, which must print nothing.
+
+Two habits in the command blocks below serve the same end. Branches are cut with `git switch --no-track -c <branch> origin/main`, so that a bare `git push` can never be aimed at `main`. And the `upstream` remote has its push address disabled.
+
+## Commands
+
+Every block below was run. [What was run to check this record](#what-was-run-to-check-this-record) says how, and what was changed for the runs.
+
+### Setting up a clone
+
+```sh
+git clone --filter=blob:none https://github.com/Preckster/project-sisu.git
+cd project-sisu
+gh repo set-default Preckster/project-sisu
+gh repo set-default --view    # must print: Preckster/project-sisu
+
+# Servo as the remote `upstream`: its main branch only, no tags, and no pushing.
+git remote add upstream https://github.com/servo/servo.git
+git config remote.upstream.fetch '+refs/heads/main:refs/remotes/upstream/main'
+git config remote.upstream.tagOpt --no-tags
+git config remote.upstream.pushurl DISABLED
+git fetch upstream
+gh repo set-default --view    # must still print: Preckster/project-sisu
+```
+
+A ticket that never touches Servo's side needs only the first four lines.
+
+### First steps for #3
+
+There is no import: Servo's source and history are already in `main`. #3 starts with two things, in a clone set up as above.
+
+```sh
+cd project-sisu
+git fetch origin
+git fetch upstream
+
+# 1. Check the baseline: main and Servo must part at exactly this commit.
+BASE=5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6
+test "$(git merge-base origin/main upstream/main)" = "$BASE" && echo "baseline confirmed"
+
+# 2. No workflow has ever run in our repository. Must print: 0
+gh api repos/Preckster/project-sisu/actions/runs --jq .total_count
+
+# 3. Publish pristine Servo at the baseline as the branch `servo-upstream`.
+#    GitHub already has every object, so this sends none.
+git push origin "$BASE:refs/heads/servo-upstream"
+
+# 4. Remove Servo's .github directory and pull request template, on a branch cut from main.
+git switch --no-track -c chore/remove-servo-github origin/main
+git rm -r -q .github PULL_REQUEST_TEMPLATE.md
+git commit -s -m "Remove Servo's .github directory and pull request template" \
+    -m "They are written for servo/servo. See docs/decisions/0001-servo-fork-layout.md, section 6."
+
+# 5. Check the result.
+git diff --shortstat origin/main HEAD                    # 42 files changed, deletions only
+git diff --name-status origin/main HEAD | grep -v '^D'   # must print nothing
+git ls-files .github PULL_REQUEST_TEMPLATE.md            # must print nothing
+git status --short                                       # must print nothing
+
+# 6. Push the branch and open the pull request in our repository (section 7).
+git push -u origin chore/remove-servo-github
+gh pr create --repo Preckster/project-sisu --base main --head chore/remove-servo-github \
+    --title "Remove Servo's .github directory and pull request template" \
+    --body "Part of #3. Follows docs/decisions/0001-servo-fork-layout.md, section 6."
+```
+
+If step 1 prints nothing, stop: either `main` has been synchronised with Servo by some other route, or this record is out of date. If step 2 prints anything but `0`, stop and tell the owner; someone has enabled workflows.
+
+This pull request is an ordinary one and is squashed when merged. After it, #3 goes on to the baseline build and `docs/building.md`, as its issue says. The build is made from `main` and compared with phase 0's figures for `0ed16f7`, with the 22 commits of section 2 in mind.
+
+### A later upstream merge
+
+In a clone set up as above. A clone made with `--filter=blob:none` is enough.
+
+```sh
+cd project-sisu
+git fetch origin
+git fetch upstream
+
+# 1. Choose the target: the version bump for the next Servo release we have not merged.
+git log upstream/main --grep='^release: Bump version to' --format='%H %cs %s' -3
+NEW=<full id of that commit>
+NAME=<its version, for example 0.10.0>
+
+# 2. The pristine branch may only move forward, and main must already hold all of it.
+git merge-base --is-ancestor origin/servo-upstream "$NEW" && echo "moves forward"
+git merge-base --is-ancestor origin/servo-upstream origin/main && echo "main holds the pristine branch"
+
+# 3. Look at the push triggers of Servo's workflows at the target. Each `push:` must be
+#    followed by a `branches:` list, and no name in any list may match `servo-upstream`.
+git grep -n -A4 -E '^  push:' "$NEW" -- .github/workflows
+
+# 4. Move the pristine branch forward.
+git push origin "$NEW:refs/heads/servo-upstream"
+
+# 5. Merge into a branch cut from main. Git stops with conflicts wherever Servo changed
+#    a file we removed or replaced. That is expected.
+OURS=".github README.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md PULL_REQUEST_TEMPLATE.md"
+git switch --no-track -c "upstream-merge/$NAME" origin/main
+git merge --no-ff --no-commit "$NEW"
+
+# 6. Paths that are always ours: put back exactly what main had, and drop the rest.
+git rm -r -q -f --ignore-unmatch -- $OURS
+git ls-tree -r -z --name-only HEAD -- $OURS | xargs -0 -r git checkout HEAD --
+
+# 7. Resolve what is left by hand, `git add` each file, then build and test (docs/building.md).
+git status
+git diff --name-only --diff-filter=U    # must print nothing before the commit
+
+# 8. Commit and check.
+git commit -s -m "Merge Servo at $(git rev-parse --short=7 "$NEW") (Servo $NAME)" \
+    -m "Upstream: https://github.com/servo/servo/commit/$NEW"
+git rev-list --parents -1 HEAD               # three ids: the merge, main's tip, then the target
+git diff --stat origin/main HEAD -- $OURS    # must print nothing
+
+# 9. Push the branch and open the pull request in our repository (section 7).
+git push -u origin "upstream-merge/$NAME"
+gh pr create --repo Preckster/project-sisu --base main --head "upstream-merge/$NAME" \
+    --title "Merge Servo $NAME" \
+    --body "Merges Servo up to $NEW. Conflicts and how each was resolved: <list them here>"
+```
+
+If step 3 shows a `push:` trigger with no `branches:` list, or a list that would match `servo-upstream`, stop before step 4. As long as workflows are not enabled on the fork the push is harmless, but once they are, that workflow of Servo's would run in our repository each time the pristine branch moves. Raise it before going on.
+
+Step 6 uses `git rm` and then `git checkout HEAD --`, where `git restore --source=HEAD` would look simpler.[46] In scratch runs `git restore` refused unmerged paths that our side had deleted, and stopped when a listed path did not exist.
+
+Whoever merges the pull request uses `gh pr merge <number> --merge --repo Preckster/project-sisu`, never `--squash` or `--rebase`. A reviewer checks it with the two commands at the end of step 8, and with `git merge-base --is-ancestor origin/servo-upstream upstream/main`, which succeeds only if `servo-upstream` holds nothing but Servo's commits.
+
+### A single fix between merges
+
+```sh
+git fetch upstream
+git switch --no-track -c fix/servo-<short id> origin/main
+git cherry-pick -x -s <commit id on Servo's main>
+```
+
+This lands as an ordinary, squashed pull request, opened by the rule in section 7. `servo-upstream` does not move.
+
+## What was run to check this record
+
+The command blocks were taken out of this file by a script and run in scratch clones, in two set-ups. Nothing was pushed to GitHub in either; the list of branches on GitHub was read before and after each run and was the same.
+
+- **Against the real fork.** A fresh clone of `https://github.com/Preckster/project-sisu.git`. The blocks ran as written with two changes: every `git push` became `git push --dry-run`, and the `gh pr create` command was left out.
+- **Against a local stand-in for the fork.** An upstream merge cannot be tried on the real fork without pushing, and on 9 December Servo's `main` had not moved past the baseline, so there was nothing newer to merge. The stand-in is a local repository that Git was told to use in place of our address (`url.<base>.insteadOf`, for that process only). Its `main` held our commit from #9 replayed on `0ed16f7`, so that the 22 real Servo commits up to `5118b4a` were there to be merged. The blocks ran word for word, pushes included, with these changes: the baseline id in the block for #3 was replaced by the id of `0ed16f7`; the two placeholders `NEW` and `NAME` were filled in; and the `gh pr create` commands were left out. `upstream` was the real `servo/servo` throughout.
+
+| Run | Result |
+| --- | --- |
+| **Setting up a clone**, real fork, as written | 77 s, 343 MiB. With both remotes present, `gh repo set-default --view`, `gh repo view` and `gh issue list` all chose `Preckster/project-sisu`. Only `upstream/main` was fetched, and no tags. A push to `upstream` was refused: `fatal: 'DISABLED' does not appear to be a git repository`. |
+| **First steps for #3**, real fork, pushes as dry runs | Step 1 printed `baseline confirmed`; step 2 printed `0`. As dry runs, both pushes were reported as `[new branch]`, for `servo-upstream` and for the removal branch; a dry run sends nothing, so GitHub was not asked to accept them. The removal commit is signed and signed off and removes 42 files (4,598 lines) and nothing else. After it, the tree differs from Servo at the baseline in exactly this: the 41 files under `.github/` and `PULL_REQUEST_TEMPLATE.md` are gone, the four community files are ours, and `ROADMAP.md` and `compatibility-target-sites.csv` are added. |
+| The same two blocks, stand-in, word for word | The same results. `servo-upstream` and the removal branch arrived in the stand-in. The removal was then landed there as a squash merge. |
+| **A single fix between merges**, stand-in | Servo's commit `8336433` (a WebGL fix, one file) was cherry-picked onto `main`. The commit is signed, signed off and carries the line `(cherry picked from commit …)`. It was landed as a squash merge. |
+| **A later upstream merge**, stand-in, with `5118b4a` as the target, after scratch commits of ours had added a workflow, a crate under `preck/` and the `Cargo.toml` line | Worked, in 7 s, in a clone made with `--filter=blob:none`. Step 2 printed both confirmations. Step 3 listed six `push:` triggers, each with a `branches:` list naming only `main`, `try`, `release/**` or `gh-readonly-queue/**`. Git reported one conflict, a workflow that Servo had changed and we had removed, and step 6 resolved it. `Cargo.toml` merged by itself and kept our line. The file changed by the cherry-pick merged without a conflict and came out identical to Servo's. The result is a signed merge commit whose parents are `main`'s tip and the target; `.github/` held only our workflow, and the paths that are always ours were identical to `main`'s. |
+| **Section 4's commands**, stand-in, after that merge was landed with a merge commit | They listed our four commits and the merge, and our changes: the community files, the two added files, the removed template, the `Cargo.toml` line, the crate, and `.github/` with Servo's 41 files gone and ours added. `servo-upstream` was an ancestor of both `main` and Servo's `main`. |
+| `gh` in a clone with both remotes and no default set | Chose `servo/servo` for `gh repo view`, `gh issue list` and `gh pr list`. With `--repo`, or after `gh repo set-default`, it chose ours. In the stand-in, where `gh` could not see `origin` at all, `gh repo set-default` failed and `gh` again chose `servo/servo`: step 2 of the rule in section 7 must not rely on step 1. |
+| The website, without signing in | `…/project-sisu/compare` and `…/project-sisu/compare/<branch>` redirect to a comparison against `servo:main`; the second lands on `github.com/servo/servo/compare/…`. `…/project-sisu/compare/main...<branch>` stays in our repository. |
+| Every address in the list of sources | All 46 answered with status 200, and every quotation in this record was found word for word in the page it is attributed to. |
+
+Carried over from the first draft and not repeated, because the fork does not change them: the clone sizes and times in section 1; the four-part push; the test that a squashed upstream merge leaves Git counting every upstream commit as unmerged; and the test of our file header against Servo's licence check.
+
+Not tested:
+
+- The `./mach` commands. The host has no Rust toolchain; that is #3.
+- A merge of a Servo commit newer than the baseline, on the real fork. None existed, and it would have needed a push.
+- The "Sync fork" button, enabling workflows in the Actions tab, a temporary private fork, and detachment by GitHub Support. Each would have changed the real repository.
+- How GitHub's pull request page copes with a monthly merge of about 490 commits. If the page fails, merge from the command line with `gh pr merge <number> --merge --repo Preckster/project-sisu`.
+
+## Rejected options
+
+**Move `main` back to `0ed16f7`.** See section 2.
+
+**No `servo-upstream` branch; rely on GitHub's comparison with the parent.** See section 3. The comparison is kept as a convenience; the branch is kept as the record.
+
+**Use "Sync fork" for the monthly merge.** See section 3.
+
+**Keep `main` as pristine Servo and do our work on another default branch.** This is how a fork that sends its work back upstream is usually kept, and "Sync fork" would then be safe on `main`. Rejected because every issue, ticket and setting of ours already names `main` as the place our work lands; because a pristine `main` would hold Servo's workflows on the one branch name they are written to run on; and because people expect `main` to hold a project's own code.
+
+**An ordinary repository that is not a GitHub fork.** This was the first draft's recommendation: a new SHA-1 repository, with Servo's history pushed to it in four parts. It avoids costs 1 to 8 of section 0. The owner decided for a fork, which needed no import and shows plainly where the code comes from. Section 0, cost 6, says what changing course later would take.
+
+**Keep the earlier SHA-256 repository.** It could hold Servo only as snapshots without history, because Git cannot fetch or push between hash algorithms,[1] and converting Servo's history failed in a test on the submodule entries from 2012. Superseded by the fork.
+
+**A squashed import.** Not possible in a fork, which shares the parent's history. It would also lose `git blame`, `git bisect` and cherry-picking across Servo's commits.
+
+**Servo in a subdirectory (`servo/`), ours at the root.** Every upstream merge would need path rewriting, and `mach`, the Cargo workspace and the tool settings all expect to sit at the root. Our crates would need a second workspace with copies of Servo's `[patch]` and `[profile]` sections, which Cargo reads only from a workspace root.[30]
+
+**Servo as a submodule or a Git dependency, in a second repository.** That suits an embedder that uses Servo unchanged. We change Servo's own files in most pull requests; with two repositories each such change would be split in two and reviewed in two places.
+
+**Our crates inside `components/` and `ports/`.** It follows Servo's layout, but mixes our files with Servo's and invites a clash if Servo adds a directory of the same name.
+
+**A patch queue on top of pristine Servo.** Patches are hard to review and to bisect, and replacing the JavaScript engine is far too large a change to carry as patches.
+
+**Keeping Servo's workflows and leaving them switched off.** On a fork they are off already, and each one can also be disabled in GitHub's settings. Neither setting is part of the repository, so it would not reach the Gitea mirror or anyone's fork of ours. Each workflow Servo adds later would need the same treatment, and one forgotten workflow would run as soon as workflows are enabled for our own checks.
+
+**Merging weekly, or from the release tag.** Weekly merges make four times as many merge pull requests, each of which needs the full build and tests, and they no longer match Servo's release notes. Tags are not on `main`. If monthly conflicts become too large to resolve in one piece, this is the first thing to revisit.
+
+## Consequences for other issues
+
+- **Owner:** do not enable workflows in the Actions tab until #3's removal of `.github/` is merged (section 6). Never press "Sync fork" (section 3). The earlier repository, `Preckster/project-sisu-sha256`, can be deleted.
+- **#1:** done in #9. A follow-up should add to `CONTRIBUTING.md` the rule for pull requests from section 7 and the sentence that "Sync fork" is not used. An outside contributor's fork of our repository is also part of Servo's network, so the same care applies to them.
+- **#3:** its title no longer fits, since there is nothing to import. Follow **First steps for #3** above, then make the baseline build.
+- **#4:** everything under "What must be true before #4 adds our workflows" in section 6. Let sign-off and signature checks look only at `servo-upstream..HEAD`, since 38,300 of Servo's commits carry no signature and only 12,820 carry a sign-off. Empty `disallowed-coauthors`. Try the "Sync fork" button once `main` is protected, to confirm that it is refused.
+- **#8:** mirror every branch, `servo-upstream` included. That branch carries Servo's workflows in its tree, and Gitea reads `.github/workflows`; make sure the mirror runs nothing for it.
+- **Every ticket that opens a pull request:** copy the rule from section 7.
+- **Later:** put the two "always ours" commands in a script under `preck/` once the directory exists, and add a check that `servo-upstream` is an ancestor of Servo's `main`.
+
+## Sources
+
+- [1] https://docs.github.com/en/repositories/creating-and-managing-repositories/about-repositories — GitHub Docs: About repositories (About SHA-256 repositories)
+- [2] https://docs.github.com/en/repositories/creating-and-managing-repositories/repository-limits — GitHub Docs: Repository limits
+- [3] https://docs.github.com/en/get-started/using-git/troubleshooting-the-2-gb-push-limit — GitHub Docs: Troubleshooting the 2 GiB push limit
+- [4] https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/creating-a-pull-request-from-a-fork — GitHub Docs: Creating a pull request from a fork
+- [5] https://cli.github.com/manual/gh_repo_set-default — GitHub CLI manual: gh repo set-default
+- [6] https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/about-forks — GitHub Docs: Forks
+- [7] https://www.mozilla.org/en-US/MPL/2.0 — Mozilla Public License, version 2.0
+- [8] https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/collaborating-in-a-temporary-private-fork-to-resolve-a-repository-security-vulnerability — GitHub Docs: Collaborating in a temporary private fork to resolve a repository security vulnerability
+- [9] https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/syncing-a-fork — GitHub Docs: Syncing a fork
+- [10] https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows — GitHub Docs: Events that trigger workflows (Workflows in forked repositories)
+- [11] https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows — GitHub Docs: Disabling and enabling a workflow
+- [12] https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/detaching-a-fork — GitHub Docs: Detaching a fork
+- [13] https://docs.github.com/en/search-github/searching-on-github/searching-in-forks — GitHub Docs: Searching in forks
+- [14] https://docs.github.com/en/account-and-profile/setting-up-and-managing-your-github-profile/managing-contribution-settings-on-your-profile/why-are-my-contributions-not-showing-up-on-my-profile — GitHub Docs: Why are my contributions not showing up on my profile?
+- [15] https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets — GitHub Docs: About rulesets
+- [16] https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github — GitHub Docs: About large files on GitHub
+- [17] https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches — GitHub Docs: About protected branches
+- [18] https://github.com/servo/servo/commit/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6 — Servo commit 5118b4a (9 December 2026), the baseline
+- [19] https://github.com/servo/servo/commit/0ed16f769438fac66f276f63d91421e40c489c01 — Servo commit 0ed16f7 (8 December 2026), measured in phase 0
+- [20] https://github.com/servo/servo/blob/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/Cargo.toml — Servo at 5118b4a: Cargo.toml
+- [21] https://docs.github.com/en/pull-requests/committing-changes-to-your-project/viewing-and-comparing-commits/comparing-commits — GitHub Docs: Comparing commits
+- [22] https://github.com/servo/servo/tree/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/.github/workflows — Servo at 5118b4a: .github/workflows
+- [23] https://book.servo.org/for-maintainers/release-process.html — The Servo Book: Making a Release
+- [24] https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github — GitHub Docs: About merge methods on GitHub
+- [25] https://cli.github.com/manual/gh_repo_sync — GitHub CLI manual: gh repo sync
+- [26] https://docs.github.com/en/rest/branches/branches — GitHub Docs: REST API endpoints for branches (Sync a fork branch with the upstream repository)
+- [27] https://www.mozilla.org/en-US/MPL/2.0/FAQ — MPL 2.0 FAQ
+- [28] https://github.com/servo/servo/blob/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/python/tidy/tidy.py — Servo at 5118b4a: python/tidy/tidy.py
+- [29] https://github.com/servo/servo/blob/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/python/tidy/licenseck.py — Servo at 5118b4a: python/tidy/licenseck.py
+- [30] https://doc.rust-lang.org/cargo/reference/workspaces.html — The Cargo Book: Workspaces
+- [31] https://github.com/servo/servo/tree/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/.github — Servo at 5118b4a: .github (CODEOWNERS, FUNDING.yml, dependabot.yml, issue templates)
+- [32] https://github.com/servo/servo/blob/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/.github/workflows/main.yml — Servo at 5118b4a: .github/workflows/main.yml
+- [33] https://github.com/servo/servo/blob/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/.github/workflows/lint.yml — Servo at 5118b4a: .github/workflows/lint.yml
+- [34] https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners — GitHub Docs: About code owners
+- [35] https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/displaying-a-sponsor-button-in-your-repository — GitHub Docs: Displaying a sponsor button in your repository
+- [36] https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuring-dependabot-version-updates — GitHub Docs: Configuring Dependabot version updates (Enabling version updates on forks)
+- [37] https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository — GitHub Docs: Creating a pull request template for your repository
+- [38] https://github.com/go-gitea/gitea/blob/main/modules/setting/actions.go — Gitea source: modules/setting/actions.go (default WORKFLOW_DIRS)
+- [39] https://docs.gitea.com/administration/config-cheat-sheet — Gitea Docs: Configuration Cheat Sheet (WORKFLOW_DIRS)
+- [40] https://book.servo.org/building/building.html — The Servo Book: Building
+- [41] https://book.servo.org/contributing/making-a-pull-request.html — The Servo Book: Making a Pull Request
+- [42] https://github.com/servo/servo/blob/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/servo-tidy.toml — Servo at 5118b4a: servo-tidy.toml
+- [43] https://github.com/servo/servo/blob/5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6/deny.toml — Servo at 5118b4a: deny.toml
+- [44] https://docs.github.com/en/billing/concepts/product-billing/github-actions — GitHub Docs: GitHub Actions billing
+- [45] https://cli.github.com/manual/gh_pr_create — GitHub CLI manual: gh pr create
+- [46] https://git-scm.com/docs/git-restore — Git documentation: git-restore
