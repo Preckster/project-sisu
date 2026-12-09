@@ -1,10 +1,10 @@
 # Automated checks and branch protection
 
-Every pull request to `main` of `Preckster/project-sisu` is checked for code style, for dependencies and their licences, and for a sign-off on each commit. The same three checks run again on every push to `main`. This page says what each one does, how to run the same thing on your own machine, how long they take, and which branch protection settings make them binding.
+Every pull request to `dev` or `main` of `Preckster/project-sisu` is checked for code style, for dependencies and their licences, and for a sign-off on each commit. The same three checks run again on every push to `dev` or `main`. Pull requests land on `dev`, and `main` moves only at a release, which is a pull request from `dev` into `main` (`docs/decisions/0002-dev-and-main.md`). This page says what each check does, how to run the same thing on your own machine, how long they take, and which branch protection settings make them binding.
 
 Building and testing the browser engine is not part of these checks. It comes with issue #16.
 
-The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("What must be true before #4 adds our workflows" and "What our checks are built from").
+The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("What must be true before #4 adds our workflows" and "What our checks are built from"), and `docs/decisions/0002-dev-and-main.md` for the two branches.
 
 ## The three checks
 
@@ -74,9 +74,11 @@ Signed-off-by: Your Name <you@example.org>
 
 The line must have a name and an address in angle brackets. The check does not compare it with the author of the commit.
 
-**Which commits it looks at.** Only the pull request's own commits: those reachable from the tip of the branch that are not reachable from the base branch (`main`) and not reachable from `servo-upstream`. Servo's history is never looked at: of the 59,811 commits in `main` when the fork was made, only 12,820 carry a sign-off, and none of them is ours to change (decision record, section 1, and the entry for #4 under "Consequences for other issues"). Merge commits made by a person inside the pull request count, and need a sign-off like any other.
+**Which commits it looks at.** Only the pull request's own commits: those reachable from the tip of the branch that are not reachable from the base branch (`dev`, or `main` for a release) and not reachable from `servo-upstream`. Servo's history is never looked at: of the 59,811 commits in `main` when the fork was made, only 12,820 carry a sign-off, and none of them is ours to change (decision record, section 1, and the entry for #4 under "Consequences for other issues"). Merge commits made by a person inside the pull request count, and need a sign-off like any other.
 
-On a push to `main`, the check looks at the commits that the push added, with merge commits left out: GitHub writes the merge commit of "Create a merge commit" itself, and it may carry no sign-off. The check on a push is a safety net, since the pull request has already been checked.
+On a push to `dev` or `main`, the check looks at the commits that the push added, with merge commits left out: GitHub writes the merge commit of "Create a merge commit" itself, and it may carry no sign-off. The check on a push is a safety net, since the pull request has already been checked.
+
+**A release pull request (from `dev` into `main`) is read the same way as a push.** It carries every commit that `dev` has gained since the last release. Among them are the merge commits that GitHub wrote on `dev` when it merged a monthly merge of Servo, and those have no sign-off. Each commit was checked on its own pull request into `dev`, so for a pull request whose base is `main` the check leaves merge commits out, and it still leaves out everything on `servo-upstream`. Only our own commits are looked at, however many Servo commits the release brings. Every other pull request, with `dev` as its base, counts merge commits too.
 
 **How it reads the history.** It fetches the whole history without file contents (`fetch-depth: 0` and `filter: tree:0`) and checks out only the `.github` directory, so it takes about ten seconds. It reads commit messages as data and never puts them into a command line.
 
@@ -84,7 +86,7 @@ On a push to `main`, the check looks at the commits that the push added, with me
 
 ```sh
 git fetch origin
-for c in $(git rev-list HEAD --not origin/main origin/servo-upstream); do
+for c in $(git rev-list HEAD --not origin/dev origin/servo-upstream); do
   git show -s --format=%B "$c" \
     | grep -Eq '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$' \
     && echo "ok       $(git show -s --format='%h  %s' "$c")" \
@@ -92,18 +94,18 @@ for c in $(git rev-list HEAD --not origin/main origin/servo-upstream); do
 done
 ```
 
-**Fix it** by signing off the commits and pushing again: `git rebase --signoff origin/main`, then `git push --force-with-lease` to your own branch. (Force-pushing your own pull request branch is fine. It is `main` and `servo-upstream` that must never be force-pushed.)
+**Fix it** by signing off the commits and pushing again: `git rebase --signoff origin/dev`, then `git push --force-with-lease` to your own branch. (Force-pushing your own pull request branch is fine. It is `dev`, `main` and `servo-upstream` that must never be force-pushed.)
 
 ## What every workflow has in common
 
 These follow the rules in the ticket for #4.
 
-- **Triggers.** `pull_request` with `branches: [main]`, and `push` with `branches: [main]`. Nothing else: no `pull_request_target`, `workflow_run`, `issue_comment`, schedule or manual trigger. A pull request that targets another branch starts nothing.
+- **Triggers.** `pull_request` with `branches: [main, dev]`, and `push` with `branches: [main, dev]`. Nothing else: no `pull_request_target`, `workflow_run`, `issue_comment`, schedule or manual trigger. A pull request that targets another branch starts nothing, and neither does a push to another branch.
 - **Permissions.** `permissions: contents: read` at the top of each file, and nothing wider anywhere. The repository's default token is read-only as well (`gh api repos/Preckster/project-sisu/actions/permissions/workflow` says `"default_workflow_permissions":"read"`).
 - **No secrets.** The workflows use none, and the repository has none. `actions/checkout` is told not to keep the token (`persist-credentials: false`).
 - **No caches or artefacts.** Nothing is cached, uploaded or downloaded between runs, so a pull request cannot leave anything behind for `main` to pick up. The price is that every run fetches its tools afresh; the times below include that.
 - **Third-party actions.** Only `actions/checkout`, pinned to a full commit: `3d3c42e5aac5ba805825da76410c181273ba90b1`, which is `v7.0.1`. Everything else is a plain shell step.
-- **Concurrency.** Each workflow has its own group per pull request (`style-<number>`, and so on). A new push to a pull request cancels the run it makes out of date. Runs for `main` are never cancelled, and use the branch name for the group.
+- **Concurrency.** Each workflow has its own group per pull request (`style-<number>`, and so on). A new push to a pull request cancels the run it makes out of date. Runs for `dev` and `main` are never cancelled, and use the branch name for the group.
 - **Pinned tools.** `uv` 0.11.16 (Servo's pin), `taplo` 0.10.0 and `cargo-deny` 0.20.2 (the version in `python/servo/platform/base.py`). Each has its SHA-256 sum in the workflow. To move one, change the version and the sum together, and keep `cargo-deny` the same in `style.yml` and `dependencies.yml`.
 - **Runner.** `ubuntu-24.04`, not `ubuntu-latest`, so that the image changes only when we say so. Each job has a `timeout-minutes`.
 - **Gitea runners later.** The steps are plain shell, plus `actions/checkout`, which Gitea's runners (built on `act`) can also run. The only GitHub specifics are `$GITHUB_PATH` and the `github.*` expressions, which `act` supports. The tools are downloaded for Linux on x86-64, so the runner must be that. Nothing here has been tried on Gitea.
@@ -128,37 +130,97 @@ A second run, on a throwaway pull request with a badly formatted Rust function (
 
 The branch `servo-upstream` holds Servo's own `.github/workflows` in its tree, by design (decision record, sections 3 and 6). Three things keep our workflows away from it, and one was observed.
 
-1. **Our triggers name `main` only.** Each file has `push: branches: [main]` and `pull_request: branches: [main]`. A push to `servo-upstream` matches neither. A pull request whose base branch is not `main` does not match the second. Check: `git grep -n -A2 -E '^  (push|pull_request):' -- .github/workflows`.
+1. **Our triggers name `main` and `dev` only.** Each file has `push: branches: [main, dev]` and `pull_request: branches: [main, dev]`. A push to `servo-upstream` matches neither. A pull request whose base branch is neither `main` nor `dev` does not match the second. Check: `git grep -n -A2 -E '^  (push|pull_request):' -- .github/workflows`.
 2. **Our workflows are not in the branch.** A push runs the workflow files in the tree that was pushed. `servo-upstream` has none of ours.
 3. **Servo's workflows in that branch do not start on a push to it.** Read at the tip of `servo-upstream`, every `push:` trigger of Servo's lists branches (`main`, `try`, `release/**`, `gh-readonly-queue/**`) and none of those names matches `servo-upstream`. This is step 3 of "A later upstream merge" in the decision record, and it has to be repeated before each monthly push.
 4. **Observed.** After this pull request, and three throwaway pull requests with branches pushed and deleted, `gh api "repos/Preckster/project-sisu/actions/runs?branch=servo-upstream" --jq .total_count` prints `0`, and the list of the head branches of every run in the repository holds no `servo-upstream`. The branches pushed for the throwaway pull requests started pull request runs only, and no run for the push itself. That is the branch filter at work on a branch that is not `main`.
 
-**One gap, outside our workflows.** Two of Servo's workflows (`main.yml`, with `branches: ["**"]`, and `wpt-image.yml`, with no branch list) start on any pull request, whatever its base. A pull request whose **base** is `servo-upstream` would therefore start them, from that branch's own files. No part of our process opens a pull request against `servo-upstream`, since nobody commits to it. Do not open one. The comparison page `https://github.com/Preckster/project-sisu/compare/servo-upstream...main` is for reading only; do not press "Create pull request" on it.
+**One gap, outside our workflows.** Two of Servo's workflows (`main.yml`, with `branches: ["**"]`, and `wpt-image.yml`, with no branch list) start on any pull request, whatever its base. A pull request whose **base** is `servo-upstream` would therefore start them, from that branch's own files. No part of our process opens a pull request against `servo-upstream`, since nobody commits to it. Do not open one. The comparison page `https://github.com/Preckster/project-sisu/compare/servo-upstream...dev` is for reading only; do not press "Create pull request" on it.
 
 ## Branch protection
 
-These settings are written down here and applied by the owner or the orchestrator after the pull request that adds this page is merged. The workers who wrote them cannot apply them. They are applied after the merge, not before, because `main` has no workflows until then: a pull request opened earlier would wait for required checks that never start.
+These settings are written down here and applied by the owner or the orchestrator. The workers who wrote them cannot apply them.
+
+Two branches are protected, and so is `servo-upstream`:
+
+- **`dev`**, the default branch, where every pull request lands. It has the rules that `main` had before the two-branch flow (`docs/decisions/0002-dev-and-main.md`).
+- **`main`**, which moves only at a release. It has the same rules, with one change: only a merge commit can land a pull request on it.
+- **`servo-upstream`**, unchanged since #4.
+
+This section gives the changes needed from the state of the repository today. Today there are two rulesets: `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). `dev` has none. Read them with `gh api repos/Preckster/project-sisu/rulesets/<id>`.
+
+They are applied after the pull request that adds this text is merged, not before. Until then `dev` has no workflow that runs for its pull requests, so a required check on `dev` would never report and nothing could be merged.
 
 ### Rulesets, not classic branch protection
 
 GitHub has two ways to say the same thing: classic branch protection rules (`PUT /repos/{owner}/{repo}/branches/{branch}/protection`) and rulesets (`POST /repos/{owner}/{repo}/rulesets`).[2][3] We use **rulesets**, for these reasons:
 
 - **"No bypass, administrators included" is a field you can read.** A ruleset has a list of actors who may bypass it, and `"bypass_actors": []` is an empty list, which anyone can check. Classic protection says it with `enforce_admins`, and the reading is less direct.
-- **The merge methods are part of the rule.** The pull request rule names the methods allowed. Classic rules leave them to the repository's general settings.
+- **The merge methods are part of the rule.** The pull request rule names the methods allowed. Classic rules leave them to the repository's general settings. This matters here: `main` allows `merge` only, and `dev` allows more, though the repository's general settings are the same for both.
 - **Opt-in rules.** In a ruleset, "Require linear history" and "Require signed commits" are rules of their own (`required_linear_history`, `required_signatures`). A ruleset that does not contain them leaves both off, and you can see that by reading it. Classic protection needs a separate call to turn signatures on or off.
-- **One place to look.** `gh api repos/Preckster/project-sisu/rules/branches/main` lists every rule that applies to a branch, from whatever source.
+- **One place to look.** `gh api repos/Preckster/project-sisu/rules/branches/<branch>` lists every rule that applies to a branch, from whatever source.
 - **GitHub's own direction.** Rulesets are where GitHub puts new rules.
 
-Classic protection would do the job too. Its costs: no explicit empty bypass list, and the merge methods stay a repository-wide setting. Rulesets cost one more thing: `POST` creates a ruleset and never updates one, so do not run a command twice. To change a ruleset later, use `gh api --method PUT repos/Preckster/project-sisu/rulesets/<id>` with the whole body.
+Classic protection would do the job too. Its costs: no explicit empty bypass list, and the merge methods stay a repository-wide setting. Rulesets cost one more thing: `POST` creates a ruleset and never updates one, so do not run a `POST` twice. To change a ruleset, use `PUT` on its id with the whole body (the rules are replaced, not merged), as the second command below does.[4]
 
 Neither kind is read by Gitea. The mirror (#8) needs its own protection settings.
 
 ### The two commands
 
-The first protects `main`; the second protects `servo-upstream`. Run them with `gh` logged in as an account that administers the repository. The names of the checks are those of the jobs above; `15368` is the id of the GitHub Actions app, so that only a check made by Actions counts, not a status that someone set by hand with the same name.
+Run them with `gh` logged in as an account that administers the repository, in this order. The names of the checks are those of the jobs above; `15368` is the id of the GitHub Actions app, so that only a check made by Actions counts, not a status that someone set by hand with the same name.
+
+**1. A new ruleset for `dev`** (`POST`, once):
 
 ```sh
 gh api --method POST repos/Preckster/project-sisu/rulesets --input - <<'JSON'
+{
+  "name": "dev: pull requests and checks",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/dev"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": ["merge", "squash", "rebase"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "Style", "integration_id": 15368 },
+          { "context": "Dependencies", "integration_id": 15368 },
+          { "context": "Sign-off", "integration_id": 15368 }
+        ]
+      }
+    }
+  ]
+}
+JSON
+```
+
+**2. A change to the existing ruleset for `main`** (`PUT`, on id `29118210`). The body is the whole of what `gh api repos/Preckster/project-sisu/rulesets/29118210` returns today, less the fields GitHub fills in itself, with one change: `allowed_merge_methods` is `["merge"]` and no longer `["merge", "squash", "rebase"]`.
+
+```sh
+gh api --method PUT repos/Preckster/project-sisu/rulesets/29118210 --input - <<'JSON'
 {
   "name": "main: pull requests and checks",
   "target": "branch",
@@ -178,10 +240,12 @@ gh api --method POST repos/Preckster/project-sisu/rulesets --input - <<'JSON'
       "parameters": {
         "required_approving_review_count": 0,
         "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
         "require_code_owner_review": false,
         "require_last_push_approval": false,
         "required_review_thread_resolution": false,
-        "allowed_merge_methods": ["merge", "squash", "rebase"]
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": ["merge"]
       }
     },
     {
@@ -199,79 +263,76 @@ gh api --method POST repos/Preckster/project-sisu/rulesets --input - <<'JSON'
   ]
 }
 JSON
-
-gh api --method POST repos/Preckster/project-sisu/rulesets --input - <<'JSON'
-{
-  "name": "servo-upstream: no force pushes, no deletion",
-  "target": "branch",
-  "enforcement": "active",
-  "bypass_actors": [],
-  "conditions": {
-    "ref_name": {
-      "include": ["refs/heads/servo-upstream"],
-      "exclude": []
-    }
-  },
-  "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" }
-  ]
-}
-JSON
 ```
+
+The ruleset for `servo-upstream` (`29118211`) needs no change.
 
 Afterwards, read the result (these only read):
 
 ```sh
 gh api repos/Preckster/project-sisu/rulesets --jq '.[] | [.id, .name, .enforcement] | @tsv'
+gh api repos/Preckster/project-sisu/rules/branches/dev --jq '.[].type'
 gh api repos/Preckster/project-sisu/rules/branches/main --jq '.[].type'
 gh api repos/Preckster/project-sisu/rules/branches/servo-upstream --jq '.[].type'
+gh api repos/Preckster/project-sisu/rulesets/29118210 --jq '.rules[] | select(.type == "pull_request") | .parameters.allowed_merge_methods'
+gh api repos/Preckster/project-sisu --jq .default_branch
 ```
 
-The second should print `deletion`, `non_fast_forward`, `pull_request`, `required_status_checks` (in some order), and the third `deletion` and `non_fast_forward` only.
+The first should list three rulesets. The second and third should each print `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks` (in some order), and the fourth `deletion` and `non_fast_forward` only. The fifth should print `["merge"]`, and the last one `dev`.
 
 ### What each setting does, and why
 
-**`main`**
+**`dev`** (the rules `main` had until the two-branch flow)
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Changes only through pull requests (`pull_request`) | on, with 0 required approvals | `CONTRIBUTING.md`: "Nothing lands on `main` without a pull request." Zero approvals, because GitHub does not let an author approve their own pull request, and today the pull requests are opened and merged from the owner's account. The review still happens, in the pull request, but GitHub does not count it. Raise the number when there is a second maintainer. |
+| Changes only through pull requests (`pull_request`) | on, with 0 required approvals | `CONTRIBUTING.md`: "Nothing lands on `dev` or `main` without a pull request." Zero approvals, because GitHub does not let an author approve their own pull request, and today the pull requests are opened and merged from the owner's account. The review still happens, in the pull request, but GitHub does not count it. Raise the number when there is a second maintainer. |
 | Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` | The point of this page. A pull request cannot be merged until all three have passed on its latest commit. |
 | Checks pinned to GitHub Actions (`integration_id: 15368`) | on | Anyone with write access can set a commit status by hand. Pinning the source means only the real workflow's result counts. |
-| Branch must be up to date (`strict_required_status_checks_policy`) | off | With it on, every merge would force every other open pull request to be updated and to run all three checks again, about 4 minutes each. The three checks run again on `main` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own. |
-| No bypass (`bypass_actors: []`) | nobody | The ticket asks for no bypass, administrators included. With an empty list, even the owner's account goes through a pull request. Note that an administrator can still edit the ruleset itself. |
-| Force pushes blocked (`non_fast_forward`) | on | History on `main` is shared, and the record's history is never rewritten. |
-| Deletion blocked (`deletion`) | on | `main` is the default branch and the repository would be left without one. |
-| Merge commits allowed (`allowed_merge_methods` includes `merge`) | on | Every monthly merge of Servo lands as a merge commit (decision record, sections 3 and 4). Squash and rebase are left as the repository allows them today. The monthly merge pull request must still be merged with `--merge` and never `--squash` or `--rebase`; if you want GitHub to enforce that for every pull request, drop `rebase` from this list, but then a Servo merge can still be squashed by mistake. |
+| Branch must be up to date (`strict_required_status_checks_policy`) | off | With it on, every merge would force every other open pull request to be updated and to run all three checks again, about 4 minutes each. The three checks run again on `dev` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own. |
+| No bypass (`bypass_actors: []`) | nobody | With an empty list, even the owner's account goes through a pull request. Note that an administrator can still edit the ruleset itself. |
+| Force pushes blocked (`non_fast_forward`) | on | History on `dev` is shared, and the record's history is never rewritten. |
+| Deletion blocked (`deletion`) | on | `dev` is the default branch and the repository would be left without one. |
+| Merge commits allowed (`allowed_merge_methods` includes `merge`) | on | Every monthly merge of Servo lands on `dev` as a merge commit (decision record 0001, sections 3 and 4). Squash is how every other pull request lands. Rebase is left allowed, as it was on `main`; drop `rebase` from the list if you want GitHub to refuse it. The monthly merge pull request must still be merged with `--merge`, never `--squash` or `--rebase`. |
 | Require linear history (`required_linear_history`) | **not in the ruleset, so off** | The rule forbids merge commits, so every monthly merge of Servo would be impossible. |
 | Require signed commits (`required_signatures`) | **not in the ruleset, so off** | The rule checks every commit that a pull request brings in, not just the newest. Of the 59,811 commits Servo had when we forked, 38,300 are unsigned, and a monthly merge brings hundreds of Servo's commits, which we cannot sign. Our own commits are signed, and the `Sign-off` check covers exactly the commits that are ours. |
+
+**`main`** (the same rules, except for the one below)
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Merge method (`allowed_merge_methods`) | `merge` only | A release is a pull request from `dev` into `main`, and it must be merged with a merge commit. A squash or a rebase would give `main` commits that `dev` does not have, and every later release would conflict with them (`docs/decisions/0002-dev-and-main.md`). With `merge` as the only method, GitHub refuses the other two for any pull request into `main`. |
+| Everything else | as for `dev` | Pull requests only, the three checks pinned to GitHub Actions, no bypass, no force pushes, no deletion, and linear history and signed commits left off for the reasons above. Deletion is blocked because released history is permanent. |
+
+The ruleset does not say that only `dev` may be the head of a pull request into `main`. Nothing in GitHub's rulesets can say it. It is a rule for the people who merge: a pull request into `main` is a release, and a release comes from `dev`.
 
 **`servo-upstream`**
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Force pushes blocked (`non_fast_forward`) | on | The branch only ever moves forward along Servo's `main` (decision record, section 3). A forced push would break the "this is pristine Servo" promise and `servo-upstream..main`, on which the sign-off check relies. |
+| Force pushes blocked (`non_fast_forward`) | on | The branch only ever moves forward along Servo's `main` (decision record, section 3). A forced push would break the "this is pristine Servo" promise and `servo-upstream..dev`, on which the sign-off check relies. |
 | Deletion blocked (`deletion`) | on | The branch is the record of the last Servo commit we merged. |
 | Anything else | not set | In particular there is no pull request rule and no `update` rule. The branch is moved by an ordinary fast-forward push, directly, once a month: `git push origin "$NEW:refs/heads/servo-upstream"`. Those are not force pushes, so the ruleset lets them through. |
 
 ### Before and after applying
 
-- Apply them only after this page has been merged, and after the checks have run on `main` at least once (the merge itself does that), so that GitHub knows the three names.
-- Pull requests that were opened before this page was merged have no check runs, because their branches were cut from a `main` with no workflows. Each needs one new push, or "Update branch", before its three checks start. Until then it cannot be merged once the ruleset is on.
-- The decision record asks (section "Consequences for other issues", for #4) that once `main` is protected, someone tries "Sync fork" once to confirm that it is refused. It should be refused, since it writes to `main` without a pull request. If it is not, tell the owner: classic branch protection has an explicit `allow_fork_syncing` setting (default `false`) that would then be added on top.
-- The next monthly move of `servo-upstream` is the real test of the second ruleset. Before it, `git push origin servo-upstream:refs/heads/servo-upstream` (the branch pushed to itself, which changes nothing) must still be accepted.
-- Issue #4 stays open until the commands have been run and the reads above give the expected answer.
+- Apply them only after this page has been merged into `dev`, and after the checks have run on `dev` at least once (the merge itself does that), so that GitHub knows the three names for it. Apply the `dev` ruleset first, then the change to `main`.
+- Pull requests that were opened before this page was merged, against `main`, run under the old triggers. A pull request into `main` that is not a release has no place in the new flow: close it and open it again against `dev`.
+- Once the ruleset for `main` is changed, the first release shows whether it works as intended: its pull request offers "Create a merge commit" only. Check that the `Sign-off` check passes on it, since it reads a release differently from other pull requests (the section on `Sign-off` above).
+- The decision record asks (section "Consequences for other issues", for #4) that once the branches are protected, someone tries "Sync fork" once to confirm that it is refused. Now that `dev` is the default branch, the button is on `dev`. It should be refused, since it writes to the branch without a pull request. If it is not, tell the owner: classic branch protection has an explicit `allow_fork_syncing` setting (default `false`) that would then be added on top.
+- The next monthly move of `servo-upstream` is the real test of its ruleset. Before it, `git push origin servo-upstream:refs/heads/servo-upstream` (the branch pushed to itself, which changes nothing) must still be accepted.
+- Issue #25 stays open until the commands have been run and the reads above give the expected answer.
 
 ## Checked against GitHub's documentation
 
-The shape of both bodies was compared with GitHub's published description of the REST API (the 2022-11-28 version, from `github/rest-api-description`), field by field: the top-level fields `name`, `target`, `enforcement`, `bypass_actors`, `conditions.ref_name.include/exclude` and `rules`; the rule types `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`; the five fields that `pull_request` requires (`required_approving_review_count`, `dismiss_stale_reviews_on_push`, `require_code_owner_review`, `require_last_push_approval`, `required_review_thread_resolution`) and the two that `required_status_checks` requires (`required_status_checks`, `strict_required_status_checks_policy`); `allowed_merge_methods` taking `merge`, `squash` and `rebase`; and `integration_id` as an integer. The commands themselves were not run, because workers may not write through `gh api`.
+The shape of the bodies of both commands was compared with GitHub's published description of the REST API (the 2022-11-28 version, from `github/rest-api-description`), field by field: the top-level fields `name`, `target`, `enforcement`, `bypass_actors`, `conditions.ref_name.include/exclude` and `rules`, which the create call (`POST`) and the update call (`PUT`, operation `repos/update-repo-ruleset`) both take; the rule types `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`; the five fields that `pull_request` requires (`required_approving_review_count`, `dismiss_stale_reviews_on_push`, `require_code_owner_review`, `require_last_push_approval`, `required_review_thread_resolution`), the two optional ones that GitHub returns for ruleset `29118210` (`required_reviewers` and `require_extra_approval_for_unattributed_changes`), and the two that `required_status_checks` requires (`required_status_checks`, `strict_required_status_checks_policy`); `allowed_merge_methods` taking `merge`, `squash` and `rebase`; and `integration_id` as an integer. The body of the `PUT` was also compared with the output of `gh api repos/Preckster/project-sisu/rulesets/29118210`, read on 9 December 2026: leaving out the fields that GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass` and `_links`), the only difference is `allowed_merge_methods`. The commands themselves were not run, because workers may not write through `gh api`.
 
 ## Sources
 
 - [1] Servo's lint workflow, kept on `servo-upstream`: `git show origin/servo-upstream:.github/workflows/lint.yml`
 - [2] GitHub Docs: REST API endpoints for rules, "Create a repository ruleset": https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset
 - [3] GitHub Docs: Available rules for rulesets: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets
+- [4] GitHub Docs: REST API endpoints for rules, "Update a repository ruleset": https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset
 - GitHub Docs: About rulesets: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets
 - GitHub Docs: REST API endpoints for protected branches (classic protection, for comparison): https://docs.github.com/en/rest/branches/branch-protection
 - GitHub's REST API description (the schema the bodies were compared with): https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.2022-11-28.json

@@ -15,11 +15,22 @@ Do not open a public issue. Follow [SECURITY.md](SECURITY.md).
 3. **Keep the change focused.** One pull request should do one thing.
 4. **Sign off every commit** (see below).
 5. **Add the licence header** to every new file (see below).
-6. **Open a pull request** against `main` of `Preckster/project-sisu`, following the rule in the next section, and explain what it changes and why. Link the issue it relates to.
+6. **Open a pull request** against `dev` of `Preckster/project-sisu`, following the rule in the next section, and explain what it changes and why. Link the issue it relates to.
 
-Nothing lands on `main` without a pull request. Every change is reviewed, and a pull request may be asked to change before it is merged.
+Nothing lands on `dev` or `main` without a pull request. Every change is reviewed, and a pull request may be asked to change before it is merged.
 
 Please write documents in British English ("licence", "colour") and in plain language.
+
+## Branches and releases
+
+- **`dev` is the default branch.** Every pull request targets it, and it is squash-merged there once its checks have passed. Branch from `origin/dev`.
+- **`main` moves only when a release is cut.** It always holds a state that the project is willing to call a version. Nobody opens a pull request against it except for a release, and nobody commits to it directly.
+- **A release is a pull request from `dev` into `main`, merged with a merge commit.** The maintainers open and merge it: `gh pr merge <number> --merge --repo Preckster/project-sisu`. It is never squashed and never rebased. A squash or a rebase would give `main` new commits that `dev` does not have, and the next release pull request would then clash with them.
+- **A fix that `main` needs between releases is made on `dev`** and goes out with the next release. It is not committed to `main`.
+- **The monthly merge of Servo** also lands on `dev`, through a pull request merged with a merge commit.
+- **`servo-upstream`** is unchanged: nobody commits to it and nobody opens a pull request against it.
+
+The reasons are in the [decision record](docs/decisions/0002-dev-and-main.md).
 
 ## Where to open your pull request
 
@@ -40,7 +51,7 @@ This repository is a GitHub fork of Servo (`servo/servo`), and so is every fork 
 2. Open the pull request with the repository, the base and the head all named:
 
    ```
-   gh pr create --repo Preckster/project-sisu --base main --head <your-branch>
+   gh pr create --repo Preckster/project-sisu --base dev --head <your-branch>
    ```
 
    For a branch in your own fork, write `--head <your-user-name>:<your-branch>`.
@@ -50,9 +61,9 @@ This repository is a GitHub fork of Servo (`servo/servo`), and so is every fork 
 
 ### On the GitHub website
 
-1. Open `https://github.com/Preckster/project-sisu/compare/main...<your-branch>?expand=1`. For a branch in your own fork, the address is `https://github.com/Preckster/project-sisu/compare/main...<your-user-name>:<your-branch>?expand=1`.
-2. Before you press the button, check that the page names `Preckster/project-sisu` as the base repository, with `main` as the base branch.
-3. Do not use the "Contribute" button or the "Compare & pull request" banner, and do not use an address that has only one branch in it, such as `…/compare/main`. The decision record says not to use them, because on a fork GitHub may send them to a comparison on Servo's repository.
+1. Open `https://github.com/Preckster/project-sisu/compare/dev...<your-branch>?expand=1`. For a branch in your own fork, the address is `https://github.com/Preckster/project-sisu/compare/dev...<your-user-name>:<your-branch>?expand=1`.
+2. Before you press the button, check that the page names `Preckster/project-sisu` as the base repository, with `dev` as the base branch.
+3. Do not use the "Contribute" button or the "Compare & pull request" banner, and do not use an address that has only one branch in it, such as `…/compare/dev`. The decision record says not to use them, because on a fork GitHub may send them to a comparison on Servo's repository.
 
 ### What this was checked against
 
@@ -64,7 +75,7 @@ These points were checked on 9 December 2026 with GitHub CLI 2.46.0 and Git 2.47
 
 ## Do not use "Sync fork"
 
-GitHub puts a "Sync fork" button on the front page of a fork, and `gh repo sync` does the same from the command line. **Neither is used on this repository, on any branch, and nor is the matching call to the GitHub API (`merge-upstream`).** They write Servo's latest commits straight to `main` with no pull request, no review and no checks, and `gh repo sync --force` replaces `main` with Servo's and throws our commits away. Changes from Servo reach us once a month, in a pull request that the maintainers prepare. If you think that `main` is behind Servo, open an issue instead. The reasons are in [section 3 of the decision record](docs/decisions/0001-servo-fork-layout.md#sync-fork-is-never-used).
+GitHub puts a "Sync fork" button on the front page of a fork, and `gh repo sync` does the same from the command line. **Neither is used on this repository, on any branch, and nor is the matching call to the GitHub API (`merge-upstream`).** They write Servo's latest commits straight to a branch (`dev`, which is the default, or `main`) with no pull request, no review and no checks, and `gh repo sync --force` replaces that branch with Servo's and throws our commits away. Changes from Servo reach us once a month, in a pull request into `dev` that the maintainers prepare. If you think that `dev` is behind Servo, open an issue instead. The reasons are in [section 3 of the decision record](docs/decisions/0001-servo-fork-layout.md#sync-fork-is-never-used).
 
 ## Sign-off (Developer Certificate of Origin)
 
