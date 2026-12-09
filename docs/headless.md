@@ -203,7 +203,7 @@ $ echo $?
 
 Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--skip-isolation` leaves the isolation check out.
 
-Calling it from a workflow takes the two builds above and this command. Running it in the automated checks belongs to [issue #16](https://github.com/Preckster/project-sisu/issues/16). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`.
+Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke` on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
 
 ## What is not there yet
 
@@ -218,5 +218,5 @@ Each of these is a later issue.
 - **One page per run.** There is no way yet to keep an engine open and send it many pages in a script other than the WebDriver server.
 - **Not yet set from the command line:** cookies, request headers, the user agent, a proxy, the pixel ratio.
 - **Servo's WebDriver server has one address and no password.** It listens on `127.0.0.1` only, unless `--address` (or servoshell's `--webdriver-address`) says otherwise; see the warning under [Control it over WebDriver](#control-it-over-webdriver). There is no authentication and no second, IPv6, listener.
-- **Windows and macOS are not tested.** The program uses only the standard library and avoids platform-specific code, but it has been run on Linux only.
+- **Windows is tested only by the automated checks, and macOS not at all.** The program uses only the standard library and avoids platform-specific code. It has been run by hand on Linux only; on Windows, `smoke` runs in the job `Windows build and test` of every pull request, where it passed on 9 December 2026. The other commands (`load`, `element`, `webdriver`) have not been run on Windows.
 - **No release builds are tested.** Everything above was run on a debug build.

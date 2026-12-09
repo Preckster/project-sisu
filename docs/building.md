@@ -6,8 +6,8 @@ The engine here is still Servo's, unchanged (see the [README](../README.md)). It
 
 | Platform | State |
 | --- | --- |
-| Linux, x86-64 | **Tested.** The steps under [Linux](#linux) were followed from nothing on a fresh installation of Debian 13 on 9 December 2026. servoshell built and rendered a test page. |
-| Windows, x86-64 | **Not tested by us.** [Windows](#windows) records what Servo's instructions require and what is known to work. Windows is the first platform the browser is aimed at; building it in automated checks is the work of [issue #16](https://github.com/Preckster/project-sisu/issues/16). |
+| Linux, x86-64 | **Tested.** The steps under [Linux](#linux) were followed from nothing on a fresh installation of Debian 13 on 9 December 2026. servoshell built and rendered a test page. The automated checks also build and test it on Ubuntu 24.04 in every pull request ([checks.md](checks.md)). |
+| Windows, x86-64 | **Built and tested in the automated checks**, on GitHub's hosted `windows-2022` runner, in every pull request ([checks.md](checks.md#windows-build-and-test)). **Not tested by hand**: the steps under [Windows](#windows) have not been followed on a freshly installed Windows. [Windows](#windows) says what the automated build does and does not show. |
 | Anything else | Not tested by us. Servo's instructions for macOS, Android and other systems are in the Servo Book.[1] |
 
 ## Linux
@@ -97,8 +97,8 @@ Give `mach` a smaller number of jobs, for example `./mach build -j 4`. The figur
 
 ### Not covered here
 
-- **The style checks** that every pull request must pass are in [checks.md](checks.md).
-- **Optimised builds** (`./mach build --release`) and **the tests** (`./mach test-unit`, `./mach test-wpt`) are described in the Servo Book.[1] We have not run them in this repository yet, and this page gives no figures for them.
+- **The style checks** that every pull request must pass, and the builds and tests that the automated checks run, with their times, are in [checks.md](checks.md).
+- **Optimised builds** (`./mach build --release`) and **the Web Platform Tests** (`./mach test-wpt`) are described in the Servo Book.[1] The automated checks have built a release build once on each system (14 min 49 s on Linux and 23 min 44 s on Windows, on 4-core runners), and have not run the Web Platform Tests; see [checks.md](checks.md#what-runs-on-every-pull-request-and-what-does-not). The unit tests (`./mach test-unit`) run in every pull request, with times in the same page.
 
 ## What a build costs
 
@@ -158,7 +158,7 @@ The last row was measured on the whole disk, before step 1 and after step 8. It 
 
 ## Windows
 
-**We have not built this repository on Windows.** Nothing in this section was tried by us. It records what Servo requires at the commits we built, read from the Servo Book[4] and from the tree, and what Servo's own checks show.
+**This repository is built on Windows in the automated checks, and has not been built by hand.** Every pull request builds and tests it on GitHub's hosted `windows-2022` runner (Windows Server 2022), and the job passes ([checks.md](checks.md#windows-build-and-test)). The steps below are Servo's, read from the Servo Book[4] and from the tree; nobody has followed them on a freshly installed Windows 10 or 11. What the automated job did differently is under [What the automated build shows](#what-the-automated-build-shows).
 
 ### What Servo's instructions require
 
@@ -186,13 +186,27 @@ Servo's own checks built Servo for Windows at `5118b4a`, the commit this reposit
 
 Our tree differs from `5118b4a` only in documents, one data file, the workflow files under `.github/`, one list in the settings of the style check, and the removal of Servo's pull request template, so we expect the same result. We have not checked it.
 
+### What the automated build shows
+
+The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.github/workflows/build-windows.yml)) first passed on 9 December 2026, on pull request #30, and it runs on every pull request. On the runner (4 processor cores, 16 GB of memory):
+
+- **The debug profile builds on Windows.** The job runs `.\mach build --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile, which is what this page uses on Linux. It ends without a warning in our crates. (The jobs ask for line tables only instead of full debugging information, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: see checks.md.) A release build (`--release`) also built, once, in 23 min 44 s.
+- **What it ran.** `.\mach smoketest` (Servo's, passes), `preck-headless smoke` (the headless smoke test of [headless.md](headless.md), six checks, all pass, so the headless program works on Windows as well as on Linux), and `.\mach test-unit`: 1,109 tests run and pass, one skipped by the settings in `.config/nextest.toml`.
+- **Build time.** 8 min 20 s to 18 min 9 s for the debug build on the runner (six measurements, over several configurations and several runners), and 31 min 40 s for the whole job at its last measurement, which includes fetching the crates and GStreamer (3 min) and building and running the unit tests (11 min). Details are in checks.md.
+- **Memory.** This is the tight figure: the job has come close to the 16 GiB the runner has. Four runs measured the lowest memory available, sampled every five seconds (run ids in checks.md): 4,077, 3,031, 4,557 and, on the final head of pull request #30, **748 MiB** of 16,379 MiB, which is about 15.3 GiB in use (15,631 MiB, about 95%). All four passed, but the margin is about 0.7 GiB at worst, and between runs it varied by a factor of six. (Windows counts the file cache it can give back as available, so the real squeeze is a little worse than the figure suggests.) If a run fails for lack of memory, checks.md proposes `.\mach build -j 3`, `CARGO_BUILD_JOBS=3` for the tests, and then `CARGO_PROFILE_DEV_DEBUG=0`; none of those has been tried.
+- **Disk.** 43 GB were in use on `D:` at the end of the job, where the code and the build output are.
+
+**What it does differently from the steps above, and so what it does not show:**
+
+- It does not run `.\mach bootstrap`. That command installs CMake, LLVM, Ninja and the WiX tools with `winget`, and the runner has no `winget`. The runner has CMake 3.31.6, Ninja 1.13.2 and LLVM 20.1.8 already (read on 9 December 2026), and the job installs only the two things that `.\mach bootstrap` would have added: the Rust toolchain (`rustup toolchain install`) and GStreamer (`.\mach bootstrap-gstreamer`, which downloads it from Servo's `servo-build-deps` releases). WiX is for the installer, which no job builds.
+- The Visual Studio 2022 build tools, the Windows SDK and the ATL components of the steps above were not checked one by one. The build found what it needed on the runner and succeeded; the runner's image documents what it carries.[6]
+- It does not run `.\mach package`, so the installer is not built.
+
 ### What is not known
 
-- Whether the steps above, followed from nothing on a clean Windows 10 or 11, give a working build of this repository.
-- Build time, disk space and memory on Windows.
-- Whether the debug profile, which this page uses on Linux, builds on Windows. Servo's checks built `checked-release` and `production`.
-
-[Issue #16](https://github.com/Preckster/project-sisu/issues/16) is where a Windows build is first made in this repository. When it is, this section should be replaced with tested steps and measured figures.
+- Whether the steps above, followed from nothing on a clean Windows 10 or 11 with `winget`, give a working build of this repository. They are Servo's, and Servo's own checks built the same code on their own machines.[5]
+- Windows on ARM, and a 32-bit Windows.
+- Whether the build is possible on a machine with less memory than the runner's 16 GB: the peak above is between 11.5 and 15.3 GiB for the whole job (four runs; 15.3 GiB, 748 MiB available, on the latest). A developer's machine with 8 GB would need fewer compiler jobs, probably `.\mach build -j 2` or 3, which has not been tried.
 
 ## Sources
 
@@ -201,3 +215,4 @@ Our tree differs from `5118b4a` only in documents, one data file, the workflow f
 - [3] [`python/servo/platform/linux.py`](../python/servo/platform/linux.py) — what `./mach bootstrap` does on each distribution
 - [4] https://book.servo.org/building/windows.html — The Servo Book: Building for Windows
 - [5] https://github.com/servo/servo/actions/runs/48297877970/job/148283962713, https://github.com/servo/servo/actions/runs/48306137123/job/148311267648 and https://github.com/servo/servo/actions/runs/48306137123/job/148311289687 — Servo's three "Windows Build" jobs for `5118b4a`
+- [6] https://github.com/actions/runner-images/blob/win22/20261129.381/images/windows/Windows2022-Readme.md — the software on the `windows-2022` image the checks ran on (image version 20261129.381.1)

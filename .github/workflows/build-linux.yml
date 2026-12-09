@@ -1,0 +1,152 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Linux build and test: a debug build of servoshell with Servo's own `mach`,
+# then the smoke test, the script tests and the unit tests. See docs/checks.md.
+
+name: Linux build and test
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-linux-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: Linux build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # Each download is checked against a SHA-256 sum before it is unpacked.
+      UV_VERSION: 0.11.16
+      UV_SHA256: 74947fe2c03315cf07e82ab3acc703eddef01aba4d5232a98e4c6825ec116131
+      NEXTEST_VERSION: 0.9.140
+      NEXTEST_SHA256: 4ee9aaa0d0171a985a5d0eb735b87355894c1c455972e9674fb9fdbd1387c9a3
+      # The version that `./mach bootstrap` installs (python/servo/platform/base.py).
+      BINSTALL_VERSION: 1.27.0
+      BINSTALL_SHA256: b2e4b70fcddc5bd6fd90c5cf8dc17b4cf0ea54a3db16c65ee0307f42c9bd3187
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      # Line tables are enough for backtraces. On Windows, full debug
+      # information made the test build three times slower (docs/checks.md).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Samples the memory in use every 5 seconds (the file cache is not
+      # counted), so that the peak can be reported at the end.
+      - name: Start measuring memory use
+        run: |
+          nohup sh -c 'while true; do free -m | awk "/^Mem:/ {print \$3}" >> "$RUNNER_TEMP/memory-used-mib.txt"; sleep 5; done' > /dev/null 2>&1 &
+
+      - name: Install uv, cargo-nextest and cargo-binstall
+        run: |
+          set -euo pipefail
+          bin="$HOME/.local/bin"
+          tmp="$(mktemp -d)"
+          mkdir -p "$bin"
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $tmp/uv.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/uv.tar.gz" -C "$bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${NEXTEST_SHA256}  $tmp/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/nextest.tar.gz" -C "$bin" cargo-nextest
+
+          # `./mach bootstrap` compiles cargo-binstall (4 minutes) unless it
+          # is already on the PATH.
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/binstall.tgz" \
+            "https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/cargo-binstall-x86_64-unknown-linux-musl.tgz"
+          echo "${BINSTALL_SHA256}  $tmp/binstall.tgz" | sha256sum -c -
+          tar -xzf "$tmp/binstall.tgz" -C "$bin" cargo-binstall
+
+          echo "$bin" >> "$GITHUB_PATH"
+
+      # Step 6 of docs/building.md, less the lint tools (the Style job has
+      # them) and nextest (installed above, at a version and sum we pin).
+      - name: Install the system packages and the Rust toolchain (./mach bootstrap)
+        run: |
+          set -euo pipefail
+          # The runner's default package mirror is slow on some runners (it took
+          # 9 minutes to fetch 380 MB once): prefer the main Ubuntu archive.
+          # https://github.com/actions/runner-images/issues/7048
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i '/archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:2/priority:0/' /etc/apt/apt-mirrors.txt
+            sudo sed -i '/azure.archive.ubuntu.com\/ubuntu\/\tpriority/ s/priority:0/priority:1/' /etc/apt/apt-mirrors.txt
+            sudo sed -i '/security.ubuntu.com\/ubuntu\/\tpriority/ s/priority:3/priority:2/' /etc/apt/apt-mirrors.txt
+          fi
+          sudo apt-get update
+          ./mach bootstrap --yes --skip-lints --skip-nextest
+          rustc --version
+          cargo --version
+
+      - name: Install crown, Servo's own lints for its Rust code
+        run: cargo install --path support/crown --locked
+
+      - name: Build (./mach build)
+        id: build
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./mach build --use-crown --locked
+
+      - name: Smoke test (./mach smoketest)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: xvfb-run ./mach smoketest
+
+      - name: Build the headless test program (./mach build -p preck-headless)
+        id: build-headless
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./mach build --use-crown --locked -p preck-headless
+
+      # The headless smoke test of issue #5 (docs/headless.md): it loads
+      # pages in servoshell with no window and checks what they show.
+      - name: Headless smoke test (preck-headless smoke)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: target/debug/preck-headless smoke
+
+      - name: Script tests (./mach test-scripts)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: ./mach test-scripts
+
+      - name: Unit tests (./mach test-unit)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+          NEXTEST_RETRIES: 2
+          LANG: en-US
+        run: ./mach test-unit --nextest-profile ci
+
+      # `./mach test-unit` does not cover the crates under preck/.
+      - name: Unit tests of preck-headless (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-headless
+
+      - name: Report disk and memory use
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          df -h / | tail -n 1
+          du -sh target || true
+          echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"

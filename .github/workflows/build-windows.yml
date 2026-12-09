@@ -1,0 +1,171 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Windows build and test: a debug build of servoshell with Servo's own `mach`,
+# then the smoke test and the unit tests. Windows is the first target platform.
+# See docs/checks.md.
+
+name: Windows build and test
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    name: Windows build and test
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      # Each download is checked against a SHA-256 sum before it is unpacked.
+      UV_VERSION: 0.11.16
+      UV_SHA256: dd9d6d6554bfab265bfa98aa8e8a406c5c3a7b97582f93de1f4d48d9154a0395
+      NEXTEST_VERSION: 0.9.140
+      NEXTEST_SHA256: ec39698dfe5bcfffb7d5da037f226bc1670584ba247123f4e684a0f224fe828d
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      # Line tables are enough for backtraces. On Windows, full debug
+      # information made the test build three times slower (docs/checks.md).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # The runner's own LLVM (20.1), the version Servo's workflows install.
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Samples the memory available every 5 seconds, so that the lowest
+      # figure can be reported at the end.
+      - name: Start measuring memory use
+        run: |
+          Start-Process typeperf -WindowStyle Hidden -ArgumentList '"\Memory\Available MBytes"', '-si', '5', '-o', "$env:RUNNER_TEMP\memory.csv", '-y'
+
+      - name: Install uv and cargo-nextest
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:USERPROFILE '.local\bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'tools'
+          New-Item -ItemType Directory -Force $bin, $tmp | Out-Null
+
+          function Get-Checked($Url, $Sha256, $Path) {
+            Invoke-WebRequest -Uri $Url -OutFile $Path
+            $actual = (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLowerInvariant()
+            if ($actual -ne $Sha256) { throw "Wrong SHA-256 for ${Url}: $actual" }
+          }
+
+          Get-Checked "https://github.com/astral-sh/uv/releases/download/$env:UV_VERSION/uv-x86_64-pc-windows-msvc.zip" $env:UV_SHA256 "$tmp\uv.zip"
+          Expand-Archive "$tmp\uv.zip" -DestinationPath "$tmp\uv"
+          Copy-Item "$tmp\uv\uv.exe" $bin
+
+          Get-Checked "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$env:NEXTEST_VERSION/cargo-nextest-$env:NEXTEST_VERSION-x86_64-pc-windows-msvc.zip" $env:NEXTEST_SHA256 "$tmp\nextest.zip"
+          Expand-Archive "$tmp\nextest.zip" -DestinationPath "$tmp\nextest"
+          Copy-Item "$tmp\nextest\cargo-nextest.exe" $bin
+
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & "$bin\uv.exe" --version
+          & "$bin\cargo-nextest.exe" nextest --version
+
+      # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
+      # which the runner does not have and does not need: it has all three.
+      # So the Rust toolchain and GStreamer are installed here, by the same
+      # commands that bootstrap runs for them.
+      - name: Show the tools that the runner provides
+        run: |
+          clang-cl --version
+          cmake --version
+          ninja --version
+
+      - name: Install the Rust toolchain named in rust-toolchain.toml
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          rustc --version
+          cargo --version
+
+      - name: Fetch the crates and the Windows dependencies (.\mach fetch, bootstrap-gstreamer)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\mach fetch
+          if ($LASTEXITCODE -ne 0) { throw 'mach fetch failed' }
+          .\mach bootstrap-gstreamer
+          if ($LASTEXITCODE -ne 0) { throw 'mach bootstrap-gstreamer failed' }
+
+      - name: Install crown, Servo's own lints for its Rust code
+        run: |
+          cargo install --path support/crown --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo install crown failed' }
+
+      - name: Build (.\mach build)
+        id: build
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          .\mach build --use-crown --locked
+          if ($LASTEXITCODE -ne 0) { throw 'mach build failed' }
+
+      - name: Smoke test (.\mach smoketest)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          .\mach smoketest
+          if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
+
+      - name: Build the headless test program (.\mach build -p preck-headless)
+        id: build-headless
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          .\mach build --use-crown --locked -p preck-headless
+          if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-headless failed' }
+
+      # The headless smoke test of issue #5 (docs/headless.md). Its own notes
+      # say that it has been run on Linux only.
+      - name: Headless smoke test (preck-headless smoke)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          target\debug\preck-headless.exe smoke
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke failed' }
+
+      - name: Unit tests (.\mach test-unit)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+          NEXTEST_RETRIES: 3
+        run: |
+          .\mach test-unit --nextest-profile ci
+          if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+
+      - name: Report disk and memory use
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          Get-PSDrive C, D | Format-Table Name, Used, Free
+          Stop-Process -Name typeperf -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $total = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
+          $low = Import-Csv "$env:RUNNER_TEMP\memory.csv" |
+            ForEach-Object {
+              $v = $_.PSObject.Properties | Select-Object -Last 1 -ExpandProperty Value
+              if ($v -as [double]) { [double]$v }
+            } |
+            Measure-Object -Minimum
+          "Lowest memory available, MiB: $($low.Minimum) of $total in total"

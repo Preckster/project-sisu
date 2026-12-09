@@ -1,22 +1,23 @@
 # Automated checks and branch protection
 
-Every pull request to `dev` or `main` of `Preckster/project-sisu` is checked for code style, for dependencies and their licences, and for a sign-off on each commit. The same three checks run again on every push to `dev` or `main`. Pull requests land on `dev`, and `main` moves only at a release, which is a pull request from `dev` into `main` (`docs/decisions/0002-dev-and-main.md`). This page says what each check does, how to run the same thing on your own machine, how long they take, and which branch protection settings make them binding.
+Every pull request to `dev` or `main` of `Preckster/project-sisu` is checked for code style, for dependencies and their licences, for a sign-off on each commit, for Rust lints, and for whether the browser builds and passes its tests on Linux and on Windows. The same six checks run again on every push to `dev` or `main`. Pull requests land on `dev`, and `main` moves only at a release, which is a pull request from `dev` into `main` (`docs/decisions/0002-dev-and-main.md`). This page says what each check does, how to run the same thing on your own machine, how long they take, and which branch protection settings make them binding.
 
-Building and testing the browser engine is not part of these checks. It comes with issue #16.
+The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("What must be true before #4 adds our workflows" and "What our checks are built from"), and `docs/decisions/0002-dev-and-main.md` for the two branches. The three build and test jobs are the work of issue #16; how to build by hand is in [building.md](building.md).
 
-The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("What must be true before #4 adds our workflows" and "What our checks are built from"), and `docs/decisions/0002-dev-and-main.md` for the two branches.
-
-## The three checks
+## The six checks
 
 | Check (the name branch protection uses) | Workflow file | What it looks at | Typical run time |
 | --- | --- | --- | --- |
 | `Style` | `.github/workflows/style.yml` | Servo's tidy lints, the formatting of Rust, Python and TOML files, and the lists of files that call the JavaScript engine directly | 2 min 10 s |
 | `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock` | 1 min 15 s |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
+| `Clippy` | `.github/workflows/clippy.yml` | Rust's lints (`./mach clippy`) over the whole workspace | 8 min |
+| `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests | 15 to 20 min |
+| `Windows build and test` | `.github/workflows/build-windows.yml` | A debug build of servoshell on Windows, its smoke test and the unit tests | 21 to 35 min |
 
 The names are the `name:` of each job. There is one job in each workflow and no matrix, so the name of the job is also the name of the check on GitHub. Do not rename a job without changing the branch protection with it.
 
-None of the three has a `paths:` filter. A required check that a filter skips never reports, and a pull request that waits for it can never be merged. The three therefore run on every pull request, whatever it changes.
+None of the six has a `paths:` filter. A required check that a filter skips never reports, and a pull request that waits for it can never be merged. The six therefore run on every pull request, whatever it changes, a change to documents included.
 
 ### Style
 
@@ -42,7 +43,7 @@ None of the three has a `paths:` filter. A required check that a filter skips ne
 
 **Why there is no separate `./mach fmt --check` step.** `./mach fmt --check` runs the same three formatters (`format_python_files_with_ruff`, `format_toml_files_with_taplo` and `format_with_rustfmt` in the same file) that `./mach test-tidy` already runs, so a second step would only repeat them.
 
-**Left out on purpose: `./mach clippy`.** Servo's lint workflow also runs clippy. Clippy compiles every dependency, which makes it a build, and builds belong to #16. When #16 adds a build job, clippy goes with it.
+**Left out on purpose: `./mach clippy`.** Servo's lint workflow also runs clippy. Clippy compiles every dependency, which makes it a build and far slower than this job, so it has a job of its own, [Clippy](#clippy), next to the build jobs.
 
 **How the runner is prepared.** `uv`, `taplo` and `cargo-deny` are downloaded from their projects' GitHub releases at pinned versions and checked against a SHA-256 sum written in the workflow before they are unpacked. The Rust toolchain is the one named in `rust-toolchain.toml`, installed with `rustup` with only the `rustfmt` component (the other components in that file are for builds). The Python packages come from `uv.lock`, through `./mach` itself.
 
@@ -107,6 +108,97 @@ done
 
 **Fix it** by signing off the commits and pushing again: `git rebase --signoff origin/dev`, then `git push --force-with-lease` to your own branch. (Force-pushing your own pull request branch is fine. It is `dev`, `main` and `servo-upstream` that must never be force-pushed.)
 
+### Clippy
+
+**What it does.** It runs `./mach clippy --locked -- -- --deny warnings`, which is the command Servo's own lint workflow runs for clippy.[1] Clippy is Rust's linter. It compiles the whole workspace in "check" mode (no code is produced, but every dependency is analysed), so it is slow for a lint and quick for a build. Any warning is an error. `./mach clippy` cannot be combined with `--use-crown` (the `mach` command refuses it), which is why the two are separate jobs.
+
+**How the runner is prepared.** As for the Linux build job below, less `crown`, `nextest` and the build itself: `uv`, `cargo-binstall`, then `./mach bootstrap --yes --skip-lints --skip-nextest` for the system packages and the Rust toolchain (with its `clippy` component, named in `rust-toolchain.toml`).
+
+**Run it yourself.** `./mach clippy --locked -- -- --deny warnings`.
+
+### Linux build and test
+
+**What it does.** In this order, on `ubuntu-24.04` (4 processor cores, 16 GB of memory):
+
+1. **Prepare.** `uv`, `cargo-nextest` and `cargo-binstall` are downloaded at pinned versions and checked against SHA-256 sums. Then `./mach bootstrap --yes --skip-lints --skip-nextest` installs the system packages and the Rust toolchain, which is step 6 of [building.md](building.md) less the lint tools (the `Style` job has those) and `nextest` (which the job installs itself, so that its version and sum are ours). `crown` is installed with `cargo install --path support/crown --locked`.
+2. **Build.** `./mach build --use-crown --locked`, with `RUSTFLAGS=-D warnings`. This is the debug build of building.md, step 7, with three additions, all things Servo's own workflows do for their builds: `--locked` (the build fails if `Cargo.lock` would change), `--use-crown` (Servo's own lints for its Rust code, which catch rules about DOM objects and garbage collection that the compiler does not) and `-D warnings` (a compiler warning in our crates is an error; warnings in dependencies from crates.io are not).
+3. **Smoke test, Servo's: `xvfb-run ./mach smoketest`.** It starts servoshell on a page that closes itself (`tests/manual/close-on-load.html`) and requires it to exit cleanly, in a virtual display. Takes seconds.
+4. **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it. It loads four pages, a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`). It is the place in the workflow that was kept free for #5.
+5. **Script tests: `./mach test-scripts`.** The tests of `mach`'s own Python code (the tidy rules, the try-job parser, the build scripts). Seconds.
+6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, which `./mach test-unit` does not cover.
+7. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
+
+Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
+
+**Why `NEXTEST_RETRIES=2`.** Servo retries unit tests twice in its workflow, because of a test that fails by chance (Servo's issue 30683). A test that passes at the second try is reported as "flaky", not as a failure, and is still listed in the log. If a flaky test of ours shows up, fix it rather than raising the number.
+
+**Why `CARGO_PROFILE_DEV_DEBUG=line-tables-only`.** The debug profile normally writes the full debugging information. The jobs ask for line tables only, which is enough for a backtrace with file names and line numbers, and no use for a debugger, which nobody attaches to a CI run. The full information made the Windows unit tests take 28 min 15 s, against 10 min 44 s without it, and the Windows build 13 min 25 s and 18 min 9 s (two runs), against 11 min 41 s and 15 min 54 s. On Linux the build went from 10 min 38 s and 11 min 24 s to 9 min 10 s, and the unit tests from 11 min 47 s and 8 min 11 s to 5 min 30 s (see [How long they take](#how-long-they-take)). It is a setting of the runs only: a build on your own machine keeps full debugging information.
+
+**What it does not do.** It does not build in release mode, run the Web Platform Tests, or run any other platform. [What runs on every pull request, and what does not](#what-runs-on-every-pull-request-and-what-does-not) says why.
+
+**Run it yourself.** After the steps of [building.md](building.md) (this is how the job goes about it):
+
+```sh
+RUSTFLAGS='-D warnings' ./mach build --use-crown --locked   # crown: cargo install --path support/crown --locked
+xvfb-run ./mach smoketest                                   # or without xvfb-run, on a desktop
+RUSTFLAGS='-D warnings' ./mach build --use-crown --locked -p preck-headless
+target/debug/preck-headless smoke
+./mach test-scripts
+./mach test-unit
+cargo test -p preck-headless
+```
+
+### Windows build and test
+
+**What it does.** The same, on `windows-2022` (Windows Server 2022, 4 processor cores, 16 GB of memory), in PowerShell:
+
+1. **Prepare.** `uv` and `cargo-nextest` are downloaded at pinned versions and checked against SHA-256 sums. The Rust toolchain named in `rust-toolchain.toml` is installed with `rustup toolchain install`. `.\mach fetch` downloads the crates and the Windows build tools Servo keeps (`moztools`), and `.\mach bootstrap-gstreamer` downloads and unpacks GStreamer 1.22.8 from Servo's `servo-build-deps` releases. `crown` is installed as on Linux.
+2. **Build.** `.\mach build --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile.
+3. **Smoke test, Servo's: `.\mach smoketest`.**
+4. **Headless smoke test, issue #5:** `.\mach build --use-crown --locked -p preck-headless`, then `target\debug\preck-headless.exe smoke`. `docs/headless.md` says the program has been run on Linux only, so this is also its first run on Windows.
+5. **Unit tests: `.\mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=3` (Servo's figure for Windows).
+6. **Report.** The disk and memory used.
+
+There is no `mach test-scripts` step: it tests `mach`'s Python code, which is the same on both systems, and the Linux job runs it.
+
+**Why `.\mach bootstrap` is not run.** On Windows it installs CMake, LLVM, Ninja and the WiX tools with `winget`, and the runner has no `winget`. It does not need it: the image has CMake 3.31, Ninja 1.13 and LLVM 20.1 (the version Servo's workflows use), and the Visual Studio 2022 build tools that the build found and used (the build succeeded with them). WiX makes the installer (`.\mach package`), which the jobs do not run. The job installs the two things that `bootstrap` would have installed beyond these: the Rust toolchain, and GStreamer. Reading `python/servo/platform/windows.py` shows these are the only two, and `.\mach bootstrap-gstreamer` is the part of `bootstrap` that does the second. The job prints the versions of CMake, Ninja and Clang, so that a change of the runner image shows in the log.
+
+**Where the files are.** The code is checked out on the `D:` drive, which has 236 GB free at the start; `C:` has 82 GB. The build output goes next to the code, under `target\`, so on `D:`. Servo's own workflow moves it to `C:` when the checkout lands on `D:`, because it also copies `resources` there; ours does not need that.
+
+**Run it yourself.** On Windows 10 or 11, with the Visual Studio components, `uv` and `rustup` of [building.md](building.md#windows):
+
+```powershell
+.\mach bootstrap
+$env:RUSTFLAGS = '-D warnings'
+.\mach build --use-crown --locked
+.\mach smoketest
+.\mach test-unit
+```
+
+## What runs on every pull request, and what does not
+
+**On every pull request** (and every push to `dev` or `main`), in the six jobs above:
+
+| What | Where | Why it is on every pull request |
+| --- | --- | --- |
+| Debug build of servoshell, with `crown`, `--locked` and warnings as errors | Linux and Windows | A change that does not compile, or that adds a warning, or changes `Cargo.lock` without saying so, is the commonest breakage and must never reach `dev`. Windows is the first target, so it is not left to a later job. |
+| Servo's smoke test (`./mach smoketest`) | Linux and Windows | It shows that the program that was built starts and exits. About 2 to 5 seconds. |
+| Headless smoke test (`preck-headless smoke`) | Linux and Windows | It shows that pages load, run scripts, lay out and render, that failures are reported, and that runs are isolated. Seconds. |
+| Unit tests (`./mach test-unit`, 1,117 tests in 66 programs, and the `preck-headless` unit tests) | Linux and Windows | They are the project's own safety net. After the build they cost 5 to 11 minutes, which is the price of compiling the tests; running them takes under a minute. |
+| Script tests (`./mach test-scripts`) | Linux | They test `mach`'s Python code, which is the same on both systems. |
+| Clippy, warnings as errors | Linux | Rust's lints catch mistakes the compiler does not, at a cost of about 8 minutes. |
+
+**Not run on pull requests, and not run anywhere yet.** Each of these needs a decision that is not this job's to make: the rules for our workflows allow no schedule, no manual run and no other trigger, so "less often" can only mean "on a push to `dev` or `main`", and nothing needs that yet.
+
+| What | Measured cost | Why it is left out |
+| --- | --- | --- |
+| A release build (`--release`) and its smoke test | Linux: build 14 min 49 s. Windows: build 23 min 44 s. Both passed the smoke test. Measured once each, on this pull request, without the unit tests. | The debug build already compiles the same code and runs the same tests. A release build finds only what differs between the profiles (optimisation-dependent bugs, build-time errors in release-only code), and it would roughly double the wait on Windows. **Proposal:** a job that runs on a push to `main` only, so on each release, which is when it matters; it can be copied from the two jobs above with `--release`, and it needs its own pull request. |
+| Web Platform Tests (`./mach test-wpt`) | Not measured. Servo runs them in 20 chunks on its own runners, after a build. | Hours of runner time, a release build, and a test image that Servo builds and stores. Our engine is still Servo's, whose results Servo publishes. Worth doing when our changes affect behaviour. |
+| Servo's other test commands: `test-devtools`, the C API tests (`servo-capi-tests`), the build of `libservo` with the oldest supported Rust version | Not measured. | Nothing of ours uses them yet. Each can be added as a step when something does. |
+| Other platforms: macOS, Linux on ARM, Android, OpenHarmony | Not measured. | Not target platforms yet (the roadmap puts Windows first). |
+| Code coverage, benchmarks, and uploads of packages or timings | Not run. | Servo's versions need secrets (the coverage and benchmark services) or artefacts, which the rules forbid. |
+| `./mach package` | Not run. | It builds the installer and is needed for releases only. On Windows it needs WiX, which the runner does not have. |
+
 ## What every workflow has in common
 
 These follow the rules in the ticket for #4.
@@ -117,27 +209,87 @@ These follow the rules in the ticket for #4.
 - **No caches or artefacts.** Nothing is cached, uploaded or downloaded between runs, so a pull request cannot leave anything behind for `main` to pick up. The price is that every run fetches its tools afresh; the times below include that.
 - **Third-party actions.** Only `actions/checkout`, pinned to a full commit: `3d3c42e5aac5ba805825da76410c181273ba90b1`, which is `v7.0.1`. Everything else is a plain shell step.
 - **Concurrency.** Each workflow has its own group per pull request (`style-<number>`, and so on). A new push to a pull request cancels the run it makes out of date. Runs for `dev` and `main` are never cancelled, and use the branch name for the group.
-- **Pinned tools.** `uv` 0.11.16 (Servo's pin), `taplo` 0.10.0 and `cargo-deny` 0.20.2 (the version in `python/servo/platform/base.py`). Each has its SHA-256 sum in the workflow. To move one, change the version and the sum together, and keep `cargo-deny` the same in `style.yml` and `dependencies.yml`.
-- **Runner.** `ubuntu-24.04`, not `ubuntu-latest`, so that the image changes only when we say so. Each job has a `timeout-minutes`.
-- **Gitea runners later.** The steps are plain shell, plus `actions/checkout`, which Gitea's runners (built on `act`) can also run. The only GitHub specifics are `$GITHUB_PATH` and the `github.*` expressions, which `act` supports. The tools are downloaded for Linux on x86-64, so the runner must be that. Nothing here has been tried on Gitea.
+- **Pinned tools.** `uv` 0.11.16 (Servo's pin), `taplo` 0.10.0 and `cargo-deny` 0.20.2 (the version in `python/servo/platform/base.py`), `cargo-nextest` 0.9.140 (the version in Servo's workflows) and `cargo-binstall` 1.27.0 (the version `./mach bootstrap` installs, which would otherwise compile it for 4 minutes in each job). Each has its SHA-256 sum in the workflow, for Linux and for Windows where it is used on both. To move one, change the version and the sum together, and keep `cargo-deny` the same in `style.yml` and `dependencies.yml`.
+- **What is downloaded and not pinned.** `./mach bootstrap` and `.\mach bootstrap-gstreamer` fetch the system packages (`apt`), the Rust toolchain (`rust-toolchain.toml` names the version), GStreamer (Servo's `servo-build-deps` release, a fixed version, with no sum) and the crates (`Cargo.lock` names versions and sums, and `--locked` enforces them). Those are Servo's own steps, run as Servo runs them. The GStreamer download has no checksum in `python/servo/platform/windows.py`; if you want one, it is a change to that file.
+- **Runner.** `ubuntu-24.04` and `windows-2022`, not `ubuntu-latest` or `windows-latest`, so that the image changes only when we say so. Each job has a `timeout-minutes`: 10 or 30 for the three fast checks, 120 for `Clippy` and `Linux build and test`, 150 for `Windows build and test`. The limits of the build jobs are several times what the jobs use, so that a slow runner does not fail a good build; a job stuck for longer is cancelled.
+- **Gitea runners later.** The steps are plain shell (PowerShell on Windows), plus `actions/checkout`, which Gitea's runners (built on `act`) can also run. The only GitHub specifics are `$GITHUB_PATH`, `$RUNNER_TEMP` and the `github.*` expressions, which `act` supports. The Linux jobs download tools for Linux on x86-64 and use `apt`, `sudo` and `xvfb-run`, so the runner must be that; the line that moves the `apt` mirror is guarded and does nothing where the file it edits does not exist. The Windows job relies on what GitHub's `windows-2022` image has installed (CMake, Ninja, LLVM, Visual Studio's build tools, `rustup`), which a Gitea Windows runner would have to provide as well. Nothing here has been tried on Gitea.
 
 ## How long they take
 
-Measured on pull request #17 itself (https://github.com/Preckster/project-sisu/pull/17), first run, commit `e6dbff3`, on GitHub-hosted `ubuntu-24.04` runners. The three jobs run side by side, so the time a contributor waits is that of the slowest job.
+All six jobs start together, so the time a contributor waits is that of the slowest, `Windows build and test`.
+
+### The six checks
+
+Measured on pull request #30 itself (https://github.com/Preckster/project-sisu/pull/30), the run of 9 December 2026 that started at 18:38 UTC, on GitHub-hosted runners (4 cores and 16 GB of memory for both `ubuntu-24.04` and `windows-2022`; the figures differ by a few minutes from run to run, see below).
+
+| Job | Time | Where it went |
+| --- | --- | --- |
+| `Style` | 2 min 26 s | as before: the checkout, the tools, Rust and `./mach test-tidy` |
+| `Dependencies` | 1 min 14 s | as before |
+| `Sign-off` | 23 s | as before |
+| `Clippy` | 8 min 21 s | checkout 22 s, tools and `./mach bootstrap` 160 s, `./mach clippy` 313 s |
+| `Linux build and test` | 19 min 33 s | checkout 27 s, tools 2 s, `./mach bootstrap` 172 s, `crown` 2 s, **build 625 s**, Servo's smoke test 7 s, headless program 10 s and its smoke test 6 s, script tests 7 s, **unit tests 307 s**, `cargo test -p preck-headless` 1 s |
+| `Windows build and test` | 31 min 40 s | checkout 58 s, tools 8 s, Rust 49 s, `.\mach fetch` and GStreamer 187 s, `crown` 7 s, **build 874 s**, Servo's smoke test 4 s, headless program 16 s and its smoke test 12 s, **unit tests 672 s** |
+| **Wait for all six** | **31 min 44 s** | from the pull request being pushed to the last check finishing |
+| **Runner time, all six** | **63 min 37 s** | 2:26 + 1:14 + 0:23 + 8:21 + 19:33 + 31:40, of which 31:40 is Windows |
+
+Where the time goes in the two build jobs: the build itself is about half (46% on Windows, 53% on Linux), compiling and running the unit tests is a quarter to a third (the tests run in 39 s on Linux, 1,117 of them, and in 176 s on Windows, 1,109 of them with one skipped; the rest is compiling them), and the preparation takes under a fifth.
+
+**The figures vary.** Seven runs of the jobs were made while this page was written, each with the jobs as they were at the time:
+
+| Run (what was different) | `Linux build and test` | `Windows build and test` | `Clippy` |
+| --- | --- | --- | --- |
+| 1. Full debugging information; `./mach bootstrap` compiles `cargo-binstall` | 28 min 47 s (build 10 min 38 s, tests 11 min 47 s) | 46 min 31 s (build 13 min 25 s, tests 28 min 15 s) | 20 min 12 s (the `apt` mirror took 9 min) |
+| 2. `cargo-binstall` downloaded, `apt` mirror preferred | 23 min 35 s (build 11 min 24 s, tests 8 min 11 s) | build 18 min 9 s; cancelled by the next push during the tests | 8 min 35 s |
+| 3. As 2, with line tables only (the setting the jobs now have) | 17 min 43 s (build 9 min 10 s, tests 5 min 30 s) | 32 min 28 s (build 15 min 54 s, tests 10 min 44 s) | 7 min 50 s |
+| 4. As 3, with the headless smoke test (issue #5) and the report of disk and memory (the table above) | 19 min 33 s | 31 min 40 s | 8 min 21 s |
+| 5. As 4, with the documents of this page added (the jobs unchanged) | 14 min 36 s | 26 min 25 s | 10 min 5 s |
+| 6. As 5, after merging `dev` again (the jobs unchanged; a fast runner for Windows: build 8 min 20 s, tests 8 min 24 s) | 16 min 54 s | 21 min | 7 min 51 s |
+| 7. As 6, on the final head of pull request #30 (only documents changed) | 16 min 36 s | 26 min 20 s (build 11 min 41 s, tests 9 min 23 s) | 7 min 14 s |
+
+For the choice of line tables only, one more run measured the Windows build at 11 min 41 s and its unit tests at 9 min 31 s with that setting, on a separate copy of the workflow. The build of the same code on Windows has taken between 8 min 20 s and 18 min 9 s on different runners, so the figures above are not a promise. On Linux, expect 15 to 20 minutes, and on Windows 21 to 35.
+
+### Runner usage
+
+| | `Linux build and test` | `Windows build and test` | `Clippy` |
+| --- | --- | --- | --- |
+| Runner | `ubuntu-24.04`, 4 cores, 16 GB, 145 GB disk (57 GB used at the start) | `windows-2022`, 4 cores, 16 GB, `D:` for the code and the build output | `ubuntu-24.04`, as for Linux |
+| Memory, peak | 6,529 to 6,966 MiB in use over four runs, the file cache not counted (6,966 on the final head) | 11,822 to 15,631 MiB in use over four runs, out of 16,379 MiB: the lowest memory available was 4,077, 3,031, 4,557 and **748 MiB** (see below) | 4,563 to 4,612 MiB over four runs |
+| Disk added by the job | 36 GB: `target/` 27 GB, the rest the system packages, the Rust toolchains and the crates | 43 GB on `D:`, at the end | 9 GB (`target/` 2.9 GB) |
+| Disk left at the end | 52 GB of 145 GB | 118 GB free on `D:`, 82 GB free on `C:` | 80 GB of 145 GB |
+
+No runner ran out of memory or disk. The margins are: **memory on Windows**, which is small, and **disk on Linux**, where the job used a little under half of the 88 GB the runner has free at the start.
+
+**Memory on Windows, plainly.** Four runs measured it (the measurement was added in run 4, and the sampling is every five seconds, so a shorter dip may have been missed). The lowest memory available, out of 16,379 MiB, was:
+
+| Run | Lowest available | In use at the peak |
+| --- | --- | --- |
+| 48376366359 (run 4) | 4,077 MiB | 12,302 MiB |
+| 48383471592 (run 5) | 3,031 MiB | 13,348 MiB |
+| 48390934152 (run 6) | 4,557 MiB | 11,822 MiB |
+| 48395214466 (run 7, the final head of pull request #30) | **748 MiB** | **15,631 MiB, about 95%** |
+
+So the job has come within about 0.7 GiB of the runner's memory, and between runs the lowest figure varied by a factor of six. The counter, Windows' "Available MBytes", counts the file cache that Windows can give back as available, so 748 MiB is a real squeeze, not a failure: every one of the four runs passed. We do not know which step the dips came from; the job reports only the lowest figure. Treat the Windows job as one that could fail for lack of memory on a bad run, and look at it first when it does. On Linux the margin is wide (at most 6,966 MiB of 16 GB, in four runs).
+
+**What we propose if a Windows run fails for lack of memory** (none of this has been tried or measured, and none of it weakens what is built), in this order: fewer compiler jobs for the build and for compiling the tests, with `.\mach build -j 3` and `CARGO_BUILD_JOBS=3` set for `.\mach test-unit` (cargo reads that variable), which is slower and keeps fewer compiler processes in memory at once; then no debugging information at all, `CARGO_PROFILE_DEV_DEBUG=0` instead of `line-tables-only`, which makes the object files and the linker's work smaller. The jobs have not been changed, because the four passing runs do not show that either is needed, and each costs minutes on a job that is already the slowest. A failure for lack of memory should be reported in the pull request that finds it, with the run's number, and the fix made in its own pull request.
+
+**Disk.** Both leave room, but not for ever: `target/` will grow as we add crates and as Servo grows. If a job runs out, say so in the pull request that finds it, and propose a fix. The options for disk, none of them tried here and none of them weakening what is built: no debugging information at all (`CARGO_PROFILE_DEV_DEBUG=0`, which makes `target/` smaller); deleting what the runner image carries and we do not need (`/usr/local/lib/android`, `/usr/share/dotnet` and `/opt/ghc` on `ubuntu-24.04`, which Servo's workflows clear with a third-party action that we do not use). Dropping a test or a platform would weaken the checks, and is not on that list.
+
+**Cost.** GitHub rounds each job up to a whole minute when it counts billable time, which makes 3 + 2 + 1 + 9 + 20 + 32 = 67 minutes for one set of runs. This repository is public, and standard GitHub-hosted runners are free for public repositories, so the number GitHub reports as billable is 0 for each of the three build runs (`gh api repos/Preckster/project-sisu/actions/runs/<id>/timing`). On a private repository, Windows minutes count twice. On Gitea runners the cost will be whatever those runners cost: allow about 64 minutes of runner time, 32 of them on Windows, for each push to a pull request, and a Windows runner is needed, which Gitea has to be given.
+
+### The three fast checks
+
+Measured on pull request #17 itself (https://github.com/Preckster/project-sisu/pull/17), first run, commit `e6dbff3`, on GitHub-hosted `ubuntu-24.04` runners.
 
 | Job | Time | Where it went |
 | --- | --- | --- |
 | `Style` | 2 min 11 s | checkout 22 s, tools 2 s, Rust 19 s, `./mach test-tidy` 82 s |
 | `Dependencies` | 1 min 15 s | checkout 24 s, tools under 1 s, Rust 20 s, `cargo deny` 26 s |
 | `Sign-off` | 8 s | checkout 5 s, check under 1 s |
-| **Wait for all three** | **2 min 15 s** | from the pull request being opened to the last check finishing |
-| **Runner time, all three** | **3 min 34 s** | 131 s + 75 s + 8 s |
 
-A second run, on a throwaway pull request with a badly formatted Rust function (run 48340685342), took 2 min 41 s for `Style`, 1 min 19 s for `Dependencies` and 10 s for `Sign-off`: 4 min 10 s of runner time. Expect the first figure to vary by about 30 seconds from run to run.
+A second run, on a throwaway pull request with a badly formatted Rust function (run 48340685342), took 2 min 41 s for `Style`, 1 min 19 s for `Dependencies` and 10 s for `Sign-off`. Expect the first figure to vary by about 30 seconds from run to run.
 
 The check on direct engine calls added one step to `Style` (pull request #47, run 48382787004): the step took 1 s, and `Style` took 2 min 11 s as a whole, which is what it took before. On a throwaway pull request that adds an import to a file that is not on the list (run 48382833215), `Style` failed after 28 s, at that step, and the log named the file.
-
-**Runner usage.** GitHub rounds each job up to a whole minute when it counts billable time, which makes 3 + 2 + 1 = 6 minutes for one set of runs. This repository is public, and standard GitHub-hosted runners are free for public repositories, so the number GitHub reports as billable is 0 (`gh api repos/Preckster/project-sisu/actions/runs/<id>/timing`). On Gitea runners the cost will be whatever those runners cost: allow about 3.5 to 4 minutes of runner time for each push to a pull request.
 
 ## How we know that nothing runs for `servo-upstream`
 
@@ -146,7 +298,7 @@ The branch `servo-upstream` holds Servo's own `.github/workflows` in its tree, b
 1. **Our triggers name `main` and `dev` only.** Each file has `push: branches: [main, dev]` and `pull_request: branches: [main, dev]`. A push to `servo-upstream` matches neither. A pull request whose base branch is neither `main` nor `dev` does not match the second. Check: `git grep -n -A2 -E '^  (push|pull_request):' -- .github/workflows`.
 2. **Our workflows are not in the branch.** A push runs the workflow files in the tree that was pushed. `servo-upstream` has none of ours.
 3. **Servo's workflows in that branch do not start on a push to it.** Read at the tip of `servo-upstream`, every `push:` trigger of Servo's lists branches (`main`, `try`, `release/**`, `gh-readonly-queue/**`) and none of those names matches `servo-upstream`. This is step 3 of "A later upstream merge" in the decision record, and it has to be repeated before each monthly push.
-4. **Observed.** After this pull request, and three throwaway pull requests with branches pushed and deleted, `gh api "repos/Preckster/project-sisu/actions/runs?branch=servo-upstream" --jq .total_count` prints `0`, and the list of the head branches of every run in the repository holds no `servo-upstream`. The branches pushed for the throwaway pull requests started pull request runs only, and no run for the push itself. That is the branch filter at work on a branch that is not `main`.
+4. **Observed.** After the pull request of #4, the three throwaway pull requests of its demonstrations, the pull request of #16 and its throwaway demonstration, with branches pushed and deleted, `gh api "repos/Preckster/project-sisu/actions/runs?branch=servo-upstream" --jq .total_count` prints `0`, and the list of the head branches of every run in the repository holds no `servo-upstream`. The branches pushed for the throwaway pull requests started pull request runs only, and no run for the push itself. That is the branch filter at work on a branch that is not `main`.
 
 **One gap, outside our workflows.** Two of Servo's workflows (`main.yml`, with `branches: ["**"]`, and `wpt-image.yml`, with no branch list) start on any pull request, whatever its base. A pull request whose **base** is `servo-upstream` would therefore start them, from that branch's own files. No part of our process opens a pull request against `servo-upstream`, since nobody commits to it. Do not open one. The comparison page `https://github.com/Preckster/project-sisu/compare/servo-upstream...dev` is for reading only; do not press "Create pull request" on it.
 
@@ -160,9 +312,9 @@ Two branches are protected, and so is `servo-upstream`:
 - **`main`**, which moves only at a release. It has the same rules, with one change: only a merge commit can land a pull request on it.
 - **`servo-upstream`**, unchanged since #4.
 
-This section gives the changes needed from the state of the repository today. Today there are two rulesets: `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). `dev` has none. Read them with `gh api repos/Preckster/project-sisu/rulesets/<id>`.
+This section gives the changes needed from the state of the repository on 9 December 2026, read with `gh api repos/Preckster/project-sisu/rulesets`. There are three rulesets: `29120974` (`dev: pull requests and checks`), `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). The first two were made from the commands of issue #25 and require `Style`, `Dependencies` and `Sign-off`. Read any of them with `gh api repos/Preckster/project-sisu/rulesets/<id>`.
 
-They are applied after the pull request that adds this text is merged, not before. Until then `dev` has no workflow that runs for its pull requests, so a required check on `dev` would never report and nothing could be merged.
+The change is to add the three jobs of issue #16 to the required checks of `dev` and `main`. It is applied after the pull request that adds the jobs has been merged and the jobs have proved stable, not before: a required check that no workflow produces would never report, and nothing could be merged.
 
 ### Rulesets, not classic branch protection
 
@@ -174,18 +326,20 @@ GitHub has two ways to say the same thing: classic branch protection rules (`PUT
 - **One place to look.** `gh api repos/Preckster/project-sisu/rules/branches/<branch>` lists every rule that applies to a branch, from whatever source.
 - **GitHub's own direction.** Rulesets are where GitHub puts new rules.
 
-Classic protection would do the job too. Its costs: no explicit empty bypass list, and the merge methods stay a repository-wide setting. Rulesets cost one more thing: `POST` creates a ruleset and never updates one, so do not run a `POST` twice. To change a ruleset, use `PUT` on its id with the whole body (the rules are replaced, not merged), as the second command below does.[4]
+Classic protection would do the job too. Its costs: no explicit empty bypass list, and the merge methods stay a repository-wide setting. Rulesets cost one more thing: `POST` creates a ruleset and never updates one, so do not run a `POST` twice. To change a ruleset, use `PUT` on its id with the whole body (the rules are replaced, not merged), as the commands below do.[4]
 
 Neither kind is read by Gitea. The mirror (#8) needs its own protection settings.
 
-### The two commands
+### The two commands: adding the three build jobs as required checks
 
-Run them with `gh` logged in as an account that administers the repository, in this order. The names of the checks are those of the jobs above; `15368` is the id of the GitHub Actions app, so that only a check made by Actions counts, not a status that someone set by hand with the same name.
+Issue #16 adds the jobs `Clippy`, `Linux build and test` and `Windows build and test`. They are not required until the owner or the orchestrator runs the two commands below, **once the jobs have proved stable** (see [Before and after applying](#before-and-after-applying)). Until then they run and report on every pull request, and a red one does not stop a merge.
 
-**1. A new ruleset for `dev`** (`POST`, once):
+Each command is a `PUT` on the id of an existing ruleset, with the whole body: the rules are replaced, not merged. Both bodies are what `gh api repos/Preckster/project-sisu/rulesets/<id>` returns today, less the fields GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass`, `_links`), with exactly one change in each: three more entries in `required_status_checks`. Run them with `gh` logged in as an account that administers the repository. The names of the checks are those of the jobs; `15368` is the id of the GitHub Actions app, so that only a check made by Actions counts, not a status that someone set by hand with the same name.
+
+**1. `dev`** (ruleset `29120974`, `dev: pull requests and checks`):
 
 ```sh
-gh api --method POST repos/Preckster/project-sisu/rulesets --input - <<'JSON'
+gh api --method PUT repos/Preckster/project-sisu/rulesets/29120974 --input - <<'JSON'
 {
   "name": "dev: pull requests and checks",
   "target": "branch",
@@ -221,7 +375,10 @@ gh api --method POST repos/Preckster/project-sisu/rulesets --input - <<'JSON'
         "required_status_checks": [
           { "context": "Style", "integration_id": 15368 },
           { "context": "Dependencies", "integration_id": 15368 },
-          { "context": "Sign-off", "integration_id": 15368 }
+          { "context": "Sign-off", "integration_id": 15368 },
+          { "context": "Clippy", "integration_id": 15368 },
+          { "context": "Linux build and test", "integration_id": 15368 },
+          { "context": "Windows build and test", "integration_id": 15368 }
         ]
       }
     }
@@ -230,7 +387,7 @@ gh api --method POST repos/Preckster/project-sisu/rulesets --input - <<'JSON'
 JSON
 ```
 
-**2. A change to the existing ruleset for `main`** (`PUT`, on id `29118210`). The body is the whole of what `gh api repos/Preckster/project-sisu/rulesets/29118210` returns today, less the fields GitHub fills in itself, with one change: `allowed_merge_methods` is `["merge"]` and no longer `["merge", "squash", "rebase"]`.
+**2. `main`** (ruleset `29118210`, `main: pull requests and checks`). The same, with `refs/heads/main`, and with `allowed_merge_methods` `["merge"]` as it is today:
 
 ```sh
 gh api --method PUT repos/Preckster/project-sisu/rulesets/29118210 --input - <<'JSON'
@@ -269,7 +426,10 @@ gh api --method PUT repos/Preckster/project-sisu/rulesets/29118210 --input - <<'
         "required_status_checks": [
           { "context": "Style", "integration_id": 15368 },
           { "context": "Dependencies", "integration_id": 15368 },
-          { "context": "Sign-off", "integration_id": 15368 }
+          { "context": "Sign-off", "integration_id": 15368 },
+          { "context": "Clippy", "integration_id": 15368 },
+          { "context": "Linux build and test", "integration_id": 15368 },
+          { "context": "Windows build and test", "integration_id": 15368 }
         ]
       }
     }
@@ -278,20 +438,19 @@ gh api --method PUT repos/Preckster/project-sisu/rulesets/29118210 --input - <<'
 JSON
 ```
 
-The ruleset for `servo-upstream` (`29118211`) needs no change.
+The ruleset for `servo-upstream` (`29118211`) needs no change. Running a command a second time changes nothing.
 
 Afterwards, read the result (these only read):
 
 ```sh
-gh api repos/Preckster/project-sisu/rulesets --jq '.[] | [.id, .name, .enforcement] | @tsv'
+gh api repos/Preckster/project-sisu/rulesets/29120974 --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
+gh api repos/Preckster/project-sisu/rulesets/29118210 --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
 gh api repos/Preckster/project-sisu/rules/branches/dev --jq '.[].type'
 gh api repos/Preckster/project-sisu/rules/branches/main --jq '.[].type'
-gh api repos/Preckster/project-sisu/rules/branches/servo-upstream --jq '.[].type'
 gh api repos/Preckster/project-sisu/rulesets/29118210 --jq '.rules[] | select(.type == "pull_request") | .parameters.allowed_merge_methods'
-gh api repos/Preckster/project-sisu --jq .default_branch
 ```
 
-The first should list three rulesets. The second and third should each print `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks` (in some order), and the fourth `deletion` and `non_fast_forward` only. The fifth should print `["merge"]`, and the last one `dev`.
+The first two should each print the six names, `Style`, `Dependencies`, `Sign-off`, `Clippy`, `Linux build and test` and `Windows build and test`. The third and fourth should each print `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks` (in some order). The fifth should still print `["merge"]`.
 
 ### What each setting does, and why
 
@@ -300,9 +459,9 @@ The first should list three rulesets. The second and third should each print `de
 | Setting | Value | Why |
 | --- | --- | --- |
 | Changes only through pull requests (`pull_request`) | on, with 0 required approvals | `CONTRIBUTING.md`: "Nothing lands on `dev` or `main` without a pull request." Zero approvals, because GitHub does not let an author approve their own pull request, and today the pull requests are opened and merged from the owner's account. The review still happens, in the pull request, but GitHub does not count it. Raise the number when there is a second maintainer. |
-| Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` | The point of this page. A pull request cannot be merged until all three have passed on its latest commit. |
+| Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` today; with issue #16, also `Clippy`, `Linux build and test` and `Windows build and test` | The point of this page. A pull request cannot be merged until all of them have passed on its latest commit. |
 | Checks pinned to GitHub Actions (`integration_id: 15368`) | on | Anyone with write access can set a commit status by hand. Pinning the source means only the real workflow's result counts. |
-| Branch must be up to date (`strict_required_status_checks_policy`) | off | With it on, every merge would force every other open pull request to be updated and to run all three checks again, about 4 minutes each. The three checks run again on `dev` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own. |
+| Branch must be up to date (`strict_required_status_checks_policy`) | off | With it on, every merge would force every other open pull request to be updated and to run all six checks again, which is about 21 to 35 minutes for the Windows job alone. The checks run again on `dev` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own. |
 | No bypass (`bypass_actors: []`) | nobody | With an empty list, even the owner's account goes through a pull request. Note that an administrator can still edit the ruleset itself. |
 | Force pushes blocked (`non_fast_forward`) | on | History on `dev` is shared, and the record's history is never rewritten. |
 | Deletion blocked (`deletion`) | on | `dev` is the default branch and the repository would be left without one. |
@@ -315,7 +474,7 @@ The first should list three rulesets. The second and third should each print `de
 | Setting | Value | Why |
 | --- | --- | --- |
 | Merge method (`allowed_merge_methods`) | `merge` only | A release is a pull request from `dev` into `main`, and it must be merged with a merge commit. A squash or a rebase would give `main` commits that `dev` does not have, and every later release would conflict with them (`docs/decisions/0002-dev-and-main.md`). With `merge` as the only method, GitHub refuses the other two for any pull request into `main`. |
-| Everything else | as for `dev` | Pull requests only, the three checks pinned to GitHub Actions, no bypass, no force pushes, no deletion, and linear history and signed commits left off for the reasons above. Deletion is blocked because released history is permanent. |
+| Everything else | as for `dev` | Pull requests only, the same required checks pinned to GitHub Actions, no bypass, no force pushes, no deletion, and linear history and signed commits left off for the reasons above. Deletion is blocked because released history is permanent. |
 
 The ruleset does not say that only `dev` may be the head of a pull request into `main`. Nothing in GitHub's rulesets can say it. It is a rule for the people who merge: a pull request into `main` is a release, and a release comes from `dev`.
 
@@ -329,16 +488,18 @@ The ruleset does not say that only `dev` may be the head of a pull request into 
 
 ### Before and after applying
 
-- Apply them only after this page has been merged into `dev`, and after the checks have run on `dev` at least once (the merge itself does that), so that GitHub knows the three names for it. Apply the `dev` ruleset first, then the change to `main`.
-- Pull requests that were opened before this page was merged, against `main`, run under the old triggers. A pull request into `main` that is not a release has no place in the new flow: close it and open it again against `dev`.
-- Once the ruleset for `main` is changed, the first release shows whether it works as intended: its pull request offers "Create a merge commit" only. Check that the `Sign-off` check passes on it, since it reads a release differently from other pull requests (the section on `Sign-off` above).
+- **When to apply the two commands.** After the pull request of issue #16 is merged, the first push run on `dev` has passed all six checks (the merge itself starts it), and the jobs have been seen to pass on a few pull requests in a row, so that nothing red for a reason of the runner holds up a merge. Apply `dev` first, then `main`. Do not apply them in the middle of a release.
+- **Open pull requests do not get the new jobs by themselves.** GitHub starts a workflow for a pull request when the pull request is opened or pushed to, and it takes the workflow files from the merge of the branch with its base. A pull request that was last pushed to before #16 was merged has no run of the three new jobs, so, once they are required, it would wait for them for ever. Push to it again (or close and reopen it) to start them. Do this after the commands, and look at each open pull request.
+- **A required job that fails for a reason of the runner.** If GitHub changes the image of `ubuntu-24.04` or `windows-2022` and a job fails with no change of ours (the first thing the Windows job prints is the versions of the tools the image provides), the fix is a pull request that adapts the workflow. Until then, nothing can be merged. The commands can be undone with the same `PUT` and the three names taken out, which is the break-glass step; say so in the pull request if it is used.
+- Pull requests that were opened before the two-branch flow, against `main`, run under the old triggers. A pull request into `main` that is not a release has no place in the new flow: close it and open it again against `dev`.
+- Once the ruleset for `main` has `merge` as its only method (issue #25), the first release shows whether it works as intended: its pull request offers "Create a merge commit" only. Check that the `Sign-off` check passes on it, since it reads a release differently from other pull requests (the section on `Sign-off` above). The build jobs run on that pull request too, since it is a pull request into `main`.
 - The decision record asks (section "Consequences for other issues", for #4) that once the branches are protected, someone tries "Sync fork" once to confirm that it is refused. Now that `dev` is the default branch, the button is on `dev`. It should be refused, since it writes to the branch without a pull request. If it is not, tell the owner: classic branch protection has an explicit `allow_fork_syncing` setting (default `false`) that would then be added on top.
 - The next monthly move of `servo-upstream` is the real test of its ruleset. Before it, `git push origin servo-upstream:refs/heads/servo-upstream` (the branch pushed to itself, which changes nothing) must still be accepted.
-- Issue #25 stays open until the commands have been run and the reads above give the expected answer.
+- Issue #16 stays open until the two commands have been run and the reads above give the expected answer.
 
 ## Checked against GitHub's documentation
 
-The shape of the bodies of both commands was compared with GitHub's published description of the REST API (the 2022-11-28 version, from `github/rest-api-description`), field by field: the top-level fields `name`, `target`, `enforcement`, `bypass_actors`, `conditions.ref_name.include/exclude` and `rules`, which the create call (`POST`) and the update call (`PUT`, operation `repos/update-repo-ruleset`) both take; the rule types `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`; the five fields that `pull_request` requires (`required_approving_review_count`, `dismiss_stale_reviews_on_push`, `require_code_owner_review`, `require_last_push_approval`, `required_review_thread_resolution`), the two optional ones that GitHub returns for ruleset `29118210` (`required_reviewers` and `require_extra_approval_for_unattributed_changes`), and the two that `required_status_checks` requires (`required_status_checks`, `strict_required_status_checks_policy`); `allowed_merge_methods` taking `merge`, `squash` and `rebase`; and `integration_id` as an integer. The body of the `PUT` was also compared with the output of `gh api repos/Preckster/project-sisu/rulesets/29118210`, read on 9 December 2026: leaving out the fields that GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass` and `_links`), the only difference is `allowed_merge_methods`. The commands themselves were not run, because workers may not write through `gh api`.
+The shape of the bodies of both commands was compared with GitHub's published description of the REST API (the 2022-11-28 version, from `github/rest-api-description`), field by field: the top-level fields `name`, `target`, `enforcement`, `bypass_actors`, `conditions.ref_name.include/exclude` and `rules`, which the update call (`PUT`, operation `repos/update-repo-ruleset`) takes; the rule types `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`; the five fields that `pull_request` requires (`required_approving_review_count`, `dismiss_stale_reviews_on_push`, `require_code_owner_review`, `require_last_push_approval`, `required_review_thread_resolution`), the two optional ones that GitHub returns for both rulesets (`required_reviewers` and `require_extra_approval_for_unattributed_changes`), and the two that `required_status_checks` requires (`required_status_checks`, `strict_required_status_checks_policy`); `allowed_merge_methods` taking `merge`, `squash` and `rebase`; and `integration_id` as an integer. The bodies were also compared with the output of `gh api repos/Preckster/project-sisu/rulesets/29120974` and of `.../29118210`, read on 9 December 2026: leaving out the fields that GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass` and `_links`), the only difference is the three added entries in `required_status_checks`. The commands themselves were not run, because workers may not write through `gh api`.
 
 ## Sources
 
