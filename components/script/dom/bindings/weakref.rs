@@ -7,6 +7,7 @@ use std::mem;
 use std::ops::{Deref, DerefMut, Drop};
 
 use js::jsapi::JSTracer;
+use js::rust::wrappers2::JS_NewObject;
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use script_bindings::cell::DomRefCell;
 pub(crate) use script_bindings::weakref::*;
