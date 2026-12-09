@@ -1,0 +1,52 @@
+# Temporary: reads what the hosted runners have. Removed before this pull request is merged.
+
+name: Probe
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Probe Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Look
+        run: |
+          nproc; free -g; df -h; lscpu | grep 'Model name'
+          cat /etc/os-release | head -3
+          which clang cmake ninja python3 rustup cargo xvfb-run || true
+          rustup --version || true
+          ls /opt /usr/local/lib | head -40
+          ls /opt/hostedtoolcache | head
+  windows:
+    name: Probe Windows
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Look
+        shell: pwsh
+        run: |
+          $env:NUMBER_OF_PROCESSORS
+          Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory,Caption,Version | Format-List
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name,Used,Free
+          Get-CimInstance Win32_Processor | Select-Object Name
+          $env:GITHUB_WORKSPACE
+          foreach ($t in 'clang-cl','clang','lld-link','cmake','ninja','python','uv','rustup','cargo','winget','git','choco','7z','curl','nasm','make','bash') {
+            $c = Get-Command $t -ErrorAction SilentlyContinue
+            "{0}: {1}" -f $t, ($c.Source)
+          }
+          clang-cl --version
+          cmake --version
+          ninja --version
+          rustup --version
+          rustup toolchain list
+          winget --version
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -products * -format json | Select-String '"displayName"|"installationVersion"'
+          ls "$env:ProgramFiles\LLVM\bin" | Select-Object -First 5
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' | Select-Object Name
+          Get-Content "$env:RUNNER_TOOL_CACHE" -ErrorAction SilentlyContinue
