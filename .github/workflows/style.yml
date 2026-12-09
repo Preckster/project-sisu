@@ -1,0 +1,93 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Style: Servo's own tidy check, which covers the licence headers, line and
+# file rules, the Python and WebIDL lints, and the formatting of Rust, Python
+# and TOML files. See docs/checks.md.
+
+name: Style
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: style-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  style:
+    name: Style
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Keep uv in step with Servo's own pin, and taplo and cargo-deny with
+      # python/servo/platform/base.py. Each download is checked against a
+      # SHA-256 sum before it is unpacked.
+      UV_VERSION: 0.11.16
+      UV_SHA256: 74947fe2c03315cf07e82ab3acc703eddef01aba4d5232a98e4c6825ec116131
+      TAPLO_VERSION: 0.10.0
+      TAPLO_SHA256: 8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
+      CARGO_DENY_VERSION: 0.20.2
+      CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv, taplo and cargo-deny
+        run: |
+          set -euo pipefail
+          bin="$HOME/.local/bin"
+          tmp="$(mktemp -d)"
+          mkdir -p "$bin"
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $tmp/uv.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/uv.tar.gz" -C "$bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/taplo.gz" \
+            "https://github.com/tamasfe/taplo/releases/download/${TAPLO_VERSION}/taplo-linux-x86_64.gz"
+          echo "${TAPLO_SHA256}  $tmp/taplo.gz" | sha256sum -c -
+          gunzip -c "$tmp/taplo.gz" > "$bin/taplo"
+          chmod +x "$bin/taplo"
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/cargo-deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $tmp/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/cargo-deny.tar.gz" -C "$bin" --strip-components=1 \
+            "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny"
+
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Install the Rust toolchain named in rust-toolchain.toml
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          test -n "$channel"
+          # Only rustfmt is needed here; the other components in the file are for builds.
+          rustup toolchain install "$channel" --profile minimal --component rustfmt
+          cargo --version
+          cargo fmt --version
+
+      - name: Tidy and formatting (./mach test-tidy)
+        run: ./mach test-tidy --no-progress --all

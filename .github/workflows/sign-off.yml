@@ -1,0 +1,100 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Sign-off: every commit that a pull request adds carries a Signed-off-by line.
+# Only the pull request's own commits are looked at: commits that are already
+# on the base branch, or on servo-upstream (Servo's own history), are left out.
+# See docs/checks.md.
+
+name: Sign-off
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign-off-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sign-off:
+    name: Sign-off
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the history, without any files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # On a pull request, the branch's own tip, not GitHub's test merge.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # All branches are needed to tell our commits from Servo's. The
+          # filter leaves out file contents; only commit messages are read.
+          fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Check for a Signed-off-by line on each commit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Commits that are on servo-upstream are Servo's, not ours.
+          exclude=()
+          if git rev-parse --verify --quiet refs/remotes/origin/servo-upstream >/dev/null; then
+            exclude+=(refs/remotes/origin/servo-upstream)
+          fi
+
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # The pull request's own commits, merge commits included: the
+            # commits reachable from its tip and not from the base branch.
+            exclude+=("refs/remotes/origin/$BASE_REF")
+            merges=()
+          else
+            # A push to main: the commits this push added. GitHub makes the merge
+            # commit of "Create a merge commit" itself, and it has no sign-off.
+            merges=(--no-merges)
+            if [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
+              exclude+=("$TIP^")
+            else
+              exclude+=("$PUSH_BEFORE")
+            fi
+          fi
+
+          commits="$(git rev-list "${merges[@]}" "$TIP" --not "${exclude[@]}")"
+          if [ -z "$commits" ]; then
+            echo "No commits to check."
+            exit 0
+          fi
+          echo "Commits to check: $(echo "$commits" | wc -l)"
+
+          missing=0
+          for commit in $commits; do
+            if git show -s --format=%B "$commit" \
+                | grep -Eq '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$'; then
+              echo "ok       $(git show -s --format='%h  %s' "$commit")"
+            else
+              echo "MISSING  $(git show -s --format='%h  %s' "$commit")"
+              missing=$((missing + 1))
+            fi
+          done
+
+          if [ "$missing" -ne 0 ]; then
+            echo
+            echo "$missing commit(s) have no Signed-off-by line."
+            echo "Add one with 'git commit -s'. For commits already made, run"
+            echo "'git rebase --signoff origin/main' and push again."
+            exit 1
+          fi
