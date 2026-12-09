@@ -37,6 +37,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
+      # Line tables are enough for backtraces. Full debug information made the
+      # Windows test build three times slower (see docs/checks.md).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The runner's own LLVM (20.1), the version Servo's workflows install.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       RUSTUP_WINDOWS_PATH_ADD_BIN: "1"

@@ -39,6 +39,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
+      # Line tables are enough for backtraces. Full debug information made the
+      # Windows test build three times slower (see docs/checks.md).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
