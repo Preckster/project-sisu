@@ -386,7 +386,7 @@ $ git show --stat --format= HEAD
 
 The root manifest named it as `git = "file://<path>"` with the second commit as `rev`, and `allow-git` held the same address. For `cargo-deny` it is a Git source like any other: not allowed until its address is in `allow-git`.
 
-The first three rows, the two comparisons and the probe were run with `dev` at `e61b8e4`; the rest with `dev` at `48e19d9`.
+The first three rows, the two comparisons and the probe were run with `dev` at `e61b8e4`; the rest with `dev` at `48e19d9`. The one exception is the SpiderMonkey row: it used a debug build of `servoshell` that already existed that day, made from a branch of this repository, and was not rebuilt for this record.
 
 | Run | Result |
 | --- | --- |
