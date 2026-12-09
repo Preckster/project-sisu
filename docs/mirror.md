@@ -9,6 +9,7 @@ This repository is copied to Preck.Dev's own Gitea server as a backup. GitHub st
 | Source of truth | `https://github.com/Preckster/project-sisu` |
 | Backup mirror | `https://gitea.preck.dev/Browser-bot/project-sisu` |
 | Issues on Gitea | The same repository, `Browser-bot/project-sisu` |
+| Branches that are copied | All of them: `dev` (the default branch on GitHub, where work lands), `main` (releases) and `servo-upstream` (pristine Servo) |
 
 The Gitea repository is **private** for now. Only the `Browser-bot` account and Gitea's administrators can see it. If it is made public later, change this page in the same pull request.
 
@@ -16,7 +17,7 @@ The Gitea repository is **private** for now. Only the `Browser-bot` account and 
 
 The Gitea repository is a pull mirror, created with Gitea's migrate API (`POST /api/v1/repos/migrate` with `"mirror": true` and `"mirror_interval": "10m"`). Gitea itself fetches from GitHub on a ten-minute interval. This design needs no credentials on the GitHub side and no scheduled job on the host, because the GitHub repository is public.
 
-Each sync copies every branch and every tag. A branch that moves, including a forced move, is moved on the mirror too. A branch or tag that is deleted on GitHub is deleted on the mirror at the next sync. Pull request references (`refs/pull/*`) are not copied. No branch is listed by name, so `servo-upstream` and any other branch added later are picked up automatically.
+Each sync copies every branch and every tag. A branch that moves, including a forced move, is moved on the mirror too. A branch or tag that is deleted on GitHub is deleted on the mirror at the next sync. Pull request references (`refs/pull/*`) are not copied. No branch is listed by name, so `dev`, `main`, `servo-upstream` and any other branch added later are picked up automatically. `main` moves only at a release, and `dev` moves with every merged pull request, so expect `dev` to be the branch that changes on the mirror.
 
 In practice a new commit reaches the mirror within about twenty minutes. Gitea checks which mirrors are due only every ten minutes, so a mirror that falls just short of being due waits for the next check. The first test of this mirror took 19 minutes. Use the manual sync below when a change is needed sooner.
 
@@ -26,7 +27,7 @@ Because the mirror only pulls, a commit pushed to the Gitea copy would be discar
 
 Servo's own workflows sit in `.github/workflows` on some branches (for example `servo-upstream`), and Gitea reads that directory. Gitea Actions are therefore **turned off** for the mirror repository (`has_actions` is `false`), so a sync never starts a workflow on Gitea. When `servo-upstream` and its 28 workflow files first reached the mirror, the repository still showed zero runs. Do not turn Actions on for this repository. Builds and checks run on GitHub.
 
-To confirm it, check that the repository reports Actions as off and has never run anything, even though `servo-upstream` carries Servo's workflow files. (The workflows endpoint lists the workflow files that Gitea finds on `main`, three of them when this was written. That listing alone starts nothing.)
+To confirm it, check that the repository reports Actions as off and has never run anything, even though `servo-upstream` carries Servo's workflow files. (The workflows endpoint lists the workflow files that Gitea finds on the repository's default branch: `main`, three of them, when this was written. GitHub's default branch is now `dev`, and whether Gitea's follows it was not checked. `dev` and `main` carry the same three workflows. That listing alone starts nothing.)
 
 ```sh
 curl -s -H "Authorization: token ${GITEA_TOKEN}" \
