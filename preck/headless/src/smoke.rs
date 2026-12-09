@@ -1,0 +1,270 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The smoke test: load local test pages through the headless program and check them.
+//!
+//! Two kinds of check run, each in new engine processes:
+//!
+//! * **Pages.** Every `name.html` in the pages directory is loaded over HTTP from a local server,
+//!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot.
+//! * **Isolation.** A probe page leaves a cookie, local storage, session storage and a cached
+//!   script behind. A second run must find none of them, and must fetch the script again without
+//!   a validator. A control inside the first run checks that the probe can see its own marks, so
+//!   that "found nothing" means something.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::error::{Error, Result, ResultExt};
+use crate::expect::Expectation;
+use crate::load::{LoadOptions, Run, collect_page, load_page};
+use crate::server::Server;
+use crate::shell::find_servoshell;
+
+/// What the smoke test is told to do.
+#[derive(Clone, Debug)]
+pub struct SmokeOptions {
+    /// The directory with the test pages and their `.expect` files.
+    pub pages_dir: PathBuf,
+    pub load: LoadOptions,
+    /// Save each page's screenshot and text here, as `name.png` and `name.txt`.
+    pub out_dir: Option<PathBuf>,
+    /// Leave out the isolation check.
+    pub skip_isolation: bool,
+}
+
+/// The outcome of one check.
+#[derive(Debug)]
+pub struct CheckResult {
+    pub name: String,
+    pub problems: Vec<String>,
+}
+
+impl CheckResult {
+    pub fn passed(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+/// Runs the smoke test, printing one line per check as it finishes. An `Err` means the test could
+/// not be run at all (no servoshell, no pages); failed checks are in the returned results.
+pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
+    let pages = list_pages(&options.pages_dir)?;
+    // Without the engine nothing can be tested: say so once, as "could not run".
+    find_servoshell(options.load.shell.servoshell.as_deref())?;
+    if let Some(out_dir) = &options.out_dir {
+        fs::create_dir_all(out_dir).context(format!("cannot create {}", out_dir.display()))?;
+    }
+    let server = Server::start(&options.pages_dir)?;
+    let mut results = Vec::new();
+    let mut report = |result: CheckResult| {
+        print_result(&result);
+        results.push(result);
+    };
+
+    for (index, page) in pages.iter().enumerate() {
+        server.set_run(index + 1);
+        report(check_page(&server, page, options));
+    }
+    if !options.skip_isolation {
+        server.set_run(1_000);
+        report(check_isolation(&server, options));
+    }
+    Ok(results)
+}
+
+fn print_result(result: &CheckResult) {
+    if result.passed() {
+        println!("ok    {}", result.name);
+    } else {
+        println!("FAIL  {}", result.name);
+        for problem in &result.problems {
+            println!("        {problem}");
+        }
+    }
+}
+
+/// The names (without extension) of the pages in a directory, sorted.
+fn list_pages(dir: &Path) -> Result<Vec<String>> {
+    let entries =
+        fs::read_dir(dir).context(format!("cannot read the pages directory {}", dir.display()))?;
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "html")
+        })
+        .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(Error::new(format!(
+            "no .html pages in {}: a smoke test that tests nothing must not pass",
+            dir.display()
+        )));
+    }
+    Ok(names)
+}
+
+fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!("{name}.html"),
+        problems: Vec::new(),
+    };
+    let expectation = match fs::read_to_string(options.pages_dir.join(format!("{name}.expect")))
+        .map_err(Error::from)
+        .and_then(|source| Expectation::parse(&source))
+    {
+        Ok(expectation) => expectation,
+        Err(error) => {
+            result.problems.push(format!("{name}.expect: {error}"));
+            return result;
+        },
+    };
+    let page = match load_page(&server.url(&format!("/{name}.html")), &options.load) {
+        Ok(page) => page,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not load the page: {error}"));
+            return result;
+        },
+    };
+    if let Some(out_dir) = &options.out_dir {
+        let _ = fs::write(out_dir.join(format!("{name}.png")), &page.screenshot_png);
+        let _ = fs::write(out_dir.join(format!("{name}.txt")), &page.text);
+    }
+    result.problems = expectation.check(&page.text, &page.screenshot_png);
+    result
+}
+
+/// `name=value` lines of the probe page's text.
+fn parse_state(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+        .collect()
+}
+
+fn check_isolation(server: &Server, options: &SmokeOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "isolation: a second run shares no cookies, storage or cache".to_owned(),
+        problems: Vec::new(),
+    };
+    let probe = server.url("/isolation.html");
+    let marks = ["cookie", "localStorage", "sessionStorage"];
+
+    // Run 1: a fresh engine. Visit twice: the first visit finds nothing and leaves marks, the
+    // second (the control) must find them.
+    server.set_run(1);
+    let (first, control) = match visit_twice(&probe, &options.load) {
+        Ok(states) => states,
+        Err(error) => {
+            result.problems.push(format!("run 1 failed: {error}"));
+            return result;
+        },
+    };
+    for mark in marks {
+        if value(&first, mark) != "none" {
+            result.problems.push(format!(
+                "run 1, first visit: {mark} was \"{}\", expected \"none\" (the profile was not clean)",
+                value(&first, mark)
+            ));
+        }
+        if value(&control, mark) != "seen" {
+            result.problems.push(format!(
+                "control: {mark} was \"{}\" on the second visit of run 1, expected \"seen\" (the probe cannot see its own marks, so the test proves nothing)",
+                value(&control, mark)
+            ));
+        }
+    }
+
+    // Run 2: another new engine process, on the same server and the same address.
+    server.set_run(2);
+    let second = match load_page(&probe, &options.load) {
+        Ok(page) => parse_state(&page.text),
+        Err(error) => {
+            result.problems.push(format!("run 2 failed: {error}"));
+            return result;
+        },
+    };
+    for mark in marks {
+        if value(&second, mark) != "none" {
+            result.problems.push(format!(
+                "run 2 found {mark} = \"{}\" left by run 1, expected \"none\"",
+                value(&second, mark)
+            ));
+        }
+    }
+    if value(&second, "cachedScript") != "loaded" {
+        result
+            .problems
+            .push("run 2: the cached script did not load at all".to_owned());
+    }
+
+    let hits = server.hits();
+    let script_hits = |run: usize| -> Vec<_> {
+        hits.iter()
+            .filter(|hit| hit.run == run && hit.path == "/cached.js")
+            .collect()
+    };
+    if script_hits(1).is_empty() {
+        result
+            .problems
+            .push("run 1 never asked for the cached script".to_owned());
+    }
+    let run_2 = script_hits(2);
+    if run_2.is_empty() {
+        result.problems.push(
+            "run 2 did not ask for the cached script: it was served from a cache kept by run 1"
+                .to_owned(),
+        );
+    } else if run_2.iter().any(|hit| hit.conditional) {
+        result.problems.push(
+            "run 2 asked to revalidate the cached script: it held a copy from run 1".to_owned(),
+        );
+    }
+    result
+}
+
+/// The value of one line of the probe's state, or `(missing)`.
+fn value<'a>(state: &'a BTreeMap<String, String>, name: &str) -> &'a str {
+    state.get(name).map_or("(missing)", String::as_str)
+}
+
+fn visit_twice(
+    probe: &str,
+    options: &LoadOptions,
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
+    let mut run = Run::start(options)?;
+    let states = (|| -> Result<_> {
+        let first = parse_state(&collect_page(&mut run, probe)?.text);
+        let second = parse_state(&collect_page(&mut run, probe)?.text);
+        Ok((first, second))
+    })();
+    run.finish();
+    states
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_probe_state() {
+        let state = parse_state("cookie=none\nlocalStorage=seen\n");
+        assert_eq!(state["cookie"], "none");
+        assert_eq!(state["localStorage"], "seen");
+    }
+
+    #[test]
+    fn an_empty_pages_directory_is_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(list_pages(dir.path()).is_err());
+    }
+}

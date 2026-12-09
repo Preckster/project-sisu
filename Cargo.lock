@@ -7062,6 +7062,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-headless"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "image",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
