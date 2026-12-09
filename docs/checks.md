@@ -133,6 +133,8 @@ Measured on pull request #17 itself (https://github.com/Preckster/project-sisu/p
 
 A second run, on a throwaway pull request with a badly formatted Rust function (run 48340685342), took 2 min 41 s for `Style`, 1 min 19 s for `Dependencies` and 10 s for `Sign-off`: 4 min 10 s of runner time. Expect the first figure to vary by about 30 seconds from run to run.
 
+The check on direct engine calls added one step to `Style` (pull request #47, run 48382787004): the step took 1 s, and `Style` took 2 min 11 s as a whole, which is what it took before. On a throwaway pull request that adds an import to a file that is not on the list (run 48382833215), `Style` failed after 28 s, at that step, and the log named the file.
+
 **Runner usage.** GitHub rounds each job up to a whole minute when it counts billable time, which makes 3 + 2 + 1 = 6 minutes for one set of runs. This repository is public, and standard GitHub-hosted runners are free for public repositories, so the number GitHub reports as billable is 0 (`gh api repos/Preckster/project-sisu/actions/runs/<id>/timing`). On Gitea runners the cost will be whatever those runners cost: allow about 3.5 to 4 minutes of runner time for each push to a pull request.
 
 ## How we know that nothing runs for `servo-upstream`
