@@ -1,0 +1,101 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Linux build and test: a debug build of servoshell with Servo's own `mach`,
+# then the smoke test, the script tests and the unit tests. See docs/checks.md.
+
+name: Linux build and test
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-linux-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: Linux build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # Each download is checked against a SHA-256 sum before it is unpacked.
+      UV_VERSION: 0.11.16
+      UV_SHA256: 74947fe2c03315cf07e82ab3acc703eddef01aba4d5232a98e4c6825ec116131
+      NEXTEST_VERSION: 0.9.140
+      NEXTEST_SHA256: 4ee9aaa0d0171a985a5d0eb735b87355894c1c455972e9674fb9fdbd1387c9a3
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv and cargo-nextest
+        run: |
+          set -euo pipefail
+          bin="$HOME/.local/bin"
+          tmp="$(mktemp -d)"
+          mkdir -p "$bin"
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $tmp/uv.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/uv.tar.gz" -C "$bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${NEXTEST_SHA256}  $tmp/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/nextest.tar.gz" -C "$bin" cargo-nextest
+
+          echo "$bin" >> "$GITHUB_PATH"
+
+      # Step 6 of docs/building.md, less the lint tools (the Style job has
+      # them) and nextest (installed above, at a version and sum we pin).
+      - name: Install the system packages and the Rust toolchain (./mach bootstrap)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          ./mach bootstrap --yes --skip-lints --skip-nextest
+          rustc --version
+          cargo --version
+
+      - name: Install crown, Servo's own lints for its Rust code
+        run: cargo install --path support/crown --locked
+
+      - name: Build (./mach build)
+        id: build
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./mach build --use-crown --locked
+
+      - name: Smoke test (./mach smoketest)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: xvfb-run ./mach smoketest
+
+      # PLACEHOLDER for #5: the headless smoke test of servoshell (issue #5)
+      # goes here, after the smoke test above, when it has landed. It needs
+      # the debug build above and no display. Until then nothing is run here.
+
+      - name: Script tests (./mach test-scripts)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: ./mach test-scripts
+
+      - name: Unit tests (./mach test-unit)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+          NEXTEST_RETRIES: 2
+          LANG: en-US
+        run: ./mach test-unit --nextest-profile ci
