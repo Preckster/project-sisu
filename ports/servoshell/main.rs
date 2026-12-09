@@ -47,3 +47,8 @@ fn main() {
         }
     }
 }
+
+// A deliberate compile error, for the demonstration pull request that must never be merged.
+fn broken_on_purpose() -> u32 {
+    "this is a string, not a number"
+}
