@@ -4,6 +4,7 @@
 - **Date:** 9 December 2026
 - **Issue:** [#2](https://github.com/Preckster/project-sisu/issues/2)
 - **Used by:** #3 (baseline build), #4 (automated checks), #8 (Gitea mirror)
+- **Corrected:** 9 December 2026, [#19](https://github.com/Preckster/project-sisu/issues/19). The record had said that workflows cannot run on this fork until the owner enables them. They ran. Cost 5 of section 0, section 6 and the places that depended on them are corrected; the rest is unchanged.
 
 This record describes how Servo's source sits in this repository and how changes from Servo keep arriving. The fork changes Servo's own files from the first day, so the layout is hard to change later.
 
@@ -24,7 +25,7 @@ Numbers in this record were measured on 9 December 2026 with Git 2.47.3 and GitH
 | Our changes | Shown by Git: everything that differs between `servo-upstream` and `main`. Servo's file headers are left alone; our new files carry the Preck.Dev header. |
 | Layout | Servo stays at the root, exactly as upstream lays it out. Our crates live under one new top-level directory, `preck/`, in Servo's Cargo workspace. |
 | Pull requests | Always opened in `Preckster/project-sisu`, never in `servo/servo`. One rule, in [section 7](#7-the-rule-for-pull-requests). |
-| Servo's workflows | They cannot run as things stand. All of `.github/` is removed before anyone enables workflows, and stays removed. `mach` and the rest of Servo's tooling are kept. |
+| Servo's workflows | Workflows on this fork are treated as active: no setting or step stands between a trigger and a run. Servo's `.github/` was removed from `main` by #15 and stays removed. The branch `servo-upstream` still carries Servo's workflows, and pushing it forward starts none of them ([section 3](#what-a-push-of-servo-upstream-starts)). `mach` and the rest of Servo's tooling are kept. |
 | What #3 does first | There is no import any more. #3 publishes `servo-upstream` and removes `.github/` and the pull request template by pull request. |
 
 ## 0. The repository is a GitHub fork of `servo/servo`
@@ -75,10 +76,11 @@ Each cost below was checked against GitHub's documentation, the live repository,
 
 **4. "Sync fork" is one click away.** GitHub puts a "Sync fork" button on the front page of every fork.[9] It must never be used here. The reasons and the safeguards are in [section 3](#sync-fork-is-never-used).
 
-**5. Workflows do not run on a fork until someone enables them.**
+**5. Servo's workflows come with the fork, and workflows here run.**
 
-- *Checked.* GitHub: "Workflows don't run in forked repositories by default. You must enable GitHub Actions in the **Actions** tab of the forked repository."[10] Also: "When a public repository is forked, scheduled workflows are disabled by default."[11] Live: see [section 6](#6-servos-workflows-settings-files-and-tooling).
-- *How we live with it.* Today this protects us, because Servo's workflows are still in the tree. For #4 it means one step on the website that only the owner can take, and it must be taken in the right order. Section 6 gives the order.
+- *Documented, and not what we saw.* GitHub's page on events that trigger workflows says: "Workflows don't run in forked repositories by default. You must enable GitHub Actions in the **Actions** tab of the forked repository."[10] That sentence stands in the page's sections on pull request events, under the heading "Workflows in forked repositories", and the page says nothing more about when a fork's workflows start. Also documented: "When a public repository is forked, scheduled workflows are disabled by default."[11]
+- *Observed.* On 9 December 2026 workflows ran on this fork. Nobody is known to have enabled them. The first run was at 15:28 UTC. No cause has been established. The times, the runs and what was checked are in [section 6](#6-servos-workflows-settings-files-and-tooling).
+- *How we live with it.* Nothing relies on a gate. Workflows on this fork are treated as active: anything in a workflow file on a branch that a trigger reaches can run. An earlier version of this record, and the first steps of #3, relied on the documented gate. Section 6 says what that changed.
 
 **6. Leaving the fork network is expensive.**
 
@@ -170,7 +172,17 @@ What we accept: phase 0's figures describe a tree that is 22 commits older than 
 
 The branch adds no objects to the repository. Its cost is one push a month and one check before that push (step 3 of [A later upstream merge](#a-later-upstream-merge)).
 
-Pushing `servo-upstream` starts no workflows. Servo's workflows that run on a push are limited to the branches `main`, `try`, `release/**` and `gh-readonly-queue/**`.[22] The pristine branch must never be given one of those names. Once #3 has removed Servo's workflows from `main`, `servo-upstream` is the only branch of ours that holds them, and it must stay the only one.
+### What a push of `servo-upstream` starts
+
+**Nothing, at `5118b4a`.** With workflows active ([section 6](#6-servos-workflows-settings-files-and-tooling)), the question is whether a push of `servo-upstream` would start any of Servo's 28 workflows. It was worked out from the `on:` blocks of those files on `servo-upstream`, which at the baseline are the files in [22]:
+
+- **Six files have a `push:` trigger, and each limits it to named branches:** `book-export.yml`, `docker.yml`, `main.yml` and `wpt-image.yml` to `main` (`wpt-image.yml` also to `release/**`), `try.yml` to `try`, and `lint-ktfmt.yml` to `gh-readonly-queue/**`. A `branches:` list limits a push trigger to branches with matching names.[10] The name `servo-upstream` is in none of the lists and matches none of the patterns.
+- **The other 22 files cannot start on a push.** Their triggers are `workflow_call`, `workflow_dispatch`, `merge_group`, `pull_request`, `pull_request_target` and `schedule`; none uses `create`, `delete` or `workflow_run`. A pull request event needs a pull request, so **no pull request is ever opened from `servo-upstream`**. A scheduled workflow runs only from the default branch,[10] which is `main`, and `main` holds none of Servo's. The documentation says a push trigger "includes workflows that are not merged into the default branch",[10] so for a push to `servo-upstream` the files that count are the ones on that branch.
+- **Observed.** The first push of `servo-upstream`, at 15:25:23 UTC on 9 December, started nothing, and `gh api 'repos/Preckster/project-sisu/actions/runs?branch=servo-upstream' --jq .total_count` printed `0` when this was checked. (That filter "returns workflow runs associated with a branch", by "the name of the branch of the push".[51]) That push was a few minutes before the first run of any kind, so it supports the reading from the triggers and does not test it on its own.
+
+This holds only while the files say what they said at `5118b4a`. Servo changes its workflows, and a month of Servo's commits can add a `push:` trigger with no `branches:` list, or one with a pattern that matches. **So the triggers are read again at each target and the result is checked after each push**, as step 3 and step 4 of [A later upstream merge](#a-later-upstream-merge) say. Before the push the triggers at the target are read; after it the run list for the branch and for the pushed commit must be empty. If it is not, nothing is deleted or re-run: tell the owner and read `event` and `path` of the runs.
+
+The pristine branch must never be given a name that Servo's lists contain (`main`, `try`, `release/**`, `gh-readonly-queue/**`). Once #3 has removed Servo's workflows from `main`, `servo-upstream` is the only branch of ours that holds them, and it must stay the only one. Our own workflows live on `main`, so a push of `servo-upstream` does not read them.
 
 ### How often
 
@@ -283,39 +295,59 @@ The fork changes nothing in this section.
 
 The rule: a file of Servo's is removed only if it would act on our repository or mislead a reader. Everything else is kept unchanged, used or not.
 
-### Can Servo's workflows run on the fork as things stand?
+### Do workflows run on the fork? Yes: treat them as active
 
-No. At the baseline `.github/` holds 41 files: 28 workflows, 5 shared actions, and settings files.[31] They are in our tree, and none of them runs:
+At the baseline `.github/` held 41 files: 28 workflows, 5 shared actions, and settings files.[31] They came with the fork. This record first said that none of them could run until the owner enabled workflows in the Actions tab. That was wrong, and nothing in this record depends on it any more.
 
-- GitHub does not run workflows in a fork until someone with the right to do so enables them in the fork's Actions tab.[10] Nobody has.
-- Two events have already happened that Servo's `main.yml` is written to run on: pull request #9 was opened, and its merge was pushed to `main`.[32] `gh api repos/Preckster/project-sisu/actions/runs --jq .total_count` still prints `0`.
-- The API is misleading here. Since that push it lists all 28 workflows with the state `active`, and the repository's Actions setting reads `enabled`. Neither shows the fork's gate. The number of runs is the thing to watch.
+**What was observed.** All times are UTC on 9 December 2026, read from `gh api repos/Preckster/project-sisu/actions/runs` and from the repository's activity.
 
-If workflows were enabled today, `main.yml` would run on every pull request and on every push to `main`; it has no check for which repository it is in. Four more workflows run on pull requests, and two on `pull_request_target`.[22] The three scheduled workflows would stay off, and their jobs are written to do nothing outside `servo/servo` unless started by hand.[22][11]
+- *Until 15:27, no run.* Events that Servo's `main.yml` is written to run on had already happened: pull requests #9, #10, #13 and #14 were opened, and #9 and #10 were merged into `main` (the last at 15:18:39).[32] Nothing was listed for any of them.
+- *From 15:28, four runs of Servo's workflows.* Three ended as `startup_failure`, with no jobs, and one was skipped. The run ids, in the order of the table, are 48336669323, 48336743858, 48336743756 and 48336749318.
+
+  | Started | Workflow | Event | Cause | Result |
+  | --- | --- | --- | --- | --- |
+  | 15:28:08 | `WPT Export` | `pull_request_target` | pull request #15 opened | `startup_failure` |
+  | 15:28:29 | `Main` | `push` | the merge of #14 into `main` | `startup_failure` |
+  | 15:28:29 | `Book Export` | `push` | the same push | skipped |
+  | 15:28:30 | `WPT Export` | `pull_request_target` | pull request #14 closed by its merge | `startup_failure` |
+
+- *So the change came between 15:26:17 and 15:27:58.* The opening of #14 at 15:26:17 started nothing; the opening of #15 at 15:27:58 started a run ten seconds later. This is read from the absence of runs, and no event of ours marks the moment.
+- *Since #15 was merged (15:31:57), every run is ours.* `gh api repos/Preckster/project-sisu/actions/runs --paginate --jq '.workflow_runs[] | select(.created_at > "2026-12-09T15:31:57Z") | .path' | sort -u` lists only `dependencies.yml`, `sign-off.yml` and `style.yml`, the three workflows of #17, which ran on pull requests. No step was taken to enable them.
+- *The settings show nothing that changed.* Read only: Actions is `enabled` and all actions are allowed (`actions/permissions`); the token is read-only by default and cannot approve pull requests (`actions/permissions/workflow`); approval for fork pull requests is `first_time_contributors`; there are no Actions policies (`actions/policies` lists none) and no self-hosted runners. The earlier version of this record already read `enabled` for the first of these and said it did not show the gate. None of these answers records when a setting was changed.
+
+**What GitHub documents.** For forks, two statements: "Workflows don't run in forked repositories by default. You must enable GitHub Actions in the **Actions** tab of the forked repository."[10] and "When a public repository is forked, scheduled workflows are disabled by default."[11] The first stands in the sections on pull request events, under the heading "Workflows in forked repositories". On the other side, the page on a repository's Actions settings says: "By default, GitHub Actions is enabled on all repositories and organizations."[47] It describes approval of workflows from fork pull requests and a separate setting for forks of private repositories, and no step for enabling workflows in a public fork. The page on events says a `push` trigger "includes workflows that are not merged into the default branch".[10] No page that was read gives a date or a reason for the change at 15:28.
+
+**Cause not established.** The documentation and the read-only checks above do not explain why workflows started to run at about 15:28. Nobody is known to have enabled them. No further guess is recorded here. What was not looked at: the Actions tab and the settings pages on the website, which need the owner's account.
+
+**The rule.** Workflows on this fork are treated as active. Nothing in the repository, the process or the tickets may rely on the gate in the first quotation, and no ticket asks the owner to enable workflows. A change in either direction (workflows that stop running, or a setting that someone finds changed) is reported to the owner, since the cause of the first change is unknown.
+
+**`pull_request_target` is blocked by default, and ours never use it.** GitHub added a default event policy that blocks `pull_request_target` in public repositories that have no applicable policy of their own, to be enforced from 2 December 2026.[48][49][50] This repository is public and has no Actions policy. Both `WPT Export` runs used that trigger and ended in `startup_failure`, so the block may explain them. That is not established: the runs say nothing about why they failed, and the page says enforcement from 2 December applies to repositories "that were using the default `pull_request_target` policy before general availability" without saying whether a repository created on 9 December is one of them.[48] It does not explain the `Main` run, which was a `push`. Our own workflows use `pull_request` and `push` and never `pull_request_target`; the three in #17 contain no mention of it when this was written. That stays the rule: a workflow of ours with `pull_request_target` needs the owner's decision first, and an event policy that allows it.[48]
+
+If Servo's workflows had stayed in `main`, `main.yml` would run on every pull request and on every push to `main`; it has no check for which repository it is in. Four more workflows run on pull requests, and two on `pull_request_target`.[22] The three scheduled workflows run only from the default branch,[10] and `main` has none of Servo's now.
 
 ### What must be true before #4 adds our workflows
 
-In this order:
+In this order, where the order matters:
 
-1. **Servo's `.github/` is gone from `main`.** #3 removes it. Check: `git ls-tree -r --name-only origin/main -- .github` prints nothing.
-2. **Nothing of Servo's has run.** Check: the `actions/runs` count above is still `0`.
-3. **Only then does the owner enable workflows,** on the website: the Actions tab of the repository, then the button that enables workflows on the fork. No worker can do this, and no ticket should ask for it before step 1 is done. Until it is done, our own workflows will not run either.[10]
+1. **Servo's `.github/` is gone from `main`.** Done: #3's removal was merged as #15 at 15:31:57 UTC on 9 December. Check: `git ls-tree -r --name-only origin/main -- .github` prints nothing, until our own workflows are added.
+2. **Nothing of Servo's has run since.** Check: the `gh api … --jq '.path' | sort -u` command above lists only files of ours.
+3. **There is nothing to enable.** Our workflows run as soon as a trigger reaches a file of ours, as those of #17 did on pull requests. No ticket asks the owner to enable workflows in the Actions tab, and nothing waits for it.
 4. **The workflow token stays read-only by default** (it is today), and each of our workflows asks for the permissions it needs.
-5. **A scheduled workflow of ours needs enabling separately,** because scheduled workflows start disabled on a fork of a public repository.[11]
-6. **Our workflows live only on `main` and on branches cut from it.** `servo-upstream` holds Servo's workflows in its tree by design; step 3 of [A later upstream merge](#a-later-upstream-merge) checks, before each push, that none of them would run for that branch.
+5. **A scheduled workflow of ours is checked on the first day.** GitHub documents that scheduled workflows start disabled in a fork of a public repository,[11] and the documented gate for other triggers did not hold here, so whether this one holds is unknown. Scheduled workflows run only from the default branch.[10] Check that the workflow is listed as active and that its first scheduled run appears.
+6. **Our workflows live only on `main` and on branches cut from it.** `servo-upstream` holds Servo's workflows in its tree by design; step 3 of [A later upstream merge](#a-later-upstream-merge) checks, before each push, that none of them would run for that branch, and step 4 checks afterwards that none did.
 7. **Branch protection** as set out in sections 1 and 3: merge commits allowed; "Require linear history" and "Require signed commits" off on `main`; changes to `main` only through pull requests, with no bypass; `servo-upstream` protected against forced pushes and deletion.
 8. **The workflows are written to run on Gitea runners too,** since builds move there when free usage ends.
 
 ### Dropped: all of `.github/` and the pull request template
 
-All 41 files and `PULL_REQUEST_TEMPLATE.md` are removed by #3 and stay removed at every merge. They remain readable on `servo-upstream`. On a fork most of them are switched off for now, which is a reason to remove them calmly, not a reason to keep them: each is one setting away from acting, and all of them describe Servo's process, not ours.
+All 41 files and `PULL_REQUEST_TEMPLATE.md` are removed by #3 and stay removed at every merge. They remain readable on `servo-upstream`. Servo's workflows have already started four times on this fork (above), so the removal could not wait. All of the files describe Servo's process, not ours, and some of them would act on our repository.
 
 | What | State on our fork today | Why it cannot stay |
 | --- | --- | --- |
-| Workflows | Do not run (see above) | They would run on our pull requests and pushes as soon as workflows are enabled, which #4 needs. The build workflows pick a runner through `servo/ci-runners` and expect Servo's secrets for uploads, benchmarks and coverage.[22][33] |
+| Workflows | Four runs on 9 December, before the removal (see above) | Left in `main`, they would run on our pull requests and pushes, with nothing to stop them. The build workflows pick a runner through `servo/ci-runners` and expect Servo's secrets for uploads, benchmarks and coverage.[22][33] |
 | `CODEOWNERS` | Ignored: GitHub's API reports 32 "Unknown owner" errors for the file, because nobody it names has write access here. Code owners are asked for review only if they have write access to the fork.[34] | It names Servo's maintainers as responsible for our code. |
 | `FUNDING.yml` | GitHub has read it: the API lists Servo's two funding links for our repository. No sponsor button is shown, because the button has to be enabled in the settings.[35] | Enabling the button would put Servo's funding links on our repository. |
-| `dependabot.yml` | Not active: on a fork, Dependabot's version updates must be enabled separately.[36] | Enabling Dependabot later would apply Servo's settings. |
+| `dependabot.yml` | Documented as not active: on a fork, Dependabot's version updates must be enabled separately.[36] That was not tested here, and the documented gate for workflows did not hold (section 6). | Enabling Dependabot later would apply Servo's settings. |
 | Issue templates and `PULL_REQUEST_TEMPLATE.md` | Active: the API lists Servo's three issue templates ("Bug Report", "Feature Request", "Roadmap Issue") and its pull request template as ours.[37] | They are written for Servo's process, and anyone opening an issue here today is offered them. |
 | `codecov.yml`, `release.yml` | No effect today | Settings for Servo's coverage service and release notes. |
 
@@ -378,7 +410,7 @@ Two habits in the command blocks below serve the same end. Branches are cut with
 
 ## Commands
 
-Every block below was run. [What was run to check this record](#what-was-run-to-check-this-record) says how, and what was changed for the runs.
+Every block below was run, except for the corrections of 9 December (#19): see [What was run to check this record](#what-was-run-to-check-this-record), which says how, what was changed for the runs, and what was added since.
 
 ### Setting up a clone
 
@@ -402,6 +434,8 @@ A ticket that never touches Servo's side needs only the first four lines.
 ### First steps for #3
 
 There is no import: Servo's source and history are already in `main`. #3 starts with two things, in a clone set up as above.
+
+**This block is history.** It is kept as it stood when #3 was done, and it is not to be run again. Its step 2 and the stop rule below it (stop if the run count is not `0`) rested on the belief that workflows could not run on this fork until the owner enabled them. That belief was wrong ([section 6](#do-workflows-run-on-the-fork-yes-treat-them-as-active)): workflows started to run at about 15:28 UTC on 9 December, as #3's pull request (#15) was being opened, and a count other than `0` is now normal. What the block did is not rewritten: the branch `servo-upstream` was published and #15 removed Servo's `.github/`.
 
 ```sh
 cd project-sisu
@@ -438,7 +472,7 @@ gh pr create --repo Preckster/project-sisu --base main --head chore/remove-servo
     --body "Part of #3. Follows docs/decisions/0001-servo-fork-layout.md, section 6."
 ```
 
-If step 1 prints nothing, stop: either `main` has been synchronised with Servo by some other route, or this record is out of date. If step 2 prints anything but `0`, stop and tell the owner; someone has enabled workflows.
+If step 1 prints nothing, stop: either `main` has been synchronised with Servo by some other route, or this record is out of date. *(Superseded: the original rule went on, "If step 2 prints anything but `0`, stop and tell the owner; someone has enabled workflows." It no longer applies; see above.)*
 
 This pull request is an ordinary one and is squashed when merged. After it, #3 goes on to the baseline build and `docs/building.md`, as its issue says. The build is made from `main` and compared with phase 0's figures for `0ed16f7`, with the 22 commits of section 2 in mind.
 
@@ -460,12 +494,20 @@ NAME=<its version, for example 0.10.0>
 git merge-base --is-ancestor origin/servo-upstream "$NEW" && echo "moves forward"
 git merge-base --is-ancestor origin/servo-upstream origin/main && echo "main holds the pristine branch"
 
-# 3. Look at the push triggers of Servo's workflows at the target. Each `push:` must be
-#    followed by a `branches:` list, and no name in any list may match `servo-upstream`.
+# 3. Before the push: would anything of Servo's start? Workflows on this fork are active, so
+#    this matters. Each `push:` must be followed by a `branches:` list, and no name in any
+#    list may match `servo-upstream`.
 git grep -n -A4 -E '^  push:' "$NEW" -- .github/workflows
+#    Forms the line above cannot see. Must print nothing:
+git grep -n -E '^on:.*(push|create|delete|workflow_run)|^  (create|delete|workflow_run):' "$NEW" -- .github/workflows
+#    No run may exist for the branch yet. Must print: 0
+gh api 'repos/Preckster/project-sisu/actions/runs?branch=servo-upstream' --jq .total_count
 
-# 4. Move the pristine branch forward.
+# 4. Move the pristine branch forward, then check that nothing started (give GitHub a minute).
 git push origin "$NEW:refs/heads/servo-upstream"
+sleep 60
+gh api 'repos/Preckster/project-sisu/actions/runs?branch=servo-upstream' --jq .total_count   # must print: 0
+gh api "repos/Preckster/project-sisu/actions/runs?head_sha=$NEW" --jq .total_count           # must print: 0
 
 # 5. Merge into a branch cut from main. Git stops with conflicts wherever Servo changed
 #    a file we removed or replaced. That is expected.
@@ -494,7 +536,7 @@ gh pr create --repo Preckster/project-sisu --base main --head "upstream-merge/$N
     --body "Merges Servo up to $NEW. Conflicts and how each was resolved: <list them here>"
 ```
 
-If step 3 shows a `push:` trigger with no `branches:` list, or a list that would match `servo-upstream`, stop before step 4. As long as workflows are not enabled on the fork the push is harmless, but once they are, that workflow of Servo's would run in our repository each time the pristine branch moves. Raise it before going on.
+If step 3 shows a `push:` trigger with no `branches:` list, or a list that would match `servo-upstream`, or prints anything for the second command, or the run count is not `0`, stop before step 4. Workflows on the fork are active, so that workflow of Servo's would run in our repository each time the pristine branch moves. Raise it before going on. If a run is listed after step 4, do not delete it or re-run it: tell the owner, and read `event` and `path` of the run with `gh api repos/Preckster/project-sisu/actions/runs/<id>`. At `5118b4a` the answer to all of this is that nothing starts; see [What a push of `servo-upstream` starts](#what-a-push-of-servo-upstream-starts).
 
 Step 6 uses `git rm` and then `git checkout HEAD --`, where `git restore --source=HEAD` would look simpler.[46] In scratch runs `git restore` refused unmerged paths that our side had deleted, and stopped when a listed path did not exist.
 
@@ -527,7 +569,8 @@ The command blocks were taken out of this file by a script and run in scratch cl
 | **Section 4's commands**, stand-in, after that merge was landed with a merge commit | They listed our four commits and the merge, and our changes: the community files, the two added files, the removed template, the `Cargo.toml` line, the crate, and `.github/` with Servo's 41 files gone and ours added. `servo-upstream` was an ancestor of both `main` and Servo's `main`. |
 | `gh` in a clone with both remotes and no default set | Chose `servo/servo` for `gh repo view`, `gh issue list` and `gh pr list`. With `--repo`, or after `gh repo set-default`, it chose ours. In the stand-in, where `gh` could not see `origin` at all, `gh repo set-default` failed and `gh` again chose `servo/servo`: step 2 of the rule in section 7 must not rely on step 1. |
 | The website, without signing in | `…/project-sisu/compare` and `…/project-sisu/compare/<branch>` redirect to a comparison against `servo:main`; the second lands on `github.com/servo/servo/compare/…`. `…/project-sisu/compare/main...<branch>` stays in our repository. |
-| Every address in the list of sources | All 46 answered with status 200, and every quotation in this record was found word for word in the page it is attributed to. |
+| Every address in the list of sources | All 46 answered with status 200, and every quotation in this record was found word for word in the page it is attributed to. This was done for the first 46 addresses, before the correction of 9 December. |
+| **The correction of 9 December (#19)**, read-only, real fork | Run list, settings, activity feed and the `on:` blocks of all 28 workflow files on `servo-upstream` read through `gh api` and `git grep`. Steps 3 and 4 of A later upstream merge were run as far as they can be without a push, with `5118b4a` as the target: the second `git grep` of step 3 printed nothing, its `gh api` command printed `0`, and the `head_sha` command of step 4 printed `0`. As controls, the same two query forms printed `2` for `branch=main` and for the full id of `c3d7023`. Sources [10], [11] and [47] to [50] were opened and read that day, and the quotations from them in sections 0 and 6 are word for word. [51] was read for its `branch` and `head_sha` parameters. |
 
 Carried over from the first draft and not repeated, because the fork does not change them: the clone sizes and times in section 1; the four-part push; the test that a squashed upstream merge leaves Git counting every upstream commit as unmerged; and the test of our file header against Servo's licence check.
 
@@ -535,7 +578,8 @@ Not tested:
 
 - The `./mach` commands. The host has no Rust toolchain; that is #3.
 - A merge of a Servo commit newer than the baseline, on the real fork. None existed, and it would have needed a push.
-- The "Sync fork" button, enabling workflows in the Actions tab, a temporary private fork, and detachment by GitHub Support. Each would have changed the real repository.
+- The check after a push (step 4 of A later upstream merge). No push of `servo-upstream` was made for the correction, so the two commands have only been run against the history that exists. The first push, at 15:25:23 UTC, is the one real case, and it came before the first run of any kind.
+- The "Sync fork" button, the Actions tab and settings pages on the website (they need the owner's account), a temporary private fork, and detachment by GitHub Support. Each would have changed the real repository or needed the owner.
 - How GitHub's pull request page copes with a monthly merge of about 490 commits. If the page fails, merge from the command line with `gh pr merge <number> --merge --repo Preckster/project-sisu`.
 
 ## Rejected options
@@ -562,13 +606,13 @@ Not tested:
 
 **A patch queue on top of pristine Servo.** Patches are hard to review and to bisect, and replacing the JavaScript engine is far too large a change to carry as patches.
 
-**Keeping Servo's workflows and leaving them switched off.** On a fork they are off already, and each one can also be disabled in GitHub's settings. Neither setting is part of the repository, so it would not reach the Gitea mirror or anyone's fork of ours. Each workflow Servo adds later would need the same treatment, and one forgotten workflow would run as soon as workflows are enabled for our own checks.
+**Keeping Servo's workflows and leaving them switched off.** This was first rejected on the belief that on a fork they are off already; they are not (section 6), and they started on 9 December. Each one can also be disabled in GitHub's settings. Neither that nor any other setting is part of the repository, so it would not reach the Gitea mirror or anyone's fork of ours. Each workflow Servo adds later would need the same treatment, and one forgotten workflow would run on its triggers like any other.
 
 **Merging weekly, or from the release tag.** Weekly merges make four times as many merge pull requests, each of which needs the full build and tests, and they no longer match Servo's release notes. Tags are not on `main`. If monthly conflicts become too large to resolve in one piece, this is the first thing to revisit.
 
 ## Consequences for other issues
 
-- **Owner:** do not enable workflows in the Actions tab until #3's removal of `.github/` is merged (section 6). Never press "Sync fork" (section 3). The earlier repository, `Preckster/project-sisu-sha256`, can be deleted.
+- **Owner:** there is nothing to enable: workflows on this fork are active, and Servo's were removed from `main` by #15 (section 6). If you know what changed at about 15:28 UTC on 9 December, or can see it in the Actions tab or the settings, say so; the record says "cause not established". Never press "Sync fork" (section 3). The earlier repository, `Preckster/project-sisu-sha256`, can be deleted.
 - **#1:** done in #9. A follow-up should add to `CONTRIBUTING.md` the rule for pull requests from section 7 and the sentence that "Sync fork" is not used. An outside contributor's fork of our repository is also part of Servo's network, so the same care applies to them.
 - **#3:** its title no longer fits, since there is nothing to import. Follow **First steps for #3** above, then make the baseline build.
 - **#4:** everything under "What must be true before #4 adds our workflows" in section 6. Let sign-off and signature checks look only at `servo-upstream..HEAD`, since 38,300 of Servo's commits carry no signature and only 12,820 carry a sign-off. Empty `disallowed-coauthors`. Try the "Sync fork" button once `main` is protected, to confirm that it is refused.
@@ -624,3 +668,8 @@ Not tested:
 - [44] https://docs.github.com/en/billing/concepts/product-billing/github-actions — GitHub Docs: GitHub Actions billing
 - [45] https://cli.github.com/manual/gh_pr_create — GitHub CLI manual: gh pr create
 - [46] https://git-scm.com/docs/git-restore — Git documentation: git-restore
+- [47] https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository — GitHub Docs: Managing GitHub Actions settings for a repository
+- [48] https://docs.github.com/actions/reference/security/securely-using-pull_request_target — GitHub Docs: Securely using pull_request_target (Default policy for pull_request_target)
+- [49] https://docs.github.com/actions/how-tos/administer/control-workflow-execution — GitHub Docs: Governing execution of GitHub Actions workflows
+- [50] https://github.blog/changelog/2026-12-02-github-actions-will-block-pull-request-target-by-default-in-affected-public-repo/ — GitHub Changelog, 2 December 2026: pull_request_target enforcement begins December 2
+- [51] https://docs.github.com/en/rest/actions/workflow-runs — GitHub Docs: REST API endpoints for workflow runs (List workflow runs for a repository)
