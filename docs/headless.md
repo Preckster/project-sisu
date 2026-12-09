@@ -8,7 +8,7 @@ It is the first slice of the headless version for AI agents. What the later slic
 
 `preck-headless` is a small program in `preck/headless/` (the package `preck-headless`). The name is neutral on purpose: the product has no name yet, and package names follow [the layout decision](decisions/0001-servo-fork-layout.md#5-layout).
 
-It does not contain the engine. It starts Servo's own test shell, servoshell, which Servo already builds with a headless mode (`--headless`) and a WebDriver server (`--webdriver`), and it talks to that over WebDriver. Nothing in Servo's components was changed. For each run it:
+It does not contain the engine. It starts Servo's own test shell, servoshell, which Servo already builds with a headless mode (`--headless`) and a WebDriver server (`--webdriver`), and it talks to that over WebDriver. Almost nothing in Servo was changed: the WebDriver server now listens on the loopback address by default, and servoshell has an option to choose another address (see [the security note](#control-it-over-webdriver)). For each run it:
 
 1. starts a new servoshell process with `--headless`, a WebDriver port, `--temporary-storage` and a throw-away profile directory (see [Isolation](#isolation));
 2. opens a WebDriver session, loads the page, and reads the page's title, address and text and takes a screenshot;
@@ -91,13 +91,17 @@ Headings and lists
 
 **With any WebDriver client.** `webdriver` starts an isolated engine and leaves its WebDriver server running, for a client of your own (Selenium, a script, `curl`).
 
-> **Security: the WebDriver server listens on all network interfaces, not only on this machine.** The server is Servo's own, and Servo binds it to `0.0.0.0`. It has no password, and it can navigate to `file:` addresses, so anyone who can reach the port can drive the engine and read the files that the user running it can read, for as long as the server runs. `webdriver` runs until it is stopped, so use it only on a trusted network or behind a firewall, and stop it when you are done. `load`, `element` and `smoke` start the same server for the few seconds a run takes, on a free port. Binding it to the loopback address needs a change to a Servo component, which this program does not make; it is tracked in [issue #33](https://github.com/Preckster/project-sisu/issues/33). `webdriver` prints the address it really listens on, and this warning, when it starts.
+> **Security: the WebDriver server has no password.** It can navigate to `file:` addresses, so anyone who can reach its port can drive the engine and read the files that the user running it can read. For that reason it listens on the loopback address, `127.0.0.1`, by default: only programs on the same machine can connect. `load`, `element` and `smoke` start the same server for the few seconds a run takes, on a free port, and also only on the loopback address.
+>
+> **`--address IP` makes it listen elsewhere, and that is dangerous.** `webdriver --address 192.0.2.10` (a real address of this machine) or `--address 0.0.0.0` (every address of this machine) lets other machines that can reach the port drive the engine and read local files, for as long as the server runs. Use it only on a network you trust or behind a firewall, and stop the server when you are done. The program prints a warning when you do this. `::1` (the IPv6 loopback address) is safe. The server listens on one address: for both `127.0.0.1` and `::1` you need two servers.
+>
+> This is done with a small change to Servo's own files, a new servoshell option `--webdriver-address` (default `127.0.0.1`); the program passes it for you. Servo itself, started by hand as `servoshell --webdriver=PORT`, now also listens on the loopback address only. `webdriver` prints the address the server really listens on, as servoshell reports it.
 
 ```console
 $ target/debug/preck-headless webdriver --port 4444 &
-WebDriver server ready: listening on 0.0.0.0:4444 (all network interfaces)
+WebDriver server ready: listening on 127.0.0.1:4444
 Connect to http://127.0.0.1:4444 from this machine.
-WARNING: the server is reachable from the network, not only from this machine. …
+Isolated profile; it is deleted when the server stops (shutdown request, Ctrl-C or SIGTERM).
 $ curl -s -X POST http://127.0.0.1:4444/session -H 'Content-Type: application/json' \
     -d '{"capabilities":{"alwaysMatch":{}}}'
 $ curl -s -X POST http://127.0.0.1:4444/session/$SID/url -H 'Content-Type: application/json' \
@@ -213,6 +217,6 @@ Each of these is a later issue.
 - **The screenshot is the page area at the window size**, not the whole page.
 - **One page per run.** There is no way yet to keep an engine open and send it many pages in a script other than the WebDriver server.
 - **Not yet set from the command line:** cookies, request headers, the user agent, a proxy, the pixel ratio.
-- **The WebDriver server listens on all network interfaces.** See the warning under [Control it over WebDriver](#control-it-over-webdriver). It is Servo's behaviour, tracked in [issue #33](https://github.com/Preckster/project-sisu/issues/33).
+- **Servo's WebDriver server has one address and no password.** It listens on `127.0.0.1` only, unless `--address` (or servoshell's `--webdriver-address`) says otherwise; see the warning under [Control it over WebDriver](#control-it-over-webdriver). There is no authentication and no second, IPv6, listener.
 - **Windows and macOS are not tested.** The program uses only the standard library and avoids platform-specific code, but it has been run on Linux only.
 - **No release builds are tested.** Everything above was run on a debug build.

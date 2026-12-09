@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::rc::Rc;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -266,7 +267,7 @@ impl RunningAppState {
         let webdriver_receiver = servoshell_preferences.webdriver_port.get().map(|port| {
             let (embedder_sender, embedder_receiver) = unbounded();
             webdriver_server::start_server(
-                port,
+                SocketAddr::new(servoshell_preferences.webdriver_address, port),
                 embedder_sender,
                 event_loop_waker,
                 default_preferences,
