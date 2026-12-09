@@ -1,0 +1,133 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Test262 on our Boa: the first run
+
+- **Date:** 9 December 2026
+- **Issue:** [#38](https://github.com/Preckster/project-sisu/issues/38)
+- **Builds on:** [the plan for replacing SpiderMonkey with Boa](../boa-swap.md), section 6 (issue 5 of milestone 1), and [decision record 0003](../../decisions/0003-boa-and-wasmtime.md), sections 2 and 6
+
+Test262 is the JavaScript language's own conformance suite. This document records what the pinned Boa passes on it, with the features we build it with, before we change anything. The figures are the baseline for every change to our Boa: after each one, the run is repeated with the command in [section 2](#2-the-command) and compared with the totals in [section 3](#3-the-totals).
+
+**In short.** With the features of decision record 0003, our Boa passes **43,759 of 53,578** tests, fails 8,038, ignores 1,781 and panics on none. With Boa's own features, the same code reproduces Boa's published figures for 0.22.0 exactly (51,225 passed, 572 failed). The 7,466 tests between the two are `Temporal`, `Intl` and Boa's `experimental` features, which our build leaves out on purpose. Switching `annex-b` off costs 844 more tests.
+
+## 1. What was run
+
+| | |
+| --- | --- |
+| Boa | 0.22.0, tag `v0.22`, commit `337a3668a0dc86dd401ea20906e782249a64a228`, the pin of decision record 0003. The script refuses to run at any other commit. |
+| Test262 | commit `d86b2294eb0a17eaa281ff12c73c473ec864c72f`, the one Boa's `test262_config.toml` names. Boa's tester fetches it itself. |
+| Tester | Boa's own, `boa_tester` (`tests/tester`), from the same commit, with Boa's own settings file (`test262_config.toml`). It runs every test of Test262's `test/` directory. |
+| Dependencies | The versions in Boa's own `Cargo.lock` (`--locked`). |
+| Toolchain | Rust 1.99.1, the one `rust-toolchain.toml` of this repository pins and the one the browser is built with; release profile, 8 build jobs. Boa's `rust-version` is 1.91. **The toolchain changes one result**, see [section 4](#4-compared-with-boas-published-figures). |
+| Machine | Linux on x86-64, 8 cores and 12 GB of memory, with nothing else building or testing at the same time. The tester uses all 8 cores. |
+
+**It was run on upstream Boa at the tag, not on our fork,** because the fork does not exist yet (decision record 0003, [question 1](../../decisions/0003-boa-and-wasmtime.md#8-questions-for-the-owner)). It is the same code as the first commit of the fork would have: the only change the fork starts with, the topic `icu-range`, widens the version requirements of seventeen ICU4X crates in Boa's root `Cargo.toml` and changes no source file. Two things are not covered by that argument, and are why the run has to be repeated on the fork as soon as it exists ([section 6](#6-repeating-the-run)):
+
+- With the widened range, Cargo picks ICU4X 2.1, the line SpiderMonkey pins, where this run used Boa's own lock file with ICU4X 2.3. With our features (`intl` and `temporal` off) the only ICU4X crate Boa uses is `icu_normalizer`, so the effect should be small, but it has not been measured.
+- The fork's first commit removes Boa's `.github/` directory. That cannot change a test result.
+
+## 2. The command
+
+From a checkout of this repository, with `git` and the Rust toolchain that `rust-toolchain.toml` names:
+
+```sh
+bash docs/design/boa-swap/measure/run_test262.sh <work directory> <variant>
+```
+
+`<variant>` is one of the four in the tables below: `published`, `published-no-annex-b`, `ours` or `ours-no-annex-b`. The script clones Boa at the pin into the work directory (read-only; it never contacts Boa's project in any other way), lets Boa's tester clone Test262, builds the tester in release mode, runs it and prints the totals and the times. It installs nothing and writes nothing outside the work directory. `BOA_REPOSITORY` points it at our fork once there is one. The results of each variant are in `<work directory>/results-<variant>/latest.json` and the tester's output in `<work directory>/results-<variant>.log`.
+
+What it runs, in Boa's own terms:
+
+| Variant | Extra arguments to `cargo build --locked --release -p boa_tester` | What is switched on in `boa_engine` |
+| --- | --- | --- |
+| `published` | none | `annex-b`, `experimental`, `float16`, `intl`, `intl_bundled`, `temporal`, `xsum` (and `either`, which only the runtime's `fetch` uses). This is what Boa's CI runs (`cargo run --release --bin boa_tester -- run -v -o <directory>`). |
+| `published-no-annex-b` | `--no-default-features --features boa_engine/intl_bundled,boa_engine/experimental` | the same without `annex-b` |
+| `ours` | `--no-default-features --features annex-b,boa_engine/xsum` | `annex-b`, `float16`, `xsum`: exactly the features of record 0003, section 6 |
+| `ours-no-annex-b` | `--no-default-features --features boa_engine/xsum` | `float16`, `xsum` |
+
+Then `target/release/boa_tester run -v -o <results directory>`, which is the whole of Test262 and writes `latest.json` with a result for every test. Two runs can be compared test by test with `boa_tester compare <old latest.json> <new latest.json>`.
+
+**Two things about the features of Boa's tester, and what the script does about them.**
+
+1. The tester's own default features are `intl_bundled`, `experimental` and `annex-b`. Its dependency `boa_runtime` has default features of its own, and they switch on `temporal`, `xsum` and `float16` in the engine. So the figures Boa publishes include `Temporal`, which our build cannot have.
+2. Switching the tester's features off is therefore not enough to get our feature set. For the two `ours` variants the script changes one line of Boa's root `Cargo.toml` (adding `default-features = false` to the workspace entry of `boa_runtime`) before it builds. It is a change to a manifest only, no source file is touched, and it is made in the work directory's own clone. The `published` variants are built with the file as Boa has it. `cargo tree -e features -i boa_engine`, run for each variant, shows exactly the features in the table above and no others.
+
+## 3. The totals
+
+Run on 9 December 2026 with Rust 1.99.1. A test is "ignored" when Boa's settings file lists it or one of its features. "Conformance" is the tester's own figure: passed divided by all tests, ignored ones included.
+
+| Run | Tests | Passed | Ignored | Failed | Panics | Conformance | Test run | Build |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Boa's published figures for 0.22.0 | 53,578 | 51,225 | 1,781 | 572 | 0 | 95.61% | | |
+| `published` | 53,578 | 51,225 | 1,781 | 572 | 0 | 95.61% | 80 s | 135 s |
+| `published-no-annex-b` | 53,578 | 50,380 | 1,781 | 1,417 | 0 | 94.03% | 83 s | 127 s |
+| **`ours`** | **53,578** | **43,759** | **1,781** | **8,038** | **0** | 81.67% | 87 s | 113 s |
+| `ours` again | 53,578 | 43,759 | 1,781 | 8,038 | 0 | 81.67% | 72 s | |
+| `ours-no-annex-b` | 53,578 | 42,915 | 1,781 | 8,882 | 0 | 80.10% | 73 s | 102 s |
+
+The four variants were run one after another in one work directory, in the order `ours`, `ours-no-annex-b`, `published`, `published-no-annex-b`, `ours`. Each build recompiled the engine and the tester (the first, of `ours`, also the crates they need). The first test run of a work directory also clones Test262, which is inside the 87 s. **Start to finish, a run of one variant in an empty work directory is about 3 and a half minutes** (the first build, 113 s, and test run, 87 s, above, and the two clones). The test run alone is 70 to 90 s.
+
+## 4. Compared with Boa's published figures
+
+Boa publishes its results per release in its data repository (`test262/refs/tags/v0.22/` there, for the same Test262 commit): 53,578 tests, 51,225 passed, 1,781 ignored, 572 failed, 0 panics.
+
+**The `published` run matches in every figure,** and also in every suite: I compared its `latest.json` with the published one directory by directory, down to each test's result, and found no difference. This is the evidence that the tester, the settings, Test262 and the build here are the ones Boa's figures come from.
+
+**One thing has to be fixed for that to hold: the Rust toolchain.** The first full run used Rust 1.100.1 (the newest stable release on the day, from 25 November 2026) and gave 51,224 passed and 573 failed for `published`, and 43,758 and 8,039 for `ours`. The one test that differed is `test/staging/sm/String/string-upper-lower-mapping.js`: it stops on an assertion that compares the case mapping of one character (`"꟝"` against `"ɷ"`). Boa's `toLowerCase` and `toUpperCase` use the `cow-utils` crate, whose `cow_to_lowercase` and `cow_to_uppercase` are copy-on-write versions of the standard library's `str::to_lowercase` and `str::to_uppercase`, so the Unicode tables come with the toolchain and not with Boa. With Rust 1.99.1 the test passes, and so does everything else Boa passes. I checked it both ways: a build of `published` with 1.99.1 gave 51,225 and 572 straight away, and the failing test on its own passes with 1.99.1 and fails with 1.100.1. Every figure in section 3 is therefore from 1.99.1, which is also the toolchain the browser is built with. A move to another toolchain can change this test again; the script prints the toolchain it used.
+
+## 5. What our features cost, and the effect of `annex-b`
+
+### 5.1 `ours` against `published`
+
+`ours` passes 7,466 tests fewer than `published` (43,759 against 51,225). I compared the two `latest.json` files test by test: 7,469 tests that pass in `published` fail in `ours`, and three that fail pass. Nothing else changed, the ignored tests are the same 1,781, and nothing panics. The 7,469 fall into three groups, all of them features that decision record 0003 switches off on purpose:
+
+| Group | Tests that pass in `published` and fail in `ours` | Why |
+| --- | ---: | --- |
+| `Temporal`: `built-ins/Temporal` (4,601), the `Temporal` tests under `intl402` (1,924), and 11 more elsewhere (`Date.prototype.toTemporalInstant`, `staging/Temporal`) | 6,536 | `temporal` is off ([record 0003, section 6](../../decisions/0003-boa-and-wasmtime.md#6-cargo-features)), so there is no `Temporal` object. None of the 4,603 tests in `built-ins/Temporal` passes. |
+| `Intl`: the rest of `intl402` (674), and four tests of `toLocaleString` and `localeCompare` that pass with `Intl` and fail without it | 678 | `intl` and `intl_bundled` are off, so there is no `Intl` object. Of the 3,357 tests of `intl402`, 26 pass and 342 are ignored. |
+| Behind Boa's `experimental` feature: `Array.fromAsync` (95), `Promise.allKeyed` and `Promise.allSettledKeyed` (87), `ArrayBuffer.prototype.transfer`, `transferToFixedLength` and `detached` (55), `Error.isError` (13), `Atomics.pause` (5) | 255 | `experimental` is off. These are in the standard or close to it; a later decision may switch some on. |
+
+The three tests that fail in `published` and pass in `ours` are `staging/sm/extensions/quote-string-for-nul-character`, `staging/sm/Proxy/revoked-get-function-realm-typeerror` and `staging/sm/String/internalUsage`. They are Mozilla's tests, in the `staging` directory, and each fails in `published` with an assertion about a different error or value (for example "Expected a RangeError but got a TypeError"). I have not looked for the cause beyond that: they pass once `intl`, `temporal` and `experimental` are off, which is our configuration.
+
+The `language` directory, which is the core of the language, is the same in the two runs: 23,087 of 23,724 pass, 582 are ignored and 55 fail. So is `annexB` (1,040 of 1,086). The whole difference is in `built-ins`, `intl402` and `staging`.
+
+**For the plan's milestone 1, the figure that matters is 43,759:** a change to our Boa must not lower it, and must not turn any test that passes now into one that fails. The plan's own wording (section 4.9, "still passes what Boa 0.22.0 passes (51,225 tests)") refers to Boa's published figure, which includes `Temporal`, `Intl` and the experimental tests. The 51,225 cannot be reached with our features, and the plan should say 43,759 until `Intl` or `Temporal` can be switched on (record 0003, section 6, "What the `intl` and `temporal` rows leave open"). This pull request does not change the plan.
+
+### 5.2 `annex-b` on and off
+
+| | `annex-b` on | `annex-b` off | Difference |
+| --- | ---: | ---: | ---: |
+| Boa's published features (`published`) | 51,225 passed, 572 failed | 50,380 passed, 1,417 failed | 845 fewer pass |
+| Our features (`ours`) | 43,759 passed, 8,038 failed | 42,915 passed, 8,882 failed | 844 fewer pass |
+
+Switching `annex-b` off only turns passes into failures: no test starts to pass, nothing is ignored differently and nothing panics. The 844 tests are the same in both feature sets, plus one `Temporal` test under `intl402` in the first. They are:
+
+| Directory | Tests that fail without `annex-b` |
+| --- | ---: |
+| `annexB/language` (`eval-code` 386, `global-code` 123, `function-code` 122, `statements` 10, `expressions` 8, `comments` 5) | 654 |
+| `annexB/built-ins` (`String` 105, `RegExp` 23, `unescape` 19, `escape` 16, `Function` 5, and one each of `Array`, `Object` and `TypedArrayConstructors`) | 171 |
+| `staging/sm` (`RegExp` 5, `lexical-environment` 5, `Function` 3, `syntax` 2 and one each of four more) | 19 |
+
+With `annex-b` on, 1,040 of the 1,086 tests of `annexB` pass; with it off, 215 do. That is 825 of the 844; the other 19 are tests from Mozilla's collection in `staging/sm` that use the same features. These are the old rules for functions in blocks, `escape` and `unescape`, `substr` and the other `String.prototype` methods with HTML in their names, HTML-like comments and a few `RegExp` rules, which record 0003 gives as the reason pages depend on `annex-b`. The browser needs it, so **the baseline is the `ours` row with `annex-b` on.**
+
+## 6. Repeating the run
+
+After every change to our Boa, and for the first time as soon as the fork exists (with `BOA_REPOSITORY` set to it), run:
+
+```sh
+bash docs/design/boa-swap/measure/run_test262.sh <work directory> ours
+```
+
+It takes about 3 and a half minutes on 8 cores from nothing (section 3), and under 3 minutes in a work directory that has built before: Cargo compiles only what changed and the tests take about 80 s. That is short enough to run before every pull request that touches the fork, and the pull request gives the totals. Compare them with the `ours` row above and, for a finer comparison, `boa_tester compare` the new `latest.json` with the one from the baseline. Run `ours-no-annex-b` only when `annex-b` itself is in question. Run `published` after a move to a new Boa release, to check the tester against the figures Boa publishes for that release.
+
+A move of the pin to a release that changes Test262's commit, or of the toolchain, can change every figure in this document; the baseline is then taken again, and the pull request that moves the pin says so.
+
+## 7. What was not done
+
+- The run on the fork: it does not exist yet.
+- Boa's own unit tests (`cargo test --workspace`), which the pull requests of the fork are also to report (record 0003, section 2).
+- A run on ICU4X 2.1, the line the widened range will select, because that needs the fork.
