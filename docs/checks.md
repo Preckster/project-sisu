@@ -12,8 +12,8 @@ The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("Wha
 | `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock` | 1 min 15 s |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 | `Clippy` | `.github/workflows/clippy.yml` | Rust's lints (`./mach clippy`) over the whole workspace | 8 min |
-| `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests | 18 to 20 min |
-| `Windows build and test` | `.github/workflows/build-windows.yml` | A debug build of servoshell on Windows, its smoke test and the unit tests | 30 to 35 min |
+| `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests | 15 to 20 min |
+| `Windows build and test` | `.github/workflows/build-windows.yml` | A debug build of servoshell on Windows, its smoke test and the unit tests | 26 to 35 min |
 
 The names are the `name:` of each job. There is one job in each workflow and no matrix, so the name of the job is also the name of the check on GitHub. Do not rename a job without changing the branch protection with it.
 
@@ -224,7 +224,7 @@ Measured on pull request #30 itself (https://github.com/Preckster/project-sisu/p
 
 Where the time goes in the two build jobs: the build itself is about half (46% on Windows, 53% on Linux), compiling and running the unit tests is a quarter to a third (the tests run in 39 s on Linux, 1,117 of them, and in 176 s on Windows, 1,109 of them with one skipped; the rest is compiling them), and the preparation takes under a fifth.
 
-**The figures vary.** Four runs of the jobs were made while this page was written, each with the jobs as they were at the time:
+**The figures vary.** Five runs of the jobs were made while this page was written, each with the jobs as they were at the time:
 
 | Run (what was different) | `Linux build and test` | `Windows build and test` | `Clippy` |
 | --- | --- | --- | --- |
@@ -232,8 +232,9 @@ Where the time goes in the two build jobs: the build itself is about half (46% o
 | 2. `cargo-binstall` downloaded, `apt` mirror preferred | 23 min 35 s (build 11 min 24 s, tests 8 min 11 s) | build 18 min 9 s; cancelled by the next push during the tests | 8 min 35 s |
 | 3. As 2, with line tables only (the setting the jobs now have) | 17 min 43 s (build 9 min 10 s, tests 5 min 30 s) | 32 min 28 s (build 15 min 54 s, tests 10 min 44 s) | 7 min 50 s |
 | 4. As 3, with the headless smoke test (issue #5) and the report of disk and memory (the table above) | 19 min 33 s | 31 min 40 s | 8 min 21 s |
+| 5. As 4, with the documents of this page added (the jobs unchanged) | 14 min 36 s | 26 min 25 s | 10 min 5 s |
 
-For the choice of line tables only, one more run measured the Windows build at 11 min 41 s and its unit tests at 9 min 31 s with that setting, on a separate copy of the workflow. The build of the same code on Windows has taken between 11 min 41 s and 18 min 9 s on different runners, so allow a quarter of an hour either way. On Linux, expect 17 to 20 minutes, and on Windows 30 to 35.
+For the choice of line tables only, one more run measured the Windows build at 11 min 41 s and its unit tests at 9 min 31 s with that setting, on a separate copy of the workflow. The build of the same code on Windows has taken between 11 min 41 s and 18 min 9 s on different runners, so allow a quarter of an hour either way. On Linux, expect 15 to 20 minutes, and on Windows 26 to 35.
 
 ### Runner usage
 
@@ -430,7 +431,7 @@ The first two should each print the six names, `Style`, `Dependencies`, `Sign-of
 | Changes only through pull requests (`pull_request`) | on, with 0 required approvals | `CONTRIBUTING.md`: "Nothing lands on `dev` or `main` without a pull request." Zero approvals, because GitHub does not let an author approve their own pull request, and today the pull requests are opened and merged from the owner's account. The review still happens, in the pull request, but GitHub does not count it. Raise the number when there is a second maintainer. |
 | Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` today; with issue #16, also `Clippy`, `Linux build and test` and `Windows build and test` | The point of this page. A pull request cannot be merged until all of them have passed on its latest commit. |
 | Checks pinned to GitHub Actions (`integration_id: 15368`) | on | Anyone with write access can set a commit status by hand. Pinning the source means only the real workflow's result counts. |
-| Branch must be up to date (`strict_required_status_checks_policy`) | off | With it on, every merge would force every other open pull request to be updated and to run all six checks again, which is about 35 minutes for the Windows job alone. The checks run again on `dev` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own. |
+| Branch must be up to date (`strict_required_status_checks_policy`) | off | With it on, every merge would force every other open pull request to be updated and to run all six checks again, which is about 26 to 35 minutes for the Windows job alone. The checks run again on `dev` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own. |
 | No bypass (`bypass_actors: []`) | nobody | With an empty list, even the owner's account goes through a pull request. Note that an administrator can still edit the ruleset itself. |
 | Force pushes blocked (`non_fast_forward`) | on | History on `dev` is shared, and the record's history is never rewritten. |
 | Deletion blocked (`deletion`) | on | `dev` is the default branch and the repository would be left without one. |
