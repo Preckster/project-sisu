@@ -1,0 +1,41 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-js"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "The one crate through which the scripting crates reach the JavaScript engine."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "js"
+path = "src/lib.rs"
+
+[features]
+default = ["spidermonkey"]
+
+# Passes SpiderMonkey through unchanged: `mozjs` is re-exported whole.
+spidermonkey = ["dep:mozjs"]
+
+# The features that this tree asks of `js`. Each one is handed on to `mozjs`
+# when `spidermonkey` is on, and does nothing otherwise.
+crown = ["mozjs?/crown"]
+debugmozjs = ["mozjs?/debugmozjs"]
+intl = ["mozjs?/intl"]
+jit = ["mozjs?/jit"]
+jitspew = ["mozjs?/jitspew"]
+libz-sys = ["mozjs?/libz-sys"]
+profilemozjs = ["mozjs?/profilemozjs"]
+
+[dependencies]
+mozjs = { workspace = true, optional = true }
+
+[lints]
+workspace = true

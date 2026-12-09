@@ -22,7 +22,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -50,6 +50,9 @@ pub struct ShellOptions {
     pub profile_dir: Option<PathBuf>,
     /// The port of the WebDriver server. When `None`, a free one is chosen.
     pub port: Option<u16>,
+    /// The address the WebDriver server listens on. The loopback address by default. Any other
+    /// address makes the server, which has no password, reachable from other machines.
+    pub listen: IpAddr,
     /// How long to wait for the WebDriver server to come up.
     pub start_timeout: Duration,
 }
@@ -61,6 +64,7 @@ impl Default for ShellOptions {
             window_size: (1024, 740),
             profile_dir: None,
             port: None,
+            listen: IpAddr::V4(Ipv4Addr::LOCALHOST),
             start_timeout: Duration::from_secs(60),
         }
     }
@@ -70,6 +74,7 @@ impl Default for ShellOptions {
 pub struct Shell {
     child: Option<Child>,
     port: u16,
+    listen: IpAddr,
     log_path: PathBuf,
     _scratch: TempDir,
 }
@@ -111,6 +116,8 @@ impl Shell {
         command
             .arg("--headless")
             .arg(format!("--webdriver={port}"))
+            .arg("--webdriver-address")
+            .arg(options.listen.to_string())
             .arg("--window-size")
             .arg(format!(
                 "{}x{}",
@@ -142,6 +149,7 @@ impl Shell {
         let mut shell = Shell {
             child: Some(child),
             port,
+            listen: options.listen,
             log_path,
             _scratch: scratch,
         };
@@ -149,9 +157,38 @@ impl Shell {
         Ok(shell)
     }
 
-    /// The `host:port` of the WebDriver server.
+    /// The `host:port` that a client on this machine connects to. When the server listens on
+    /// all interfaces, that is the loopback address of the same family.
     pub fn address(&self) -> String {
-        format!("127.0.0.1:{}", self.port)
+        let host = match self.listen {
+            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            other => other,
+        };
+        SocketAddr::new(host, self.port).to_string()
+    }
+
+    /// The address that the WebDriver server is really bound to, as `host:port`. On Linux it is
+    /// read from the kernel's list of listening sockets, not taken from what was asked for. On
+    /// other systems, or if the socket is not in the list, it is the address that servoshell was
+    /// asked to bind, which the readiness check has connected to.
+    pub fn bound_address(&self) -> String {
+        let found = listening_addresses(self.port);
+        if found.is_empty() {
+            SocketAddr::new(self.listen, self.port).to_string()
+        } else {
+            found
+                .iter()
+                .map(SocketAddr::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    }
+
+    /// Whether the server is bound to an address that other machines can reach: anything but a
+    /// loopback address.
+    pub fn is_exposed(&self) -> bool {
+        !self.listen.is_loopback()
     }
 
     pub fn port(&self) -> u16 {
@@ -234,12 +271,52 @@ impl Drop for Shell {
     }
 }
 
-/// The address that servoshell's WebDriver server really binds, as `host:port`. It is all
-/// network interfaces, not the loopback address that this program connects to: Servo's own
-/// WebDriver code binds `0.0.0.0`, and this crate does not change Servo. Tracked in
-/// <https://github.com/Preckster/project-sisu/issues/33>. Update this when that is fixed.
-pub fn bound_address(port: u16) -> String {
-    format!("0.0.0.0:{port}")
+/// The addresses on which something listens on TCP port `port`, from the kernel's table
+/// (`/proc/net/tcp` and `/proc/net/tcp6`). Empty where that table does not exist.
+fn listening_addresses(port: u16) -> Vec<SocketAddr> {
+    let mut found = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if let Ok(text) = fs::read_to_string(table) {
+            found.extend(parse_listening(&text, port));
+        }
+    }
+    found
+}
+
+/// Reads the sockets in the LISTEN state on `port` from the text of a `/proc/net/tcp` or
+/// `/proc/net/tcp6` table. A line looks like
+/// `0: 0100007F:115C 00000000:0000 0A 00000000:00000000 …`: the local address and port in
+/// hexadecimal, the remote address, then the state (`0A` is LISTEN).
+fn parse_listening(table: &str, port: u16) -> Vec<SocketAddr> {
+    let mut found = Vec::new();
+    for line in table.lines().skip(1) {
+        let mut fields = line.split_whitespace().skip(1);
+        let (Some(local), Some(_remote), Some(state)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Some((host, local_port)) = local.split_once(':') else {
+            continue;
+        };
+        if state != "0A" || u16::from_str_radix(local_port, 16) != Ok(port) {
+            continue;
+        }
+        // The kernel prints each 32-bit word of the address as it is in memory.
+        let word = |text: &str| u32::from_str_radix(text, 16).ok().map(u32::to_be);
+        let ip = match host.len() {
+            8 => word(host).map(|w| IpAddr::V4(Ipv4Addr::from(w))),
+            32 => (0..4)
+                .map(|i| word(&host[i * 8..i * 8 + 8]))
+                .try_fold(0u128, |all, w| Some((all << 32) | u128::from(w?)))
+                .map(|all| IpAddr::V6(Ipv6Addr::from(all))),
+            _ => None,
+        };
+        if let Some(ip) = ip {
+            found.push(SocketAddr::new(ip, port));
+        }
+    }
+    found
 }
 
 /// Makes the engine process end when this program ends, however it ends (Ctrl-C, `kill`, a
@@ -302,4 +379,50 @@ fn free_port() -> Result<u16> {
     let listener =
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("cannot find a free port")?;
     Ok(listener.local_addr()?.port())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TABLE: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:115C 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0
+   1: 00000000:1BB0 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 2 1 0
+   2: 0100007F:115C 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 3 1 0
+   3: 8200000A:115C 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4 1 0
+";
+
+    const TABLE6: &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:1BB0 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0
+   1: 00000000000000000000000000000000:115C 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 2 1 0
+";
+
+    fn texts(found: Vec<SocketAddr>) -> Vec<String> {
+        found.iter().map(SocketAddr::to_string).collect()
+    }
+
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn listening_sockets_of_a_port_are_read_from_the_ipv4_table() {
+        // 0x115C is 4444, 0x1BB0 is 7088. Only LISTEN sockets count (state 0A).
+        assert_eq!(
+            texts(parse_listening(TABLE, 4444)),
+            ["127.0.0.1:4444", "10.0.0.130:4444"]
+        );
+        assert_eq!(texts(parse_listening(TABLE, 7088)), ["0.0.0.0:7088"]);
+        assert!(parse_listening(TABLE, 80).is_empty());
+    }
+
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn listening_sockets_are_read_from_the_ipv6_table() {
+        assert_eq!(texts(parse_listening(TABLE6, 7088)), ["[::1]:7088"]);
+        assert_eq!(texts(parse_listening(TABLE6, 4444)), ["[::]:4444"]);
+    }
+
+    #[test]
+    fn an_empty_or_odd_table_gives_nothing() {
+        assert!(parse_listening("", 4444).is_empty());
+        assert!(parse_listening("header\nnonsense\n", 4444).is_empty());
+    }
 }
