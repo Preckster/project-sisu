@@ -45,6 +45,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Samples the memory in use every 5 seconds (the file cache is not
+      # counted), so that the peak can be reported at the end.
+      - name: Start measuring memory use
+        run: |
+          nohup sh -c 'while true; do free -m | awk "/^Mem:/ {print \$3}" >> "$RUNNER_TEMP/memory-used-mib.txt"; sleep 5; done' > /dev/null 2>&1 &
+
       - name: Install uv and cargo-binstall
         run: |
           set -euo pipefail
@@ -83,3 +89,11 @@ jobs:
 
       - name: Clippy (./mach clippy)
         run: ./mach clippy --locked -- -- --deny warnings
+
+      - name: Report disk and memory use
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          df -h / | tail -n 1
+          du -sh target || true
+          echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"

@@ -37,8 +37,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
-      # Line tables are enough for backtraces. Full debug information made the
-      # Windows test build three times slower (see docs/checks.md).
+      # Line tables are enough for backtraces. On Windows, full debug
+      # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The runner's own LLVM (20.1), the version Servo's workflows install.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
@@ -51,6 +51,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Samples the memory available every 5 seconds, so that the lowest
+      # figure can be reported at the end.
+      - name: Start measuring memory use
+        run: |
+          Start-Process typeperf -WindowStyle Hidden -ArgumentList '"\Memory\Available MBytes"', '-si', '5', '-o', "$env:RUNNER_TEMP\memory.csv", '-y'
 
       - name: Install uv and cargo-nextest
         run: |
@@ -122,6 +128,23 @@ jobs:
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
 
+      - name: Build the headless test program (.\mach build -p preck-headless)
+        id: build-headless
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          .\mach build --use-crown --locked -p preck-headless
+          if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-headless failed' }
+
+      # The headless smoke test of issue #5 (docs/headless.md). Its own notes
+      # say that it has been run on Linux only.
+      - name: Headless smoke test (preck-headless smoke)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          target\debug\preck-headless.exe smoke
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke failed' }
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
@@ -130,3 +153,19 @@ jobs:
         run: |
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+
+      - name: Report disk and memory use
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          Get-PSDrive C, D | Format-Table Name, Used, Free
+          Stop-Process -Name typeperf -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $total = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
+          $low = Import-Csv "$env:RUNNER_TEMP\memory.csv" |
+            ForEach-Object {
+              $v = $_.PSObject.Properties | Select-Object -Last 1 -ExpandProperty Value
+              if ($v -as [double]) { [double]$v }
+            } |
+            Measure-Object -Minimum
+          "Lowest memory available, MiB: $($low.Minimum) of $total in total"
