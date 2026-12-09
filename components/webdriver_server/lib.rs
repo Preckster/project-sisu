@@ -17,7 +17,7 @@ use std::borrow::ToOwned;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::SocketAddr;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use std::{env, fmt, process, thread};
@@ -138,7 +138,7 @@ fn cookie_msg_to_cookie(cookie: cookie::Cookie) -> Cookie {
 }
 
 pub fn start_server(
-    port: u16,
+    address: SocketAddr,
     embedder_sender: Sender<WebDriverCommandMsg>,
     event_loop_waker: Box<dyn EventLoopWaker>,
     default_preferences: Preferences,
@@ -148,14 +148,7 @@ pub fn start_server(
     thread::Builder::new()
         .name("WebDriverHttpServer".to_owned())
         .spawn(move || {
-            let address = SocketAddrV4::new("0.0.0.0".parse().unwrap(), port);
-            match webdriver::server::start(
-                SocketAddr::V4(address),
-                vec![],
-                vec![],
-                handler,
-                extension_routes(),
-            ) {
+            match webdriver::server::start(address, vec![], vec![], handler, extension_routes()) {
                 Ok(listening) => info!("WebDriver server listening on {}", listening.socket),
                 Err(e) => panic!("Unable to start WebDriver HTTP server {e:?}"),
             }

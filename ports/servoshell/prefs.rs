@@ -6,6 +6,7 @@ use core::panic;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, read_to_string};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr;
@@ -99,6 +100,9 @@ pub(crate) struct ServoShellPreferences {
     /// `None` to disable WebDriver or `Some` with a port number to start a server to listen to
     /// remote WebDriver commands.
     pub webdriver_port: Cell<Option<u16>>,
+    /// The address the WebDriver server listens on. The loopback address unless the user
+    /// asks for another one: the server has no authentication.
+    pub webdriver_address: IpAddr,
     /// Whether the CLI option to enable experimental prefs was present at startup.
     pub experimental_preferences_enabled: bool,
     /// Log filter given in the `log_filter` spec as a String, if any.
@@ -132,6 +136,7 @@ impl Default for ServoShellPreferences {
             userscripts_directory: None,
             user_stylesheets: Default::default(),
             webdriver_port: Cell::new(None),
+            webdriver_address: Ipv4Addr::LOCALHOST.into(),
             #[cfg(target_env = "ohos")]
             log_filter: None,
             #[cfg(target_env = "ohos")]
@@ -576,6 +581,13 @@ struct CmdArgs {
     #[bpaf(external)]
     webdriver_port: Option<u16>,
 
+    /// Address the WebDriver server listens on (default: 127.0.0.1, this machine only).
+    /// WARNING: the server has no password and can open `file:` addresses. With any address
+    /// other than 127.0.0.1 or ::1, other machines that can reach the port can drive the
+    /// browser and read local files.
+    #[bpaf(argument::<IpAddr>("127.0.0.1"), fallback(Ipv4Addr::LOCALHOST.into()))]
+    webdriver_address: IpAddr,
+
     ///
     ///  Set the initial window size in logical (device independent) pixels.
     #[bpaf(argument::<String>("1024x740"), parse(parse_resolution_string), fallback(None))]
@@ -738,6 +750,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         screen_size_override: cmd_args.screen_size_override,
         simulate_touch_events: cmd_args.simulate_touch_events,
         webdriver_port: Cell::new(cmd_args.webdriver_port),
+        webdriver_address: cmd_args.webdriver_address,
         output_image_path: cmd_args.output.map(|p| p.to_string_lossy().into_owned()),
         exit_after_stable_image: cmd_args.exit,
         userscripts_directory: cmd_args.userscripts,

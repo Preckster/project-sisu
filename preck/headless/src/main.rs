@@ -6,18 +6,16 @@
 
 //! The `preck-headless` command line.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use preck_headless::error::{Error, Result, ResultExt};
 use preck_headless::load::{self, LoadOptions};
-use preck_headless::shell::{self, Shell, ShellOptions};
+use preck_headless::shell::{Shell, ShellOptions};
 use preck_headless::signal;
 use preck_headless::smoke::{self, SmokeOptions};
-
-/// Where the loopback-only WebDriver server is tracked.
-const LOOPBACK_ISSUE: &str = "https://github.com/Preckster/project-sisu/issues/33";
 
 const USAGE: &str = "\
 preck-headless: run the engine with no window, for scripts, tests and AI agents.
@@ -25,7 +23,7 @@ preck-headless: run the engine with no window, for scripts, tests and AI agents.
 Usage:
   preck-headless load <URL|FILE> [--screenshot FILE] [--text FILE]
   preck-headless element <URL|FILE> <CSS-SELECTOR>
-  preck-headless webdriver [--port PORT]
+  preck-headless webdriver [--port PORT] [--address IP]
   preck-headless smoke [--pages DIR] [--out DIR] [--skip-isolation]
 
 Commands:
@@ -36,8 +34,11 @@ Commands:
              WebDriver traffic on standard error.
   webdriver  Start an isolated engine and leave its WebDriver server running, for your own
              WebDriver client. It stops when a client asks it to (DELETE /session/<id>/servo/shutdown),
-             or on Ctrl-C or SIGTERM. WARNING: the server listens on all network interfaces and
-             has no password; use it only on a trusted network (issue #33).
+             or on Ctrl-C or SIGTERM. It listens on 127.0.0.1 (this machine only) unless
+             --address says otherwise.
+             WARNING: with --address set to any other address, the server is reachable from
+             other machines. It has no password and can open file: addresses, so anyone who can
+             reach the port can drive the engine and read local files.
   smoke      Load the test pages and check them, then check that a second run shares nothing
              with the first. Exit code 0: all passed; 1: a check failed; 2: could not run.
 
@@ -125,20 +126,35 @@ fn run(command: &str, mut args: Args) -> Result<ExitCode> {
                         .map_err(|_| usage("--port needs a number"))
                 })
                 .transpose()?;
+            let address = args
+                .value("--address")?
+                .map(|address| {
+                    address.parse::<IpAddr>().map_err(|_| {
+                        usage("--address needs an IP address, for example 127.0.0.1 or ::1")
+                    })
+                })
+                .transpose()?;
             args.finish()?;
             let mut shell_options = options.shell;
             shell_options.port = Some(port.unwrap_or(4444));
+            if let Some(address) = address {
+                shell_options.listen = address;
+            }
             let mut shell = Shell::start(&shell_options)?;
-            let bound = shell::bound_address(shell.port());
-            println!("WebDriver server ready: listening on {bound} (all network interfaces)");
-            println!("Connect to http://{} from this machine.", shell.address());
             println!(
-                "WARNING: the server is reachable from the network, not only from this machine. It has no \
-                 password and can open file: addresses, so anyone who can reach port {} can drive the engine \
-                 and read local files. Use it only on a trusted network or behind a firewall. \
-                 See {LOOPBACK_ISSUE}",
-                shell.port()
+                "WebDriver server ready: listening on {}",
+                shell.bound_address()
             );
+            println!("Connect to http://{} from this machine.", shell.address());
+            if shell.is_exposed() {
+                println!(
+                    "WARNING: you asked for an address that other machines can reach. The server \
+                     has no password and can open file: addresses, so anyone who can reach port {} \
+                     can drive the engine and read local files. Use it only on a trusted network \
+                     or behind a firewall.",
+                    shell.port()
+                );
+            }
             println!(
                 "Isolated profile; it is deleted when the server stops (shutdown request, Ctrl-C or SIGTERM)."
             );
