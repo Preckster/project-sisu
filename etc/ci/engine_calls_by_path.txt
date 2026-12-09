@@ -1,0 +1,24 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The files of Servo's scripting crates (components/script, script_bindings,
+# script_webcrypto and script_webgpu) that call the JavaScript engine's own
+# API by path, without importing from `js::rust::wrappers2`,
+# `js::rust::wrappers` or `js::glue`: for example
+# `js::rust::wrappers2::JS_GetElement(..)`. They are not on the main list,
+# etc/ci/engine_calls.txt, and the plan counted only the files on that list.
+# One path per line, relative to the root of the repository, in sorted order.
+#
+# etc/ci/check_engine_calls.py compares this list with the source files and
+# fails when they differ, in the same way as for the main list. Do not add a
+# file to get a check to pass: first ask whether the call belongs in the
+# `preck-js` seam instead. To rewrite the list after a deliberate change, run
+# `python3 etc/ci/check_engine_calls.py --write`. See docs/checks.md.
+
+components/script/dom/bindings/function.rs
+components/script/dom/workers/workerglobalscope.rs
+components/script/engine/init.rs
+components/script_bindings/js.rs

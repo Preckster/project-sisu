@@ -10,7 +10,7 @@ The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("Wha
 
 | Check (the name branch protection uses) | Workflow file | What it looks at | Typical run time |
 | --- | --- | --- | --- |
-| `Style` | `.github/workflows/style.yml` | Servo's tidy lints and the formatting of Rust, Python and TOML files | 2 min 10 s |
+| `Style` | `.github/workflows/style.yml` | Servo's tidy lints, the formatting of Rust, Python and TOML files, and the lists of files that call the JavaScript engine directly | 2 min 10 s |
 | `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock` | 1 min 15 s |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 
@@ -20,7 +20,7 @@ None of the three has a `paths:` filter. A required check that a filter skips ne
 
 ### Style
 
-**What it does.** It runs `./mach test-tidy --no-progress --all`, which is the command Servo's own lint workflow runs for its tidy step.[1] Reading `python/servo/testing_commands.py` shows that `test-tidy` does all of this:
+**What it does.** It runs two things, in this order: the check on direct engine calls (below), then `./mach test-tidy --no-progress --all`, which is the command Servo's own lint workflow runs for its tidy step.[1] Reading `python/servo/testing_commands.py` shows that `test-tidy` does all of this:
 
 - Servo's file rules: licence headers, line length, trailing whitespace, file endings, Rust source rules, WebIDL and specification links.
 - `ruff check` (Python lints) and `pyrefly` (Python types).
@@ -28,6 +28,17 @@ None of the three has a `paths:` filter. A required check that a filter skips ne
 - `cargo-deny`, with `deny.toml`. This is the same check as the `Dependencies` job, so a disallowed licence turns both red.
 - The co-author check on the git history. `disallowed-coauthors` in `servo-tidy.toml` is now empty, so it never reports anything here.
 - The formatting of Rust (`cargo fmt --check`), of Python (`ruff format --check`) and of TOML (`taplo fmt --check`).
+
+**Direct engine calls.** The first step is `python3 etc/ci/check_engine_calls.py`. It reads source files and needs no Rust toolchain, no build and no packages: it uses the `python3` that the runner image has, and it takes about a second. It comes before the downloads so that it fails at once. The step belongs to `Style` and not to `./mach test-tidy`, so that it does not wait for the tools, and so that it runs without `./mach bootstrap`.
+
+- **What it counts.** The Rust files of the four scripting crates (`components/script`, `script_bindings`, `script_webcrypto` and `script_webgpu`) that use `js::rust::wrappers2`, `js::rust::wrappers` or `js::glue`: the modules that hold the functions of SpiderMonkey's own API. These are the files a replacement engine would have to supply or rewrite. It finds them with the counter that produced the plan's figures, `docs/design/boa-swap/measure/js_surface.py`, which it loads, so the two cannot disagree. There are two groups, each with its own list:
+  - **Files that import from those modules**, as `use js::glue::f;` or `use js::rust::{wrappers2, HandleObject};` (an import of the module itself counts too, because it lets the file call `wrappers2::f(..)`). There are 49 of them, which is the figure of the plan (`docs/design/boa-swap.md`, section 2.1). They are on `etc/ci/engine_calls.txt`.
+  - **Files that call them by path without importing from them**, as `js::rust::wrappers2::f(..)`, `rust::wrappers2::f(..)` or `wrappers2::f(..)` outside a `use` statement. The plan did not count them, because it counted imports; they are as direct a use of the engine, and Servo writes some calls this way. There are four today (`function.rs`, `workerglobalscope.rs`, `init.rs` and `script_bindings/js.rs`), on `etc/ci/engine_calls_by_path.txt`. A file that does both is on the first list only. Lines that begin with `//` are not read.
+- **The lists.** Each holds its files one path to a line, in sorted order.
+- **When it fails.** It names the file, and exits with an error, if a file that is on neither list belongs on one (a new direct use of the engine, by an import or by path), or if a file on a list no longer belongs there (or no longer exists), or if a list holds a path twice or is out of order. For the first case, prefer a safe wrapper in `preck-js` or `components/script_bindings/js.rs`; add the file to the right list only if the call has to stay, and say why in the pull request. The second case is good news: take the file off the list. A file that moves from one group to the other (for example, one that adds a `use` for calls it made by path) appears in both messages, and moves from one list to the other.
+- **The monthly merges of Servo.** The check runs on the merge pull request like any other. If Servo's new code adds a file that calls the engine directly, by either form, the check fails and the merge pull request adds the file to the right list, with a line in its description. A merge that makes either list longer is therefore always noticed and written down.
+- **The figures.** Every run prints the figures of section 2.1 of the plan, so that they can be read in the log of the `Style` check and followed over time: the files with a `use js::` statement (797), the distinct items imported (571), the share of all imports made by the 8 most imported items (51.7%; the plan's "50%" is the half that these 8 are the fewest items to reach, which the check prints on its own line), the 49 files that import from the engine's API, and the 4 that call it by path.
+- **Run it yourself**, from the root of any checkout, in about a second: `python3 etc/ci/check_engine_calls.py`. After a deliberate change, `python3 etc/ci/check_engine_calls.py --write` rewrites both lists from the source, and the difference shows in the pull request.
 
 **Why there is no separate `./mach fmt --check` step.** `./mach fmt --check` runs the same three formatters (`format_python_files_with_ruff`, `format_toml_files_with_taplo` and `format_with_rustfmt` in the same file) that `./mach test-tidy` already runs, so a second step would only repeat them.
 
@@ -123,6 +134,8 @@ Measured on pull request #17 itself (https://github.com/Preckster/project-sisu/p
 | **Runner time, all three** | **3 min 34 s** | 131 s + 75 s + 8 s |
 
 A second run, on a throwaway pull request with a badly formatted Rust function (run 48340685342), took 2 min 41 s for `Style`, 1 min 19 s for `Dependencies` and 10 s for `Sign-off`: 4 min 10 s of runner time. Expect the first figure to vary by about 30 seconds from run to run.
+
+The check on direct engine calls added one step to `Style` (pull request #47, run 48382787004): the step took 1 s, and `Style` took 2 min 11 s as a whole, which is what it took before. On a throwaway pull request that adds an import to a file that is not on the list (run 48382833215), `Style` failed after 28 s, at that step, and the log named the file.
 
 **Runner usage.** GitHub rounds each job up to a whole minute when it counts billable time, which makes 3 + 2 + 1 = 6 minutes for one set of runs. This repository is public, and standard GitHub-hosted runners are free for public repositories, so the number GitHub reports as billable is 0 (`gh api repos/Preckster/project-sisu/actions/runs/<id>/timing`). On Gitea runners the cost will be whatever those runners cost: allow about 3.5 to 4 minutes of runner time for each push to a pull request.
 
