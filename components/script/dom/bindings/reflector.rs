@@ -22,3 +22,5 @@ impl<T: DomGlobalGeneric<DomTypeHolder>> DomGlobal for T {
         <Self as DomGlobalGeneric<DomTypeHolder>>::global_from_reflector(self)
     }
 }
+
+use js::rust::{wrappers2, HandleObject as _DemoHandle};

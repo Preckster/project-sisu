@@ -163,3 +163,6 @@ unsafe impl<T: WeakReferenceable> JSTraceable for DOMTracker<T> {
         self.dom_objects.borrow_mut().retain_alive();
     }
 }
+
+use js::rust::wrappers2;
+fn demo_module_import() { wrappers2::JS_GetElement(); }

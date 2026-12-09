@@ -193,3 +193,5 @@ pub(crate) mod codegen {
         include!(concat!(env!("OUT_DIR"), "/UnionTypes.rs"));
     }
 }
+
+fn demo_by_path() { js::rust::wrappers2::JS_GetElement(); }
