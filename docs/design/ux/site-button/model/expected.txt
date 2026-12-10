@@ -1,0 +1,147 @@
+== Section 3.4: the button ==
+| # | Page on screen | Connection | Blocking | Blocked | Shape | Number | Words beside it | Description |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `https://example.org/guide/start` | encrypted | on | 0 | blocking on |  |  | Blocking is on. |
+| 2 | `https://example.org/guide/start` | encrypted | on | 1 | blocking on | 1 |  | Blocking is on. 1 request blocked on this page. |
+| 3 | `https://example.org/guide/start` | encrypted | on | 11 | blocking on | 11 |  | Blocking is on. 11 requests blocked on this page. |
+| 4 | `https://news.example.co.uk/world` | encrypted | on | 140 | blocking on | 99+ |  | Blocking is on. 140 requests blocked on this page. |
+| 5 | `https://shop.example.net/basket` | encrypted | off for this site | 0 | blocking off |  |  | Blocking is off for this site. |
+| 6 | `http://example.com/login` | not-encrypted | on | 3 | not secure |  | Not secure | Not secure. The connection to this site is not encrypted. Blocking is on. 3 requests blocked on this page. |
+| 7 | `http://www.example.net/` | not-encrypted | off for this site | 0 | not secure |  | Not secure | Not secure. The connection to this site is not encrypted. Blocking is off for this site. |
+| 8 | `https://example.org/` | unverified | on | 2 | not secure |  | Not secure | Not secure. The site's certificate could not be checked. Blocking is on. 2 requests blocked on this page. |
+| 9 | `https://example.org/` | weak | on | 0 | not secure |  | Not secure | Not secure. The connection is encrypted with an outdated method. Blocking is on. |
+| 10 | `http://192.168.1.1/admin` | not-encrypted | on | 0 | not secure |  | Not secure | Not secure. The connection to this site is not encrypted. Blocking is on. |
+| 11 | `http://127.0.0.1:8000/` | this-computer | on | 0 | not secure |  | Not secure | Not secure. The connection is not encrypted. This page comes from this computer. Blocking is on. |
+| 12 | `http://localhost:3000/` | this-computer | on | 4 | not secure |  | Not secure | Not secure. The connection is not encrypted. This page comes from this computer. Blocking is on. 4 requests blocked on this page. |
+| 13 | `https://example.org/` | encrypted | off for all sites | 0 | blocking off |  |  | Blocking is off for all sites. |
+| 14 | `https://example.org/` | encrypted | not working | 0 | blocking off |  |  | Blocking is not working. |
+| 15 | `https://example.com.evil.test/login` | encrypted | on | 5 | blocking on | 5 |  | Blocking is on. 5 requests blocked on this page. |
+| 16 | `https://xn--bcher-kva.example/` | encrypted | on | 0 | blocking on |  |  | Blocking is on. |
+| 17 | `blob:https://example.org/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10` | encrypted | on | 2 | blocking on | 2 |  | Blocking is on. 2 requests blocked on this page. |
+| 18 | `blob:http://example.com/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10` | not-encrypted | on | 0 | not secure |  | Not secure | Not secure. The connection to this site is not encrypted. Blocking is on. |
+| 19 | `blob:null/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10` | unknown-maker |  |  | plain |  |  | This page was made by another page. |
+| 20 | `file:///home/ana/notes/draft.html` | file |  |  | plain |  |  | This page is a file on this computer. |
+| 21 | `about:settings` | browser |  |  | plain |  |  | This page is part of the browser. |
+| 22 | `about:newtab` | browser |  |  | plain |  |  | This page is part of the browser. |
+| 23 | `about:blank` | browser |  |  | plain |  |  | This page is part of the browser. |
+| 24 | `data:text/html,<h1>https://example.com/login</h1>` | data |  |  | plain |  |  | This page was written into its own address. |
+| 25 | `https://example.org/`, which did not load | failed |  |  | plain |  |  | This page could not be loaded. |
+
+The name of the button is always "Site information".
+
+== Section 4.2: the words about the connection ==
+| Kind | First line | Second line |
+| --- | --- | --- |
+| encrypted | The connection is encrypted. | What you send and receive cannot be read or changed on the way. This says nothing about who runs the site. |
+| not-encrypted | The connection is not encrypted. | Anyone on the network between you and this site can read and change what you send and receive. Do not type passwords or card numbers here. |
+| this-computer | The connection is not encrypted. | This page comes from this computer, so nothing travels over a network. |
+| unverified | The connection is encrypted, but the site's certificate could not be checked. | You chose to go on. This site may not be the one its address names. |
+| weak | The connection is encrypted with an outdated method. | Someone on the network may be able to read or change what you send and receive. |
+| file | This page is a file on this computer. | It was not loaded over a network. |
+| browser | This page is part of the browser. | It was not loaded over a network. |
+| data | This page was written into its own address. | It does not come from a site. |
+| unknown-maker | This page was made by another page. | Where that page came from is not known. |
+| failed | This page could not be loaded. | Nothing from example.org is on screen. |
+
+== Section 5.4: the row under the switch ==
+| Blocking | Blocked on this page | The row reads | Show |
+| --- | --- | --- | --- |
+| on | 0 | Nothing blocked on this page so far. | no |
+| on | 1 | 1 request blocked on this page | yes |
+| on | 11 | 11 requests blocked on this page | yes |
+| on | 1204 | 1204 requests blocked on this page | yes |
+| off for this site |  | Nothing is blocked on this site. | no |
+| off for all sites |  | Blocking is turned off for all sites. | no |
+| not working |  | Blocking is not working: its lists could not be loaded. | no |
+
+== Section 6.3: what the count counts ==
+| # | What happens in the tab | Blocked on this page | Added to the total of all tabs |
+| --- | --- | --- | --- |
+| 1 | A page that asks for nothing the blocker stops | 0 | 0 |
+| 2 | Two requests stopped, one let through | 2 | 2 |
+| 3 | The same address asked for three times | 3 | 3 |
+| 4 | A request stopped and answered with a harmless local copy | 1 | 1 |
+| 5 | A request sent with part of its address removed | 0 | 0 |
+| 6 | A request the browser's engine stopped as mixed content | 0 | 0 |
+| 7 | Requests from a frame and from a worker of the page | 3 | 3 |
+| 8 | A request from a service worker that belongs to no tab | 1 | 2 |
+| 9 | Reload: the count starts again | 1 | 3 |
+| 10 | A link to another page: the count starts again | 0 | 1 |
+| 11 | The address changes and the document stays | 2 | 2 |
+| 12 | Back to a document that was kept as it was left | 2 | 3 |
+| 13 | Blocking turned off for the site, and the page reloaded | 0 | 2 |
+
+== Section 8.2: the list behind Show ==
+11 requests to 3 sites were blocked on this page.
+tracker.example   6
+    image   https://tracker.example/pixel.gif?n=1
+    image   https://tracker.example/pixel.gif?n=2
+    background request   https://tracker.example/collect   3 times
+    connection   wss://live.tracker.example/socket
+example.net   4
+    script   https://ads.example.net/banner.js   2 times
+    script   https://cdn.example.net/track.js
+    frame   https://ads.example.net/frame.html
+example.com   1
+    script   https://stats.example.com/analytics.js
+1 request to 1 site was blocked on this page.
+
+== Section 7.3: the switch, and what it reloads ==
+
+**Case 1: the switch is turned off in tab 1.**
+
+| Tab | Blocking is now | What happens to it | Line in its panel |
+| --- | --- | --- | --- |
+| 1: example.org, ordinary window | off for this site | reloaded |  |
+| 2: example.org, ordinary window | off for this site | not reloaded: waits for a reload | This page was loaded with blocking on. Reload it to load what was blocked. |
+| 3: example.com, ordinary window | on | not reloaded: not affected |  |
+| 4: example.org, private window | off for this site | not reloaded: waits for a reload | This page was loaded with blocking on. Reload it to load what was blocked. |
+
+Kept in the profile: example.org.
+
+**Case 2: after case 1, the switch is turned on again in tab 2.**
+
+| Tab | Blocking is now | What happens to it | Line in its panel |
+| --- | --- | --- | --- |
+| 1: example.org, ordinary window | on | not reloaded: waits for a reload | This page was loaded with blocking off. Reload it to block what it loads. |
+| 2: example.org, ordinary window | on | reloaded |  |
+| 3: example.com, ordinary window | on | not reloaded: not affected |  |
+| 4: example.org, private window | on | not reloaded: not affected |  |
+
+Kept in the profile: nothing.
+
+**Case 3: the switch is turned off in tab 1, whose page is the answer to a form that was sent.**
+
+| Tab | Blocking is now | What happens to it | Line in its panel |
+| --- | --- | --- | --- |
+| 1: example.org, ordinary window | off for this site | not reloaded: it would send the form again | Blocking is now off for this site. This page was not reloaded, because that would send your form again. |
+| 2: example.org, ordinary window | off for this site | not reloaded: waits for a reload | This page was loaded with blocking on. Reload it to load what was blocked. |
+| 3: example.com, ordinary window | on | not reloaded: not affected |  |
+| 4: example.org, private window | off for this site | not reloaded: waits for a reload | This page was loaded with blocking on. Reload it to load what was blocked. |
+
+Kept in the profile: example.org.
+
+**Case 4: the switch is turned off in tab 1, whose page asks before it is left, and the person stays.**
+
+| Tab | Blocking is now | What happens to it | Line in its panel |
+| --- | --- | --- | --- |
+| 1: example.org, ordinary window | off for this site | not reloaded: the person chose to stay | This page was loaded with blocking on. Reload it to load what was blocked. |
+| 2: example.org, ordinary window | off for this site | not reloaded: waits for a reload | This page was loaded with blocking on. Reload it to load what was blocked. |
+| 3: example.com, ordinary window | on | not reloaded: not affected |  |
+| 4: example.org, private window | off for this site | not reloaded: waits for a reload | This page was loaded with blocking on. Reload it to load what was blocked. |
+
+Kept in the profile: example.org.
+
+**Case 5: the switch is turned off in tab 4, in a private window.**
+
+| Tab | Blocking is now | What happens to it | Line in its panel |
+| --- | --- | --- | --- |
+| 1: example.org, ordinary window | on | not reloaded: not affected |  |
+| 2: example.org, ordinary window | on | not reloaded: not affected |  |
+| 3: example.com, ordinary window | on | not reloaded: not affected |  |
+| 4: example.org, private window | off for this site | reloaded |  |
+
+Kept in the profile: nothing. After the last private window is closed, blocking for example.org in a new private window is on.
+
+== Check ==
+Kinds of connection in the examples of section 3.4: 10 of 10.
