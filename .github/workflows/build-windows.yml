@@ -154,6 +154,17 @@ jobs:
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
 
+      # The shaping check of issue #53 (docs/design/shaping-harfrust.md). `mach test-unit`
+      # does not cover the crates under preck/. It needs HarfRust only: the feature that
+      # builds HarfBuzz is off.
+      - name: Shaping check of preck-shaping-check (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-shaping-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shaping-check failed' }
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true
