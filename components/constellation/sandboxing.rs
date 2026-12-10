@@ -169,11 +169,13 @@ pub fn spawn_multiprocess(
     let path_to_self = env::current_exe().expect("Failed to get current executor.");
     let mut child_process = process::Command::new(path_to_self);
     setup_common(&mut child_process, token);
+    crate::process_lifetime::before_spawn(&mut child_process);
 
     #[allow(clippy::zombie_processes)]
     let child = child_process
         .spawn()
         .expect("Failed to start unsandboxed child process!");
+    crate::process_lifetime::after_spawn(&child);
 
     let (_receiver, sender) = server.accept().expect("Server failed to accept.");
     sender.send(content)?;
@@ -239,12 +241,13 @@ pub fn spawn_multiprocess(
         let path_to_self = env::current_exe().expect("Failed to get current executor.");
         let mut child_process = process::Command::new(path_to_self);
         setup_common(&mut child_process, token);
+        crate::process_lifetime::before_spawn(&mut child_process);
 
-        crate::process_manager::Process::Unsandboxed(
-            child_process
-                .spawn()
-                .expect("Failed to start unsandboxed child process!"),
-        )
+        let child = child_process
+            .spawn()
+            .expect("Failed to start unsandboxed child process!");
+        crate::process_lifetime::after_spawn(&child);
+        crate::process_manager::Process::Unsandboxed(child)
     };
 
     let (_receiver, sender) = server.accept().expect("Server failed to accept.");

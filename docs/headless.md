@@ -230,8 +230,9 @@ ok    layout.html
 ok    text.html
 ok    a page that cannot be loaded is reported as an error
 ok    multi-process: the page runs in a content process, and none is left behind
+ok    multi-process: killing the engine leaves no content process behind
 ok    isolation: a second run shares no cookies, storage or cache
-smoke: 7 passed, 0 failed
+smoke: 8 passed, 0 failed
 $ target/debug/preck-headless smoke --single-process
 ok    fetch.html
 ok    hello.html
@@ -244,6 +245,8 @@ smoke: 6 passed, 0 failed
 
 The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look. With `--single-process` the check does not run.
 
+A second check does the same for an engine that is **killed** instead of asked to stop (`kill -9` on Linux, `TerminateProcess` on Windows, which is also what a crash or the task manager does). It loads a page, lists the content processes, kills servoshell without ending anything else, and requires that none of the listed processes is running within 5 seconds. It passes because the engine ties each content process to itself: on Linux with the parent-death signal, on Windows with a job object that kills its processes when servoshell's handle to it closes (`components/constellation/process_lifetime.rs`, issue #87, `docs/design/process-split.md` gap G10). Without that, the content processes stay running with no parent, and the check fails and ends them itself. On Windows this run is the only test of it.
+
 **It fails without content processes.** With the line that passes `--multiprocess` to servoshell taken out of `preck/headless/src/shell.rs`, the default run gave:
 
 ```console
@@ -254,7 +257,7 @@ smoke: 6 passed, 1 failed
 
 Two things to know about this mode:
 
-- **A servoshell that is killed leaves its content processes running** (measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it also ends the content processes, on Linux only. A `preck-headless` that is itself killed with SIGKILL leaves them behind on every system.
+- **A servoshell that is killed takes its content processes with it** (issue #87; before it, they stayed running, as measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it still ends the content processes it finds, on Linux only, as a second safeguard. A `preck-headless` that is itself killed with SIGKILL ends servoshell on Linux (the parent-death signal), and servoshell then ends its content processes; on Windows it leaves servoshell running.
 - **Isolation is unchanged.** Cookies, storage and the HTTP cache stay in the servoshell process, not in the content processes, and the isolation check passes in both modes.
 
 ## What is not there yet

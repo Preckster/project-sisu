@@ -18,6 +18,8 @@ mod event_loop;
 mod logging;
 mod pipeline;
 #[cfg(feature = "multiprocess")]
+mod process_lifetime;
+#[cfg(feature = "multiprocess")]
 mod process_manager;
 #[cfg(feature = "multiprocess")]
 mod sandboxing;
