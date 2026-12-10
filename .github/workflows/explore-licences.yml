@@ -51,3 +51,9 @@ jobs:
           Get-ChildItem "$($root.FullName)\lib\gstreamer-1.0" -Filter gstlibav.dll | ForEach-Object { $_.VersionInfo | Format-List * }
           "--- licence-ish in whole msi tree"
           Get-ChildItem $t\root -Recurse -File | Where-Object { $_.Name -match 'licen|copying|notice|copyright|readme' } | Select-Object -First 30 FullName
+          "--- ffmpeg licence strings"
+          foreach ($n in 'avutil-57.dll','avcodec-59.dll','avformat-59.dll','avfilter-8.dll','swresample-4.dll') {
+            $s = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("$($root.FullName)\bin\$n"))
+            "$n : " + (([regex]::Matches($s, '(LGPL|GPL)[ -~]{0,60}') | Select-Object -First 4 | ForEach-Object { $_.Value }) -join ' || ')
+            "$n config: " + (([regex]::Matches($s, '--enable-[a-z0-9\-]+') | ForEach-Object { $_.Value } | Sort-Object -Unique) -join ' ')
+          }
