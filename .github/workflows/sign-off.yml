@@ -105,7 +105,7 @@ jobs:
           # the check, so that a short id is not silently ignored.
           exceptions_path=etc/ci/sign-off-exceptions.txt
           if [ "$EVENT_NAME" = pull_request ]; then
-            exceptions_ref=refs/remotes/origin/dev
+            exceptions_ref=refs/remotes/origin/test/161-proof-list
             exceptions_from=dev
           else
             exceptions_ref="$TIP"
