@@ -370,20 +370,21 @@ Nothing in either column goes to the makers of the browser. The two "leaves the 
 
 ### 7.2 The same in both modes
 
-So that it can be seen what the choice does not touch. These are the commitments of [section 5 of the UX direction](ux-direction.md#5-the-recommended-direction) and of the roadmap, and no mode loosens one.
+So that it can be seen what the choice does not touch. These are the commitments of [section 5 of the UX direction](ux-direction.md#5-the-recommended-direction) and of the roadmap, and no mode loosens one. The issue names three of them: the interface sends nothing, suggestions from the search engine are off until asked for, and there is no telemetry. They are rows 3 to 5.
 
 | Setting | In both modes | What leaves the computer | Specified in |
 | --- | --- | --- | --- |
 | `blocking.enabled` | on | Nothing because of the setting: a blocked request is not sent | [The site button](ux/site-button.md#13-settings-this-specification-needs), section 13 |
 | `search.engine` | Qwant | The text of a search, to Qwant, when the person presses Enter | [The address field](ux/address-field.md#53-the-engine-is-a-setting), sections 5.3 and 5.5 |
 | `search.suggestions` | off | Nothing until the person turns it on | [The address field](ux/address-field.md#6-the-switch-for-suggestions-from-the-search-engine), section 6 |
+| The interface itself | sends nothing: opening a window, a tab, the settings or the address field causes no request | Nothing | [The UX direction](ux-direction.md#51-principles), principle 4 |
 | Telemetry | there is none, and no setting for it | Nothing | The roadmap's privacy commitments |
 | Crash reports | asked about after a crash, each time | Nothing, unless the person says yes to that one report | [The UX direction](ux-direction.md#512-updates-and-attention), section 5.12 |
 | The mode, and the record of the first-run screen | kept in the profile | Nothing: neither is reported to anyone (FR9) | This document |
 | A site's own cookies while the browser is open | kept | A site gets its own cookies back, as in any browser | Section 7.4 |
 | History, bookmarks, the list of downloads | kept | Nothing | Section 7.4, and FC10 |
 | Answers to permission questions | as #76 specifies | Nothing because of the mode | #76 |
-| Private windows | the same in both modes | Nothing because of the mode | [The UX direction](ux-direction.md#58-private-windows), section 5.8 |
+| What a private window forgets | the same in both modes; the four settings of the mode apply in private windows too (FP5) | Nothing because of the mode | [The UX direction](ux-direction.md#58-private-windows), section 5.8 |
 | The name the browser gives to sites | its own, honest name | The same name in both modes | The roadmap's privacy commitments |
 
 Two things are not specified anywhere yet, and must be the same in both modes when they are: how the browser checks for updates, and how the blocker's lists are brought up to date.
@@ -416,7 +417,7 @@ Two things are not specified anywhere yet, and must be the same in both modes wh
 
 **Blocking the same in both.** Vivaldi's four levels and Edge's three differ in how much is blocked (seen).[20] Here both modes block the same, with the same lists, for two reasons that are judgements: "Site not working?" in [the site button's panel](ux/site-button.md#56-site-not-working) has one switch to explain, not a level; and a site that fails in one mode only would have to be looked for in two places.
 
-**History kept in both.** Privacy first deletes what sites stored, not what the person's own browser remembers of where they have been. Mullvad Browser keeps no history either: its private browsing "does not save your browsing information, such as history and cookies".[13] Not following it there is a judgement, and the owner's to overrule ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2): a private window is the tool for a visit that should leave no trace, in both modes.
+**History kept in both.** Privacy first deletes what sites stored, not what the person's own browser remembers of where they have been. Mullvad Browser goes further and keeps no history: its private browsing "does not save your browsing information, such as history and cookies".[13] Not following it there is a judgement, and the owner's to overrule ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2): a private window is the tool for a visit that should leave no trace, in both modes.
 
 ### 7.5 Beside the other browsers
 
@@ -839,14 +840,14 @@ None has been filed.
 
 ## 18. Assumptions and limits
 
-- **Nothing here has been built, and nobody has used it.** The tables of sections 3.3, 6.3, 7.1, 7.2, 8.3, 8.4, 10.2, 10.3 and 12 and the three drawings of the screen come from a model in another language than the browser's. Section 13.1 exists to catch the differences.
+- **Nothing here has been built, and nobody has used it.** The tables of sections 3.3, 6.3, 6.4, 7.1, 7.2, 8.3, 8.4, 10.2, 10.3 and 12 and the three drawings of the screen come from a model in another language than the browser's. Section 13.1 exists to catch the differences.
 - **This document is not legal advice and contains no legal text.** The questions of section 16 are the author's guesses at what a lawyer will want to settle. There may be others.
 - **Judgements, not findings:** the order of the two steps beyond what the UX direction says (FR3); that nothing is recorded until the end (FR5); 640 pixels (FL2); "Quit" at the left and no default button (FN3); the word "Quit", and that Escape does not quit (section 10.1); User-friendly first (FM3); three sentences and 25 words (FM4); "a site shown inside another site" for "third party" (section 2); the same blocking in both modes, and history kept in both (section 7.4); that nothing is deleted at a switch, and that no page is reloaded (FC3, FC5); that a switch puts back what was changed by hand (FC6); that the list of sites to keep does not cover embedded sites (FC8); the address in a second tab, in front (FH3).
 - **A site can tell which mode is on** by what happens to its cookies (FP3). The mode is one more thing that sets one browser apart from another. Nothing in this document hides it.
 - **The engine's code was read, not run** (section 14), and only the files named.
 - **The installer does not exist,** and nothing is known about the toolkit it will use. FI1 may turn out to be more than it can do; the rule says what happens then.
 - **What other browsers do** is taken from their makers' pages, read on 10 December 2026, and from the record of what was seen that day ([ux/observations.md](ux/observations.md)). No installer of another browser was run, so nothing here says what their installers ask. A statement about another browser is a statement about that day. Four of the sources are makers' statements from earlier years (March 2020, February 2025, April 2025 and October 2025 are the dates of [9], [22], [12] and [17]) and say what was announced or decided then.
-- **Google's figure of fewer than one warning a week** is from its own trial of its own design, which does not warn again for a site a person visits regularly.[17] It is not a forecast for this browser.
+- **Google's figure of fewer than one warning a week** is from its own trial, in Chrome 141, of its own design, which does not warn again and again about a site that a person visits regularly.[17] It is not a forecast for this browser.
 - **No user of a keyboard alone, of a screen reader, of a high-contrast theme or of large text has been asked.** The sentences in quotation marks in section 11 are what a screen reader is expected to be given. None was heard.
 - **The made-up values** are the identifiers `terms-0000`, `terms-0001` and `privacy-0001`, the address `https://example.org/terms/terms-0000`, the date in section 10.3, the two people of section 3.3 and the three sites of section 8.4.
 
@@ -932,7 +933,9 @@ Each page was fetched on 10 December 2026. Under each is the wording this docume
 - [17] https://security.googleblog.com/2025/10/https-by-default.html — Google Security Blog: HTTPS by default (28 October 2025)
   - "One year from now, with the release of Chrome 154 in October 2026, we will change the default settings of Chrome to enable “Always Use Secure Connections”."
   - "This means Chrome will ask for the user's permission before the first access to any public site without HTTPS."
+  - "In Chrome 141, we experimented with enabling “Always Use Secure Connections” for public sites by default for a small percentage of users."
   - "the median user sees fewer than one warning per week"
+  - "Chrome will not warn the user about that site repeatedly"
   - "acquiring an HTTPS certificate for a private site unfortunately remains complicated"
 - [18] https://support.google.com/chrome/answer/10468685?hl=en — Google Chrome Help: Manage Chrome safety and security
   - "When you turn on Always use secure connections, Chrome upgrades URLs to use HTTPS and displays a warning before you visit a site that doesn’t support it."
