@@ -189,7 +189,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 - **Not every site will work.** Servo cannot carry a daily-driver browser yet, so early versions handle a narrower set of sites and widen as the engine matures ([roadmap](ROADMAP.md)).
 - **Linux is tested by hand on Debian 13 only. Windows is built and tested by the automated checks only:** nobody has followed the build steps by hand on a freshly installed Windows. Other systems are not tested by us ([docs/building.md](docs/building.md)).
 - **The headless program is a first slice:** one page per run, a screenshot of the window area and not of the whole page, and more ([docs/headless.md, What is not there yet](docs/headless.md#what-is-not-there-yet)).
-- **Nobody has listened to it with a screen reader.** The route for screen readers on Windows was tried by a program that asks what a screen reader would be told, not by a person ([docs/design/accessibility-route.md](docs/design/accessibility-route.md)).
+- **Nobody has listened to it with a screen reader.** The route for screen readers on Windows was tried by a program that asks what a screen reader would be told, not by a person. Of a page, only its headings, its links and the regions it names are offered to assistive tools so far; its text, lists, buttons, form fields and images are not ([docs/design/accessibility-route.md](docs/design/accessibility-route.md), [docs/design/accessibility-page-content.md](docs/design/accessibility-page-content.md#in-brief)).
 
 ## How it is built
 
@@ -242,12 +242,14 @@ The full table, with how realistic each swap is, is in the [roadmap](ROADMAP.md#
 
 ### Design documents
 
+All of them are in the folder [docs/design/](docs/design). The main ones:
+
 - [docs/design/boa-swap.md](docs/design/boa-swap.md): the plan for replacing SpiderMonkey with Boa.
 - [docs/design/process-split.md](docs/design/process-split.md): the state of the process split, and what the sandbox needs.
 - [docs/design/shaping-harfrust.md](docs/design/shaping-harfrust.md) and [docs/design/fonts-skrifa.md](docs/design/fonts-skrifa.md): text shaping and fonts in Rust.
 - [docs/design/ux-direction.md](docs/design/ux-direction.md): how the major browsers work, the direction for our interface, and the owner's decisions on it.
 - [docs/design/ux/address-field.md](docs/design/ux/address-field.md) and [docs/design/ux/site-button.md](docs/design/ux/site-button.md): the specifications of the address field, and of the site button and its panel.
-- [docs/design/accessibility-route.md](docs/design/accessibility-route.md): how a screen reader reaches the interface and the page on Windows.
+- [docs/design/accessibility-route.md](docs/design/accessibility-route.md) and [docs/design/accessibility-page-content.md](docs/design/accessibility-page-content.md): how a screen reader reaches the interface and the page on Windows, and what a page gives it today.
 - [docs/decisions/](docs/decisions): the decision records, among them how the fork is laid out and how `dev` and `main` are used.
 
 ## Roadmap
