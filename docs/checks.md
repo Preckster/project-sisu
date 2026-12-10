@@ -205,6 +205,7 @@ $env:RUSTFLAGS = '-D warnings'
 
 | Command | Runs on | What it is |
 | --- | --- | --- |
+| `cargo test -p preck-demo-alpha` | Linux | Throwaway proof, not a real crate. |
 | `cargo test -p preck-fonts-check` | Linux | Sets what FreeType, the font reader on Linux, says about the repository's test fonts beside what Skrifa says, and fails if they move apart by more than the limits it records (`docs/design/fonts-skrifa.md`, section 3). That test exists on Linux only, because FreeType is the font backend only there; its other tests (the comparison of screenshots) run everywhere, but the Windows job does not run them. |
 | `cargo test -p preck-headless` | Linux | The unit tests of the headless program. |
 | `cargo test -p preck-js --no-default-features --features boa` | Linux | The check that nothing in a content process maps executable memory ([below](#no-new-machine-code)). It exists on Linux only, because on Windows it would only skip, so the Windows job does not run it. The job runs it with `--nocapture`, and the row for `cargo test -p preck-js -p preck-js-check --no-default-features --features boa` runs it too, without `--nocapture`; this one is the run that prints the kernel and every check in the log. |
