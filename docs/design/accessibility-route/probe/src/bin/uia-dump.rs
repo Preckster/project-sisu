@@ -164,6 +164,17 @@ mod client {
             if level != 0 {
                 line.push_str(&format!(" level={level}"));
             }
+            let in_set = |property: UIA_PROPERTY_ID| {
+                unsafe { element.GetCurrentPropertyValue(property) }
+                    .ok()
+                    .and_then(|value| i32::try_from(&value).ok())
+                    .unwrap_or(0)
+            };
+            let position = in_set(UIA_PositionInSetPropertyId);
+            let size = in_set(UIA_SizeOfSetPropertyId);
+            if position != 0 || size != 0 {
+                line.push_str(&format!(" item={position}-of-{size}"));
+            }
             let help = text(unsafe { element.CurrentHelpText() });
             if !help.is_empty() {
                 line.push_str(&format!(" help={help:?}"));
@@ -204,6 +215,48 @@ mod client {
                 element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
             } {
                 patterns.push(format!("Text{}", text_pattern_note(&pattern)));
+            }
+            if let Ok(toggle) = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            } {
+                let state = match unsafe { toggle.CurrentToggleState() } {
+                    Ok(ToggleState_On) => "on",
+                    Ok(ToggleState_Off) => "off",
+                    Ok(ToggleState_Indeterminate) => "mixed",
+                    _ => "unknown",
+                };
+                patterns.push(format!("Toggle={state}"));
+            }
+            if let Ok(item) = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+            } {
+                let selected = flag(unsafe { item.CurrentIsSelected() });
+                patterns.push(format!("SelectionItem={selected}"));
+            }
+            if let Ok(range) = unsafe {
+                element
+                    .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            } {
+                let value = unsafe { range.CurrentValue() }.unwrap_or(f64::NAN);
+                let minimum = unsafe { range.CurrentMinimum() }.unwrap_or(f64::NAN);
+                let maximum = unsafe { range.CurrentMaximum() }.unwrap_or(f64::NAN);
+                patterns.push(format!("RangeValue={value} in {minimum}..{maximum}"));
+            }
+            if let Ok(expand) = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                    UIA_ExpandCollapsePatternId,
+                )
+            } {
+                let state = match unsafe { expand.CurrentExpandCollapseState() } {
+                    Ok(ExpandCollapseState_Collapsed) => "collapsed",
+                    Ok(ExpandCollapseState_Expanded) => "expanded",
+                    Ok(ExpandCollapseState_PartiallyExpanded) => "partly",
+                    Ok(ExpandCollapseState_LeafNode) => "leaf",
+                    _ => "unknown",
+                };
+                patterns.push(format!("ExpandCollapse={state}"));
             }
             if !patterns.is_empty() {
                 line.push_str(&format!(" patterns=[{}]", patterns.join(", ")));
