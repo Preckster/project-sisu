@@ -100,7 +100,7 @@ mod platform {
     use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
     use accesskit_windows::{HWND, SubclassingAdapter};
     use iced::window::Window;
-    use iced::window::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use iced::window::raw_window_handle::RawWindowHandle;
 
     use super::{FromPlatform, Published, channel};
 
