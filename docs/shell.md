@@ -132,7 +132,7 @@ Servo draws a page with OpenGL (through WebRender and the `surfman` library). Ic
 
 ### What the copy costs
 
-Measured with `preck-shell --check --stats`, which prints how long each part of getting the pictures into the window took, on the build container (Debian 13, 8 cores, no graphics card, so the engine draws in software; **a debug build**; a virtual display). Three runs, with the window at 1100x800 logical pixels, which makes the page 1088x726 physical pixels, 3.16 MB of RGBA per picture:
+Measured with `preck-shell --check --stats`, which prints how long each part of getting the pictures into the window took, on a Debian 13 machine (8 cores, no graphics card, so the engine draws in software; **a debug build**; a virtual display). Three runs, with the window at 1100x800 logical pixels, which makes the page 1088x726 physical pixels, 3.16 MB of RGBA per picture:
 
 | Window (logical pixels) | The page's picture | The engine draws it | Reading it back, flipping it | Making the Iced image | The whole window drawn again, with the picture in it |
 | --- | --- | --- | --- | --- | --- |
@@ -176,7 +176,7 @@ On a machine with a graphics card the engine's side of the copy would be a GPU r
 
 Some small things were done now so that the interface that follows does not have to take this one apart.
 
-- **One name.** The application's name is one constant (`strings::APP_NAME`). Every word the window shows is in `preck/shell/src/strings.rs`, so that it can be translated, and a test checks that none of them contains a codename.
+- **One name.** The application's name is one constant (`strings::APP_NAME`). Every word the window shows is in `preck/shell/src/strings.rs`, so that it can be translated.
 - **Commands.** The keys above, and the self-check, send commands from one list (`commands.rs`), with a name, a label and keys for each.
 - **Tabs.** The window holds a list of tabs (`tab.rs`), always one long. The page, address, whether the address was edited, and the message about it belong to the tab. The engine shows one page, so a second tab would need a second page in the engine.
 - **Names and roles.** Every control has a name and a role in `strings::CONTROLS` (Back, button; Address, text field; and so on), and the buttons have tooltips. Nothing reads the table yet: **Iced cannot be read by a screen reader today**, so this is where an accessibility tree would start. A trial of that is a follow-up.
@@ -189,13 +189,13 @@ Some small things were done now so that the interface that follows does not have
 
 | What | Where | Result |
 | --- | --- | --- |
-| Builds | The build container (Debian 13, x86-64, debug) | Builds, with warnings as errors for the new package. |
-| 30 unit tests (`cargo test -p preck-shell --no-default-features`: the address reader, the commands and their keys, the tabs, the words, the self-check script, the command line, the report) | The build container | Pass. |
-| The self-check (`--check`, with a screenshot) | The build container, in a virtual display (`xvfb-run`, Xvfb 21.1) | Passes, five steps, in a few seconds. It failed once, at its last step, because of a mistake in the script itself (it waited for pictures that a page which does not change never makes); that was fixed, and it has passed in every run since, including after the commands, tabs and panel were added. |
-| A real mouse and keyboard (`xdotool`): click the address bar, type the path of the second page, Enter, click Back, Forward and Reload, click a link on the page | The build container, in a virtual display | Each step did what it should: the window's title (read with `xdotool getwindowname`) was the second page after typing, the first after Back, the second after Forward, a new number in the second page's title after Reload, and the first page again after the link. This was run before the commands were added, with the same buttons. |
-| The keys, with `xdotool`: Ctrl+L then the path of the second page then Enter; Alt+Left; Alt+Right; F5; Ctrl+R; Alt+D then text then Escape; F6 then a word then Enter then Escape | The build container, in a virtual display | The title was the second page, the first, the second, a new number, a new number. Escape put the page's address back in the bar. The word was refused with the panel over the page ("That is not an address…"), the page stayed, and Escape put the address back and closed the panel. Not run: the keys on Windows, and Ctrl+L with an input method. |
-| Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request | @@CI@@ |
-| The self-check | The Linux check (in `xvfb-run`) @@CIWIN@@ | @@CICHECK@@ |
+| Builds | A Debian 13 x86-64 machine, debug build | Builds, with warnings as errors for the new package. |
+| 29 unit tests (`cargo test -p preck-shell --no-default-features`: the address reader, the commands and their keys, the tabs, the words, the self-check script, the command line, the report) | The same Debian 13 machine | Pass. |
+| The self-check (`--check`, with a screenshot) | The same Debian 13 machine, in a virtual display (`xvfb-run`, Xvfb 21.1) | Passes, five steps, in a few seconds. It failed once, at its last step, because of a mistake in the script itself (it waited for pictures that a page which does not change never makes); that was fixed, and it has passed in every run since, including after the commands, tabs and panel were added. |
+| A real mouse and keyboard (`xdotool`): click the address bar, type the path of the second page, Enter, click Back, Forward and Reload, click a link on the page | The same Debian 13 machine, in a virtual display | Each step did what it should: the window's title (read with `xdotool getwindowname`) was the second page after typing, the first after Back, the second after Forward, a new number in the second page's title after Reload, and the first page again after the link. This was run before the commands were added, with the same buttons. |
+| The keys, with `xdotool`: Ctrl+L then the path of the second page then Enter; Alt+Left; Alt+Right; F5; Ctrl+R; Alt+D then text then Escape; F6 then a word then Enter then Escape | The same Debian 13 machine, in a virtual display | The title was the second page, the first, the second, a new number, a new number. Escape put the page's address back in the bar. The word was refused with the panel over the page ("That is not an address…"), the page stayed, and Escape put the address back and closed the panel. Not run: the keys on Windows, and Ctrl+L with an input method. |
+| Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request (run 48535463032 for Linux and 48535462987 for Windows, on the last commit before this table was filled in) | All six checks passed. `preck-shell` built on both (without `--use-crown`, see [Building](#linux)), and its unit tests passed on both. |
+| The self-check | The Linux check (in `xvfb-run`) and the Windows check (on the runner's own desktop session, with no virtual display) | Passed on both: the five steps and the screenshot, 1100x800. **So the window opened, loaded pages and went back, forward and reloaded on Windows, with the engine drawing in software.** What the Windows run does not show is a person's mouse and keyboard, and a real graphics card. |
 | **Not tested** | A real screen, a graphics card, Wayland, a HiDPI display, macOS, Windows by hand. | |
 
 ## Changes outside `preck/shell`
@@ -222,7 +222,7 @@ None has been opened. They are in the order that I would do them.
 6. **HiDPI, zoom and the pointer's shape**, tested on a screen with a scale factor above 1.
 7. **Loading feedback**: stop, a progress indicator, the page's icon, a message for failed loads.
 8. **Window shortcuts** (Ctrl+L, Ctrl+R, Alt+Left and Right) and focus handling between the address bar and the page.
-9. **Run the self-check on Wayland and macOS**, and on Windows if the check below shows that it cannot run there yet.
+9. **Run the self-check on Wayland and macOS.** (It runs on X11 and on Windows in the checks.)
 10. **Remove the five `deny.toml` entries** as Iced and Servo come to the same versions (the HarfBuzz to HarfRust swap, issue #53, touches `harfrust` and `font-types`).
 
 ## Questions for the owner

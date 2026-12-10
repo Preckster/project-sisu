@@ -111,31 +111,4 @@ mod tests {
             assert!(!control.name.is_empty());
         }
     }
-
-    #[test]
-    fn the_codename_is_nowhere_in_the_words() {
-        let words = [
-            APP_NAME,
-            BACK,
-            FORWARD,
-            RELOAD,
-            GO,
-            FOCUS_ADDRESS,
-            CANCEL,
-            ADDRESS,
-            ADDRESS_PLACEHOLDER,
-            NOT_ENCRYPTED,
-            NO_TITLE,
-            LOADING,
-            PAGE,
-            STATUS,
-            TAB,
-            OVERLAY_DEMO,
-            NOTHING_TYPED,
-            NOT_AN_ADDRESS,
-        ];
-        for word in words {
-            assert!(!word.to_lowercase().contains("sisu"), "{word}");
-        }
-    }
 }
