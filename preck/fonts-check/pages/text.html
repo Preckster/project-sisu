@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+  The page that the plan in docs/design/fonts-skrifa.md renders before and after each step. It uses
+  only the DejaVu fonts that the repository carries, loaded as web fonts, so that the result does
+  not depend on the fonts of the machine. Render it with preck/fonts-check/render-text-page.sh.
+-->
+<meta charset="utf-8">
+<title>Text through the font reader</title>
+<style>
+  @font-face { font-family: "Check Sans"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"); font-weight: 400; font-style: normal; }
+  @font-face { font-family: "Check Sans"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Bold.ttf"); font-weight: 700; font-style: normal; }
+  @font-face { font-family: "Check Sans"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Oblique.ttf"); font-weight: 400; font-style: italic; }
+  @font-face { font-family: "Check Serif"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSerif.ttf"); }
+  @font-face { font-family: "Check Mono"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono.ttf"); }
+  /* One face only, so that bold and italic below are made by the engine (synthetic). */
+  @font-face { font-family: "Check Synthetic"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSerif.ttf"); font-weight: 400; font-style: normal; }
+  html { background: #fff; color: #000; }
+  body { margin: 8px; font-family: "Check Sans"; line-height: 1.25; }
+  p { margin: 0 0 6px 0; white-space: nowrap; }
+  .s10 { font-size: 10px; } .s12 { font-size: 12px; } .s16 { font-size: 16px; }
+  .s24 { font-size: 24px; } .s48 { font-size: 48px; }
+  .serif { font-family: "Check Serif"; }
+  .mono { font-family: "Check Mono"; }
+  .synthetic { font-family: "Check Synthetic"; }
+  .under { text-decoration: underline; }
+  .strike { text-decoration: line-through; }
+</style>
+<p class="s10">10px: The quick brown fox jumps over the lazy dog. 0123456789 ?!&amp;@#%</p>
+<p class="s12">12px: The quick brown fox jumps over the lazy dog. 0123456789 ?!&amp;@#%</p>
+<p class="s16">16px: The quick brown fox jumps over the lazy dog. 0123456789</p>
+<p class="s24">24px: Sphinx of black quartz, judge my vow.</p>
+<p class="s48">48px: Waltz, nymph, for quick jigs vex Bud.</p>
+<p class="s16"><b>Bold 16px: the quick brown fox.</b> <i>Oblique 16px: the quick brown fox.</i></p>
+<p class="s16">Latin-1: Käse, naïve, façade, Ångström, Þórr, ÿ. Greek: ΑΒΓΔΕΖ αβγδεζ ω. Cyrillic: Привет, мир.</p>
+<p class="s16 serif">Serif 16px: The quick brown fox jumps over the lazy dog. 0123456789</p>
+<p class="s16 mono">Mono 16px: The quick brown fox jumps over the lazy dog. 0123456789</p>
+<p class="s16 synthetic"><b>Synthetic bold 16px: the quick brown fox.</b> <i>Synthetic oblique 16px: the quick brown fox.</i></p>
+<p class="s24 under">Underline 24px: Hamburgefonstiv</p>
+<p class="s24 strike">Strike-through 24px: Hamburgefonstiv</p>
+<p class="s16" style="font-variant: small-caps; letter-spacing: 1px">Small caps and letter spacing, 16px</p>
+<p class="s16" style="font-size: 16.5px; font-kerning: none">Fractional size 16.5px, kerning off: AVATAR To Wave</p>
+<p class="s16" style="font-size: 16.5px">Fractional size 16.5px, kerning on: AVATAR To Wave</p>
+<p class="s16" style="width: 400px; white-space: normal; text-align: justify">Justified text wraps where the advances say it must, so that a change of one fraction of a pixel in the width of a glyph can move a line break. The quick brown fox jumps over the lazy dog, and the lazy dog does not mind at all.</p>

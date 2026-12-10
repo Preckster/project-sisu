@@ -125,7 +125,7 @@ done
 3. **Smoke test, Servo's: `xvfb-run ./mach smoketest`.** It starts servoshell on a page that closes itself (`tests/manual/close-on-load.html`) and requires it to exit cleanly, in a virtual display. Takes seconds.
 4. **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it. It loads four pages, a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`). It is the place in the workflow that was kept free for #5.
 5. **Script tests: `./mach test-scripts`.** The tests of `mach`'s own Python code (the tidy rules, the try-job parser, the build scripts). Seconds.
-6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, which `./mach test-unit` does not cover.
+6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, which `./mach test-unit` does not cover. Then `cargo test -p preck-fonts-check`, which sets what FreeType, the font reader on Linux, says about the repository's test fonts beside what Skrifa says, and fails if they move apart by more than the limits it records (`docs/design/fonts-skrifa.md`, section 3). That test exists on Linux only, because FreeType is the font backend only there; its other tests (the comparison of screenshots) run everywhere, but the Windows job does not run them.
 7. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
 
 Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
@@ -146,6 +146,7 @@ target/debug/preck-headless smoke
 ./mach test-scripts
 ./mach test-unit
 cargo test -p preck-headless
+cargo test -p preck-fonts-check
 ```
 
 ### Windows build and test
