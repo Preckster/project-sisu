@@ -17,8 +17,9 @@
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
 //!   that "found nothing" means something.
 //!
-//! Unless `--single-process` is given, a third kind runs: the page must be in a content process, and stopping
-//! the engine must leave no content process behind.
+//! Unless `--single-process` is given, a third kind runs: the page must be in a content process,
+//! and stopping the engine must leave no content process behind. A fourth does the same for an
+//! engine that is killed instead of asked to stop (docs/design/process-split.md, gap G10).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,7 +32,7 @@ use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page};
 use crate::server::Server;
-use crate::shell::{find_servoshell, running_content_processes};
+use crate::shell::{end_content_processes, find_servoshell, running_content_processes};
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it.
@@ -85,6 +86,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
+        report(check_killed_engine(&server, &pages[0], &options.load));
     }
     if !options.skip_isolation {
         server.set_run(1_000);
@@ -278,6 +280,82 @@ fn check_multiprocess(server: &Server, page: &str, options: &LoadOptions) -> Che
                 result.problems.push(format!(
                     "could not look for content processes left behind: {error}"
                 ));
+                break;
+            },
+        }
+    }
+    result
+}
+
+/// How long the content processes are given to end after the engine has been killed. Step 9 of
+/// the probe looks after 1 second; a loaded runner is given more.
+const KILL_PATIENCE: Duration = Duration::from_secs(5);
+
+/// A killed engine must take its content processes with it: servoshell is killed (not asked to
+/// exit), and none of the content processes it started may be running afterwards. On Linux that
+/// is the parent-death signal, on Windows a job object that kills its processes when the engine's
+/// handle to it closes (`components/constellation/process_lifetime.rs`).
+fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "multi-process: killing the engine leaves no content process behind".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| run.content_processes());
+    let content = match found {
+        Ok(content) if !content.is_empty() => content,
+        Ok(_) => {
+            run.finish();
+            result.problems.push(
+                "servoshell was started with --multiprocess, but it has no content process: the \
+                 page ran in the servoshell process itself"
+                    .to_owned(),
+            );
+            return result;
+        },
+        Err(error) => {
+            run.finish();
+            result
+                .problems
+                .push(format!("could not look for content processes: {error}"));
+            return result;
+        },
+    };
+    println!("        content processes before the kill: {content:?}");
+    run.kill_engine();
+    let started = Instant::now();
+    loop {
+        match running_content_processes(&content) {
+            Ok(left) if left.is_empty() => {
+                println!(
+                    "        no content process left {:.1} s after servoshell was killed",
+                    started.elapsed().as_secs_f32()
+                );
+                break;
+            },
+            Ok(left) if started.elapsed() >= KILL_PATIENCE => {
+                result.problems.push(format!(
+                    "content process(es) {left:?} were still running {} s after servoshell was killed",
+                    KILL_PATIENCE.as_secs()
+                ));
+                end_content_processes(&left);
+                break;
+            },
+            Ok(_) => sleep(Duration::from_millis(100)),
+            Err(error) => {
+                result.problems.push(format!(
+                    "could not look for content processes left behind: {error}"
+                ));
+                end_content_processes(&content);
                 break;
             },
         }

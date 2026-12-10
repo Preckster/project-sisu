@@ -232,6 +232,7 @@ fn spawn_unsandboxed(token: String) -> Result<Process, IpcError> {
 fn spawn_unsandboxed_program(program: &Path, token: String) -> Result<Process, IpcError> {
     let mut child_process = process::Command::new(program);
     setup_common(&mut child_process, token);
+    crate::process_lifetime::before_spawn(&mut child_process);
 
     #[allow(clippy::zombie_processes)]
     let child = child_process.spawn().map_err(|error| {
@@ -243,6 +244,7 @@ fn spawn_unsandboxed_program(program: &Path, token: String) -> Result<Process, I
             ),
         )
     })?;
+    crate::process_lifetime::after_spawn(&child);
     Ok(Process::Unsandboxed(child))
 }
 

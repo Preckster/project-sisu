@@ -9455,6 +9455,7 @@ dependencies = [
  "gaol",
  "ipc-channel",
  "keyboard-types",
+ "libc",
  "log",
  "parking_lot",
  "rand 0.10.4",
@@ -9486,6 +9487,7 @@ dependencies = [
  "servo-webxr-api",
  "stylo",
  "tracing",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
