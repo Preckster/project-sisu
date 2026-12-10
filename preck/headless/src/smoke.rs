@@ -9,22 +9,33 @@
 //! Two kinds of check run, each in new engine processes:
 //!
 //! * **Pages.** Every `name.html` in the pages directory is loaded over HTTP from a local server,
-//!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot.
+//!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot. A
+//!   page may finish after its load event, so it is read again, for up to 10 seconds, until its
+//!   rules hold.
 //! * **Isolation.** A probe page leaves a cookie, local storage, session storage and a cached
 //!   script behind. A second run must find none of them, and must fetch the script again without
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
 //!   that "found nothing" means something.
+//!
+//! With `--multiprocess` a third kind runs: the page must be in a content process, and stopping
+//! the engine must leave no content process behind.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
-use crate::load::{LoadOptions, Run, collect_page, load_page};
+use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page};
 use crate::server::Server;
-use crate::shell::find_servoshell;
+use crate::shell::{find_servoshell, running_content_processes};
+
+/// How long a page is given to finish after its load event, before its rules are held against
+/// it. A page that is right at once costs none of it.
+const PAGE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
@@ -72,6 +83,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    if options.load.shell.multiprocess {
+        report(check_multiprocess(&server, &pages[0], &options.load));
+    }
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
@@ -128,7 +142,18 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
             return result;
         },
     };
-    let page = match load_page(&server.url(&format!("/{name}.html")), &options.load) {
+    // A page may finish after its load event (fetch.html does): read it until its rules hold.
+    let url = server.url(&format!("/{name}.html"));
+    let loaded = Run::start(&options.load).and_then(|mut run| {
+        let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        });
+        run.finish();
+        page
+    });
+    let page = match loaded {
         Ok(page) => page,
         Err(error) => {
             result
@@ -142,7 +167,29 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
         let _ = fs::write(out_dir.join(format!("{name}.txt")), &page.text);
     }
     result.problems = expectation.check(&page.text, &page.screenshot_png);
+    // Say what was read instead: "still waiting" and "failed" call for different repairs.
+    if result
+        .problems
+        .iter()
+        .any(|problem| problem.starts_with("the page text"))
+    {
+        result
+            .problems
+            .push(format!("the page text was {:?}", shortened(&page.text)));
+    }
     result
+}
+
+/// The text with its whitespace squashed, and cut after 200 characters.
+fn shortened(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let text = words.join(" ");
+    if text.chars().count() <= 200 {
+        return text;
+    }
+    let mut cut: String = text.chars().take(200).collect();
+    cut.push('…');
+    cut
 }
 
 /// A page that cannot be loaded must be reported as an error, not as a page: nothing listens on
@@ -173,6 +220,67 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
         Err(error) => result
             .problems
             .push(format!("expected \"could not be loaded\", got: {error}")),
+    }
+    result
+}
+
+/// With `--multiprocess`, a page must really run in a content process: servoshell also starts
+/// when it cannot do that, and the pages would pass all the same. And when the engine is
+/// stopped, its content processes must go with it.
+fn check_multiprocess(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "multi-process: the page runs in a content process, and none is left behind"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| run.content_processes());
+    run.finish();
+    let content = match found {
+        Ok(content) => content,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not look for content processes: {error}"));
+            return result;
+        },
+    };
+    if content.is_empty() {
+        result.problems.push(
+            "servoshell was started with --multiprocess, but it has no content process: the \
+             page ran in the servoshell process itself"
+                .to_owned(),
+        );
+        return result;
+    }
+    // The engine has been asked to stop, and has. Give its content processes a moment.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match running_content_processes(&content) {
+            Ok(left) if left.is_empty() => break,
+            Ok(left) if Instant::now() >= deadline => {
+                result.problems.push(format!(
+                    "content process(es) {left:?} were still running 5 s after the engine stopped"
+                ));
+                break;
+            },
+            Ok(_) => sleep(Duration::from_millis(100)),
+            Err(error) => {
+                result.problems.push(format!(
+                    "could not look for content processes left behind: {error}"
+                ));
+                break;
+            },
+        }
     }
     result
 }
@@ -300,5 +408,17 @@ mod tests {
     fn an_empty_pages_directory_is_an_error() {
         let dir = tempfile::tempdir().expect("temp dir");
         assert!(list_pages(dir.path()).is_err());
+    }
+
+    #[test]
+    fn long_page_text_is_cut_for_the_report() {
+        assert_eq!(
+            shortened("  Waiting for\n data.json "),
+            "Waiting for data.json"
+        );
+        let long = "ü".repeat(300);
+        let cut = shortened(&long);
+        assert_eq!(cut.chars().count(), 201);
+        assert!(cut.ends_with('…'));
     }
 }

@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Child</title>
+<p id="p">child</p>
+<script>
+  document.getElementById("p").textContent = "child at " + location.host;
+  parent.postMessage({ which: location.search.slice(1), host: location.host }, "*");
+</script>

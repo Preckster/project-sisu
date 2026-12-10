@@ -47,6 +47,9 @@ Options for every command:
                        to this program.
   --window-size WxH    Size of the page area in pixels. Default 1024x740.
   --timeout SECONDS    How long loading a page may take. Default 60.
+  --multiprocess       Run page content in content processes, apart from the servoshell process
+                       (servoshell's --multiprocess). `smoke` then also checks that a page really
+                       ran in a content process and that none is left behind.
 
 Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
@@ -206,6 +209,7 @@ fn load_options(args: &mut Args) -> Result<LoadOptions> {
         profile_dir: args.value("--profile-dir")?.map(PathBuf::from),
         ..ShellOptions::default()
     };
+    options.shell.multiprocess = args.flag("--multiprocess");
     if let Some(size) = args.value("--window-size")? {
         options.shell.window_size = parse_size(&size)?;
     }

@@ -1,0 +1,109 @@
+mode force-ipc: servoshell --force-ipc
+
+== Start
+  command: <checkout>/target/debug/servoshell --headless --webdriver=<port> --webdriver-address 127.0.0.1 --window-size 800x600 --temporary-storage --config-dir <profile>/config --pref dom_serviceworker_enabled --force-ipc about:blank
+
+-- processes after start, with about:blank open
+  main process 4020949: 66 threads, 247 MiB
+    threads: BackgroundHangM, Bluetooth, CacheStorageThr x2, ClientStorageTh x2, Constellation, GlobalPool#N x4, IndexedDBManage x2, JS Helper x8, MemoryProfiler, PaintTimerThrea, ResourceManager, Script#N, StyleThread#N x2, SystemFontServi, WRRenderBackend, WRSceneBuilder#, WRWorker#N x4, WebDriverHttpSe, WebGL, WebStorageManag x2, llvmpipe-N x8, router-proxy, servosh:disk$N, servoshell x10, tokio-runtime-N x6, webdriver dispa, webdriver serve
+  other process 4020954: 1 thread, 65 MiB
+    threads: gst-plugin-scan
+    command: /usr/lib/x86_64-linux-gnu/../../lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner -l <checkout>/target/debug/servoshell
+    started by: process 4020949, the main process
+    kernel:  1 seccomp filter(s) (this script has 1), no_new_privs 0, user ids 1000 1000 1000 1000, effective capabilities 0000000000000000
+    namespaces: all the same as this script's; root directory /
+    open:    2 x Unix stream socket, 4 x pipe
+    machine code not from a file: none
+  => 0 content process(es)
+
+== 1. Load one page (script, fetch, storage)
+  title: 'Index'
+  text:  script: 6 x 7 = 42
+  text:  fetch: ok
+  text:  storage: localStorage kept, cookie kept
+  screenshot: 22514 bytes, a PNG, SHA-256 ba87f593d7235f9f4afb5b061da5e0e4436f6f6d4e2f321bffa1e1dfa9b6a9ae
+
+-- processes with one page open
+  main process 4020949: 68 threads, 308 MiB
+    new kinds of thread: FetchThread, GStreamerBacken
+    command: <checkout>/target/debug/servoshell --headless --webdriver=<port> --webdriver-address 127.0.0.1 --window-size 800x600 --temporary-storage --config-dir <profile>/config --pref dom_serviceworker_enabled --force-ipc about:blank
+    kernel:  1 seccomp filter(s) (this script has 1), no_new_privs 0, user ids 1000 1000 1000 1000, effective capabilities 0000000000000000
+    namespaces: all the same as this script's; root directory /
+    open:    1 x /dev/null, 93 x Unix seqpacket socket, 4 x Unix stream socket, 2 x eventfd, 6 x eventpoll, 2 x pipe, 1 x shared memory (memfd)
+             /tmp/.tmp<random>/client-storage-v1/reg.sqlite
+             /tmp/.tmp<random>/webstorage/8534a1b1-7c3c-5870-ae94-dbb41a9e41bd/webstorage.sqlite
+             /tmp/.tmp<random>/webstorage/8534a1b1-7c3c-5870-ae94-dbb41a9e41bd/webstorage.sqlite-shm
+             /tmp/.tmp<random>/webstorage/8534a1b1-7c3c-5870-ae94-dbb41a9e41bd/webstorage.sqlite-wal
+             /tmp/.tmp<random>/client-storage-v1/reg.sqlite
+             /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+             TCP socket, listening, 127.0.0.1:50717 to 0.0.0.0:0
+    machine code not from a file: 22 mappings, 10468 KiB (1 of them writable and executable at once)
+  => 0 content process(es)
+
+== 2. A page with a frame from its own site and a frame from another site
+  title: 'Frames'
+  text:  same-site frame: loaded from 127.0.0.1:35257, message origin http://127.0.0.1:35257
+  text:  cross-site frame: loaded from localhost:35257, message origin http://localhost:35257
+
+-- processes with the page and its two frames open
+  main process 4020949: 70 threads, 319 MiB
+  => 0 content process(es)
+
+== 3. A second tab
+  title: 'Index'
+  text:  script: 6 x 7 = 42
+  text:  fetch: ok
+  text:  storage: localStorage kept, cookie kept
+
+-- processes with a second tab open on the first tab's site
+  main process 4020949: 72 threads, 325 MiB
+  => 0 content process(es)
+  title: 'Index'
+  text:  script: 6 x 7 = 42
+  text:  fetch: ok
+  text:  storage: localStorage kept, cookie kept
+
+-- processes after the second tab went to another site
+  main process 4020949: 73 threads, 328 MiB
+  => 0 content process(es)
+
+-- processes after the second tab was closed
+  main process 4020949: 70 threads, 329 MiB
+  => 0 content process(es)
+
+== 4. Workers: dedicated, shared, service
+  title: 'Workers'
+  text:  dedicated worker: answered, 6 x 7 = 42
+  text:  shared worker: answered, 6 x 7 = 42
+  text:  service worker: failed, TypeError: Failed to obtain a storage key
+
+-- processes with the workers page open
+  main process 4020949: 73 threads, 334 MiB
+    new kinds of thread: SWW:N.N.N.N:N, SharedWorkerMan, WW:N.N.N.N:N
+  => 0 content process(es)
+
+== 5. Canvas and WebGL
+  title: 'Graphics'
+  text:  2D canvas: pixel 51,102,153,255
+  text:  WebGL: pixel 51,102,153,255
+
+-- processes with the graphics page open
+  main process 4020949: 74 threads, 350 MiB
+    new kinds of thread: Canvas
+  => 0 content process(es)
+
+== 6. Kill the process of the shared worker
+  title: 'Workers'
+  text:  dedicated worker: answered, 6 x 7 = 42
+  text:  shared worker: answered, 6 x 7 = 42
+  text:  service worker: failed, TypeError: Failed to obtain a storage key
+  the shared worker has no process of its own in this mode; nothing is killed
+
+== 7. Shut down through WebDriver
+  servoshell ended 0.0 s after the request, exit code 0
+  processes left 1 s later: none
+
+== 10. servoshell --exit --output, without WebDriver (a new servoshell)
+  command: <checkout>/target/debug/servoshell --headless --window-size 800x600 --temporary-storage --config-dir /tmp/process-split-<random> --force-ipc --exit --output <out>/linux-force-ipc-direct.png http://127.0.0.1:35257/index.html
+  exit code 0 after 0.5 s
+  picture: 22514 bytes, SHA-256 ba87f593d7235f9f4afb5b061da5e0e4436f6f6d4e2f321bffa1e1dfa9b6a9ae

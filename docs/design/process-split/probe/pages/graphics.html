@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Graphics</title>
+<canvas id="c2d" width="100" height="100"></canvas>
+<canvas id="cgl" width="100" height="100"></canvas>
+<p id="canvas">2D canvas: pending</p>
+<p id="webgl">WebGL: pending</p>
+<script>
+  try {
+    const context = document.getElementById("c2d").getContext("2d");
+    context.fillStyle = "#336699";
+    context.fillRect(0, 0, 100, 100);
+    const pixel = context.getImageData(50, 50, 1, 1).data;
+    document.getElementById("canvas").textContent =
+      "2D canvas: pixel " + Array.from(pixel).join(",");
+  } catch (error) {
+    document.getElementById("canvas").textContent = "2D canvas: failed, " + error;
+  }
+  try {
+    const gl = document.getElementById("cgl").getContext("webgl");
+    if (gl) {
+      gl.clearColor(0.2, 0.4, 0.6, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const pixel = new Uint8Array(4);
+      gl.readPixels(50, 50, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      document.getElementById("webgl").textContent = "WebGL: pixel " + Array.from(pixel).join(",");
+    } else {
+      document.getElementById("webgl").textContent = "WebGL: no context";
+    }
+  } catch (error) {
+    document.getElementById("webgl").textContent = "WebGL: failed, " + error;
+  }
+</script>
