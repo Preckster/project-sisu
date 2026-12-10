@@ -10,7 +10,7 @@
 - **Date:** 10 December 2026
 - **Issue:** [#75](https://github.com/Preckster/project-sisu/issues/75)
 - **Builds on:** [the UX direction](../ux-direction.md), sections 5.6, 5.7 and 8, and [the specification of the address field](address-field.md), rules D2, D4, D7, D11 and D15 and item 4 of its section 12
-- **Touches:** #76 (permission prompts), #77 (the broken-site flow), #78 (the new tab page), #79 (settings), #73 (commands and keys), #82 (palette and sizes), #72 (the screen-reader trial), #81 (the usability test) and #55 (the minimal window)
+- **Touches:** #76 (permission prompts), #77 (the broken-site flow), #78 (the new tab page), #79 (settings), #73 (commands and keys), #82 (palette and sizes), #72 ([the route for screen readers](../accessibility-route.md)), #81 (the usability test) and #55 (the minimal window)
 
 The site button stands at the left end of the address field. It says, in one small shape, what the browser knows about the page in front of the person, and it opens the one panel where everything about this site is found: whether the connection is encrypted, whether ads and trackers are blocked and what was blocked, what the site has been allowed to do, what to try when the site does not work, and a way to clear what the site has stored. This document settles the button's states, the panel's contents and exact words, what the number counts, what the switch for this site does and what it reloads, the list behind "Show", and how all of it works from the keyboard and with a screen reader. Each rule has a short name (SB2, SN1, SW3 and so on) so that code, tests and review comments can point at it. The names begin with S so that they cannot be confused with the rules of the address field.
 
@@ -692,6 +692,8 @@ The whole table of commands and keys is #73's. These rows go into it, with three
 
 **SK7. A page cannot take focus out of the panel,** type into it, or close it, except by being replaced by a page of another site (SP3).
 
+**SK8. All of this rests on focus that the interface keeps for itself.** In the toolkit as published, only text fields can hold the keyboard; [the route for screen readers](../accessibility-route.md#52-what-iced-does-not-give-us) found this, and counts keyboard focus for every control as a piece of work that is owed with or without a screen reader. The heading of SK1, which is not a control at all, needs the same piece.
+
 ### 9.3 Pointer
 
 - A click outside the panel closes it and does nothing else: it is not passed on to the page or to the control under it, so a click meant to dismiss the panel cannot follow a link. This is a judgement.
@@ -700,7 +702,11 @@ The whole table of commands and keys is #73's. These rows go into it, with three
 
 ## 10. What a screen reader announces
 
-How the interface reaches a screen reader is the subject of #72, whose route (pull request #111, not yet merged when this was written) has the interface describe itself as a tree of named, typed elements. This section says what that tree must hold for the button and the panel. The types are named as AccessKit names them, since that is the library the route uses: `Button`, `Dialog`, `Switch`, `Heading`, `Group`, `List`, `ListItem`, `Status` and `Tooltip` all exist there.[17] What a particular screen reader then says, and in what order, is its own business; the examples in quotation marks are what one would expect to hear, not what was heard.
+How the interface reaches a screen reader was the question of #72, and [its answer](../accessibility-route.md) reached `dev` on the day this was written: the interface describes itself as a tree of named, typed elements, written with the AccessKit library, beside the toolkit that draws it. This section says what that tree must hold for the button and the panel. The types are named as AccessKit names them: `Button`, `Dialog`, `Switch`, `Heading`, `Group`, `List`, `ListItem`, `Status` and `Tooltip` all exist there.[17]
+
+Two things in that document matter here. It read, in the code of AccessKit's part for Windows, that an element's description is passed on to assistive tools as its full description, that being open or closed is passed on, and that a `Status` element is passed on as a region whose changes are announced ([its section 5.4](../accessibility-route.md#54-what-the-address-fields-specification-asks-of-it)); it did not look at `Dialog` or `Switch`. And pop-ups and tooltips are among the things its estimate does not cover, and pop-ups among those its trial did not try ([its section 5.3](../accessibility-route.md#53-the-work-and-its-size), and limit 8), and this panel is one.
+
+What a particular screen reader says, and in what order, is its own business; the examples in quotation marks are what one would expect to hear, not what was heard.
 
 **SA1. The button** has the type `Button`, the name **Site information**, and a description that states its state in full. The name never changes, so that it can be learned and asked for by voice. The description is the sentence about the connection, if the connection is not secure or the page is not from a site, and then the sentence about blocking:
 
@@ -760,7 +766,7 @@ The names of "Show" and "Remove" begin with the word that is drawn, so that a pe
 
 **SA11. The panel works in the system's high-contrast themes, at 200% text size, and at 100%, 150% and 200% scaling.** Text wraps and the panel scrolls; nothing overlaps.
 
-None of this has been heard through a screen reader. How much the button's description should say, and whether the panel's description helps or is noise, should be tried with people who use one, in the trial of #72 or the test of #81.
+None of this has been heard through a screen reader. The design leans on descriptions (SA1, SA4, SA5), and whether a screen reader says a description when focus arrives, or only when asked, is not known. If it does not, the state of the button has to move into its name, and the sentences of SA5 into the names of their controls. That is a thing to listen for in [the test by hand of the route for screen readers](../accessibility-route.md#8-what-a-person-has-to-try-by-hand). How much the button's description should say, and whether the panel's description helps or is noise, should be tried with people who use a screen reader, there or in the test of #81.
 
 ## 11. Tests
 
@@ -803,7 +809,7 @@ In the window's self-check: Ctrl+L, Shift+Tab, Enter. Focus must be on the panel
 
 ### 11.6 ST6: names and types
 
-Once #72 has settled how the tree is built: a test that reads the tree, as the probe of pull request #111 prints it, and compares the button, the panel, the switch and the "Show" button with SA1, SA4, SA5 and SA8, for rows 3, 5 and 6 of section 3.4.
+Once the window builds the tree of [the route for screen readers](../accessibility-route.md): a test that reads the tree, as that document's probe prints it with `--dump-tree`, and compares the button, the panel, the switch and the "Show" button with SA1, SA4, SA5 and SA8, for rows 3, 5 and 6 of section 3.4.
 
 ### 11.7 ST7: clearing
 
@@ -865,6 +871,7 @@ None has been filed.
 11. **For #82, palette and sizes:** the four shapes and the number in the script that checks contrast; the icons themselves.
 12. **Pages from this computer.** Whether `http:` pages from `localhost` and `127.0.0.1` should carry "Not secure" (section 3.5). Dropping it would change example 23 of the address field's specification.
 13. **Delete the model** in `docs/design/ux/site-button/model/` when the unit tests of section 11.1 exist.
+14. **For the accessibility layer** ([section 5.3 of the route for screen readers](../accessibility-route.md#53-the-work-and-its-size)): the elements of a pop-up panel, with the types of section 10, which its trial did not cover; keyboard focus on a heading (SK1, SK8); and one more step in its test by hand, on whether a screen reader says the button's description when focus arrives.
 
 ## 16. Assumptions and limits
 
@@ -874,6 +881,7 @@ None has been filed.
 - **The blocker does not exist yet.** Section 6.2 lists what is assumed of it. The fit with the library the roadmap names was read from its documentation, version 0.13.6, and not tried.
 - **The engine's code was read, not run** (section 12).
 - **No user of a screen reader, of a keyboard alone, of a high-contrast theme or of a screen without colour has been asked.**
+- **The panel is a pop-up, and the trial of the route for screen readers did not try pop-ups.** Section 10 says what the tree must hold; that it can be made to hold it, and that a screen reader then reads it, has not been shown.
 - **What other browsers do** is taken from their makers' pages, read on 10 December 2026, and from the record of what was seen that day ([observations.md](observations.md)). The browsers were not run again for this document. A statement about another browser is a statement about that day.
 - **The sentences in quotation marks in section 10** are what a screen reader is expected to be given. None was heard.
 
