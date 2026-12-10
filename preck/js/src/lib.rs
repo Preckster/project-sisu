@@ -26,3 +26,54 @@ mod boa;
 
 #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
 pub use boa::*;
+
+/// Writes the body of `Traceable::trace` for a type that is traced by hand, in the shape of
+/// Boa's `custom_trace!` (`core/gc/src/trace.rs`), so that one text may compile against either
+/// engine's trait (decision D2 of `docs/design/boa-swap/milestone-2.md`).
+///
+/// `this` names `&self`, and `mark` is a function that reports one field. The body calls
+/// `mark(&this.field)` for every field that holds something the collector must see, in the order
+/// in which they were traced before. Everything that is passed to `mark` must be `Traceable`.
+///
+/// ```ignore
+/// unsafe impl js::gc::Traceable for Pair {
+///     js::custom_trace!(this, mark, {
+///         mark(&this.first);
+///         mark(&this.second);
+///     });
+/// }
+/// ```
+///
+/// With either feature this expands to
+///
+/// ```ignore
+/// #[inline]
+/// unsafe fn trace(&self, tracer: *mut js::jsapi::JSTracer) { /* mark(x) is x.trace(tracer) */ }
+/// ```
+///
+/// For now Boa's side expands in the same way, on the stand-in's `Traceable` (issue 10 of the
+/// milestone changes that).
+///
+/// `mark` takes a `&dyn Traceable`, as Boa's does, so that it can be called on fields of
+/// different types. The body cannot reach the tracer itself, so a trace function that needs it
+/// (to call back through a tracer of another crate, say) cannot be written with this macro.
+#[macro_export]
+macro_rules! custom_trace {
+    ($this:ident, $marker:ident, $body:expr) => {
+        #[inline]
+        unsafe fn trace(&self, tracer: *mut $crate::jsapi::JSTracer) {
+            // A body that marks nothing does not use these.
+            #[allow(unused_variables)]
+            let $this = self;
+            #[allow(unused_variables)]
+            let $marker = |it: &dyn $crate::gc::Traceable| {
+                // SAFETY: the implementor must report every field, as with a hand-written
+                // `trace`; the tracer is the one that the collector passed in.
+                unsafe {
+                    $crate::gc::Traceable::trace(it, tracer);
+                }
+            };
+            $body
+        }
+    };
+}

@@ -726,15 +726,15 @@ impl Drop for AttributeStorage {
 // Raw entries have no pointers to trace.
 #[expect(unsafe_code)]
 unsafe impl crate::dom::bindings::trace::JSTraceable for AttributeStorage {
-    unsafe fn trace(&self, trc: *mut js::jsapi::JSTracer) {
-        let attributes = self.0.borrow();
+    js::custom_trace!(this, mark, {
+        let attributes = this.0.borrow();
         let Some(attributes) = &*attributes else {
             return;
         };
         for entry in attributes.slice()[..attributes.header.length].iter() {
             if let AttributeEntry::Dom(attr) = unsafe { entry.assume_init_ref() } {
-                unsafe { js::rust::Trace::trace(attr, trc) };
+                mark(attr);
             }
         }
-    }
+    });
 }

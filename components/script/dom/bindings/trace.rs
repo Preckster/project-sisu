@@ -71,8 +71,7 @@ impl<T> From<T> for NoTrace<T> {
 
 #[expect(unsafe_code)]
 unsafe impl<T> JSTraceable for NoTrace<T> {
-    #[inline]
-    unsafe fn trace(&self, _: *mut ::js::jsapi::JSTracer) {}
+    js::custom_trace!(this, mark, {});
 }
 
 impl<T: MallocSizeOf> MallocSizeOf for NoTrace<T> {
@@ -214,12 +213,11 @@ where
 
 #[expect(unsafe_code)]
 unsafe impl<K, V: JSTraceable, S> JSTraceable for HashMapTracedValues<K, V, S> {
-    #[inline]
-    unsafe fn trace(&self, trc: *mut ::js::jsapi::JSTracer) {
-        for v in self.0.values() {
-            unsafe { v.trace(trc) };
+    js::custom_trace!(this, mark, {
+        for v in this.0.values() {
+            mark(v);
         }
-    }
+    });
 }
 
 unsafe_no_jsmanaged_fields!(IncompleteParserContexts);

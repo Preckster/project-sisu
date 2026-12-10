@@ -201,8 +201,7 @@ fn remove_nulls<K: Eq + Hash + Clone, V>(table: &mut FxHashMap<K, Weak<V>>) {
 }
 
 unsafe impl<T: DomObject> crate::JSTraceable for Trusted<T> {
-    #[inline]
-    unsafe fn trace(&self, _: *mut JSTracer) {
+    js::custom_trace!(this, mark, {
         // Do nothing
-    }
+    });
 }

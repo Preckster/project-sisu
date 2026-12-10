@@ -29,7 +29,7 @@ use std::default::Default;
 use std::hash::{Hash, Hasher};
 use std::mem;
 
-use js::jsapi::{Heap, JSObject, JSTracer, Value};
+use js::jsapi::{Heap, JSObject, Value};
 use js::rust::HandleValue;
 use layout_api::TrustedNodeAddress;
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -259,11 +259,11 @@ impl<T: DomObject> MallocSizeOf for DomOnceCell<T> {
 }
 
 unsafe impl<T: DomObject> JSTraceable for DomOnceCell<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        if let Some(ptr) = self.ptr.get() {
-            unsafe { ptr.trace(trc) };
+    js::custom_trace!(this, mark, {
+        if let Some(ptr) = this.ptr.get() {
+            mark(ptr);
         }
-    }
+    });
 }
 
 /// Converts a rooted `Heap<Value>` into a `HandleValue`.
