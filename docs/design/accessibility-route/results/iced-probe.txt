@@ -1,0 +1,245 @@
+probe process: 7104
+uia-dump: window "Accessibility probe" of process 7104
+uia-dump: the tree
+  Window "Accessibility probe" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(104,104) size=916x639 framework="a11y-probe on Iced"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe"] at=(128,107) size=884x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(112,112) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(112,112) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(873,105) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(920,105) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(966,105) size=47x30
+    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(112,135) size=900x42 framework="a11y-probe on Iced"
+      Button "Back" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(118,141) size=30x30 framework="a11y-probe on Iced"
+      Button "Forward" said-as="button" aria-role="button" disabled at=(156,141) size=30x30 framework="a11y-probe on Iced"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(195,141) size=68x30 framework="a11y-probe on Iced"
+      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="https://example.org/second", Text text="https://example.org/second" caret-after=0 selected=""] at=(272,141) size=733x30 framework="a11y-probe on Iced"
+    StatusBar "Showing https://example.org/second" said-as="status" aria-role="status" live=polite at=(112,177) size=900x22 framework="a11y-probe on Iced"
+    Pane "" said-as="region" aria-role="region" at=(112,200) size=900x535 framework="a11y-probe on Iced"
+      Document "" said-as="document" aria-role="document" at=(0,0) size=0x0 framework="a11y-probe on Iced"
+        Text "The second page" said-as="heading" aria-role="heading" aria-properties="level=1" level=2 at=(128,216) size=225x39 framework="a11y-probe on Iced"
+        Group "" said-as="group" aria-role="paragraph" at=(128,263) size=733x20 framework="a11y-probe on Iced"
+uia-dump: PASS expect Button "Back": name and type as a screen reader pairs them: "Back, button"
+uia-dump:      Button "Back" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(118,141) size=30x30 framework="a11y-probe on Iced"
+uia-dump: PASS expect Edit "Address": name and type as a screen reader pairs them: "Address, edit"
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="https://example.org/second", Text text="https://example.org/second" caret-after=0 selected=""] at=(272,141) size=733x30 framework="a11y-probe on Iced"
+uia-dump: PASS expect-heading "The second page"
+uia-dump:      Text "The second page" said-as="heading" aria-role="heading" aria-properties="level=1" level=2 at=(128,216) size=225x39 framework="a11y-probe on Iced"
+uia-dump: the keyboard is on: Window "Accessibility probe" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(104,104) size=916x639 framework="a11y-probe on Iced"
+uia-dump: invoke "Back": done
+uia-dump: the tree
+  Window "Accessibility probe" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(104,104) size=916x639 framework="a11y-probe on Iced"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe"] at=(128,107) size=884x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(112,112) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(112,112) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(873,105) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(920,105) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(966,105) size=47x30
+    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(112,135) size=900x42 framework="a11y-probe on Iced"
+      Button "Back" said-as="button" aria-role="button" disabled at=(118,141) size=30x30 framework="a11y-probe on Iced"
+      Button "Forward" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(156,141) size=30x30 framework="a11y-probe on Iced"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(195,141) size=68x30 framework="a11y-probe on Iced"
+      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="https://example.org/first", Text text="https://example.org/first" caret-after=0 selected=""] at=(272,141) size=733x30 framework="a11y-probe on Iced"
+    StatusBar "Went back to https://example.org/first" said-as="status" aria-role="status" live=polite at=(112,177) size=900x22 framework="a11y-probe on Iced"
+    Pane "" said-as="region" aria-role="region" at=(112,200) size=900x535 framework="a11y-probe on Iced"
+      Document "" said-as="document" aria-role="document" at=(0,0) size=0x0 framework="a11y-probe on Iced"
+        Text "The first page" said-as="heading" aria-role="heading" aria-properties="level=1" level=2 at=(128,216) size=181x39 framework="a11y-probe on Iced"
+        Group "" said-as="group" aria-role="paragraph" at=(128,263) size=709x20 framework="a11y-probe on Iced"
+uia-dump: PASS expect-heading "The first page"
+uia-dump:      Text "The first page" said-as="heading" aria-role="heading" aria-properties="level=1" level=2 at=(128,216) size=181x39 framework="a11y-probe on Iced"
+uia-dump: set-value "Address" to "https://example.org/third": done
+uia-dump: focus "Address": done
+uia-dump: the keyboard is on: Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/third", Text text="https://example.org/third" caret-after=25 selected=""] at=(272,141) size=733x30 framework="a11y-probe on Iced"
+uia-dump: select-text "Address" 8 15: asked for "example"
+uia-dump: the keyboard is on: Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/third", Text text="https://example.org/third" caret-after=8 selected="example"] at=(272,141) size=733x30 framework="a11y-probe on Iced"
+uia-dump: select-text "Address" 20 20: asked for ""
+uia-dump: the keyboard is on: Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/third", Text text="https://example.org/third" caret-after=20 selected=""] at=(272,141) size=733x30 framework="a11y-probe on Iced"
+uia-dump: focus "Reload": done
+uia-dump: the keyboard is on: Button "Reload" said-as="button" aria-role="button" focusable HAS-KEYBOARD patterns=[Invoke] at=(195,141) size=68x30 framework="a11y-probe on Iced"
+uia-dump: the tree
+  Window "Accessibility probe" said-as="region" aria-role="region" at=(104,104) size=916x639 framework="a11y-probe on Iced"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe"] at=(128,107) size=884x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(112,112) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(112,112) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(873,105) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(920,105) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(966,105) size=47x30
+    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(112,135) size=900x42 framework="a11y-probe on Iced"
+      Button "Back" said-as="button" aria-role="button" disabled at=(118,141) size=30x30 framework="a11y-probe on Iced"
+      Button "Forward" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(156,141) size=30x30 framework="a11y-probe on Iced"
+      Button "Reload" said-as="button" aria-role="button" focusable HAS-KEYBOARD patterns=[Invoke] at=(195,141) size=68x30 framework="a11y-probe on Iced"
+      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="https://example.org/third", Text text="https://example.org/third" caret-after=20 selected=""] at=(272,141) size=733x30 framework="a11y-probe on Iced"
+    StatusBar "Went back to https://example.org/first" said-as="status" aria-role="status" live=polite at=(112,177) size=900x22 framework="a11y-probe on Iced"
+    Pane "" said-as="region" aria-role="region" at=(112,200) size=900x535 framework="a11y-probe on Iced"
+      Document "" said-as="document" aria-role="document" at=(0,0) size=0x0 framework="a11y-probe on Iced"
+        Text "The first page" said-as="heading" aria-role="heading" aria-properties="level=1" level=2 at=(128,216) size=181x39 framework="a11y-probe on Iced"
+        Group "" said-as="group" aria-role="paragraph" at=(128,263) size=709x20 framework="a11y-probe on Iced"
+--- what the probe printed
+probe: started, process 7104; Iced 0.14.0 as published, AccessKit 0.25.2
+probe: AccessKit's adapter for UI Automation is attached to the window
+probe: the tree is now:
+probe:   tree of the window; focus on node 1
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation"
+probe:         10 Button name="Back" actions=click,focus
+probe:         11 Button name="Forward" disabled
+probe:         12 Button name="Reload" actions=click,focus
+probe:         13 TextInput name="Address" value="https://example.org/second" actions=focus,set-value
+probe:           100 TextRun value="https://example.org/second"
+probe:       20 Status name="Showing https://example.org/second"
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The second page" level=1
+probe:           4 TextRun value="The second page"
+probe:         5 Paragraph
+probe:           6 TextRun value="This text stands in for the page at https://example.org/second. In the browser, Servo describes the page."
+probe: tree handed to the adapter: Waiting
+probe: the tree is now:
+probe:   tree of the window; focus on node 1
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation" at=(0,0)-(900,43)
+probe:         10 Button name="Back" actions=click,focus at=(6,6)-(37,37)
+probe:         11 Button name="Forward" disabled at=(45,6)-(76,37)
+probe:         12 Button name="Reload" actions=click,focus at=(84,6)-(153,37)
+probe:         13 TextInput name="Address" value="https://example.org/second" actions=focus,set-value at=(161,6)-(894,37) caret=node 100 character 0
+probe:           100 TextRun value="https://example.org/second" at=(161,6)-(894,37)
+probe:       20 Status name="Showing https://example.org/second" at=(0,43)-(900,65)
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView at=(0,0)-(900,535)
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The second page" level=1 at=(16,16)-(242,55)
+probe:           4 TextRun value="The second page" at=(16,16)-(242,55)
+probe:         5 Paragraph at=(16,63)-(749,84)
+probe:           6 TextRun value="This text stands in for the page at https://example.org/second. In the browser, Servo describes the page." at=(16,63)-(749,84)
+probe: an assistive tool asked for the tree for the first time
+probe: tree handed to the adapter: Sent
+probe: asked from outside: Focus on node 10 None
+probe: the keyboard is now on Back
+probe: asked from outside: Click on node 10 None
+probe: Back was pressed
+probe: the tree is now:
+probe:   tree of the window; focus on node 1
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation" at=(0,0)-(900,43)
+probe:         10 Button name="Back" disabled at=(6,6)-(37,37)
+probe:         11 Button name="Forward" actions=click,focus at=(45,6)-(76,37)
+probe:         12 Button name="Reload" actions=click,focus at=(84,6)-(153,37)
+probe:         13 TextInput name="Address" value="https://example.org/first" actions=focus,set-value at=(161,6)-(894,37) caret=node 100 character 0
+probe:           100 TextRun value="https://example.org/first" at=(161,6)-(894,37)
+probe:       20 Status name="Went back to https://example.org/first" at=(0,43)-(900,65)
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView at=(0,0)-(900,535)
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The first page" level=1 at=(16,16)-(197,55)
+probe:           4 TextRun value="The first page" at=(16,16)-(197,55)
+probe:         5 Paragraph at=(16,63)-(725,84)
+probe:           6 TextRun value="This text stands in for the page at https://example.org/first. In the browser, Servo describes the page." at=(16,63)-(725,84)
+probe: asked from outside: Focus on node 13 None
+probe: the keyboard is now on Address
+probe: asked from outside: SetValue on node 13 Some(Value("https://example.org/third"))
+probe: the address field now holds: https://example.org/third
+probe: the tree is now:
+probe:   tree of the window; focus on node 13
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation" at=(0,0)-(900,43)
+probe:         10 Button name="Back" disabled at=(6,6)-(37,37)
+probe:         11 Button name="Forward" actions=click,focus at=(45,6)-(76,37)
+probe:         12 Button name="Reload" actions=click,focus at=(84,6)-(153,37)
+probe:         13 TextInput name="Address" value="https://example.org/third" actions=focus,set-value at=(161,6)-(894,37) caret=node 100 character 25
+probe:           100 TextRun value="https://example.org/third" at=(161,6)-(894,37)
+probe:       20 Status name="Went back to https://example.org/first" at=(0,43)-(900,65)
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView at=(0,0)-(900,535)
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The first page" level=1 at=(16,16)-(197,55)
+probe:           4 TextRun value="The first page" at=(16,16)-(197,55)
+probe:         5 Paragraph at=(16,63)-(725,84)
+probe:           6 TextRun value="This text stands in for the page at https://example.org/first. In the browser, Servo describes the page." at=(16,63)-(725,84)
+probe: asked from outside: Focus on node 13 None
+probe: the keyboard is now on Address
+probe: asked from outside: SetTextSelection on node 13 Some(SetTextSelection(TextSelection { anchor: TextPosition { node: #100, character_index: 8 }, focus: TextPosition { node: #100, character_index: 15 } }))
+probe: the caret of the address field is to go to 8..15
+probe: the tree is now:
+probe:   tree of the window; focus on node 13
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation" at=(0,0)-(900,43)
+probe:         10 Button name="Back" disabled at=(6,6)-(37,37)
+probe:         11 Button name="Forward" actions=click,focus at=(45,6)-(76,37)
+probe:         12 Button name="Reload" actions=click,focus at=(84,6)-(153,37)
+probe:         13 TextInput name="Address" value="https://example.org/third" actions=focus,set-value at=(161,6)-(894,37) caret=node 100 character 15 selected-from=node 100 character 8
+probe:           100 TextRun value="https://example.org/third" at=(161,6)-(894,37)
+probe:       20 Status name="Went back to https://example.org/first" at=(0,43)-(900,65)
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView at=(0,0)-(900,535)
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The first page" level=1 at=(16,16)-(197,55)
+probe:           4 TextRun value="The first page" at=(16,16)-(197,55)
+probe:         5 Paragraph at=(16,63)-(725,84)
+probe:           6 TextRun value="This text stands in for the page at https://example.org/first. In the browser, Servo describes the page." at=(16,63)-(725,84)
+probe: asked from outside: SetTextSelection on node 13 Some(SetTextSelection(TextSelection { anchor: TextPosition { node: #100, character_index: 20 }, focus: TextPosition { node: #100, character_index: 20 } }))
+probe: the caret of the address field is to go to 20..20
+probe: the tree is now:
+probe:   tree of the window; focus on node 13
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation" at=(0,0)-(900,43)
+probe:         10 Button name="Back" disabled at=(6,6)-(37,37)
+probe:         11 Button name="Forward" actions=click,focus at=(45,6)-(76,37)
+probe:         12 Button name="Reload" actions=click,focus at=(84,6)-(153,37)
+probe:         13 TextInput name="Address" value="https://example.org/third" actions=focus,set-value at=(161,6)-(894,37) caret=node 100 character 20
+probe:           100 TextRun value="https://example.org/third" at=(161,6)-(894,37)
+probe:       20 Status name="Went back to https://example.org/first" at=(0,43)-(900,65)
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView at=(0,0)-(900,535)
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The first page" level=1 at=(16,16)-(197,55)
+probe:           4 TextRun value="The first page" at=(16,16)-(197,55)
+probe:         5 Paragraph at=(16,63)-(725,84)
+probe:           6 TextRun value="This text stands in for the page at https://example.org/first. In the browser, Servo describes the page." at=(16,63)-(725,84)
+probe: asked from outside: Focus on node 12 None
+probe: the keyboard is now on Reload
+probe: the tree is now:
+probe:   tree of the window; focus on node 12
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation" at=(0,0)-(900,43)
+probe:         10 Button name="Back" disabled at=(6,6)-(37,37)
+probe:         11 Button name="Forward" actions=click,focus at=(45,6)-(76,37)
+probe:         12 Button name="Reload" actions=click,focus at=(84,6)-(153,37)
+probe:         13 TextInput name="Address" value="https://example.org/third" actions=focus,set-value at=(161,6)-(894,37) caret=node 100 character 20
+probe:           100 TextRun value="https://example.org/third" at=(161,6)-(894,37)
+probe:       20 Status name="Went back to https://example.org/first" at=(0,43)-(900,65)
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView at=(0,0)-(900,535)
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The first page" level=1 at=(16,16)-(197,55)
+probe:           4 TextRun value="The first page" at=(16,16)-(197,55)
+probe:         5 Paragraph at=(16,63)-(725,84)
+probe:           6 TextRun value="This text stands in for the page at https://example.org/first. In the browser, Servo describes the page." at=(16,63)-(725,84)
+--- what the probe printed as errors
