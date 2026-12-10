@@ -441,6 +441,8 @@ Each milestone ends with a check that can be run. Numbers called *proposed* are 
 
 **Depends on.** Milestone 1.
 
+**Issues.** The work is broken into 18 issues in [`boa-swap/milestone-2.md`](boa-swap/milestone-2.md), which also says where this section does not hold as written.
+
 ### Milestone 3: the generator writes Boa glue
 
 **Goal.** A second back end for `codegen.py`, as in 4.2.
