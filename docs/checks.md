@@ -116,6 +116,8 @@ done
 
 **Run it yourself.** `./mach clippy --locked -- -- --deny warnings`.
 
+**The stand-in on Boa.** `./mach clippy` builds `preck-js` with SpiderMonkey, so it never compiles the stand-in on Boa (`preck/js/src/boa/`, issue #39). A second step runs the same lint on it, with Boa and not SpiderMonkey: `cargo clippy --locked --all-targets -p preck-js -p preck-js-check --no-default-features --features boa -- --deny warnings`. It adds the time of compiling Boa and Wasmtime in check mode.
+
 ### Linux build and test
 
 **What it does.** In this order, on `ubuntu-24.04` (4 processor cores, 16 GB of memory):
@@ -126,7 +128,8 @@ done
 4. **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it. It loads four pages, a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`). It is the place in the workflow that was kept free for #5. Then **`target/debug/preck-headless smoke --multiprocess`** runs the same test with page content in content processes, and also checks that a page really ran in a content process and that none is left behind when the engine stops (issue #54, `docs/design/process-split.md`).
 5. **Script tests: `./mach test-scripts`.** The tests of `mach`'s own Python code (the tidy rules, the try-job parser, the build scripts). Seconds.
 6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, and `cargo test -p preck-shaping-check`, the shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). `./mach test-unit` covers none of them. Then `cargo test -p preck-fonts-check`, which sets what FreeType, the font reader on Linux, says about the repository's test fonts beside what Skrifa says, and fails if they move apart by more than the limits it records (`docs/design/fonts-skrifa.md`, section 3). That test exists on Linux only, because FreeType is the font backend only there; its other tests (the comparison of screenshots) run everywhere, but the Windows job does not run them.
-7. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
+7. **JavaScript engine tests, issue #39: `cargo test --locked -p preck-js-check`, then `cargo test --locked -p preck-js -p preck-js-check --no-default-features --features boa`.** The same test source, built and run once with SpiderMonkey and once with the stand-in on Boa (`design/boa-swap/stand-in-slice-1.md`). Both builds must pass. `./mach test-unit` covers neither. They run on Linux only for now; the Windows job does not build Boa.
+8. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
 
 Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
 
@@ -149,6 +152,8 @@ target/debug/preck-headless smoke --multiprocess
 cargo test -p preck-headless
 cargo test -p preck-shaping-check
 cargo test -p preck-fonts-check
+cargo test -p preck-js-check
+cargo test -p preck-js -p preck-js-check --no-default-features --features boa
 ```
 
 ### Windows build and test
@@ -188,6 +193,7 @@ $env:RUSTFLAGS = '-D warnings'
 | Servo's smoke test (`./mach smoketest`) | Linux and Windows | It shows that the program that was built starts and exits. About 2 to 5 seconds. |
 | Headless smoke test (`preck-headless smoke`, then again with `--multiprocess`) | Linux and Windows | It shows that pages load, run scripts, lay out and render, that failures are reported, and that runs are isolated; the second run shows the same with page content in content processes. Seconds each. |
 | Unit tests (`./mach test-unit`, 1,117 tests in 66 programs, the `preck-headless` unit tests and the `preck-shaping-check` tests) | Linux and Windows | They are the project's own safety net. After the build they cost 5 to 11 minutes, which is the price of compiling the tests; running them takes under a minute. |
+| JavaScript engine tests (`preck-js-check`, once with SpiderMonkey and once with Boa) | Linux | They are the test of the plan's central claim, that code written against SpiderMonkey's names means the same on Boa. Seconds to run; the cost is compiling Boa, Wasmtime and the tests. |
 | Script tests (`./mach test-scripts`) | Linux | They test `mach`'s Python code, which is the same on both systems. |
 | Clippy, warnings as errors | Linux | Rust's lints catch mistakes the compiler does not, at a cost of about 8 minutes. |
 

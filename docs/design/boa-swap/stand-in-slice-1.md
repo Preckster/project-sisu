@@ -1,0 +1,88 @@
+# The first slice of the stand-in on Boa
+
+- **Issue:** [#39](https://github.com/Preckster/project-sisu/issues/39), issue 6 of milestone 1 in [the plan](../boa-swap.md#6-the-first-milestone-as-issues)
+- **Code:** `preck/js/src/boa/` (the stand-in) and `preck/js-check/` (the test suite)
+
+The plan's central claim (section 3) is that code written against SpiderMonkey's names can mean the same thing on Boa. This slice tests it with the smallest set of names that the plan's measurements say most of Servo's files use, and with one test suite that is built twice from the same source, once with each engine.
+
+## What is offered
+
+With the feature `boa` on and `spidermonkey` off, `preck-js` offers these names at the paths where `mozjs` 0.28 has them. A file that uses only these names compiles against either engine.
+
+| Path | Names |
+| --- | --- |
+| `js::context` | `JSContext`, `NoGC` |
+| `js::realm` | `CurrentRealm`, `AutoRealm` |
+| `js::jsapi` | `JSObject`, `Heap` |
+| `js::rust` | `HandleObject`, `HandleValue`, `MutableHandleObject`, `MutableHandleValue` (and `Handle`, `MutableHandle`) |
+| `js::jsval` | `JSVal` with `UndefinedValue`, `NullValue`, `ObjectValue` (and the other constructors) |
+| `js` | the macro `rooted!` |
+| `js::conversions` | `ToJSValConvertible` and `FromJSValConvertible` for booleans, numbers and strings (and `Option` of them) |
+
+The issue's list is not enough to run a test, so the test crate also needs these names, at the same paths as in `mozjs`. They are listed here so that nothing is hidden:
+
+| Path | Names | Why the test needs them |
+| --- | --- | --- |
+| `js::rust` | `JSEngine`, `Runtime`, `RealmOptions`, `SIMPLE_GLOBAL_CLASS`, `Trace` | to start an engine, a runtime and a global object |
+| `js::rust::wrappers2` | `JS_NewGlobalObject`, `JS_NewPlainObject`, `JS_NewObject`, `JS_GetProperty`, `JS_SetProperty`, `JS_GC`, `JS_IsExceptionPending`, `JS_ClearPendingException` | to make objects and read and write properties, to collect, and to see an exception |
+| `js::jsapi` | `GCReason`, `OnNewGlobalHookOption`, `JSTracer`, `JSClass`, `JSClassOps`, `GCContext`, `JSCLASS_FOREGROUND_FINALIZE` | arguments of those functions, and an object that counts how many of its kind have been freed |
+| `js::gc` | `Rootable`, `RootedGuard`, `GCMethods`, `RootKind` | a struct that `rooted!` may hold |
+| `js::conversions` | `ConversionResult`, `ConversionBehavior` | the result and the setting of the conversions |
+| `js::error` | `throw_type_error` | used by the conversions |
+
+## How it is built
+
+Boa's collector needs no registration: a handle outside its heap is a root. So the rooting types of SpiderMonkey are the counted handles (plan, section 3):
+
+- A `rooted!` variable and a `Heap` are slots that hold the value and, next to it, one counted handle to what the value points at. A `MutableHandle::set` replaces both.
+- A `JSVal` is eight bytes and `Copy`, tagged in the bits of a `NaN`, as SpiderMonkey's is. It holds the address of an object or a string and keeps nothing alive. The tags are modelled on SpiderMonkey's; the tests check the size and what the values mean, not the bits.
+- `*mut JSObject` and `*mut JSString` are the addresses of boxes allocated in Boa's collector, each holding one `JsObject` or `JsString`. Boa 0.22 has no way to turn a `JsObject` into a raw pointer and back (the topic `raw-handles` of decision record 0003 would add it), so the stand-in uses boxes of its own, and a table per thread, which holds them weakly, gives the same pointer for the same object while a box is alive.
+
+## Where SpiderMonkey's behaviour is not matched exactly
+
+Each row says what SpiderMonkey does and what the stand-in does. The first two rows were measured on both engines with a probe (a test that is not kept) and the others follow from the code.
+
+| # | SpiderMonkey | Stand-in on Boa |
+| --- | --- | --- |
+| 1 | The collector moves objects: a pointer that was valid before a collection can change. Measured: it did, for a plain object that was rooted. | Objects do not move. Measured: the pointer was the same after a collection. Code must not rely on either; the shared tests compare pointers only between collections. |
+| 2 | A double with an integer value stays a double when it is stored in a property and read back. Measured: `5.0` came back as a double. | Boa gives it back as an int32. Measured: `5.0` came back as an int32. `-0.0` and a number that is not an integer come back unchanged on both. Compare with `is_number` and `to_number`, as the tests do. |
+| 3 | `*mut JSObject` is the object. | It is a box that holds the object. Two pointers to one object are equal while the box is alive. If nothing roots an object and a collection frees its box, a later pointer to the same object is another address. Valid code (rooted) cannot see this. |
+| 4 | `Traceable::trace` is called by the collector, with a tracer, for every rooted struct, and there are implementations for `JSVal`, `Rc`, `Cell`, `RefCell`, maps, arrays, tuples and more. | Boa's collector asks for nothing, and the method is never called by the engine. A `Heap` field holds its own counted handle, so it is kept alive without being traced. `Traceable` is implemented for `Heap`, `Option`, `Vec` and `Box` only. A struct that holds a bare `JSVal` or raw pointer, or an `Rc` or a `Cell`, does not compile as a `Rootable`, where on SpiderMonkey it would keep the value alive. That is a compile error, not a silent leak. `JSTracer` has nothing in it. |
+| 5 | `Handle::from_marked_location` takes any location that the collector knows. | It must be the value of a stand-in slot (`rooted!`, `Heap`), because a `MutableHandle::set` finds the counted handle next to the value. `Heap::get_unsafe` gives a pointer through which a write skips the counted handle. |
+| 6 | `MutableHandle::set` needs `T: Copy`. | It needs `T: Copy + RootKind`, which `*mut JSObject`, `*mut JSString` and `JSVal` are. |
+| 7 | An object knows its realm. `AutoRealm::new` on any object enters its realm. | Boa cannot say which realm an object belongs to. The stand-in records the realm where it made or first saw the object. `AutoRealm::new` is right for globals and for objects made by the stand-in's own functions, and may be wrong for an object that came out of script in another realm. |
+| 8 | A context outside every realm has no current realm, and `CurrentRealm::assert` panics there. | A Boa context always has a realm, so `CurrentRealm::assert` never panics. |
+| 9 | `JS_NewGlobalObject` takes a class, principals, a hook option and options. | They are ignored. The global is Boa's global object, with all standard classes. `SIMPLE_GLOBAL_CLASS` is a class with no operations. |
+| 10 | A class has the operations of `JSClassOps`, and a finalizer receives the dying object. | Only `finalize` is used, and it is called with null for both arguments, because when Boa frees the object, the box that pointers point at may be gone. A finalizer that reads the object (a private slot) cannot work on Boa. The other operations exist as fields of type `Option<unsafe extern "C" fn()>` and are ignored: a function with SpiderMonkey's signature in one of them does not compile. |
+| 11 | `JSVal` can hold symbols and big integers. | Not in this slice. A property that holds one cannot be read: `JS_GetProperty` returns false with a `TypeError` pending. |
+| 12 | `JS_GC(cx, reason)` collects the zones and compartments that the reason selects. | It runs Boa's collection of the whole thread's heap, whatever the reason. `GCReason` has one variant, `API`. |
+| 13 | `JSEngine::init` can be called once per process; a `Runtime` can have child runtimes for threads. | The first is matched. Child runtimes are not offered. |
+| 14 | The exceptions that a conversion leaves pending can be read and cleared. | They can be tested and cleared (`JS_IsExceptionPending`, `JS_ClearPendingException`). They cannot be read. |
+| 15 | Conversions exist for sequences, records, objects, symbols, `Finite`, `Rc`, `Box`, typed arrays and more. | Booleans, numbers, strings, `Option` and `JSVal` only. The message of an `EnforceRange` failure is the same; the engine's own error messages are Boa's. |
+| 16 | `evaluate_script`, functions, native calls, property descriptors, ids and the `JSString` functions exist. | Not in this slice. |
+| 17 | `preck-js` with the feature `spidermonkey` offers `mozjs` whole. | With both features on, `spidermonkey` wins and the Boa side is not compiled, because the two sides use the same names and Cargo features add up. Boa is offered only with `--no-default-features --features boa`. |
+
+What the fork of Boa would change: the topic `raw-handles` (decision record 0003) would let `*mut JSObject` be the object itself, which would remove the boxes and the table (the reason for rows 3 and 10). It would not give an object's realm (row 7): that needs a topic of its own. Neither is needed to answer the question of this slice.
+
+## The tests
+
+Each file of `preck/js-check/tests/` has one test, because SpiderMonkey's engine starts once per process, and uses only the names above.
+
+| File | What it covers |
+| --- | --- |
+| `objects.rs` | Making an object. Reading and writing a property of each kind of value through handles, an object coming back as the same pointer, a write through the object that came back, all of it after a collection. |
+| `heap.rs` | A `Heap` of an object and of a value inside a struct with a `Trace` implementation, rooted by `rooted!`. It survives two collections with garbage around it, keeps its property, and is freed after the struct is gone. |
+| `rooted.rs` | A `rooted!` object and value survive two collections and are freed after their scope; five objects that nothing roots are freed by the first collection. |
+| `conversions.rs` | Numbers (every integer width, with wrapping, `EnforceRange` and `Clamp`, `f32`, `f64`), booleans, strings (with a non-BMP character, an embedded NUL and the empty string) and `Option`, to a value and back, from values of other kinds, and through a property. |
+| `realms.rs` | Making a second realm, entering it, writing to its global, entering a third inside it, and leaving both in order. |
+
+The objects that count their finalizations are what show that a collection frees what is not rooted and keeps what is. A test that passes whether or not the collector works would show nothing, so the suite was also run against four deliberately broken versions of the stand-in: finalizers never called; `JS_GC` doing nothing; a slot that does not keep its object alive; and no table, so that two pointers to one object differ. Each of them fails some of the tests, and the unbroken stand-in passes all of them.
+
+## How to run it
+
+```sh
+cargo test -p preck-js-check                                                    # SpiderMonkey
+cargo test -p preck-js -p preck-js-check --no-default-features --features boa   # Boa
+```
+
+`preck-js-check` takes `preck-js` from the entry `preck-js` of the root `Cargo.toml`, which is the same crate as `js` there, without its default feature, so that the feature of the test crate decides the engine.

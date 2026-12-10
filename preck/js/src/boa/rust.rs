@@ -1,0 +1,372 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `js::rust`: handles, the engine and runtime, and the global class, plus
+//! `js::rust::wrappers2`, the functions of SpiderMonkey's interface that this slice offers.
+
+use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
+use std::ops::{Deref, DerefMut};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use boa_engine::Context;
+
+use super::context::{JSContext, RawJSContext};
+pub use super::gc::{
+    Handle, HandleObject, HandleString, HandleValue, MutableHandle, MutableHandleObject,
+    MutableHandleString, MutableHandleValue, Trace,
+};
+use super::jsapi;
+use super::jsapi::{JSClass, JSClassOps};
+
+thread_local! {
+    static RUNTIME_ON_THIS_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Options for a new realm. Not used by this slice.
+#[derive(Default)]
+pub struct RealmOptions(jsapi::RealmOptions);
+
+impl Deref for RealmOptions {
+    type Target = jsapi::RealmOptions;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for RealmOptions {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[derive(PartialEq)]
+enum EngineState {
+    Uninitialized,
+    Initialized,
+    ShutDown,
+}
+
+static ENGINE_STATE: Mutex<EngineState> = Mutex::new(EngineState::Uninitialized);
+
+/// Why the engine could not be started.
+#[derive(Debug)]
+pub enum JSEngineError {
+    /// It is running already.
+    AlreadyInitialized,
+    /// It was shut down, and cannot be started again.
+    AlreadyShutDown,
+    /// Not used on Boa.
+    InitFailed,
+}
+
+/// The engine of the process. As on SpiderMonkey, it can be started once.
+pub struct JSEngine {
+    outstanding_handles: Arc<AtomicU32>,
+    // Keeps the type on the thread that made it.
+    marker: PhantomData<*mut ()>,
+}
+
+/// A handle that a `Runtime` needs, to keep the engine alive.
+pub struct JSEngineHandle(Arc<AtomicU32>);
+
+impl Clone for JSEngineHandle {
+    fn clone(&self) -> JSEngineHandle {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        JSEngineHandle(self.0.clone())
+    }
+}
+
+impl Drop for JSEngineHandle {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl JSEngine {
+    /// Starts the engine.
+    pub fn init() -> Result<JSEngine, JSEngineError> {
+        let mut state = ENGINE_STATE
+            .lock()
+            .expect("the engine state is not poisoned");
+        match *state {
+            EngineState::Initialized => Err(JSEngineError::AlreadyInitialized),
+            EngineState::ShutDown => Err(JSEngineError::AlreadyShutDown),
+            EngineState::Uninitialized => {
+                *state = EngineState::Initialized;
+                Ok(JSEngine {
+                    outstanding_handles: Arc::new(AtomicU32::new(0)),
+                    marker: PhantomData,
+                })
+            },
+        }
+    }
+
+    /// Whether every handle has been given back.
+    pub fn can_shutdown(&self) -> bool {
+        self.outstanding_handles.load(Ordering::SeqCst) == 0
+    }
+
+    /// A handle for a `Runtime`.
+    pub fn handle(&self) -> JSEngineHandle {
+        self.outstanding_handles.fetch_add(1, Ordering::SeqCst);
+        JSEngineHandle(self.outstanding_handles.clone())
+    }
+}
+
+impl Drop for JSEngine {
+    fn drop(&mut self) {
+        let mut state = ENGINE_STATE
+            .lock()
+            .expect("the engine state is not poisoned");
+        *state = EngineState::ShutDown;
+        assert!(
+            self.can_shutdown(),
+            "There are outstanding JSEngineHandles."
+        );
+    }
+}
+
+/// A runtime: Boa's context, with the thread's collector. One per thread.
+pub struct Runtime {
+    state: ManuallyDrop<Box<RawJSContext>>,
+    cx: JSContext,
+    _engine: JSEngineHandle,
+}
+
+impl Runtime {
+    /// Makes the runtime of this thread.
+    pub fn new(engine: JSEngineHandle) -> Runtime {
+        assert!(
+            !RUNTIME_ON_THIS_THREAD.get(),
+            "this thread has a runtime already"
+        );
+        RUNTIME_ON_THIS_THREAD.set(true);
+        let mut state = Box::new(RawJSContext {
+            ctx: Context::default(),
+            pending_exception: None,
+        });
+        // SAFETY: the box is alive as long as the runtime, and this is its only `JSContext`.
+        let cx = unsafe { JSContext::from_ptr(NonNull::from(&mut *state)) };
+        Runtime {
+            state: ManuallyDrop::new(state),
+            cx,
+            _engine: engine,
+        }
+    }
+
+    /// The context.
+    pub fn cx(&mut self) -> &mut JSContext {
+        &mut self.cx
+    }
+
+    /// The context, for what cannot collect.
+    pub fn cx_no_gc(&self) -> &JSContext {
+        &self.cx
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // Boa frees what is left while the thread's other state is being destroyed, and a
+        // thread must not be left with live objects (the plan, 4.1: "Leaving a thread in
+        // order"). So the table of boxes goes, the context goes, and everything is collected.
+        super::object::clear_object_boxes();
+        // SAFETY: dropped here and nowhere else; `cx` is not used again.
+        unsafe { ManuallyDrop::drop(&mut self.state) };
+        boa_gc::force_collect();
+        RUNTIME_ON_THIS_THREAD.set(false);
+    }
+}
+
+static SIMPLE_GLOBAL_CLASS_OPS: JSClassOps = JSClassOps {
+    addProperty: None,
+    delProperty: None,
+    enumerate: None,
+    newEnumerate: None,
+    resolve: None,
+    mayResolve: None,
+    finalize: None,
+    call: None,
+    construct: None,
+    trace: None,
+};
+
+/// A simple class for global objects, mainly for tests. On Boa the class of a global is not
+/// used: every global is Boa's own global object.
+pub static SIMPLE_GLOBAL_CLASS: JSClass = JSClass {
+    name: c"Global".as_ptr(),
+    flags: 0,
+    cOps: &raw const SIMPLE_GLOBAL_CLASS_OPS,
+    spec: std::ptr::null(),
+    ext: std::ptr::null(),
+    oOps: std::ptr::null(),
+};
+
+/// The functions of SpiderMonkey's interface that this slice offers, as `js::rust::wrappers2`.
+pub mod wrappers2 {
+    use std::ffi::{CStr, c_char};
+
+    use boa_engine::JsString;
+    use boa_engine::object::JsObject;
+
+    use super::super::context::JSContext;
+    use super::super::gc::{HandleObject, HandleValue, MutableHandleValue};
+    use super::super::jsapi::{
+        GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption, RealmOptions,
+    };
+    use super::super::object::{ClassData, object_box, object_to_raw};
+    use super::super::value::{from_jsval, set_pending, to_jsval};
+
+    fn property_key(name: *const c_char) -> JsString {
+        // SAFETY: the caller of the public functions promises a valid C string.
+        let name = unsafe { CStr::from_ptr(name) };
+        JsString::from(name.to_string_lossy().as_ref())
+    }
+
+    /// Makes a new realm with a global object and returns the global.
+    ///
+    /// The class, the principals and the options are ignored: the global is Boa's. Returns null,
+    /// with an exception pending, if Boa cannot make the realm.
+    ///
+    /// # Safety
+    /// As on SpiderMonkey, the result must be rooted before anything else can allocate.
+    pub unsafe fn JS_NewGlobalObject(
+        cx: &mut JSContext,
+        _clasp: *const JSClass,
+        _principals: *mut JSPrincipals,
+        _hook_option: OnNewGlobalHookOption,
+        _options: *const RealmOptions,
+    ) -> *mut JSObject {
+        let realm = match cx.state().ctx.create_realm() {
+            Ok(realm) => realm,
+            Err(error) => {
+                set_pending(cx, error);
+                return std::ptr::null_mut();
+            },
+        };
+        let ctx = &mut cx.state().ctx;
+        let old = ctx.enter_realm(realm.clone());
+        let global = ctx.global_object();
+        ctx.enter_realm(old);
+        object_to_raw(&object_box(&global, &realm))
+    }
+
+    /// Makes an object like `{}` in the current realm.
+    ///
+    /// # Safety
+    /// As on SpiderMonkey, the result must be rooted before anything else can allocate.
+    pub unsafe fn JS_NewPlainObject(cx: &mut JSContext) -> *mut JSObject {
+        let ctx = &mut cx.state().ctx;
+        let object = JsObject::with_object_proto(ctx.intrinsics());
+        let realm = ctx.realm().clone();
+        object_to_raw(&object_box(&object, &realm))
+    }
+
+    /// Makes an object of a class in the current realm. Boa calls the class's `finalize` when it
+    /// frees the object, with null for both arguments.
+    ///
+    /// # Safety
+    /// `clasp` must outlive the object. As on SpiderMonkey, the result must be rooted before
+    /// anything else can allocate.
+    pub unsafe fn JS_NewObject(cx: &mut JSContext, clasp: *const JSClass) -> *mut JSObject {
+        let ctx = &mut cx.state().ctx;
+        let prototype = ctx.intrinsics().constructors().object().prototype();
+        let object = JsObject::from_proto_and_data(prototype, ClassData::new(clasp));
+        let realm = ctx.realm().clone();
+        object_to_raw(&object_box(&object, &realm))
+    }
+
+    /// Reads a property. Returns false, with an exception pending, if reading fails.
+    ///
+    /// # Safety
+    /// `name` must be a valid C string and `obj` a live object.
+    pub unsafe fn JS_GetProperty(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        name: *const c_char,
+        mut vp: MutableHandleValue,
+    ) -> bool {
+        let key = property_key(name);
+        // SAFETY: the handle holds a live object.
+        let object = unsafe { object_of(obj) };
+        match object.get(key, &mut cx.state().ctx) {
+            Ok(value) => match to_jsval(cx, &value) {
+                Some(value) => {
+                    vp.set(value);
+                    true
+                },
+                None => false,
+            },
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
+    /// Writes a property. Returns false, with an exception pending, if writing fails.
+    ///
+    /// # Safety
+    /// `name` must be a valid C string, `obj` a live object, and `v` a live value.
+    pub unsafe fn JS_SetProperty(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        name: *const c_char,
+        v: HandleValue,
+    ) -> bool {
+        let key = property_key(name);
+        // SAFETY: the handles hold live values.
+        let (object, value) = unsafe { (object_of(obj), from_jsval(v.get())) };
+        match object.set(key, value, true, &mut cx.state().ctx) {
+            Ok(_) => true,
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
+    /// Runs a full collection.
+    ///
+    /// # Safety
+    /// As on SpiderMonkey, anything that is not rooted may be freed.
+    pub unsafe fn JS_GC(_cx: &mut JSContext, _reason: GCReason) {
+        boa_gc::force_collect();
+    }
+
+    /// Whether an exception is pending.
+    ///
+    /// # Safety
+    /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
+    pub unsafe fn JS_IsExceptionPending(cx: &JSContext) -> bool {
+        // SAFETY: a `JSContext` points to a live context, and nothing else borrows it while
+        // a `&JSContext` is being used.
+        unsafe { (*cx.ptr.as_ptr()).pending_exception.is_some() }
+    }
+
+    /// Clears the pending exception.
+    ///
+    /// # Safety
+    /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
+    pub unsafe fn JS_ClearPendingException(cx: &JSContext) {
+        // SAFETY: as above.
+        unsafe { (*cx.ptr.as_ptr()).pending_exception = None }
+    }
+
+    /// # Safety
+    /// The handle must hold a live object.
+    unsafe fn object_of(handle: HandleObject) -> JsObject {
+        let pointer = std::ptr::NonNull::new(handle.get()).expect("the object is not null");
+        // SAFETY: the caller promises that the object is alive.
+        unsafe { super::super::object::object_from_raw(pointer) }
+            .obj
+            .clone()
+    }
+}

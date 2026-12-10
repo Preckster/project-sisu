@@ -7514,6 +7514,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-js-check"
+version = "0.1.0"
+dependencies = [
+ "preck-js",
+]
+
+[[package]]
 name = "preck-shaping-check"
 version = "0.1.0"
 dependencies = [
