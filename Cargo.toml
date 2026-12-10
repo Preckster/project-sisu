@@ -6,6 +6,7 @@ members = [
     "components/xpath",
     "ffi/capi",
     "ports/servoshell",
+    "preck/*",
     "tests/capi",
     "tests/unit/*",
 ]
@@ -143,7 +144,7 @@ ipc-channel = "0.23"
 itertools = "0.15"
 jiff = "1.0.0"
 jni = "0.22"
-js = { package = "mozjs", version = "=0.28.0", default-features = false, features = ["intl", "libz-sys"] }
+js = { package = "preck-js", version = "=0.1.0", path = "preck/js", features = ["intl", "libz-sys"] }
 k12 = "0.5"
 keccak = "0.2"
 keyboard-types = { version = "0.8.3", features = ["serde", "webdriver"] }
@@ -159,6 +160,7 @@ mime_guess = "2.0.5"
 ml-dsa = { version = "0.1", features = ["zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "pkcs8", "zeroize"] }
 mozangle = "0.7"
+mozjs = { version = "=0.28.0", default-features = false }
 napi-derive-ohos = "1.2.0"
 napi-ohos = "1.2.0"
 nix = "0.30"

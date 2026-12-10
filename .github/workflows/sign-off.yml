@@ -7,15 +7,16 @@
 # Sign-off: every commit that a pull request adds carries a Signed-off-by line.
 # Only the pull request's own commits are looked at: commits that are already
 # on the base branch, or on servo-upstream (Servo's own history), are left out.
-# See docs/checks.md.
+# A release pull request (dev into main) is read like a push: merge commits are
+# left out, because GitHub writes them itself. See docs/checks.md.
 
 name: Sign-off
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   push:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -58,13 +59,25 @@ jobs:
           fi
 
           if [ "$EVENT_NAME" = pull_request ]; then
-            # The pull request's own commits, merge commits included: the
-            # commits reachable from its tip and not from the base branch.
+            # The pull request's own commits: the commits reachable from its
+            # tip and not from the base branch.
             exclude+=("refs/remotes/origin/$BASE_REF")
-            merges=()
+            if [ "$BASE_REF" = main ]; then
+              # A release: dev into main. It carries every commit that dev has
+              # gained since the last release, among them the merge commits
+              # that GitHub made on dev when it merged a Servo merge, which
+              # have no sign-off. Each of those was checked on its own pull
+              # request or push to dev, so merge commits are left out here.
+              merges=(--no-merges)
+            else
+              # Any other pull request: a merge commit that a person made
+              # inside the branch counts, and needs a sign-off like any other.
+              merges=()
+            fi
           else
-            # A push to main: the commits this push added. GitHub makes the merge
-            # commit of "Create a merge commit" itself, and it has no sign-off.
+            # A push to dev or main: the commits this push added. GitHub makes
+            # the merge commit of "Create a merge commit" itself, and it has no
+            # sign-off.
             merges=(--no-merges)
             if [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
               exclude+=("$TIP^")
@@ -95,6 +108,6 @@ jobs:
             echo
             echo "$missing commit(s) have no Signed-off-by line."
             echo "Add one with 'git commit -s'. For commits already made, run"
-            echo "'git rebase --signoff origin/main' and push again."
+            echo "'git rebase --signoff origin/dev' and push again."
             exit 1
           fi

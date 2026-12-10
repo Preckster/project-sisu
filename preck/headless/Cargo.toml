@@ -1,0 +1,35 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-headless"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "Runs the engine with no window, for scripts, tests and AI agents."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_headless"
+path = "src/lib.rs"
+
+[[bin]]
+name = "preck-headless"
+path = "src/main.rs"
+
+[dependencies]
+base64 = { workspace = true }
+image = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

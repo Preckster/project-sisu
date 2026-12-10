@@ -6,15 +6,16 @@
 
 # Style: Servo's own tidy check, which covers the licence headers, line and
 # file rules, the Python and WebIDL lints, and the formatting of Rust, Python
-# and TOML files. See docs/checks.md.
+# and TOML files, and a check that no new file calls the JavaScript engine
+# directly. See docs/checks.md.
 
 name: Style
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   push:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -46,6 +47,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Reads source files only, with the python3 that the runner image has. It
+      # comes before the downloads so that a failure shows within seconds.
+      - name: Direct use of the JavaScript engine (etc/ci/check_engine_calls.py)
+        run: python3 etc/ci/check_engine_calls.py
 
       - name: Install uv, taplo and cargo-deny
         run: |
