@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+   - This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<!-- The census page of docs/design/accessibility-page-content.md: one of each kind of
+     content a screen reader has to be given, each with an id and with words that say
+     what it is. It loads nothing from the network. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Census page</title>
+<style>
+  #generated::before { content: "Generated words. "; }
+  #invisible { visibility: hidden; }
+  #clipped { width: 200px; height: 40px; overflow: auto; }
+</style>
+</head>
+<body>
+
+<header id="banner"><p id="banner-text">Words in the banner.</p></header>
+
+<nav id="nav" aria-label="Navigation of the census">
+  <a id="nav-link" href="#text">Skip to the text</a>
+</nav>
+
+<main id="main">
+
+<h1 id="h1">Census heading one</h1>
+
+<section id="text" aria-label="Text">
+  <h2 id="h2-text">Text</h2>
+  <p id="p-plain">A plain paragraph of the census.</p>
+  <p id="p-inline">A paragraph with <em id="em">stressed</em> and <strong id="strong">strong</strong>
+    words, a <a id="link" href="https://example.org/">link inside it</a>, some <code id="code">code</code>,<br id="br">
+    and a second line after a break.</p>
+  <p id="p-long">A long paragraph that wraps over several lines in a narrow window, so that it becomes more
+    than one line of text and more than two hundred and fifty-five characters in one piece. It goes on for
+    a while with ordinary words, one sentence after another, until it is certainly long enough. This is its
+    third sentence, and this clause brings it past the three hundredth character.</p>
+  <blockquote id="quote"><p id="quote-text">Words inside a quotation.</p></blockquote>
+  <pre id="pre">Preformatted words
+on two lines.</pre>
+  <p id="p-lang" lang="fi">Tämä kappale on suomea.</p>
+  <p id="generated">Words after generated content.</p>
+  <p id="invisible">Words that are not visible.</p>
+  <p id="hidden-aria" aria-hidden="true">Words hidden from assistive tools.</p>
+  <p id="p-title" title="A tooltip on a paragraph">A paragraph with a title attribute.</p>
+  <hr id="hr">
+</section>
+
+<section id="lists" aria-label="Lists">
+  <h2 id="h2-lists">Lists</h2>
+  <ul id="ul">
+    <li id="ul-li-1">First bullet</li>
+    <li id="ul-li-2">Second bullet
+      <ul id="ul-nested"><li id="ul-nested-li">Nested bullet</li></ul>
+    </li>
+  </ul>
+  <ol id="ol" start="3">
+    <li id="ol-li-1">Numbered item three</li>
+    <li id="ol-li-2">Numbered item four</li>
+  </ol>
+  <dl id="dl">
+    <dt id="dt">A term</dt>
+    <dd id="dd">Its description</dd>
+  </dl>
+  <div id="aria-list" role="list"><div id="aria-listitem" role="listitem">An item by role</div></div>
+</section>
+
+<section id="controls" aria-label="Buttons">
+  <h2 id="h2-controls">Buttons</h2>
+  <button id="button">A button</button>
+  <button id="button-disabled" disabled>A disabled button</button>
+  <button id="button-labelled" aria-label="A button named by aria-label">X</button>
+  <input id="input-button" type="button" value="An input button">
+  <input id="input-submit" type="submit" value="A submit button">
+  <div id="div-button" role="button" tabindex="0">A button by role</div>
+  <div id="div-tabindex" tabindex="0">A plain element that takes the keyboard</div>
+  <button id="button-pressed" aria-pressed="true">A pressed toggle</button>
+  <button id="button-expanded" aria-expanded="false" aria-controls="details">A collapsed disclosure</button>
+  <details id="details"><summary id="summary">A summary</summary><p id="details-text">Words inside details.</p></details>
+</section>
+
+<section id="fields" aria-label="Form fields">
+  <h2 id="h2-fields">Form fields</h2>
+  <form id="form" action="#" aria-label="A form">
+    <label id="label-text" for="input-text">Text field label</label>
+    <input id="input-text" type="text" value="text field value">
+    <input id="input-placeholder" type="text" placeholder="A placeholder" aria-label="Field with a placeholder">
+    <label id="label-wrap">Wrapping label <input id="input-wrapped" type="text" value="wrapped value"></label>
+    <input id="input-password" type="password" value="secret" aria-label="Password field">
+    <input id="input-email" type="email" value="a@example.org" aria-label="Email field" required>
+    <input id="input-search" type="search" value="query" aria-label="Search field">
+    <input id="input-number" type="number" value="7" min="0" max="10" aria-label="Number field">
+    <input id="input-range" type="range" value="30" min="0" max="100" aria-label="Range field">
+    <input id="input-readonly" type="text" value="read-only value" readonly aria-label="Read-only field">
+    <input id="input-disabled" type="text" value="disabled value" disabled aria-label="Disabled field">
+    <input id="checkbox" type="checkbox" checked aria-label="A ticked checkbox">
+    <input id="checkbox-off" type="checkbox" aria-label="An empty checkbox">
+    <fieldset id="fieldset">
+      <legend id="legend">A group of radio buttons</legend>
+      <label id="label-radio-1"><input id="radio-1" type="radio" name="r" checked> First radio</label>
+      <label id="label-radio-2"><input id="radio-2" type="radio" name="r"> Second radio</label>
+    </fieldset>
+    <select id="select" aria-label="A drop-down">
+      <option id="option-1">Option one</option>
+      <option id="option-2" selected>Option two</option>
+    </select>
+    <select id="select-multiple" multiple size="2" aria-label="A list box">
+      <option id="multi-1" selected>Choice one</option>
+      <option id="multi-2">Choice two</option>
+    </select>
+    <textarea id="textarea" aria-label="A text area">Words in a text area
+on two lines.</textarea>
+    <progress id="progress" value="40" max="100" aria-label="A progress bar"></progress>
+    <meter id="meter" value="0.6" aria-label="A meter"></meter>
+    <output id="output" aria-label="An output">Words in an output</output>
+  </form>
+  <div id="editable" contenteditable="true" aria-label="An editable region">Editable words.</div>
+  <div id="aria-checkbox" role="checkbox" aria-checked="true" tabindex="0">A checkbox by role</div>
+  <div id="aria-textbox" role="textbox" aria-label="A text box by role" tabindex="0">text box words</div>
+  <span id="described-by">A description for a field.</span>
+  <input id="input-described" type="text" aria-label="Described field" aria-describedby="described-by">
+  <span id="labelling">A name from another element</span>
+  <input id="input-labelledby" type="text" aria-labelledby="labelling">
+</section>
+
+<section id="images" aria-label="Images">
+  <h2 id="h2-images">Images</h2>
+  <img id="img-alt" alt="An image with a description" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+  <img id="img-decorative" alt="" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+  <img id="img-no-alt" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+  <img id="img-title" title="An image named by its title" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+  <a id="link-image" href="https://example.org/image"><img id="img-in-link" alt="An image inside a link" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="></a>
+  <figure id="figure">
+    <img id="img-figure" alt="An image in a figure" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+    <figcaption id="figcaption">A caption of a figure</figcaption>
+  </figure>
+  <svg id="svg" width="20" height="20" role="img" aria-label="A drawing"><title id="svg-title">A drawing title</title><rect width="20" height="20"/></svg>
+  <canvas id="canvas" width="20" height="20" aria-label="A canvas">Fallback words of a canvas</canvas>
+  <input id="input-image" type="image" alt="An image button" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+</section>
+
+<section id="tables" aria-label="Tables">
+  <h2 id="h2-tables">Tables</h2>
+  <table id="table">
+    <caption id="caption">A caption of a table</caption>
+    <thead><tr id="tr-head"><th id="th-1" scope="col">Column one</th><th id="th-2" scope="col">Column two</th></tr></thead>
+    <tbody><tr id="tr-body"><th id="th-row" scope="row">Row one</th><td id="td">A cell</td></tr></tbody>
+  </table>
+</section>
+
+<section id="other" aria-label="Other content">
+  <h2 id="h2-other">Other content</h2>
+  <iframe id="iframe" title="A frame" width="200" height="60" srcdoc="&lt;!DOCTYPE html&gt;&lt;p id='frame-text'&gt;Words inside a frame.&lt;/p&gt;"></iframe>
+  <div id="live" aria-live="polite">Words in a live region.</div>
+  <div id="alert" role="alert">Words in an alert.</div>
+  <dialog id="dialog" open aria-label="A dialog"><p id="dialog-text">Words inside a dialog.</p></dialog>
+  <div id="clipped"><p id="clipped-1">First line of a scrolling box.</p><p id="clipped-2">Second line.</p><p id="clipped-3">Third line.</p><p id="clipped-4">Fourth line, out of view.</p></div>
+  <audio id="audio" controls aria-label="An audio player"></audio>
+  <video id="video" controls width="80" height="40" aria-label="A video player"></video>
+</section>
+
+</main>
+
+<footer id="footer"><p id="footer-text">Words in the footer.</p></footer>
+
+<script>
+  // So that a press that comes from outside shows in the tree: the button's words change.
+  document.getElementById("button").addEventListener("click", function () {
+    this.textContent = "A button that was pressed";
+  });
+</script>
+
+</body>
+</html>

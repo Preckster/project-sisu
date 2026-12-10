@@ -1,0 +1,98 @@
+Session: 2; interactive: True
+Microsoft Windows NT 10.0.20348.0
+Runner image: win22 20261129.381.1
+=== mode: none
+servoshell process: 2192, page: file:///D:/a/project-sisu/project-sisu/docs/design/accessibility-page-content/census/page.html
+uia-dump: window "Census page" of process 2192
+uia-dump: the tree
+  Window "Census page" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=1040x779 framework="AccessKit"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Census page"] at=(180,159) size=1008x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke, ExpandCollapse=collapsed] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(1049,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1096,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1142,157) size=47x30
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Back" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(168,191) size=20x20 framework="AccessKit"
+      Button "Forward" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(196,191) size=20x20 framework="AccessKit"
+      Button "Stop" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(224,191) size=20x20 framework="AccessKit"
+      Button "Enable experimental preferences" said-as="button" aria-role="button" focusable patterns=[Toggle=off] at=(1156,191) size=27x20 framework="AccessKit"
+      Edit "" said-as="edit" aria-role="textbox" focusable patterns=[Value="file:///D:/a/project-sisu/project-sisu/docs/design/accessibility-page-content/census/page.html", Text text="file:///D:/a/project-sisu/project-sisu/docs/design/accessibility-page-content/census/page.html"] at=(254,191) size=894x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Census page" said-as="button" aria-role="button" focusable patterns=[Toggle=on] at=(177,218) size=72x20 framework="AccessKit"
+      Button "Close" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(257,218) size=23x20 framework="AccessKit"
+      Button "New tab" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(289,218) size=20x20 framework="AccessKit"
+      Button "New window" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(317,218) size=20x20 framework="AccessKit"
+uia-dump: the tree
+  Window "Census page" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=1040x779 framework="AccessKit"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Census page"] at=(180,159) size=1008x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke, ExpandCollapse=collapsed] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(1049,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1096,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1142,157) size=47x30
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Back" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(168,191) size=20x20 framework="AccessKit"
+      Button "Forward" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(196,191) size=20x20 framework="AccessKit"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(224,191) size=20x20 framework="AccessKit"
+      Button "Enable experimental preferences" said-as="button" aria-role="button" focusable patterns=[Toggle=off] at=(1156,191) size=27x20 framework="AccessKit"
+      Edit "" said-as="edit" aria-role="textbox" focusable patterns=[Value="file:///D:/a/project-sisu/project-sisu/docs/design/accessibility-page-content/census/page.html", Text text="file:///D:/a/project-sisu/project-sisu/docs/design/accessibility-page-content/census/page.html"] at=(254,191) size=894x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Census page" said-as="button" aria-role="button" focusable patterns=[Toggle=on] at=(177,218) size=72x20 framework="AccessKit"
+      Button "Close" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(257,218) size=23x20 framework="AccessKit"
+      Button "New tab" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(289,218) size=20x20 framework="AccessKit"
+      Button "New window" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(317,218) size=20x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(164,241) size=1024x686 framework="AccessKit"
+      Document "" said-as="document" aria-role="document" at=(172,257) size=1008x1937 framework="AccessKit"
+        Group "" said-as="banner" id="banner" aria-role="banner" at=(172,257) size=1008x18 framework="AccessKit"
+          Group "" said-as="group" id="banner-text" aria-role="paragraph" at=(172,257) size=1008x18 framework="AccessKit"
+        Group "Navigation of the census" said-as="navigation" id="nav" aria-role="navigation" at=(172,291) size=1008x18 framework="AccessKit"
+          Hyperlink "Skip to the text" said-as="link" id="nav-link" aria-role="link" focusable patterns=[Invoke, Value="#text"] at=(172,291) size=97x18 framework="AccessKit"
+        Group "" said-as="main" id="main" aria-role="main" at=(172,331) size=1008x1829 framework="AccessKit"
+          Text "Census heading one" said-as="heading" id="h1" aria-role="heading" aria-properties="level=1" level=2 at=(172,331) size=1008x36 framework="AccessKit"
+          Group "Text" said-as="region" id="text" aria-role="region" at=(172,389) size=1008x460 framework="AccessKit"
+            Text "Text" said-as="heading" id="h2-text" aria-role="heading" aria-properties="level=2" level=3 at=(172,389) size=1008x27 framework="AccessKit"
+            Group "" said-as="group" id="p-plain" aria-role="paragraph" at=(172,437) size=1008x18 framework="AccessKit"
+            Group "" said-as="group" id="p-inline" aria-role="paragraph" at=(172,471) size=1008x36 framework="AccessKit"
+              Text "" said-as="text" id="em" aria-role="emphasis" at=(287,471) size=50x18 framework="AccessKit"
+              Text "" said-as="text" id="strong" aria-role="strong" at=(369,471) size=43x18 framework="AccessKit"
+              Hyperlink "link inside it" said-as="link" id="link" aria-role="link" focusable patterns=[Invoke, Value="https://example.org/"] at=(474,471) size=80x18 framework="AccessKit"
+              Text "" said-as="text" id="code" aria-role="code" at=(600,475) size=31x14 framework="AccessKit"
+            Group "" said-as="group" id="p-long" aria-role="paragraph" at=(172,524) size=1008x55 framework="AccessKit"
+            Group "" said-as="group" id="quote" aria-role="blockquote" at=(212,595) size=928x18 framework="AccessKit"
+              Group "" said-as="group" id="quote-text" aria-role="paragraph" at=(212,595) size=928x18 framework="AccessKit"
+            Group "" said-as="group" id="p-lang" aria-role="paragraph" at=(172,675) size=1008x18 framework="AccessKit"
+            Group "" said-as="group" id="generated" aria-role="paragraph" at=(172,709) size=1008x18 framework="AccessKit"
+            Group "" said-as="group" id="invisible" aria-role="paragraph" at=(172,744) size=1008x18 framework="AccessKit"
+            Group "" said-as="group" id="hidden-aria" aria-role="paragraph" at=(172,778) size=1008x18 framework="AccessKit"
+            Group "" said-as="group" id="p-title" aria-role="paragraph" at=(172,813) size=1008x18 framework="AccessKit"
+            ControlType50038 "" said-as="separator" id="hr" aria-role="separator" at=(172,847) size=1008x2 framework="AccessKit"
+          Group "Lists" said-as="region" id="lists" aria-role="region" at=(172,869) size=1008x242 framework="AccessKit"
+            Text "Lists" said-as="heading" id="h2-lists" aria-role="heading" aria-properties="level=2" level=3 at=(172,869) size=1008x27 framework="AccessKit"
+            List "" said-as="list" id="dl" aria-role="list" at=(172,1041) size=1008x36 framework="AccessKit"
+              ListItem "" said-as="list item" id="dt" aria-role="term" at=(172,1041) size=1008x18 framework="AccessKit"
+              Group "" said-as="definition" id="dd" aria-role="definition" at=(212,1059) size=968x18 framework="AccessKit"
+            List "" said-as="list" id="aria-list" aria-role="list" at=(172,1093) size=1008x18 framework="AccessKit"
+          Group "Buttons" said-as="region" id="controls" aria-role="region" at=(172,1132) size=1008x156 framework="AccessKit"
+            Text "Buttons" said-as="heading" id="h2-controls" aria-role="heading" aria-properties="level=2" level=3 at=(172,1132) size=1008x27 framework="AccessKit"
+          Group "Form fields" said-as="region" id="fields" aria-role="region" at=(172,1308) size=1008x274 framework="AccessKit"
+            Text "Form fields" said-as="heading" id="h2-fields" aria-role="heading" aria-properties="level=2" level=3 at=(172,1308) size=1008x27 framework="AccessKit"
+          Group "Images" said-as="region" id="images" aria-role="region" at=(172,1602) size=1008x169 framework="AccessKit"
+            Text "Images" said-as="heading" id="h2-images" aria-role="heading" aria-properties="level=2" level=3 at=(172,1602) size=1008x27 framework="AccessKit"
+            Hyperlink "" said-as="link" id="link-image" aria-role="link" focusable patterns=[Invoke, Value="https://example.org/image"] at=(268,1655) size=20x18 framework="AccessKit"
+          Group "Tables" said-as="region" id="tables" aria-role="region" at=(172,1791) size=1008x112 framework="AccessKit"
+            Text "Tables" said-as="heading" id="h2-tables" aria-role="heading" aria-properties="level=2" level=3 at=(172,1791) size=1008x27 framework="AccessKit"
+          Group "Other content" said-as="region" id="other" aria-role="region" at=(172,1924) size=1008x235 framework="AccessKit"
+            Text "Other content" said-as="heading" id="h2-other" aria-role="heading" aria-properties="level=2" level=3 at=(172,1924) size=1008x27 framework="AccessKit"
+            Text "" said-as="alert" id="alert" aria-role="alert" at=(172,2058) size=1008x18 framework="AccessKit"
+            Group "" said-as="group" id="dialog-text" aria-role="paragraph" at=(604,2111) size=142x18 framework="AccessKit"
+            Group "" said-as="group" id="clipped-1" aria-role="paragraph" at=(172,2092) size=200x18 framework="AccessKit"
+            Group "" said-as="group" id="clipped-2" aria-role="paragraph" at=(172,2127) size=200x18 framework="AccessKit"
+            Group "" said-as="group" id="clipped-3" aria-role="paragraph" at=(172,2161) size=200x18 framework="AccessKit"
+            Group "" said-as="group" id="clipped-4" aria-role="paragraph" at=(172,2195) size=200x18 framework="AccessKit"
+        Group "" said-as="content info" id="footer" aria-role="contentinfo" at=(172,2176) size=1008x18 framework="AccessKit"
+          Group "" said-as="group" id="footer-text" aria-role="paragraph" at=(172,2176) size=1008x18 framework="AccessKit"
+uia-dump: the keyboard is on: Window "Census page" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=1040x779 framework="AccessKit"
+=== mode: none: uia-dump ended with 0
+--- what servoshell printed (none)
+--- what servoshell printed as errors (none)

@@ -1,0 +1,203 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The widget that shows the page and tells the program what happens over it.
+//!
+//! It draws the latest picture of the page (an image the engine made) over all of the space it is
+//! given. It reports three things as messages: the size it was given (so that the engine can make
+//! the page that size), the pointer moving, pressing and releasing over it, and the wheel turning
+//! over it.
+
+use iced::advanced::image::{self, Handle};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Quad};
+use iced::advanced::widget::{Tree, tree};
+use iced::advanced::{Clipboard, Shell, Widget};
+use iced::{Color, Element, Event, Length, Point, Rectangle, Size, mouse, window};
+
+/// What happened over the page. Points are in logical pixels from the page's top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageEvent {
+    /// The page area has this size now.
+    Resized(Size),
+    /// The pointer moved over the page.
+    Moved(Point),
+    /// The pointer left the page.
+    Left,
+    Button {
+        button: mouse::Button,
+        pressed: bool,
+        point: Point,
+    },
+    Wheel {
+        delta: mouse::ScrollDelta,
+        point: Point,
+    },
+}
+
+/// The page, as a widget.
+pub struct PageView<'a, Message> {
+    frame: Option<&'a Handle>,
+    on_event: Box<dyn Fn(PageEvent) -> Message + 'a>,
+}
+
+impl<'a, Message> PageView<'a, Message> {
+    pub fn new(frame: Option<&'a Handle>, on_event: impl Fn(PageEvent) -> Message + 'a) -> Self {
+        PageView {
+            frame,
+            on_event: Box::new(on_event),
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// The size last reported.
+    size: Option<Size>,
+    /// Whether the pointer was over the page at the last move.
+    inside: bool,
+}
+
+impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for PageView<'_, Message>
+where
+    Renderer: image::Renderer<Handle = Handle>,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+
+        // White, like a page with no background of its own, until the first picture arrives.
+        renderer.fill_quad(
+            Quad {
+                bounds,
+                ..Quad::default()
+            },
+            Color::WHITE,
+        );
+
+        if let Some(frame) = self.frame {
+            renderer.draw_image(image::Image::new(frame.clone()).snap(true), bounds, bounds);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+
+        match event {
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                let size = bounds.size();
+                if state.size != Some(size) {
+                    state.size = Some(size);
+                    shell.publish((self.on_event)(PageEvent::Resized(size)));
+                }
+            },
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => match cursor.position_in(bounds) {
+                Some(point) => {
+                    state.inside = true;
+                    shell.publish((self.on_event)(PageEvent::Moved(point)));
+                },
+                None if state.inside => {
+                    state.inside = false;
+                    shell.publish((self.on_event)(PageEvent::Left));
+                },
+                None => {},
+            },
+            Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                if let Some(point) = cursor.position_in(bounds) {
+                    shell.publish((self.on_event)(PageEvent::Button {
+                        button: *button,
+                        pressed: true,
+                        point,
+                    }));
+                }
+            },
+            Event::Mouse(mouse::Event::ButtonReleased(button)) => {
+                // A release is passed on even outside the page, so that a press that began on
+                // the page always ends.
+                if let Some(position) = cursor.position() {
+                    let point = Point::new(position.x - bounds.x, position.y - bounds.y);
+                    shell.publish((self.on_event)(PageEvent::Button {
+                        button: *button,
+                        pressed: false,
+                        point,
+                    }));
+                }
+            },
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if let Some(point) = cursor.position_in(bounds) {
+                    shell.publish((self.on_event)(PageEvent::Wheel {
+                        delta: *delta,
+                        point,
+                    }));
+                }
+            },
+            _ => {},
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        mouse::Interaction::None
+    }
+}
+
+impl<'a, Message, Theme, Renderer> From<PageView<'a, Message>>
+    for Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Theme: 'a,
+    Renderer: image::Renderer<Handle = Handle> + 'a,
+{
+    fn from(view: PageView<'a, Message>) -> Self {
+        Element::new(view)
+    }
+}

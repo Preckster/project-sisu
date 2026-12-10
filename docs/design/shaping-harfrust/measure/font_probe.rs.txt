@@ -1,0 +1,61 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Scratch probe, not part of the repository: shapes a few Cyrillic texts in a web font with
+//! HarfBuzz (8.4.0, bundled) and HarfRust, without Servo, to see whether a difference that
+//! `compare` printed is in the libraries or in Servo's adapter.
+//!
+//! Usage: font_probe FONT.woff2|FONT.ttf OUT.ttf
+
+use preck_shaping_check::{Case, Dir, format_glyphs, shape_with_harfbuzz, shape_with_harfrust};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let bytes = std::fs::read(&args[1]).expect("read font");
+    let ttf = if bytes.starts_with(b"wOF2") || bytes.starts_with(b"wOFF") {
+        fontsan::process(&bytes).expect("fontsan")
+    } else {
+        bytes
+    };
+    std::fs::write(&args[2], &ttf).expect("write ttf");
+
+    // The tables of the font.
+    let count = u16::from_be_bytes([ttf[4], ttf[5]]) as usize;
+    let tags: Vec<String> = (0..count)
+        .map(|i| String::from_utf8_lossy(&ttf[12 + 16 * i..16 + 16 * i]).into_owned())
+        .collect();
+    println!("tables: {}", tags.join(" "));
+
+    let path: &'static str = Box::leak(args[2].clone().into_boxed_str());
+    let texts: &[&str] = &["а с а", "и с о", "а о а", "и в и", "с с", "Добавить в корзину", "a b", "A V"];
+    let feature_sets: &[&[&str]] = &[&[], &["-kern"]];
+    let mut different = 0;
+    for features in feature_sets {
+        for text in texts {
+            let script = if text.chars().any(|c| c as u32 > 0x400) { "Cyrl" } else { "Latn" };
+            let case = Case {
+                name: "probe",
+                font: path,
+                text,
+                script,
+                direction: Dir::Ltr,
+                language: None,
+                features,
+            };
+            let hb = shape_with_harfbuzz(&case);
+            let hr = shape_with_harfrust(&case);
+            if hb == hr {
+                println!("same       {features:?} {text:?}: {}", format_glyphs(&hb));
+            } else {
+                different += 1;
+                println!("DIFFERENT  {features:?} {text:?}");
+                println!("  HarfBuzz {}", format_glyphs(&hb));
+                println!("  HarfRust {}", format_glyphs(&hr));
+            }
+        }
+    }
+    println!("{different} differ");
+}

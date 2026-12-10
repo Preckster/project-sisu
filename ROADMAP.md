@@ -208,7 +208,9 @@ All of the project's code is under MPL 2.0, the same licence as Servo. Every fil
 
 - **Honest identification:** the browser names itself to websites and never poses as Chrome or Firefox. Sites that block it are contacted and listed publicly.
 - **No telemetry by default:** crash reports are sent only if the user opts in.
-- **No commercial pressure:** donations are the only income.
+- **No commercial pressure:** no advertising and no paid features. The default search engine is Qwant; a search arrangement with it is not ruled out.
+- **Protection modes:** User-friendly or Privacy first, chosen at installation.
+- **First release:** English only. Screen-reader support does not gate it. Terms and a privacy notice are shown before first use.
 - **DRM off until the user agrees.**
 - **WebRTC hides the user's IP addresses by default.**
 

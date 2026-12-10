@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Page one</title>
+<style>
+  body { font-family: sans-serif; margin: 2em; background: #f4f1ea; color: #1b1b1b; }
+  h1 { color: #1d4e89; }
+  .box { width: 14em; padding: 1em; margin: 1em 0; background: #ffffff; border: 2px solid #1d4e89; }
+</style>
+</head>
+<body>
+<h1>Page one</h1>
+<p>This is the first of the two pages that <code>preck-shell --check</code> uses.</p>
+<div class="box">The title of this page carries a new number every time it runs: <b id="run"></b></div>
+<p><a href="two.html">Go to page two</a></p>
+<script>
+  var run = Math.random().toFixed(6);
+  document.getElementById("run").textContent = run;
+  document.title = "Page one " + run;
+</script>
+</body>
+</html>

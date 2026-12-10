@@ -132,6 +132,22 @@ jobs:
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: target/debug/preck-headless smoke --single-process
 
+      # The browser window of issue #55 (docs/shell.md). Its engine features differ from
+      # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
+      # fails on that second build, so it is built without crown. The self-check opens the
+      # window in a virtual display, types an address, goes back, goes forward and reloads,
+      # and saves a screenshot.
+      - name: Build the browser window (./mach build -p preck-shell)
+        id: build-shell
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./mach build --locked -p preck-shell
+
+      - name: Self-check of the browser window (preck-shell --check)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
+
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: ./mach test-scripts
@@ -144,20 +160,11 @@ jobs:
           LANG: en-US
         run: ./mach test-unit --nextest-profile ci
 
-      # `./mach test-unit` does not cover the crates under preck/.
-      - name: Unit tests of preck-headless (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-headless
-
-      # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
-      # only: the feature that builds HarfBuzz is off.
-      - name: Shaping check of preck-shaping-check (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-shaping-check
+      # One step for each `cargo test` command, in alphabetical order of the command (the
+      # arguments after `--locked`), so that a new one lands in a place of its own and does not
+      # touch its neighbours. docs/checks.md has one row for each, in the same order, and
+      # etc/ci/check_checks_doc.py (in the Style job) fails if the two disagree. `./mach test-unit`
+      # does not cover the crates under preck/.
 
       # Sets what FreeType says about a font beside what Skrifa says
       # (docs/design/fonts-skrifa.md). `./mach test-unit` does not cover preck/.
@@ -166,6 +173,12 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-fonts-check
+
+      - name: Unit tests of preck-headless (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-headless
 
       # The check that nothing in a content process maps executable memory (issue #40,
       # docs/design/boa-swap.md, section 3). It builds Boa and Wasmtime, which the build above
@@ -179,6 +192,12 @@ jobs:
           uname -r
           cargo test --locked -p preck-js --no-default-features --features boa -- --nocapture
 
+      - name: JavaScript engine tests with Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js -p preck-js-check --no-default-features --features boa
+
       # The test suite of issue #39 (docs/design/boa-swap/stand-in-slice-1.md): the same source,
       # built and run once with each JavaScript engine. `./mach test-unit` does not cover it.
       - name: JavaScript engine tests with SpiderMonkey (cargo test)
@@ -187,11 +206,19 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-check
 
-      - name: JavaScript engine tests with Boa (cargo test)
+      # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
+      # only: the feature that builds HarfBuzz is off.
+      - name: Shaping check of preck-shaping-check (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-js -p preck-js-check --no-default-features --features boa
+        run: cargo test --locked -p preck-shaping-check
+
+      - name: Unit tests of preck-shell (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --no-default-features
 
       - name: Report disk and memory use
         if: ${{ always() }}
