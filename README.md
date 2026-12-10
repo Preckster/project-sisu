@@ -181,23 +181,24 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 A browser is two parts: the engine that renders pages, and the interface around it ([roadmap, Architecture](ROADMAP.md#architecture)). The drawing shows the parts as they are today when `preck-headless` runs a page, and the list under it says the same in words.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TB
     headless["preck-headless<br/>scripts and tests"]
 
     subgraph first["First process"]
         direction LR
         ui["Interface<br/>today: servoshell<br/>in review: our own window"]
-        api["Servo<br/>embedding API"]
-        services["Engine services<br/>network, storage,<br/>fonts, painting"]
+        api["Servo embedding API"]
+        services["Engine services<br/>network, storage, fonts, painting"]
         ui --> api --> services
     end
 
     subgraph content["Content process: one for each tab and site"]
         direction LR
-        page["Page code<br/>scripts, layout<br/>and style"]
-        seam["preck-js, the seam<br/>one set of names<br/>for two engines"]
+        page["Page code<br/>scripts, layout and style"]
+        seam["preck-js, the seam<br/>the same names for two engines"]
         sm["SpiderMonkey, C++<br/>runs every page today"]
-        boa["Boa and Wasmtime, Rust<br/>being built: runs tests,<br/>no pages yet"]
+        boa["Boa and Wasmtime, Rust<br/>being built: no pages yet"]
         page --> seam
         seam --> sm
         seam -.-> boa
