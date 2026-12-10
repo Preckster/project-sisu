@@ -128,6 +128,59 @@ jobs:
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
 
+      # THROWAWAY, for the trial of issue #121 only: read the census page in the
+      # servoshell that was just built, through UI Automation.
+      - name: Page content trial, the census page in servoshell (throwaway)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        continue-on-error: true
+        env:
+          # One run of servoshell for each word. `none` is Servo as it is.
+          PROBE_MODES: none
+        run: |
+          $probe = 'docs/design/accessibility-route/probe'
+          cargo build --manifest-path "$probe/Cargo.toml" --bin uia-dump
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build of uia-dump failed' }
+          "Session: $((Get-Process -Id $PID).SessionId); interactive: $([Environment]::UserInteractive)"
+          [System.Environment]::OSVersion.VersionString
+          "Runner image: $env:ImageOS $env:ImageVersion"
+
+          $page = (Resolve-Path 'docs/design/accessibility-page-content/census/page.html').Path
+          $url = 'file:///' + ($page -replace '\\', '/')
+          foreach ($mode in $env:PROBE_MODES.Split(' ')) {
+            "=== mode: $mode"
+            if ($mode -eq 'none') {
+              Remove-Item Env:PRECK_A11Y_PROBE -ErrorAction SilentlyContinue
+              $actions = @('focused')
+            } else {
+              $env:PRECK_A11Y_PROBE = $mode
+              $actions = @(
+                'focused',
+                'expect', 'Button', 'A button',
+                'invoke', 'A button', 'sleep', '3000',
+                'expect', 'Button', 'A button that was pressed',
+                'focus', 'Field with a placeholder', 'sleep', '1000', 'focused',
+                'set-value', 'Field with a placeholder', 'typed from outside', 'sleep', '2000',
+                'dump'
+              )
+            }
+            $tag = $mode -replace ',', '-'
+            $log = Join-Path $env:RUNNER_TEMP "servoshell-$tag.log"
+            $err = Join-Path $env:RUNNER_TEMP "servoshell-$tag.err"
+            $servo = Start-Process -FilePath 'target\debug\servoshell.exe' -ArgumentList '--pref', 'accessibility_enabled=true', $url `
+              -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+            "servoshell process: $($servo.Id), page: $url"
+
+            & "$probe/target/debug/uia-dump.exe" --pid $servo.Id --wait 120 dump sleep 15000 dump @actions
+            "=== mode: ${mode}: uia-dump ended with $LASTEXITCODE"
+
+            Stop-Process -Id $servo.Id -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            "--- what servoshell printed ($mode)"
+            Get-Content $log -ErrorAction SilentlyContinue | Select-Object -First 40
+            "--- what servoshell printed as errors ($mode)"
+            Get-Content $err -ErrorAction SilentlyContinue | Select-Object -First 40
+          }
+
       - name: Build the headless test program (.\mach build -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
