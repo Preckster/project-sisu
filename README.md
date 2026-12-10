@@ -62,7 +62,7 @@ The [roadmap](ROADMAP.md) commits it to no commercial pressure and to no telemet
 | --- | --- | --- |
 | 0. Engine choice | A measurement of Servo's source and a trial port to Boa | Done |
 | 1. All-Rust prototype | The fork, every non-Rust part swapped, the split into processes, a headless mode and a minimal interface | **In progress** |
-| 2. Usable browser | Tabs, bookmarks, settings, downloads, built-in ad blocking, the Windows sandbox lockdown | Not started |
+| 2. Usable browser | Tabs, bookmarks, settings, downloads, built-in ad blocking, the Windows sandbox lockdown | Design documents only |
 | 3. Faster JavaScript | A baseline JIT for Boa | Not started |
 | 4. Extensions and protected video | Extension support with our own store; DRM through PlayReady | Not started |
 | 5. Calls and screen sharing (proposed) | WebRTC | Not started |
@@ -71,7 +71,7 @@ No dates are set. The full browser is not released publicly until it is stable; 
 
 ## Quick start
 
-There is nothing to download, so the quick start is a build from source. It has been followed by hand on Linux only (Debian 13, x86-64); the state of Windows is under [Limitations](#limitations).
+There is nothing to download, so the quick start is a build from source. Its steps are those of [docs/building.md](docs/building.md) and [docs/headless.md](docs/headless.md), which have been followed by hand on Linux only (Debian 13, x86-64); the state of Windows is under [Limitations](#limitations).
 
 **You need** `curl`, `git`, [`uv`](https://docs.astral.sh/uv/) and [`rustup`](https://rustup.rs/) (steps 1 to 4 of [docs/building.md](docs/building.md#steps)), an account that may use `sudo`, about 35 GB of free disk space, and about 7 GiB of memory for a build with 8 compiler jobs. [docs/building.md](docs/building.md#what-a-build-costs) has the measurements.
 
@@ -231,7 +231,7 @@ The full table, with how realistic each swap is, is in the [roadmap](ROADMAP.md#
 - [docs/design/process-split.md](docs/design/process-split.md): the state of the process split, and what the sandbox needs.
 - [docs/design/shaping-harfrust.md](docs/design/shaping-harfrust.md) and [docs/design/fonts-skrifa.md](docs/design/fonts-skrifa.md): text shaping and fonts in Rust.
 - [docs/design/ux-direction.md](docs/design/ux-direction.md): how the major browsers work, and a direction for our interface.
-- [docs/design/ux/address-field.md](docs/design/ux/address-field.md): the specification of the address field.
+- [docs/design/ux/address-field.md](docs/design/ux/address-field.md) and [docs/design/ux/site-button.md](docs/design/ux/site-button.md): the specifications of the address field, and of the site button and its panel.
 - [docs/design/accessibility-route.md](docs/design/accessibility-route.md): how a screen reader reaches the interface and the page on Windows.
 - [docs/decisions/](docs/decisions): the decision records, among them how the fork is laid out and how `dev` and `main` are used.
 
