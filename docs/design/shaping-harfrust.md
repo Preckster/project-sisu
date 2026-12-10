@@ -148,6 +148,8 @@ Each step can be built, tested and merged on its own. Steps 1 to 3 do not change
 
 Check: the report. Pass: no WPT test that passes with HarfBuzz fails with HarfRust, and every `compare` difference is explained (a HarfBuzz 8.4.0 against 15.2.0 difference, a bug in HarfRust, or a bug in Servo's adapter). No Servo file changes.
 
+**Done:** the findings are in [`shaping-harfrust/comparison.md`](shaping-harfrust/comparison.md) (issue #67, 10 December 2026). The pass condition is met.
+
 **Step 2: test Servo's adapter.** The golden check of step 0 tests the library. Servo's `harfrust.rs` adds the preferences, plan cache, fixed-point scaling, the callbacks for glyph and advance, RTL detection and the conversion to `ShapedText`. Add a test in `components/fonts/tests/` that makes a `Font` from the Noto Sans Devanagari and DejaVu Sans files, shapes the same 21 texts through `Font::shape_text`, and compares the glyph ids and clusters to the golden file. It needs a test font context like the one in `components/fonts/tests/font_context.rs`, which today works on Linux only (it builds local font identifiers from paths); making it work on Windows is part of the step. One new test file in Servo's tree.
 
 **Step 3: take HarfRust 0.16.** `Cargo.toml:123` says `harfrust = "0.15"`. 0.16.0 needs `read-fonts` 0.47, and so a matching `skrifa`; `Cargo.lock` has `read-fonts` 0.41 and 0.46, and `skrifa` 0.44 and 0.49. This is a change of Servo's files (`Cargo.toml`, `Cargo.lock`, perhaps `harfrust.rs`), so it is better done at a monthly merge, when Servo moves, than by us alone. If Servo has not moved by the next merge, we do it. Check: step 0's test, unchanged; step 1's WPT comparison again; the speed measure of step 4.
