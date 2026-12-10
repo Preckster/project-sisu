@@ -1,0 +1,109 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Web platform tests, SpiderMonkey with --pref js_disable_jit=true.
+# Commit e61b8e43317f0b90e0077ad217ae964e4fef12aa (dev), debug build of servoshell made with ./mach build.
+# Tests chosen by tests/wpt/include.ini, test types testharness, reftest, wdspec and crashtest.
+# Columns: see the docstring of docs/design/boa-swap/measure/wpt_summary.py, and baseline/README.md.
+# Made with: python3 docs/design/boa-swap/measure/wpt_summary.py --only <ids> <the logs of the slices>
+# where <ids> is the output of docs/design/boa-swap/measure/wpt_list_tests.py (63,968 test ids).
+directory	tests	passed	subtests	sub_passed	timeout	crash	seconds
+FileAPI	116	102	1632	1596	4	0	279
+IndexedDB	820	546	5887	4316	8	0	607
+WebCryptoAPI	340	322	70977	68941	0	0	942
+_mozilla	1255	945	8238	7929	5	3	520
+_webgl	2939	1094	89652	86296	7	5	1039
+acid	3	0	100	88	0	0	16
+beacon	17	12	102	96	4	0	50
+clipboard-apis	62	12	254	115	6	1	299
+close-watcher	70	70	100	100	0	0	23
+compat	48	27	143	84	0	0	16
+compression	78	41	997	886	0	0	22
+console	19	12	107	94	0	0	5
+container-timing	51	32	54	32	1	0	43
+content-security-policy	956	647	4364	3220	53	1	1272
+contenteditable	6	4	8	7	0	0	2
+cookies	67	40	1164	1036	1	0	112
+cookiestore	76	67	636	623	3	0	56
+cors	27	20	463	421	0	0	22
+credential-management	16	2	155	84	1	0	14
+css	30430	19770	155055	109572	191	12	10713
+custom-elements	233	141	4977	4295	0	3	65
+dom	871	617	67131	65015	12	8	973
+domparsing	101	33	3765	807	0	0	31
+domxpath	37	32	1171	1153	0	0	9
+ecmascript	2	2	21	21	0	0	0
+editing	895	325	116176	94300	4	1	1556
+encoding	1349	1324	1152236	1151934	0	0	5520
+encoding-detection	75	72	75	72	0	0	12
+entries-api	6	6	100	100	0	0	2
+eventsource	109	107	154	154	0	0	39
+fetch	969	660	13213	11555	39	0	1890
+focus	43	25	55	30	0	0	49
+fullscreen	103	80	249	224	3	0	93
+gamepad	6	2	92	86	1	0	12
+geolocation	24	10	134	105	0	0	5
+hr-time	22	7	133	114	0	0	11
+html	10705	6950	156113	140174	408	12	11867
+imagebitmap-renderingcontext	14	14	20	20	0	0	2
+import-maps	59	57	394	394	0	0	17
+inert	29	16	112	74	1	0	16
+infrastructure	168	98	216	177	4	0	95
+intersection-observer	168	98	457	319	1	0	62
+js	35	15	160	113	0	0	18
+largest-contentful-paint	75	56	124	103	4	0	85
+mathml	635	297	4443	1895	6	0	256
+mediasession	9	2	130	77	0	0	2
+mimesniff	7	4	3899	1969	0	0	3
+mixed-content	389	254	2284	2013	13	0	1273
+navigation-timing	62	37	453	390	6	0	79
+notifications	31	8	295	212	7	0	88
+old-tests	15	10	39	34	0	0	2
+page-visibility	11	5	41	29	3	0	82
+paint-timing	59	53	77	71	2	0	34
+performance-timeline	76	44	290	249	6	0	238
+permissions	19	5	194	164	6	0	65
+png	65	30	4	2	0	0	71
+pointerevents	263	103	1985	1135	21	1	468
+preload	90	73	943	891	2	1	213
+quirks	58	46	6997	6983	0	0	41
+referrer-policy	1483	1279	8815	8062	62	0	8541
+reporting	34	9	83	58	5	0	69
+resize-observer	41	34	122	103	2	0	30
+resource-timing	176	40	1198	269	14	1	747
+sanitizer-api	51	14	3839	2504	4	0	101
+screen-wake-lock	19	4	74	39	1	0	14
+secure-contexts	13	11	86	80	2	0	24
+selection	235	149	34518	34136	2	0	109
+service-workers	51	5	615	50	7	0	398
+shadow-dom	424	238	9957	9550	3	1	202
+speech-api	18	2	319	102	4	0	47
+streams	319	266	5805	5388	1	0	111
+subresource-integrity	39	9	495	318	3	0	112
+svg	1601	395	14195	5333	63	0	1383
+touch-events	15	10	956	918	1	0	18
+trusted-types	251	205	3646	3488	4	2	256
+uievents	76	39	414	251	4	2	84
+upgrade-insecure-requests	195	143	984	711	3	0	277
+url	79	56	13291	12076	0	0	18
+urlpattern	30	8	2451	2166	0	0	14
+user-timing	61	57	826	818	0	0	11
+visual-viewport	21	18	37	33	2	0	24
+wasm	628	5	2414	25	11	0	197
+web-animations	47	3	855	222	3	0	52
+webaudio	360	177	5368	4585	3	0	321
+webdriver	254	138	3904	3414	0	0	739
+webgl	29	26	4295	4265	0	0	9
+webidl	63	43	830	793	0	0	10
+webmessaging	170	151	316	279	4	2	184
+websockets	800	547	2389	1540	0	0	322
+webstorage	54	48	1293	1273	4	0	59
+webvtt	75	64	251	236	0	0	13
+webxr	180	72	1312	786	5	0	304
+workers	340	320	1601	1579	7	0	166
+x-frame-options	6	5	157	153	1	0	13
+xhr	447	402	2354	2197	2	0	560
+TOTAL	63968	40475	2009505	1880789	1060	56	56938

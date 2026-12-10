@@ -27,7 +27,7 @@ Paths without a link are in this repository. Paths into Boa and Wasmtime link to
 | Why can one crate stand in for SpiderMonkey's? | Because most of Servo's code touches the engine through very few names. 797 of the 1,010 scripting files import from `js`, but the 8 most imported items make up half of all imports, and 587 files import nothing else. Only 49 files import a function of the engine's API. |
 | What has to be written anew? | The engine-specific half of the binding generator's output, the 49 files that call the engine directly, the WebAssembly interface, structured cloning, and a small set of changes to Boa itself. |
 | Does Boa need changes? | Yes, at least four: a way to define objects with their own internal methods, array buffers over memory that Boa does not own, a way to interrupt running script, and control over when the collector runs. So Boa has to be carried as a fork or patched upstream. Milestone 1 decides how. |
-| What did the probes show? | A model of Servo's DOM objects with one wrapper per JavaScript world passed 16 of 16 checks on Boa's collector. Boa, and Wasmtime's interpreter, ran in a process that the kernel forbade to create machine code; Wasmtime's compiler was refused there. On six small kernels Boa took 6 times as long as SpiderMonkey with its compilers switched off, and 54 times as long as SpiderMonkey with them on. |
+| What did the probes show? | A model of Servo's DOM objects with one wrapper per JavaScript world passed 16 of 16 checks on Boa's collector. Boa, and Wasmtime's interpreter, ran in a process that the kernel forbade to create machine code; Wasmtime's compiler was refused there. On six small kernels Boa took 6 times as long as SpiderMonkey with its compilers switched off, and 54 times as long as SpiderMonkey with them on (Boa built with its default features, as the probe did; built as decision record 0003 pins it, 8 and 67 times, see 2.5). |
 | What would mean a wall? | [Section 8](#8-fallback-what-would-mean-a-wall) gives five observations, each tied to a milestone, and separates walls in the port (the roadmap's fallback helps) from walls in Boa itself (it does not). |
 
 ## 1. What issue #7 asks for, and where it is
@@ -227,19 +227,19 @@ A crate that depends on `boa_engine` 0.22.0 and on `wasmtime` 51.0.1 (features `
 
 **`nojit`: no new machine code. 8 of 8 checks passed.** The process first asked the kernel to refuse new executable memory (`prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN)`[1]) and confirmed that both ways of obtaining such memory were refused. Then Boa ran a script with closures, a regular expression, a typed array, JSON and a promise job; Wasmtime compiled a module to Pulley bytecode and ran it; JavaScript called a Wasm function that called back into JavaScript; and Wasmtime's compiler to machine code failed with "unable to make memory executable". Without the ban, all of it ran, the machine-code compiler included.
 
-**`bench`: six kernels with no DOM in them.** The same file ran in Boa (a release build) and in servoshell (a debug build; SpiderMonkey itself is downloaded ready-made). Milliseconds, median of three runs; the checksums agreed across all three columns.
+**`bench`: six kernels with no DOM in them.** The same file ran in Boa (a release build) and in servoshell (a debug build; SpiderMonkey itself is downloaded ready-made). Milliseconds, median of three runs; the checksums agreed across all four columns. The first run of this table was made on 9 December 2026 on a machine that was doing other work. It was run again on 10 December 2026 for [`boa-swap/baseline/`](boa-swap/baseline/README.md#the-six-kernels), which says how, and the figures below are from that second run. SpiderMonkey's and Boa's with default features came out within 2 per cent of the first run's totals (940, 109 and 5,857), so the table is confirmed. The column for Boa as [decision record 0003](../decisions/0003-boa-and-wasmtime.md) pins it was added.
 
-| Kernel | Boa 0.22.0 | SpiderMonkey, compilers off (`js_disable_jit`) | SpiderMonkey, defaults |
-| --- | --- | --- | --- |
-| `fib(27)`, calls | 98 | 54 | 2 |
-| Sieve over a typed array, 2 million | 857 | 340 | 8 |
-| Objects and methods, 300,000 | 971 | 291 | 5 |
-| Array `map`, `filter`, `sort`, `reduce`, 200,000 | 452 | 119 | 10 |
-| Strings and a regular expression, 40,000 | 1,669 | 54 | 15 |
-| JSON, 20,000 objects 5 times | 1,780 | 76 | 68 |
-| **Total** | **5,857** | **940** | **109** |
+| Kernel | Boa 0.22.0, as pinned (`annex-b`, `float16`, `xsum`) | Boa 0.22.0, default features (`float16`, `xsum`, `temporal`) | SpiderMonkey, compilers off (`js_disable_jit`) | SpiderMonkey, defaults |
+| --- | --- | --- | --- | --- |
+| `fib(27)`, calls | 96 | 100 | 54 | 2 |
+| Sieve over a typed array, 2 million | 871 | 868 | 342 | 8 |
+| Objects and methods, 300,000 | 968 | 1,020 | 285 | 5 |
+| Array `map`, `filter`, `sort`, `reduce`, 200,000 | 446 | 466 | 123 | 10 |
+| Strings and a regular expression, 40,000 | 3,089 | 1,695 | 54 | 15 |
+| JSON, 20,000 objects 5 times | 1,833 | 1,815 | 76 | 68 |
+| **Total** | **7,290** | **5,969** | **937** | **108** |
 
-Boa took 6.2 times as long as SpiderMonkey without compilers and 54 times as long as SpiderMonkey with them. The gap is uneven. In the first four kernels, which exercise the interpreter, Boa took 1.8 to 3.8 times as long as SpiderMonkey's interpreter. In the last two, which exercise the built-in string, regular expression and JSON code, it took 23 to 31 times as long. Those two are library code, which a compiler for Boa's bytecode would not speed up. These are small kernels on a machine that was doing other work, not websites; the roadmap's open question about real sites, which is [issue #6](https://github.com/Preckster/project-sisu/issues/6), stays open.
+With default features, as the probe built it, Boa took 6.4 times as long as SpiderMonkey without compilers and 55 times as long as SpiderMonkey with them. As pinned, it took 7.8 and 67 times as long: the strings kernel is 1.8 times slower in the pinned build, for a reason not yet found (the baseline's README gives the four builds that were tried). The gap is uneven. In the first four kernels, which exercise the interpreter, Boa took 1.8 to 3.6 times as long as SpiderMonkey's interpreter. In the last two, which exercise the built-in string, regular expression and JSON code, it took 24 to 31 times as long with default features and 24 to 57 times as long as pinned. Those two are library code, which a compiler for Boa's bytecode would not speed up. These are small kernels on a machine that was doing other work, not websites; the roadmap's open question about real sites, which is [issue #6](https://github.com/Preckster/project-sisu/issues/6), stays open.
 
 **`gcpause`: the length of one collection.** A tree of live objects, one in ten with a JavaScript wrapper, and the time for one full collection that frees nothing:
 
@@ -415,7 +415,7 @@ Pages cannot run on Boa until milestone 5, so progress is checked in layers, eac
 | No new machine code | The content process under the ban | Milestone 1 as a probe, milestone 4 for a page |
 | Speed and memory | The six kernels, the collection pause, memory per DOM node, against the recorded figures | Milestone 1, re-run at 5 and 10 |
 
-**The baseline** is recorded once in milestone 1 and again after each monthly merge: the web platform test results of the default build with SpiderMonkey's compilers on and with `js_disable_jit`. The second is the fair comparison for an interpreter and the configuration the sandbox would force. Servo's expected results in `tests/wpt/meta` (20,777 files) describe SpiderMonkey's Servo. The Boa build is not judged against them but against the recorded baseline, so that a test Servo already fails does not count against the port.
+**The baseline** is recorded once in milestone 1 and again after each monthly merge: the web platform test results of the default build with SpiderMonkey's compilers on and with `js_disable_jit`. The second is the fair comparison for an interpreter and the configuration the sandbox would force. Servo's expected results in `tests/wpt/meta` (20,777 files) describe SpiderMonkey's Servo. The Boa build is not judged against them but against the recorded baseline, so that a test Servo already fails does not count against the port. The first recording, made on 9 and 10 December 2026 at `e61b8e4`, is in [`boa-swap/baseline/`](boa-swap/baseline/README.md): 63,968 tests, 40,920 passed completely with SpiderMonkey's compilers on and 40,475 with them off. The two differ almost only in `wasm`, because without its compilers SpiderMonkey runs no WebAssembly.
 
 **Where the tests run.** Building is not yet part of the automated checks; that is issue #16. Until it is, the checks in this plan are run by whoever does the work, with the commands the milestone names, and their output goes into the pull request.
 
@@ -661,7 +661,7 @@ Nine issues, written to be filed as they are. "Depends on" names issues of this 
 | R1 | **One source for two engines may not hold.** SpiderMonkey's values can be copied freely and Boa's handles are counted; lifetimes and `unsafe` contracts differ. If the stand-in cannot match closely enough, files have to be edited after all, and merges get dearer. | Issue 6 gives the first answer on the 8 commonest names. Milestone 4 gives the full one: the number of files that import no function of the engine's API and still needed editing to build on Boa. |
 | R2 | **Boa may not take our changes,** or may take them in another shape. Four are needed for certain. We have not asked. Boa's contribution guide at 0.22 says nothing about AI-written code. | Decision record 0003. Then asking the Boa project, which is a public statement and so a matter for the owner. A fork works without upstream's consent; the cost is carrying it. |
 | R3 | **Collector pauses.** Every collection visits the whole heap with script stopped: about 72 ms for a million live objects in the probe. The threshold cannot be tuned in 0.22. Boa's own plans for its collector were not looked into. | Measure on real pages at milestone 5. If pauses on the target sites pass 50 ms: tune the threshold (needs the collector change), then consider collecting in steps, in the fork or upstream. |
-| R4 | **Speed.** 6 times SpiderMonkey's interpreter on small kernels, and 23 to 31 times on strings and JSON. | Issue 4 repeats the measurement. From milestone 5, profile page loads of the target sites and fix the library hot spots first; they are ordinary Rust. This is the roadmap's open question and [issue #6](https://github.com/Preckster/project-sisu/issues/6), and it stays open until then. |
+| R4 | **Speed.** 6 to 8 times SpiderMonkey's interpreter on small kernels, and 24 to 57 times on strings and JSON (2.5; the high end is the build of Boa that decision record 0003 pins). | Issue 4 repeats the measurement. From milestone 5, profile page loads of the target sites and fix the library hot spots first; they are ordinary Rust. This is the roadmap's open question and [issue #6](https://github.com/Preckster/project-sisu/issues/6), and it stays open until then. |
 | R5 | **`WindowProxy` and the cross-origin rule** depend on a change to Boa that opens its internal methods, and the boundary then rests on two hand-written objects with no second line of defence inside a process. | Do 6e's change to Boa first and run `html/browsers/origin/cross-origin-objects/` before the rest of 6e. The independent security audit the roadmap asks for should read this code in particular. |
 | R6 | **Wasm memory** needs array buffers over memory Boa does not own, with correct detaching when memory grows. **Wasm threads** are not possible on Pulley. | A design note and a test at the start of milestone 8. Threads: accepted as a phase 1 limit; reopened with the phase 3 compiler. |
 | R7 | **Two collectors.** A cycle through Boa's heap and Wasmtime's is never freed. | Measure whether real pages make such cycles (milestone 8). If they do, the answer is a cycle check across the bridge, which is known to be hard. |
@@ -742,7 +742,7 @@ cd -
 
 A headless servoshell prints console messages to standard output (`ports/servoshell/desktop/headless_window.rs:176`), which is how the page's timings were read. The probe has no `Cargo.lock` in the repository; it pins Boa and Wasmtime exactly and takes the newest compatible version of everything below them.
 
-**Not measured, and said so where it matters:** real websites; anything on Windows; the web platform tests themselves (issue 4); memory per real DOM node; Boa with `annex-b` or `intl` switched on; build time and binary size of the browser with Boa in it.
+**Not measured, and said so where it matters:** real websites; anything on Windows; the web platform tests themselves (issue 4; recorded in [`boa-swap/baseline/`](boa-swap/baseline/README.md) afterwards); memory per real DOM node; Boa with `intl` switched on (`annex-b` was measured afterwards, in the same README); build time and binary size of the browser with Boa in it.
 
 ## Sources
 
