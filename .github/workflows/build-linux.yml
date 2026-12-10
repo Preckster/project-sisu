@@ -189,6 +189,18 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-fonts-check
 
+      # The check that nothing in a content process maps executable memory (issue #40,
+      # docs/design/boa-swap.md, section 3). It builds Boa and Wasmtime, which the build above
+      # does not: the feature `boa` is off by default. The test skips itself on a kernel older
+      # than 6.3; the runner's is newer.
+      - name: No new machine code (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          uname -r
+          cargo test --locked -p preck-js --no-default-features --features boa -- --nocapture
+
       # The test suite of issue #39 (docs/design/boa-swap/stand-in-slice-1.md): the same source,
       # built and run once with each JavaScript engine. `./mach test-unit` does not cover it.
       - name: JavaScript engine tests with SpiderMonkey (cargo test)
