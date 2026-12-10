@@ -173,14 +173,6 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
-      - name: Unit tests of preck-shell (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: |
-          cargo test --locked -p preck-shell --no-default-features
-          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
-
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
@@ -190,9 +182,14 @@ jobs:
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
 
-      # The shaping check of issue #53 (docs/design/shaping-harfrust.md). `mach test-unit`
-      # does not cover the crates under preck/. It needs HarfRust only: the feature that
-      # builds HarfBuzz is off.
+      # One step for each `cargo test` command, in alphabetical order of the command (the
+      # arguments after `--locked`), so that a new one lands in a place of its own and does not
+      # touch its neighbours. docs/checks.md has one row for each, in the same order, and
+      # etc/ci/check_checks_doc.py (in the Style job) fails if the two disagree. `mach test-unit`
+      # does not cover the crates under preck/.
+
+      # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
+      # only: the feature that builds HarfBuzz is off.
       - name: Shaping check of preck-shaping-check (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
@@ -200,6 +197,14 @@ jobs:
         run: |
           cargo test --locked -p preck-shaping-check
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shaping-check failed' }
+
+      - name: Unit tests of preck-shell (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-shell --no-default-features
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
 
       - name: Report disk and memory use
         if: ${{ always() }}
