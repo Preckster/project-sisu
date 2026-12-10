@@ -26,6 +26,7 @@ in the exit code.
 """
 
 import base64
+import hashlib
 import http.client
 import http.server
 import json
@@ -359,6 +360,10 @@ def describe(shell: Shell, pid: int, role: str, log: Log, details: bool) -> None
     if not details:
         return
     log(f"    command: {command_line(pid) or '(none: the process has given up its memory)'}")
+    parent = parent_of(pid)
+    if parent is not None and pid != shell.pid:
+        starter = "the main process" if parent == shell.pid else "a content process" if is_content(parent) else "?"
+        log(f"    started by: process {parent}, {starter}")
     reference = namespaces(os.getpid())
     own = namespaces(pid)
     differing = [name for name in own if own[name] != reference[name]]
@@ -405,7 +410,9 @@ def snapshot(shell: Shell, title: str, log: Log, details: bool = False) -> list[
             content.append(pid)
             describe(shell, pid, "content process", log, details)
         else:
-            describe(shell, pid, "other process", log, details)
+            # A program that servoshell or a content process started. Always in full: it may be
+            # gone by the next look.
+            describe(shell, pid, "other process", log, pid not in shell.threads)
     log(f"  => {len(content)} content process(es)")
     return content
 
@@ -571,7 +578,10 @@ def tour(flags: list[str], log: Log, out_dir: str, mode: str, site: str, other_s
             png = base64.b64decode(driver.command("GET", "/screenshot"))
             with open(os.path.join(out_dir, f"linux-{mode}.png"), "wb") as file:
                 file.write(png)
-            log(f"  screenshot: {len(png)} bytes, {'a PNG' if png.startswith(PNG_SIGNATURE) else 'NOT a PNG'}")
+            log(
+                f"  screenshot: {len(png)} bytes, {'a PNG' if png.startswith(PNG_SIGNATURE) else 'NOT a PNG'}, "
+                f"SHA-256 {hashlib.sha256(png).hexdigest()}"
+            )
 
         if not step(log, shell, "1. Load one page (script, fetch, storage)", one_page):
             snapshot(shell, "after the failure", log, details=True)
@@ -792,8 +802,12 @@ def direct(flags: list[str], log: Log, out_dir: str, mode: str, site: str) -> No
         output, _ = process.communicate()
     for line in output.decode("utf-8", "replace").splitlines()[-20:]:
         log("    | " + line[:300])
-    size = os.path.getsize(picture) if os.path.exists(picture) else None
-    log(f"  picture: {f'{size} bytes' if size is not None else 'not written'}")
+    if os.path.exists(picture):
+        with open(picture, "rb") as file:
+            data = file.read()
+        log(f"  picture: {len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()}")
+    else:
+        log("  picture: not written")
     shutil.rmtree(profile, ignore_errors=True)
 
 
