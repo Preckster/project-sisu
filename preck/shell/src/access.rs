@@ -185,6 +185,14 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .map(|index| NodeId(TAB_FIRST + index as u64))
         .collect();
     tab_list.set_children(tab_nodes.clone());
+    // The row of tabs is where its tabs are, from the first one's left edge to the last one's
+    // right edge; Iced's row has no place of its own to ask for.
+    let tab_places: Vec<Rect> = (0..state.tabs.len())
+        .filter_map(|index| layout.parts.get(&Part::Tab(index)).copied())
+        .collect();
+    if let Some(first) = tab_places.first() {
+        tab_list.set_bounds(tab_places.iter().fold(*first, |row, tab| row.union(*tab)));
+    }
     nodes.push((TAB_LIST, tab_list));
     for (index, (id, label)) in tab_nodes.into_iter().zip(&state.tabs).enumerate() {
         let mut tab = Node::new(role_named(strings::TAB));
@@ -673,6 +681,37 @@ mod tests {
         assert_eq!(first.is_selected(), Some(false));
         assert_eq!(second.label().as_deref(), Some("New tab"));
         assert_eq!(second.is_selected(), Some(true));
+    }
+
+    #[test]
+    fn the_row_of_tabs_is_where_its_tabs_are() {
+        let mut state = state();
+        state.tabs = vec!["Page one".to_owned(), "New tab".to_owned()];
+        let mut layout = layout();
+        layout.scale = 1.0;
+        layout.parts.insert(
+            Part::Tab(1),
+            Rect {
+                x0: 126.0,
+                y0: 6.0,
+                x1: 200.0,
+                y1: 30.0,
+            },
+        );
+        let tree = read(&state, &layout);
+        let tree_state = tree.state();
+        let row = tree_state
+            .node_by_tree_local_id(TAB_LIST, TreeId::ROOT)
+            .expect("the row of tabs");
+        assert_eq!(
+            row.bounding_box(),
+            Some(Rect {
+                x0: 6.0,
+                y0: 6.0,
+                x1: 200.0,
+                y1: 30.0
+            })
+        );
     }
 
     #[test]
