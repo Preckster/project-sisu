@@ -82,6 +82,10 @@ jobs:
             set-value Address 'https://example.org/third' sleep 1000 `
             focus Address sleep 1000 `
             focused `
+            select-text Address 8 15 sleep 1500 `
+            focused `
+            select-text Address 20 20 sleep 1500 `
+            focused `
             focus Reload sleep 1000 `
             focused `
             dump
@@ -94,3 +98,49 @@ jobs:
           '--- what the probe printed as errors'
           Get-Content $err -ErrorAction SilentlyContinue
           if ($code -ne 0) { throw "uia-dump ended with $code" }
+
+      - name: Build the second probe, on the fork of Iced
+        id: fork
+        continue-on-error: true
+        run: |
+          cargo +stable build --manifest-path docs/design/accessibility-route/probe-fork/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          cargo +stable tree --manifest-path docs/design/accessibility-route/probe-fork/Cargo.toml --depth 1
+          cargo +stable tree --manifest-path docs/design/accessibility-route/probe-fork/Cargo.toml -i accesskit
+
+      - name: Read the fork's window through UI Automation
+        if: ${{ steps.fork.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          $bin = "$env:PROBE/target/debug"
+          $log = Join-Path $env:RUNNER_TEMP 'fork.log'
+          $err = Join-Path $env:RUNNER_TEMP 'fork.err'
+          $probe = Start-Process -FilePath 'docs/design/accessibility-route/probe-fork/target/debug/a11y-probe-fork.exe' `
+            -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+          "fork probe process: $($probe.Id)"
+
+          & "$bin/uia-dump.exe" --pid $probe.Id --wait 60 `
+            dump sleep 2000 `
+            dump `
+            expect Button Back `
+            expect Edit Address `
+            focused `
+            invoke Back sleep 1500 `
+            dump `
+            set-value Address 'https://example.org/third' sleep 1000 `
+            focus Address sleep 1000 `
+            focused `
+            select-text Address 8 15 sleep 1500 `
+            focused `
+            focus Reload sleep 1000 `
+            focused `
+            dump
+          $code = $LASTEXITCODE
+
+          Stop-Process -Id $probe.Id -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+          '--- what the fork probe printed'
+          Get-Content $log -ErrorAction SilentlyContinue
+          '--- what the fork probe printed as errors'
+          Get-Content $err -ErrorAction SilentlyContinue
+          "uia-dump ended with $code"

@@ -23,7 +23,8 @@
 use std::collections::HashMap;
 
 use accesskit::{
-    Action, Affine, Live, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate, Uuid,
+    Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, TreeId, TreeInfo,
+    TreeUpdate, Uuid,
 };
 
 /// The controls of the toolbar that the keyboard can reach.
@@ -102,6 +103,13 @@ pub struct Page {
 pub struct Model {
     pub title: String,
     pub address: String,
+    /// The length in bytes of each character of `address`, as the text field counts
+    /// characters. AccessKit cannot work this out: what one press of an arrow key steps over
+    /// is the text field's decision.
+    pub address_characters: Vec<u8>,
+    /// Where the caret of the address field is, in characters: the end of the selection that
+    /// stays, then the end that moves. They are equal when nothing is selected.
+    pub address_caret: Option<(usize, usize)>,
     pub status: String,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -118,6 +126,12 @@ pub const FORWARD: NodeId = NodeId(11);
 pub const RELOAD: NodeId = NodeId(12);
 pub const ADDRESS: NodeId = NodeId(13);
 pub const STATUS: NodeId = NodeId(20);
+/// The text of the address field is in nodes of its own, from this one on: one for every
+/// [`RUN`] characters.
+pub const ADDRESS_TEXT: u64 = 100;
+/// AccessKit numbers the words of a run of text with one byte, so a run holds at most 255
+/// characters. An address can be longer; it is cut into runs of this many.
+pub const RUN: usize = 200;
 /// The node of the window's tree under which the page's view is grafted.
 pub const PAGE: NodeId = NodeId(30);
 
@@ -185,7 +199,26 @@ fn window_tree(model: &Model) -> TreeUpdate {
     set_bounds(&mut address, layout, Part::Control(Control::Address));
     address.add_action(Action::Focus);
     address.add_action(Action::SetValue);
+    address.add_action(Action::SetTextSelection);
+    let runs = text_runs(&model.address, &model.address_characters);
+    address.set_children(
+        (0..runs.len())
+            .map(|index| NodeId(ADDRESS_TEXT + index as u64))
+            .collect::<Vec<_>>(),
+    );
+    if let Some((anchor, focus)) = model.address_caret {
+        address.set_text_selection(TextSelection {
+            anchor: text_position(anchor, model.address_characters.len()),
+            focus: text_position(focus, model.address_characters.len()),
+        });
+    }
     nodes.push((ADDRESS, address));
+    for (index, mut run) in runs.into_iter().enumerate() {
+        // Where each character is drawn is not known here, so the run has the place of the
+        // whole field and no place for single characters.
+        set_bounds(&mut run, layout, Part::Control(Control::Address));
+        nodes.push((NodeId(ADDRESS_TEXT + index as u64), run));
+    }
 
     // A screen reader says a polite live region aloud when its text changes, without the
     // person having to go and look.
@@ -302,6 +335,73 @@ fn set_bounds(node: &mut Node, layout: &Layout, part: Part) {
     }
 }
 
+/// The text of a field as AccessKit wants it: runs of text, each with the length of every
+/// character and with where its words start. There is always at least one run, an empty one
+/// for an empty field, because the caret needs a run to be in.
+fn text_runs(text: &str, characters: &[u8]) -> Vec<Node> {
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    let mut previous: Option<char> = None;
+    for lengths in characters.chunks(RUN) {
+        let bytes: usize = lengths.iter().map(|length| usize::from(*length)).sum();
+        let value = text.get(offset..offset + bytes).unwrap_or_default();
+        offset += bytes;
+
+        // A word starts after a space or after one of the marks that divide an address.
+        // Iced's text field has its own idea of a word; the two have to be made to agree.
+        let mut word_starts = Vec::new();
+        let mut at = 0;
+        for (index, length) in lengths.iter().enumerate() {
+            let character = value.get(at..at + usize::from(*length)).unwrap_or_default();
+            at += usize::from(*length);
+            let starts = match previous {
+                None => true,
+                Some(before) => {
+                    (before.is_whitespace() || "/.:?&=#".contains(before)) &&
+                        !character.starts_with(|c: char| c.is_whitespace() || "/.:?&=#".contains(c))
+                },
+            };
+            if starts {
+                word_starts.push(index as u8);
+            }
+            previous = character.chars().last().or(previous);
+        }
+
+        let mut run = Node::new(Role::TextRun);
+        run.set_value(value);
+        run.set_character_lengths(lengths.to_vec());
+        run.set_word_starts(word_starts);
+        runs.push(run);
+    }
+    if runs.is_empty() {
+        let mut run = Node::new(Role::TextRun);
+        run.set_value("");
+        run.set_character_lengths(Vec::new());
+        run.set_word_starts(Vec::new());
+        runs.push(run);
+    }
+    runs
+}
+
+/// The place of the `character`th character of a field of `length` characters, as the run
+/// it is in and its number within that run. The place after the last character is in the
+/// last run.
+fn text_position(character: usize, length: usize) -> TextPosition {
+    let character = character.min(length);
+    let last_run = length.saturating_sub(1) / RUN;
+    let run = (character / RUN).min(last_run);
+    TextPosition {
+        node: NodeId(ADDRESS_TEXT + run as u64),
+        character_index: character - run * RUN,
+    }
+}
+
+/// The number of the character that `position` is at, counted from the start of the field.
+pub fn character_of(position: TextPosition) -> Option<usize> {
+    let run = usize::try_from(position.node.0.checked_sub(ADDRESS_TEXT)?).ok()?;
+    Some(run * RUN + position.character_index)
+}
+
 /// The updates as indented text, one node to a line, for `--dump-tree`.
 pub fn outline(updates: &[TreeUpdate]) -> String {
     let mut out = String::new();
@@ -364,6 +464,18 @@ fn outline_node(nodes: &HashMap<NodeId, &Node>, id: NodeId, depth: usize, out: &
     if node.tree_id().is_some() {
         line.push_str(" <another tree is grafted here>");
     }
+    if let Some(selection) = node.text_selection() {
+        line.push_str(&format!(
+            " caret=node {} character {}",
+            selection.focus.node.0, selection.focus.character_index
+        ));
+        if selection.anchor != selection.focus {
+            line.push_str(&format!(
+                " selected-from=node {} character {}",
+                selection.anchor.node.0, selection.anchor.character_index
+            ));
+        }
+    }
     out.push_str(&line);
     out.push('\n');
     for child in node.children() {
@@ -414,6 +526,8 @@ mod tests {
         Model {
             title: "Accessibility probe".to_owned(),
             address: "https://example.org/".to_owned(),
+            address_characters: vec![1; 20],
+            address_caret: Some((8, 15)),
             status: "Ready".to_owned(),
             can_go_back: true,
             can_go_forward: false,
@@ -525,10 +639,63 @@ mod tests {
     }
 
     #[test]
+    fn the_address_field_has_its_text_and_its_selection() {
+        let tree = read(&model());
+        let address = tree
+            .state()
+            .node_by_tree_local_id(ADDRESS, TreeId::ROOT)
+            .expect("the address field");
+        assert!(address.supports_text_ranges());
+        assert_eq!(address.document_range().text(), "https://example.org/");
+        let selection = address.text_selection().expect("a selection");
+        assert_eq!(selection.text(), "example");
+    }
+
+    #[test]
+    fn a_long_address_is_cut_into_runs() {
+        let mut model = model();
+        // 450 characters, some of them two bytes long.
+        let text: String = "é/".repeat(225);
+        model.address_characters = text.chars().map(|c| c.len_utf8() as u8).collect();
+        model.address = text.clone();
+        model.address_caret = Some((449, 450));
+        let tree = read(&model);
+        let address = tree
+            .state()
+            .node_by_tree_local_id(ADDRESS, TreeId::ROOT)
+            .expect("the address field");
+        assert_eq!(address.children().count(), 3);
+        assert_eq!(address.document_range().text(), text);
+        assert_eq!(address.text_selection().expect("a selection").text(), "/");
+        assert_eq!(
+            character_of(text_position(449, 450)),
+            Some(449),
+            "a place survives the trip to a run and back"
+        );
+    }
+
+    #[test]
+    fn an_empty_address_still_has_a_place_for_the_caret() {
+        let mut model = model();
+        model.address = String::new();
+        model.address_characters = Vec::new();
+        model.address_caret = Some((0, 0));
+        let tree = read(&model);
+        let address = tree
+            .state()
+            .node_by_tree_local_id(ADDRESS, TreeId::ROOT)
+            .expect("the address field");
+        assert!(address.supports_text_ranges());
+        assert_eq!(address.document_range().text(), "");
+    }
+
+    #[test]
     fn a_second_set_of_updates_is_accepted() {
         let mut model = model();
         let mut tree = read(&model);
         model.address = "https://example.com/two".to_owned();
+        model.address_characters = vec![1; 23];
+        model.address_caret = Some((23, 23));
         model.page.heading = "Two".to_owned();
         model.can_go_forward = true;
         for update in build(&model) {

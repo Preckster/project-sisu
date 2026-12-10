@@ -10,8 +10,8 @@
 //! for a page. Iced 0.14 tells the system nothing about any of them. Here the application
 //! describes itself: after every change it builds an AccessKit tree from its own state
 //! (`tree.rs`) and hands it to AccessKit's adapter for Windows, attached to Iced's window from
-//! outside (`bridge.rs`). What Iced is asked for is only where each control is and whether the
-//! address field has the keyboard.
+//! outside (`bridge.rs`). What Iced is asked for is only where each control is, whether the
+//! address field has the keyboard, and where its caret is (`watch.rs`).
 //!
 //! ```text
 //! a11y-probe [--dump-tree] [--exit-after SECONDS]
@@ -22,7 +22,9 @@
 
 mod bridge;
 mod tree;
+mod watch;
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -34,10 +36,14 @@ use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard::{self, Key, key};
 use iced::widget::{button, column, container, row, text, text_input};
-use iced::{Border, Center, Color, Element, Fill, Rectangle, Size, Subscription, Task, window};
+use iced::{
+    Border, Center, Color, Element, Event, Fill, Rectangle, Size, Subscription, Task, event, mouse,
+    window,
+};
 
 use crate::bridge::{FromPlatform, Published};
 use crate::tree::{Control, Layout, Model, Page, Part};
+use crate::watch::{Caret, character_lengths, watched};
 
 const TOOLBAR_ID: &str = "toolbar";
 const BACK_ID: &str = "back";
@@ -106,19 +112,22 @@ fn outside_messages() -> impl Stream<Item = Message> {
     })
 }
 
-/// Where the parts of the window are, and whether the address field has the keyboard. Iced
-/// is asked for this after every change, by [`Survey`].
+/// Where the parts of the window are, whether the address field has the keyboard, and where
+/// its caret is. Iced is asked for this after every change, by [`Survey`].
 #[derive(Clone, Debug, Default)]
 struct Surveyed {
     parts: HashMap<Part, Rect>,
     address_focused: bool,
+    address_caret: Option<Caret>,
 }
 
 /// Walks Iced's widgets, notes the place of each named part, and reads whether the address
-/// field has the keyboard. If `set_address_focus` is given, it first gives the keyboard to the
-/// address field or takes it away, so that the window's idea of the focus and Iced's agree.
+/// field has the keyboard and where its caret is. If `set_address_focus` is given, it first
+/// gives the keyboard to the address field or takes it away, so that the window's idea of the
+/// focus and Iced's agree. If `select` is given, it first moves the caret of the address field.
 struct Survey {
     set_address_focus: Option<bool>,
+    select: Option<Caret>,
     found: Surveyed,
 }
 
@@ -156,9 +165,26 @@ impl Operation<Surveyed> for Survey {
         &mut self,
         id: Option<&widget::Id>,
         bounds: Rectangle,
-        _state: &mut dyn TextInput,
+        state: &mut dyn TextInput,
     ) {
         self.note(id, bounds);
+        if id == Some(&widget::Id::new(ADDRESS_ID)) &&
+            let Some(caret) = self.select
+        {
+            if caret.anchor == caret.focus {
+                state.move_cursor_to(caret.focus);
+            } else {
+                state.select_range(caret.anchor, caret.focus);
+            }
+        }
+    }
+
+    fn custom(&mut self, id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        if id == Some(&widget::Id::new(ADDRESS_ID)) &&
+            let Some(caret) = state.downcast_ref::<Caret>()
+        {
+            self.found.address_caret = Some(*caret);
+        }
     }
 
     fn focusable(
@@ -195,7 +221,18 @@ enum Message {
     AddressEdited(String),
     AddressSubmitted,
     Key(keyboard::Event),
+    /// A key or a mouse button went down or up somewhere in the window. Iced does not say when
+    /// the caret of a text field moves, so the window looks again after each of these.
+    Input,
     Outside(Outside),
+}
+
+/// What became of a request from an assistive tool.
+enum Acted {
+    Nothing,
+    Changed,
+    /// The caret of the address field is to go here.
+    Select(Caret),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -238,6 +275,10 @@ struct App {
     /// The control that has the keyboard. Iced has no keyboard focus for buttons, so the
     /// window keeps its own.
     focus: Option<Control>,
+    /// Where an assistive tool asked the caret of the address field to go. It is applied by
+    /// a second survey, after the one that gives the field the keyboard: Iced puts the caret at
+    /// the end when a field gains the keyboard.
+    select: Option<Caret>,
     surveyed: Surveyed,
     /// The last model that was published, so that only changes are published and printed.
     published_model: Option<Model>,
@@ -260,6 +301,7 @@ impl App {
             history,
             position,
             focus: None,
+            select: None,
             surveyed: Surveyed::default(),
             published_model: None,
             published: None,
@@ -290,6 +332,11 @@ impl App {
         Model {
             title: "Accessibility probe".to_owned(),
             address: self.address.clone(),
+            address_characters: character_lengths(&self.address),
+            address_caret: self
+                .surveyed
+                .address_caret
+                .map(|caret| (caret.anchor, caret.focus)),
             status: self.status.clone(),
             can_go_back: self.enabled(Control::Back),
             can_go_forward: self.enabled(Control::Forward),
@@ -307,6 +354,17 @@ impl App {
     fn survey(&self, set_focus: bool) -> Task<Message> {
         widget::operate(Survey {
             set_address_focus: set_focus.then_some(self.focus == Some(Control::Address)),
+            select: None,
+            found: Surveyed::default(),
+        })
+        .map(Message::Surveyed)
+    }
+
+    /// Moves the caret of the address field, and asks Iced where everything is.
+    fn survey_and_select(&self, caret: Caret) -> Task<Message> {
+        widget::operate(Survey {
+            set_address_focus: None,
+            select: Some(caret),
             found: Surveyed::default(),
         })
         .map(Message::Surveyed)
@@ -387,7 +445,7 @@ impl App {
     }
 
     /// Does what an assistive tool asked for.
-    fn act(&mut self, request: accesskit::ActionRequest) -> bool {
+    fn act(&mut self, request: accesskit::ActionRequest) -> Acted {
         println!(
             "probe: asked from outside: {:?} on node {} {:?}",
             request.action, request.target_node.0, request.data
@@ -395,10 +453,10 @@ impl App {
         if request.target_tree != TreeId::ROOT {
             // In the browser this goes to Servo (`Servo::forward_accessibility_action`).
             println!("probe: that node belongs to the page; the probe has no page to tell");
-            return false;
+            return Acted::Nothing;
         }
         let Some(control) = Control::from_node(request.target_node) else {
-            return false;
+            return Acted::Nothing;
         };
         match (request.action, request.data) {
             (Action::Click, _) if control != Control::Address => self.press(control),
@@ -412,9 +470,21 @@ impl App {
                 self.address = value.into();
                 println!("probe: the address field now holds: {}", self.address);
             },
-            _ => return false,
+            (Action::SetTextSelection, Some(ActionData::SetTextSelection(selection)))
+                if control == Control::Address =>
+            {
+                let (Some(anchor), Some(focus)) = (
+                    tree::character_of(selection.anchor),
+                    tree::character_of(selection.focus),
+                ) else {
+                    return Acted::Nothing;
+                };
+                println!("probe: the caret of the address field is to go to {anchor}..{focus}");
+                return Acted::Select(Caret { anchor, focus });
+            },
+            _ => return Acted::Nothing,
         }
-        true
+        Acted::Changed
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -460,9 +530,13 @@ impl App {
                     _ => {},
                 }
                 self.surveyed = surveyed;
+                if let Some(caret) = self.select.take() {
+                    return self.survey_and_select(caret);
+                }
                 self.publish(false);
                 Task::none()
             },
+            Message::Input => self.survey(false),
             Message::Pressed(control) => {
                 self.press(control);
                 self.survey(true)
@@ -496,10 +570,15 @@ impl App {
                 self.survey(false)
             },
             Message::Outside(Outside::Platform(FromPlatform::Action(request))) => {
-                if self.act(request) {
-                    self.survey(true)
-                } else {
-                    Task::none()
+                match self.act(request) {
+                    Acted::Nothing => Task::none(),
+                    Acted::Changed => self.survey(true),
+                    Acted::Select(caret) => {
+                        // First the keyboard, then, in a second survey, the caret.
+                        self.focus = Some(Control::Address);
+                        self.select = Some(caret);
+                        self.survey(true)
+                    },
                 }
             },
             Message::Outside(Outside::TimeIsUp) => {
@@ -537,10 +616,13 @@ impl App {
                 toolbar_button(Control::Back, "<"),
                 toolbar_button(Control::Forward, ">"),
                 toolbar_button(Control::Reload, "Reload"),
-                text_input("Type an address", &self.address)
-                    .id(ADDRESS_ID)
-                    .on_input(Message::AddressEdited)
-                    .on_submit(Message::AddressSubmitted),
+                watched(
+                    ADDRESS_ID,
+                    &self.address,
+                    text_input("Type an address", &self.address)
+                        .on_input(Message::AddressEdited)
+                        .on_submit(Message::AddressSubmitted),
+                ),
             ]
             .spacing(8)
             .align_y(Center),
@@ -574,8 +656,21 @@ impl App {
             window::open_events().map(Message::Opened),
             window::resize_events().map(|_| Message::Resized),
             keyboard::listen().map(Message::Key),
+            event::listen_with(input_happened),
             Subscription::run(outside_messages),
         ])
+    }
+}
+
+/// Every press of a key or a mouse button, also those that a widget has used: a text field
+/// uses the arrow keys to move its caret and tells nobody.
+fn input_happened(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed { .. }) |
+        Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_)) => {
+            Some(Message::Input)
+        },
+        _ => None,
     }
 }
 

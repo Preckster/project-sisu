@@ -139,7 +139,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo build of uia-dump failed' }
 
           $page = Join-Path $env:RUNNER_TEMP 'a11y-page.html'
-          Set-Content -Path $page -Encoding utf8 -Value '<!DOCTYPE html><html><head><title>Trial page</title></head><body><h1>A heading in a page</h1><p>A paragraph in a page.</p><h2>A second heading</h2><p><a href="https://example.org/">A link in a page</a></p></body></html>'
+          Set-Content -Path $page -Encoding utf8 -Value '<!DOCTYPE html><html><head><title>Trial page</title></head><body><h1>A heading in a page</h1><p>A paragraph in a page.</p><h2>A second heading</h2><p><a href="https://example.org/">A link in a page</a></p><ul><li>A list item in a page</li></ul><button>A button in a page</button><input type="text" aria-label="A field in a page" value="some text"><img alt="An image in a page" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="><main><p>Text inside the main part.</p></main></body></html>'
           $url = 'file:///' + ($page -replace '\\', '/')
           $log = Join-Path $env:RUNNER_TEMP 'servoshell.log'
           $err = Join-Path $env:RUNNER_TEMP 'servoshell.err'
@@ -152,7 +152,10 @@ jobs:
             dump `
             expect-heading 'A heading in a page' `
             expect-heading 'A second heading' `
-            focused
+            expect Hyperlink 'A link in a page' `
+            focused `
+            invoke 'A link in a page' sleep 8000 `
+            dump
           $code = $LASTEXITCODE
 
           Stop-Process -Id $servo.Id -ErrorAction SilentlyContinue

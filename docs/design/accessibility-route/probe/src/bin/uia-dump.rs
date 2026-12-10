@@ -20,6 +20,8 @@
 //! - `expect-heading NAME`: fail unless an element with this name says it is a heading.
 //! - `invoke NAME`: press it (the Invoke pattern).
 //! - `set-value NAME VALUE`: type into it (the Value pattern).
+//! - `select-text NAME START END`: select its text from the character numbered START up to
+//!   the one numbered END (the Text pattern), as a screen reader does to move the caret.
 //! - `focus NAME`: give it the keyboard.
 //! - `focused`: print the element that has the keyboard.
 //! - `sleep MILLISECONDS`.
@@ -44,7 +46,9 @@ fn main() {
     }
 }
 
+// The names of UI Automation's constants are Windows' own, and are matched on below.
 #[cfg(windows)]
+#[allow(non_upper_case_globals)]
 mod client {
     use std::time::{Duration, Instant};
 
@@ -191,12 +195,10 @@ mod client {
                 let current = text(unsafe { value.CurrentValue() });
                 patterns.push(format!("Value={current:?}"));
             }
-            if unsafe {
+            if let Ok(pattern) = unsafe {
                 element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            }
-            .is_ok()
-            {
-                patterns.push("Text".to_owned());
+            } {
+                patterns.push(format!("Text{}", text_pattern_note(&pattern)));
             }
             if !patterns.is_empty() {
                 line.push_str(&format!(" patterns=[{}]", patterns.join(", ")));
@@ -260,6 +262,41 @@ mod client {
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
+    }
+
+    /// What the Text pattern says: the text, how many characters are before the caret, and
+    /// what is selected.
+    fn text_pattern_note(pattern: &IUIAutomationTextPattern) -> String {
+        let Ok(document) = (unsafe { pattern.DocumentRange() }) else {
+            return String::new();
+        };
+        let mut note = format!(" text={:?}", text(unsafe { document.GetText(-1) }));
+        let selection = unsafe { pattern.GetSelection() }
+            .ok()
+            .filter(|ranges| unsafe { ranges.Length() }.unwrap_or(0) > 0)
+            .and_then(|ranges| unsafe { ranges.GetElement(0) }.ok());
+        if let Some(selection) = selection {
+            // The text from the start of the field to the start of the selection.
+            let before = unsafe { document.Clone() }.ok().and_then(|before| {
+                unsafe {
+                    before.MoveEndpointByRange(
+                        TextPatternRangeEndpoint_End,
+                        &selection,
+                        TextPatternRangeEndpoint_Start,
+                    )
+                }
+                .ok()?;
+                Some(text(unsafe { before.GetText(-1) }))
+            });
+            if let Some(before) = before {
+                note.push_str(&format!(" caret-after={}", before.chars().count()));
+            }
+            note.push_str(&format!(
+                " selected={:?}",
+                text(unsafe { selection.GetText(-1) })
+            ));
+        }
+        note
     }
 
     fn need(args: &mut dyn Iterator<Item = String>, what: &str) -> Result<String, String> {
@@ -390,6 +427,57 @@ mod client {
                         "uia-dump: set-value {name:?} to {value:?}: {}",
                         if done.is_some() { "done" } else { "FAILED" }
                     );
+                    passed &= done.is_some();
+                },
+                "select-text" => {
+                    let name = need(&mut args, "a name")?;
+                    let start: i32 = need(&mut args, "a start")?
+                        .parse()
+                        .map_err(|_| "select-text needs two numbers")?;
+                    let end: i32 = need(&mut args, "an end")?
+                        .parse()
+                        .map_err(|_| "select-text needs two numbers")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        let pattern = unsafe {
+                            element
+                                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                        }
+                        .ok()?;
+                        let range = unsafe { pattern.DocumentRange() }.ok()?;
+                        unsafe {
+                            // Shrink the range to the start of the text, then stretch it.
+                            range
+                                .MoveEndpointByRange(
+                                    TextPatternRangeEndpoint_End,
+                                    &range,
+                                    TextPatternRangeEndpoint_Start,
+                                )
+                                .ok()?;
+                            range
+                                .MoveEndpointByUnit(
+                                    TextPatternRangeEndpoint_End,
+                                    TextUnit_Character,
+                                    end,
+                                )
+                                .ok()?;
+                            range
+                                .MoveEndpointByUnit(
+                                    TextPatternRangeEndpoint_Start,
+                                    TextUnit_Character,
+                                    start,
+                                )
+                                .ok()?;
+                            let wanted = text(range.GetText(-1));
+                            range.Select().ok()?;
+                            Some(wanted)
+                        }
+                    });
+                    match &done {
+                        Some(wanted) => println!(
+                            "uia-dump: select-text {name:?} {start} {end}: asked for {wanted:?}"
+                        ),
+                        None => println!("uia-dump: select-text {name:?} {start} {end}: FAILED"),
+                    }
                     passed &= done.is_some();
                 },
                 "focus" => {

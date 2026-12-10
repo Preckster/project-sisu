@@ -17,6 +17,12 @@ publish = false
 
 [workspace]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 # The versions the browser's own Cargo.lock holds for Servo (root Cargo.toml asks
 # for accesskit 0.25). The tree that Servo hands over and the adapter that
