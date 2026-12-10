@@ -11,6 +11,13 @@
 //! (`rooted!`, `Heap`) holds the value together with one counted handle to what it points at, so
 //! that Boa's collector, which treats every handle outside its heap as a root, finds it. Code that
 //! follows SpiderMonkey's rules is then correct here, as the plan (section 3) says.
+//!
+//! Boa decides what is a root by counting: a handle is a root when it has more owners than the
+//! collector found while tracing the objects of its own heap. So a slot that sits inside an
+//! object in Boa's collector must report its handle to Boa's `Trace`, or the handle counts as a
+//! root and what it points at is never freed (milestone 2, section 3, item 3). `Keep`, `Rooted`
+//! and `Heap` report the one handle they hold. On the stack, in a `Box` or anywhere else outside
+//! the collector nothing traces them, and the handle is a root there, as it should be.
 
 use std::cell::UnsafeCell;
 use std::marker::PhantomData;
@@ -18,29 +25,30 @@ use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 
-use boa_gc::Gc;
+use boa_gc::{Finalize, Gc, Trace as BoaTrace, Tracer};
 
 use super::context::{NoGC, RawJSContext};
 use super::jsapi::{JSObject, JSString, JSTracer};
 use super::jsval::JSVal;
 use super::object::{ObjBox, StrBox, object_from_raw, string_from_raw};
 
-/// The counted handle that a rooting slot holds for the value in it. It is only held, never
-/// read; dropping it gives the count back.
+/// The counted handle that a rooting slot holds for the value in it. Dropping it gives the count
+/// back. Only Boa's collector reads it, through `Trace`, and only when the slot sits inside an
+/// object of the collector.
 pub struct Keep {
-    _kept: KeepInner,
+    kept: KeepInner,
 }
 
 enum KeepInner {
     Nothing,
-    Object { _held: Gc<ObjBox> },
-    String { _held: Gc<StrBox> },
+    Object { held: Gc<ObjBox> },
+    String { held: Gc<StrBox> },
 }
 
 impl Keep {
     pub(crate) fn nothing() -> Keep {
         Keep {
-            _kept: KeepInner::Nothing,
+            kept: KeepInner::Nothing,
         }
     }
 
@@ -50,8 +58,8 @@ impl Keep {
         match NonNull::new(object) {
             // SAFETY: the caller promises that the object is alive.
             Some(object) => Keep {
-                _kept: KeepInner::Object {
-                    _held: unsafe { object_from_raw(object) },
+                kept: KeepInner::Object {
+                    held: unsafe { object_from_raw(object) },
                 },
             },
             None => Keep::nothing(),
@@ -64,11 +72,47 @@ impl Keep {
         match NonNull::new(string) {
             // SAFETY: the caller promises that the string is alive.
             Some(string) => Keep {
-                _kept: KeepInner::String {
-                    _held: unsafe { string_from_raw(string) },
+                kept: KeepInner::String {
+                    held: unsafe { string_from_raw(string) },
                 },
             },
             None => Keep::nothing(),
+        }
+    }
+}
+
+impl Finalize for Keep {}
+
+// SAFETY: a `Keep` holds at most one handle, and each method hands the call on to that handle's
+// own implementation. That is what lets Boa's collector count the handle as owned by its heap
+// when the `Keep` is reached by tracing.
+unsafe impl BoaTrace for Keep {
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        match &self.kept {
+            KeepInner::Nothing => {},
+            // SAFETY: as for the caller, which is the collector.
+            KeepInner::Object { held } => unsafe { BoaTrace::trace(held, tracer) },
+            // SAFETY: as above.
+            KeepInner::String { held } => unsafe { BoaTrace::trace(held, tracer) },
+        }
+    }
+
+    unsafe fn trace_non_roots(&self) {
+        match &self.kept {
+            KeepInner::Nothing => {},
+            // SAFETY: as for the caller, which is the collector.
+            KeepInner::Object { held } => unsafe { BoaTrace::trace_non_roots(held) },
+            // SAFETY: as above.
+            KeepInner::String { held } => unsafe { BoaTrace::trace_non_roots(held) },
+        }
+    }
+
+    fn run_finalizer(&self) {
+        Finalize::finalize(self);
+        match &self.kept {
+            KeepInner::Nothing => {},
+            KeepInner::Object { held } => BoaTrace::run_finalizer(held),
+            KeepInner::String { held } => BoaTrace::run_finalizer(held),
         }
     }
 }
@@ -149,6 +193,9 @@ impl GCMethods for JSVal {
 /// the method is never called by the engine; it is there so that code written for SpiderMonkey
 /// compiles and can still call it on its fields (see the pull request's list of differences).
 ///
+/// This is not Boa's `Trace`. A type that sits in an object of Boa's collector needs that as
+/// well, and `Heap`, `Rooted` and `Keep` have both.
+///
 /// # Safety
 /// An implementation must report everything the value points at, as on SpiderMonkey.
 pub unsafe trait Traceable {
@@ -207,6 +254,27 @@ pub struct Rooted<T: RootKind> {
     // whole slot from that address.
     pub(crate) value: T,
     keep: Keep,
+}
+
+impl<T: RootKind> Finalize for Rooted<T> {}
+
+// SAFETY: the one handle that a slot holds is in `keep`. `value` is a pointer or a number and
+// keeps nothing alive.
+unsafe impl<T: RootKind> BoaTrace for Rooted<T> {
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        // SAFETY: as for the caller, which is the collector.
+        unsafe { BoaTrace::trace(&self.keep, tracer) }
+    }
+
+    unsafe fn trace_non_roots(&self) {
+        // SAFETY: as above.
+        unsafe { BoaTrace::trace_non_roots(&self.keep) }
+    }
+
+    fn run_finalizer(&self) {
+        Finalize::finalize(self);
+        BoaTrace::run_finalizer(&self.keep);
+    }
 }
 
 impl<T: RootKind> Rooted<T> {
@@ -505,9 +573,36 @@ impl<T: GCMethods + Copy + PartialEq> PartialEq for Heap<T> {
     }
 }
 
-// SAFETY: a `Heap` holds its own counted handle, so there is nothing to report.
+// SAFETY: Boa's collector never calls this method, and a `Heap` holds its own counted handle, so
+// there is nothing to report through SpiderMonkey's tracer. The handle is reported to Boa's
+// `Trace`, below. This is a no-op on Boa, and says so: it is here so that Servo's code, which
+// calls `Heap::trace` on its fields, compiles.
 unsafe impl<T: GCMethods + Copy> Traceable for Heap<T> {
     unsafe fn trace(&self, _trc: *mut JSTracer) {}
+}
+
+impl<T: GCMethods + Copy> Finalize for Heap<T> {}
+
+// SAFETY: the one handle that a `Heap` holds is the one in its slot, and it is reported. A `Heap`
+// inside an object of Boa's collector is then not a root: it keeps its target alive only while
+// the object is alive. A `Heap` outside the collector is traced by nothing and is a root.
+unsafe impl<T: GCMethods + Copy> BoaTrace for Heap<T> {
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        // SAFETY: nothing else borrows the slot while the collector runs; the rest is as for
+        // the caller.
+        unsafe { BoaTrace::trace(&*self.slot.get(), tracer) }
+    }
+
+    unsafe fn trace_non_roots(&self) {
+        // SAFETY: as above.
+        unsafe { BoaTrace::trace_non_roots(&*self.slot.get()) }
+    }
+
+    fn run_finalizer(&self) {
+        Finalize::finalize(self);
+        // SAFETY: nothing else borrows the slot while the collector runs.
+        BoaTrace::run_finalizer(unsafe { &*self.slot.get() });
+    }
 }
 
 /// Roots a value for the rest of the scope, as SpiderMonkey's macro of the same name.
