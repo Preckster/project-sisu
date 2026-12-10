@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 
 use crossbeam_channel::{Receiver, Select};
 use log::{debug, warn};
@@ -15,10 +15,33 @@ pub enum Process {
 }
 
 impl Process {
-    fn pid(&self) -> u32 {
+    pub(crate) fn pid(&self) -> u32 {
         match self {
             Self::Unsandboxed(child) => child.id(),
             Self::Sandboxed(pid) => *pid,
+        }
+    }
+
+    /// How the process ended, if it is known to have ended. This does not wait. It is only known
+    /// for an unsandboxed process: for a sandboxed one the answer is always `None`.
+    pub(crate) fn exit_status(&mut self) -> Option<ExitStatus> {
+        match self {
+            Self::Unsandboxed(child) => child.try_wait().ok().flatten(),
+            Self::Sandboxed(_pid) => None,
+        }
+    }
+
+    /// End a process that was started but did not come up. This is not yet possible for a
+    /// sandboxed process.
+    pub(crate) fn kill(&mut self) {
+        match self {
+            Self::Unsandboxed(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            },
+            Self::Sandboxed(pid) => {
+                warn!("kill() is not yet implemented for sandboxed processes (pid {pid}).");
+            },
         }
     }
 

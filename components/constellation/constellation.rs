@@ -1048,7 +1048,19 @@ where
             is_private,
         ) {
             Ok(event_loop) => event_loop,
-            Err(error) => return self.handle_send_error(new_pipeline_id, error),
+            Err(error) => {
+                // There is no pipeline yet, so `handle_send_error` would ignore this. The page
+                // cannot run without an event loop, and a crash page would need one too, so
+                // all that can be done is to tell the embedder.
+                error!("Could not start an event loop for {webview_id:?}: {error}");
+                self.constellation_to_embedder_proxy
+                    .send(ConstellationToEmbedderMsg::Panic(
+                        webview_id,
+                        format!("Could not start a content process ({error})"),
+                        None,
+                    ));
+                return;
+            },
         };
 
         let user_content_manager_id = self
