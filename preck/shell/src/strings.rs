@@ -36,6 +36,9 @@ pub const LOADING: &str = "Loading...";
 pub const PAGE: &str = "Page";
 pub const STATUS: &str = "Status";
 pub const TAB: &str = "Tab";
+/// The names of the groups the controls are in, for whatever reads the interface to a person.
+pub const TABS: &str = "Tabs";
+pub const NAVIGATION: &str = "Navigation";
 
 /// The line the self-check shows in the panel over the page, so that the screenshot records
 /// that the interface can draw there.
@@ -54,8 +57,10 @@ pub enum Role {
     Image,
 }
 
-/// A control, with the name and role that an accessibility tree will be built from. Iced has no
-/// place to put them yet (`docs/shell.md`), so for now they are the tooltips and this table.
+/// A control, with the name and role that the accessibility tree is built from (`access.rs`). Iced
+/// has no place to put them (`docs/shell.md`), so the tree is made beside the window. The name of
+/// a tab is the words drawn on it at the time; the name here is what the tab is called as a kind
+/// of control.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Control {
     pub name: &'static str,

@@ -30,6 +30,7 @@ default = ["window"]
 # reader, the self-check script, the command line and the report. That is what
 # `cargo test -p preck-shell --no-default-features` builds, in seconds and on any system.
 window = [
+    "dep:accesskit_windows",
     "dep:dpi",
     "dep:euclid",
     "dep:iced",
@@ -43,6 +44,9 @@ window = [
 crown = ["window", "servo/crown"]
 
 [dependencies]
+# The tree the window describes itself with (`src/access.rs`). AccessKit is what Servo describes
+# each page with, so the tree and the page's trees are the same version: no second copy.
+accesskit = { workspace = true }
 dpi = { workspace = true, optional = true }
 euclid = { workspace = true, optional = true }
 # Only the software renderer (`tiny-skia`) is turned on. The GPU renderer (`wgpu`) is left out
@@ -80,7 +84,15 @@ tempfile = { workspace = true, optional = true }
 url = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# AccessKit's adapter for UI Automation, attached to the window from outside (`src/bridge.rs`).
+# Other systems have no adapter yet.
+accesskit_windows = { workspace = true, optional = true }
 servo = { workspace = true, optional = true, features = ["no-wgl"] }
+
+[dev-dependencies]
+# The library every AccessKit adapter reads a tree with. The tests use it to check that the tree
+# is one an adapter accepts.
+accesskit_consumer = { workspace = true }
 
 [lints]
 workspace = true

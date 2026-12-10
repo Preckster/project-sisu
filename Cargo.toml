@@ -33,6 +33,7 @@ rust-version = "1.88.0"
 [workspace.dependencies]
 accesskit = { version = "0.25", features = ["serde"] }
 accesskit_consumer = "0.39"
+accesskit_windows = "0.35"
 aes = { version = "0.9", features = ["zeroize"] }
 aes-gcm = { version = "0.11", features = ["hazmat", "zeroize"] }
 aes-kw = { version = "0.3", features = ["zeroize"] }

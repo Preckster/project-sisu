@@ -245,7 +245,7 @@ $env:RUSTFLAGS = '-D warnings'
 | `cargo test -p preck-js -p preck-js-check --no-default-features --features boa` | Linux | JavaScript engine tests, issue #39, with the stand-in on Boa (`design/boa-swap/stand-in-slice-1.md`): the same test source as the row for `cargo test -p preck-js-check`, built and run once with SpiderMonkey and once with the stand-in on Boa. Both builds must pass. `./mach test-unit` covers neither. They run on Linux only for now; the Windows job does not build Boa. |
 | `cargo test -p preck-js-check` | Linux | JavaScript engine tests, issue #39, with SpiderMonkey: the same test source as the row for `cargo test -p preck-js -p preck-js-check --no-default-features --features boa`. Both builds must pass. `./mach test-unit` covers neither. They run on Linux only for now; the Windows job does not build Boa. |
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
-| `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. |
+| `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. Among them is the accessibility tree of the window (`preck/shell/src/access.rs`, issue #116), which they read back with AccessKit's own reader and which must have a node, with a name and a role, for every control. |
 
 ## What runs on every pull request, and what does not
 

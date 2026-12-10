@@ -10,22 +10,30 @@
 //! image, and is drawn by [`PageView`]. Everything in this file runs on the main thread, where
 //! the engine was made.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use accesskit::{Action as AccessAction, ActionRequest, Rect, TreeId};
 use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
+use iced::advanced::widget::operation::{Outcome, TextInput};
+use iced::advanced::widget::{self, Operation};
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::{Stack, button, column, container, operation, row, text, text_input, tooltip};
 use iced::window::{self, Screenshot};
-use iced::{Element, Fill, Size, Subscription, Task, Theme, event, exit, keyboard, mouse};
+use iced::{
+    Element, Fill, Rectangle, Size, Subscription, Task, Theme, event, exit, keyboard, mouse,
+};
 use tempfile::TempDir;
 use url::Url;
 
+use crate::access::{self, Layout, Part};
 use crate::address::{is_unencrypted, parse_address};
+use crate::bridge::{self, FromPlatform};
 use crate::check::{Action, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
@@ -59,6 +67,106 @@ fn screenshot_task() -> Task<Message> {
 
 /// The id of the address field, so that a command can put the focus in it.
 const ADDRESS_ID: &str = "address";
+
+// The ids of the other parts of the window whose place the accessibility tree reports. Iced's
+// buttons and text do not pass an id to a survey, so each is wrapped in a container that has one.
+const TOOLBAR_ID: &str = "toolbar";
+const NOT_SECURE_ID: &str = "not-secure";
+const PAGE_ID: &str = "page";
+const STATUS_ID: &str = "status";
+
+/// The id of the tab with this number. A button's is its command's name.
+fn tab_id(index: usize) -> widget::Id {
+    widget::Id::from(format!("tab-{index}"))
+}
+
+/// The parts whose place is asked for, each with the id it has in Iced.
+fn surveyed_parts(tabs: usize) -> Vec<(widget::Id, Part)> {
+    let mut parts = vec![
+        (widget::Id::new(TOOLBAR_ID), Part::Toolbar),
+        (widget::Id::new(ADDRESS_ID), Part::Address),
+        (widget::Id::new(NOT_SECURE_ID), Part::NotSecure),
+        (widget::Id::new(PAGE_ID), Part::Page),
+        (widget::Id::new(STATUS_ID), Part::Status),
+    ];
+    for command in access::BUTTONS {
+        parts.push((widget::Id::new(command.name()), Part::Button(command)));
+    }
+    for index in 0..tabs {
+        parts.push((tab_id(index), Part::Tab(index)));
+    }
+    parts
+}
+
+/// Walks Iced's widgets and notes where each of the parts that have an id is. Iced's own widgets
+/// know their place and say nothing about their name or role, so this is all the accessibility
+/// tree takes from Iced (`docs/design/accessibility-route.md`, section 5.2).
+struct Survey {
+    wanted: Vec<(widget::Id, Part)>,
+    found: HashMap<Part, Rect>,
+}
+
+impl Survey {
+    fn note(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        let Some(id) = id else {
+            return;
+        };
+        for (wanted, part) in &self.wanted {
+            if wanted == id {
+                self.found.insert(
+                    *part,
+                    Rect {
+                        x0: f64::from(bounds.x),
+                        y0: f64::from(bounds.y),
+                        x1: f64::from(bounds.x + bounds.width),
+                        y1: f64::from(bounds.y + bounds.height),
+                    },
+                );
+            }
+        }
+    }
+}
+
+impl Operation<HashMap<Part, Rect>> for Survey {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<HashMap<Part, Rect>>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        self.note(id, bounds);
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&widget::Id>,
+        bounds: Rectangle,
+        _state: &mut dyn TextInput,
+    ) {
+        self.note(id, bounds);
+    }
+
+    fn finish(&self) -> Outcome<HashMap<Part, Rect>> {
+        Outcome::Some(self.found.clone())
+    }
+}
+
+/// What the window has told the accessibility interface of the system, and what it needs to.
+#[derive(Default)]
+struct Access {
+    /// The window, once Iced has opened it.
+    window: Option<window::Id>,
+    /// Whether an adapter is attached to the window. Without one nothing here is done.
+    attached: bool,
+    /// Where the parts of the window were, the last time they were looked for.
+    parts: HashMap<Part, Rect>,
+    /// What the window showed when its parts were last looked for. A change of it is the reason
+    /// to look again.
+    surveyed: Option<access::State>,
+    /// What the tree was last made from.
+    published: Option<(access::State, Layout)>,
+    /// What became of the last trees handed over.
+    handed_over: Option<bridge::Published>,
+}
 
 /// Reads a key press as a shortcut, if it is one the window knows. It is given every key press,
 /// whether a widget used it or not: Ctrl+L must work while the cursor is in the field, and
@@ -141,6 +249,15 @@ enum Message {
     /// Physical pixels to a logical one.
     Scale(f32),
     Screenshot(Screenshot),
+    /// Iced has opened the window.
+    Opened(window::Id),
+    /// The adapter was attached to the window (`true`), there is none on this system (`false`),
+    /// or attaching it failed.
+    AccessAttached(Result<bool, String>),
+    /// Where the parts of the window are.
+    Surveyed(HashMap<Part, Rect>),
+    /// The system's accessibility interface asked for something.
+    Platform(FromPlatform),
 }
 
 struct App {
@@ -161,6 +278,8 @@ struct App {
     scale: f32,
     /// The size of the page area in logical pixels, once the window has reported it.
     page_size: Option<Size>,
+    /// What the window tells screen readers.
+    access: Access,
     script: Option<Script>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
@@ -179,7 +298,13 @@ pub fn run(options: Options) -> iced::Result {
         .title(App::title)
         .subscription(App::subscription)
         .theme(|_: &App| Theme::Light)
-        .window_size(Size::new(width as f32, height as f32))
+        .window(window::Settings {
+            size: Size::new(width as f32, height as f32),
+            // AccessKit's adapter must be attached before the window is first shown, so on a
+            // system that has one the window is opened hidden and shown once it is attached.
+            visible: !bridge::HIDE_UNTIL_INSTALLED,
+            ..window::Settings::default()
+        })
         .run()
 }
 
@@ -201,6 +326,7 @@ impl App {
             redraws: 0,
             scale: 1.0,
             page_size: None,
+            access: Access::default(),
             script: None,
             screenshot_path: None,
             bench: None,
@@ -288,6 +414,103 @@ impl App {
         strings::window_title(self.tabs.active().page.title.as_deref())
     }
 
+    /// What the panel over the page says, if it is shown.
+    fn status_text(&self) -> Option<String> {
+        let tab = self.tabs.active();
+        if self.demo_panel {
+            Some(strings::OVERLAY_DEMO.to_string())
+        } else if let Some(problem) = &self.problem {
+            Some(problem.clone())
+        } else if let Some(notice) = &tab.notice {
+            Some(notice.clone())
+        } else if self.engine.as_ref().is_some_and(Engine::is_loading) {
+            Some(strings::LOADING.to_string())
+        } else {
+            None
+        }
+    }
+
+    /// What the window shows, as far as a screen reader is concerned. The window is drawn from
+    /// this, and so is its accessibility tree, so that the two cannot disagree about it.
+    fn access_state(&self) -> access::State {
+        let tab = self.tabs.active();
+        access::State {
+            title: self.title(),
+            tabs: self
+                .tabs
+                .iter()
+                .map(|tab| tab.label(strings::NO_TITLE))
+                .collect(),
+            active_tab: self.tabs.active_index(),
+            can_go_back: tab.page.can_go_back,
+            can_go_forward: tab.page.can_go_forward,
+            can_reload: self.engine.is_some(),
+            address: tab.address.clone(),
+            not_secure: is_unencrypted(&tab.address),
+            status: self.status_text(),
+        }
+    }
+
+    /// Asks Iced where the parts of the window are. The answer comes back as
+    /// [`Message::Surveyed`], and the tree is made again from it.
+    fn survey(&mut self) -> Task<Message> {
+        self.access.surveyed = Some(self.access_state());
+        widget::operate(Survey {
+            wanted: surveyed_parts(self.tabs.len()),
+            found: HashMap::new(),
+        })
+        .map(Message::Surveyed)
+    }
+
+    /// Looks for the parts again, if the window shows something other than it did last time.
+    fn survey_if_changed(&mut self) -> Option<Task<Message>> {
+        if !self.access.attached || self.access.surveyed.as_ref() == Some(&self.access_state()) {
+            return None;
+        }
+        Some(self.survey())
+    }
+
+    /// Makes the tree from what the window shows and where it is, and hands it to the adapter,
+    /// unless the adapter has it already. With `again`, it is handed over in any case.
+    fn publish_tree(&mut self, again: bool) {
+        if !self.access.attached {
+            return;
+        }
+        let state = self.access_state();
+        let layout = Layout {
+            scale: f64::from(self.scale),
+            parts: self.access.parts.clone(),
+        };
+        if !again && self.access.published.as_ref() == Some(&(state.clone(), layout.clone())) {
+            return;
+        }
+        let update = access::build(&state, &layout);
+        self.access.published = Some((state, layout));
+        let handed_over = bridge::publish(vec![update]);
+        if self.access.handed_over != Some(handed_over) {
+            eprintln!("preck-shell: the window's tree was handed to the adapter: {handed_over:?}");
+            self.access.handed_over = Some(handed_over);
+        }
+    }
+
+    /// Does what an assistive tool asked for. Only pressing a button is understood for now:
+    /// keyboard focus (piece 3) and the address field (piece 4) are other work.
+    fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
+        if request.target_tree != TreeId::ROOT || request.action != AccessAction::Click {
+            return Task::none();
+        }
+        match access::command_of(request.target_node) {
+            Some(command) if self.access_state().enabled(command) => {
+                eprintln!(
+                    "preck-shell: an assistive tool pressed {:?}",
+                    command.name()
+                );
+                self.run(command)
+            },
+            _ => Task::none(),
+        }
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             Subscription::run(wake_messages),
@@ -297,6 +520,8 @@ impl App {
             }),
         ];
         subscriptions.push(event::listen_with(shortcut_of));
+        subscriptions.push(window::open_events().map(Message::Opened));
+        subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
             // the time-out something to count with.
@@ -306,6 +531,16 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        // Whatever the message did, the window may now show something else. If it does, its
+        // parts are looked for again, and the tree is made again from what is found.
+        match self.survey_if_changed() {
+            Some(survey) => Task::batch([task, survey]),
+            None => task,
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
@@ -330,11 +565,21 @@ impl App {
                 Some(Command::GoToAddress) | None => Task::none(),
                 Some(command) => self.run(command),
             },
-            Message::Page(event) => self.page_event(event),
+            Message::Page(event) => {
+                let resized = matches!(event, PageEvent::Resized(_));
+                let task = self.page_event(event);
+                // The page area changing size means the whole window has: look at it again.
+                if resized && self.access.attached {
+                    Task::batch([task, self.survey()])
+                } else {
+                    task
+                }
+            },
             Message::Scale(scale) => {
                 if scale > 0.0 {
                     self.scale = scale;
                     self.apply_size();
+                    self.publish_tree(false);
                 }
                 Task::none()
             },
@@ -352,27 +597,76 @@ impl App {
                 let action = script.screenshot_taken(result);
                 self.perform(action)
             },
+            Message::Opened(id) => {
+                self.access.window = Some(id);
+                window::run(id, |window| bridge::install(window)).map(Message::AccessAttached)
+            },
+            Message::AccessAttached(result) => {
+                let attached = match result {
+                    Ok(attached) => attached,
+                    Err(error) => {
+                        eprintln!("preck-shell: no screen reader can read the window: {error}");
+                        false
+                    },
+                };
+                self.access.attached = attached;
+                if attached {
+                    eprintln!("preck-shell: AccessKit's adapter is attached to the window");
+                }
+                // The window was opened hidden for the adapter's sake. Show it now.
+                let show = match self.access.window {
+                    Some(id) if bridge::HIDE_UNTIL_INSTALLED => {
+                        window::set_mode(id, window::Mode::Windowed)
+                    },
+                    _ => Task::none(),
+                };
+                if !attached {
+                    return show;
+                }
+                // The tree is there before anything asks for it, with no places in it yet.
+                self.publish_tree(true);
+                Task::batch([show, self.survey()])
+            },
+            Message::Surveyed(parts) => {
+                self.access.parts = parts;
+                self.publish_tree(false);
+                Task::none()
+            },
+            Message::Platform(FromPlatform::Activated) => {
+                eprintln!("preck-shell: an assistive tool asked for the window's tree");
+                self.publish_tree(true);
+                self.survey()
+            },
+            Message::Platform(FromPlatform::Action(request)) => self.access_action(request),
         }
     }
 
     fn view(&self) -> Element<'_, Message> {
         let tab = self.tabs.active();
-        let engine_running = self.engine.is_some();
+        // The same state the accessibility tree is made from, so that what is drawn and what is
+        // described are the same thing.
+        let state = self.access_state();
 
         // The row where tabs will go. It is its own part of the layout, so that moving it into the
         // title bar later is a change to this one row. It shows the one tab there is.
-        let tab_row = row(self.tabs.iter().map(|tab| -> Element<'_, Message> {
-            container(text(tab.label(strings::NO_TITLE)).size(look::SMALL_TEXT))
-                .padding([4.0, look::GAP * 2.0])
-                .style(container::bordered_box)
-                .into()
-        }))
-        .spacing(look::GAP);
+        let tab_row =
+            row(state
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(index, label)| -> Element<'_, Message> {
+                    container(text(label.clone()).size(look::SMALL_TEXT))
+                        .padding([4.0, look::GAP * 2.0])
+                        .style(container::bordered_box)
+                        .id(tab_id(index))
+                        .into()
+                }))
+            .spacing(look::GAP);
 
         let toolbar = row![
-            command_button(Command::Back, tab.page.can_go_back),
-            command_button(Command::Forward, tab.page.can_go_forward),
-            command_button(Command::Reload, engine_running),
+            command_button(Command::Back, state.enabled(Command::Back)),
+            command_button(Command::Forward, state.enabled(Command::Forward)),
+            command_button(Command::Reload, state.enabled(Command::Reload)),
             text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
                 .id(ADDRESS_ID)
                 .on_input(Message::AddressEdited)
@@ -382,42 +676,42 @@ impl App {
         ]
         .spacing(look::GAP)
         .align_y(iced::Center);
-        let toolbar = if is_unencrypted(&tab.address) {
-            toolbar.push(text(strings::NOT_SECURE).size(look::SMALL_TEXT))
+        let toolbar = if state.not_secure {
+            toolbar.push(
+                container(text(strings::NOT_SECURE).size(look::SMALL_TEXT))
+                    .id(widget::Id::new(NOT_SECURE_ID)),
+            )
         } else {
             toolbar
         };
+        let toolbar = container(toolbar)
+            .id(widget::Id::new(TOOLBAR_ID))
+            .width(Fill);
 
         // What the window has to say about the page. It is drawn over the page, in its corner, by
         // Iced: the page is a picture inside Iced's own drawing, so anything of the interface
         // can cover it.
-        let status = if self.demo_panel {
-            Some(strings::OVERLAY_DEMO.to_string())
-        } else if let Some(problem) = &self.problem {
-            Some(problem.clone())
-        } else if let Some(notice) = &tab.notice {
-            Some(notice.clone())
-        } else if self.engine.as_ref().is_some_and(Engine::is_loading) {
-            Some(strings::LOADING.to_string())
-        } else {
-            None
-        };
         let mut page = Stack::new()
             .push(PageView::new(self.frame.as_ref(), Message::Page))
             .width(Fill)
             .height(Fill);
-        if let Some(status) = status {
+        if let Some(status) = state.status {
             page = page.push(
                 container(
                     container(text(status).size(look::SMALL_TEXT))
                         .padding(look::PANEL_PADDING)
-                        .style(container::rounded_box),
+                        .style(container::rounded_box)
+                        .id(widget::Id::new(STATUS_ID)),
                 )
                 .padding(look::GAP)
                 .align_left(Fill)
                 .align_bottom(Fill),
             );
         }
+        let page = container(page)
+            .id(widget::Id::new(PAGE_ID))
+            .width(Fill)
+            .height(Fill);
 
         column![tab_row, toolbar, page]
             .spacing(look::GAP)
@@ -488,9 +782,29 @@ impl App {
                 screenshot_task()
             },
             Action::Finish(result) => {
+                // The tree the window describes itself with must have a node for each of its
+                // controls, whatever system the check runs on.
+                let tree = access::build(&self.access_state(), &Layout::default());
+                let missing = access::missing_controls(&tree);
+                let result = result.and_then(|()| {
+                    if missing.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "the accessibility tree has no node for: {}",
+                            missing.join(", ")
+                        ))
+                    }
+                });
                 if let Some(script) = &self.script {
                     for line in script.report() {
                         println!("ok: {line}");
+                    }
+                    if missing.is_empty() {
+                        println!(
+                            "ok: the accessibility tree has a node for each of the {} controls",
+                            strings::CONTROLS.len()
+                        );
                     }
                 }
                 let passed = result.is_ok();
@@ -647,9 +961,11 @@ impl App {
     }
 }
 
-/// A button that sends a command, with the command's label and key in its tooltip.
+/// A button that sends a command, with the command's label and key in its tooltip. The container
+/// around it has the id that the accessibility tree finds the button's place by: Iced's button
+/// passes none of its own on.
 fn command_button(command: Command, enabled: bool) -> Element<'static, Message> {
-    tooltip(
+    container(tooltip(
         button(text(command.label()).size(look::TEXT))
             .height(look::TARGET)
             .on_press_maybe(enabled.then_some(Message::Command(command))),
@@ -657,7 +973,8 @@ fn command_button(command: Command, enabled: bool) -> Element<'static, Message> 
             .padding(look::GAP)
             .style(container::rounded_box),
         tooltip::Position::Bottom,
-    )
+    ))
+    .id(widget::Id::new(command.name()))
     .into()
 }
 
