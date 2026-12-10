@@ -23,8 +23,13 @@
 //! * Synthetic bold adds one forty-eighth of the em to the advance, as WebRender's
 //!   `mozilla_glyphslot_embolden_less` does.
 //!
-//! Not done, because the step that does it is later: bitmap strikes and colour fonts that have
-//! no outlines (step 2). Such a font is refused, and the engine falls back to another font.
+//! * A font with bitmap strikes and no outlines to scale (colour emoji: `CBDT`, `sbix`) is
+//!   read as FreeType reads it: the strike nearest to the size asked for is used, and its
+//!   measurements are scaled to the size asked for (`bitmap.rs`, step 2 of the plan).
+//!
+//! Not done: a font that has neither outlines nor bitmaps is refused, and the engine falls back
+//! to another font. FreeType's use of a strike of a font that also has outlines is not copied
+//! (see `bitmap.rs`).
 
 use std::fmt;
 use std::fs::File;
@@ -46,6 +51,7 @@ use webrender_api::{FontHinting, FontInstanceFlags, FontInstancePlatformOptions}
 use crate::FontData;
 use crate::font::{FontMetrics, FractionalPixel, PlatformFontMethods};
 use crate::glyph::GlyphId;
+use crate::platform::skrifa::bitmap::{BitmapFont, LineMetrics, Selected};
 
 /// The hinting that WebRender is asked to use, and so the hinting whose advances this backend
 /// has to return. It is the same as the FreeType backend's `FALLBACK_HINTING_STYLE` on Linux
@@ -53,7 +59,7 @@ use crate::glyph::GlyphId;
 const HINTING_STYLE: FontHinting = FontHinting::Light;
 
 /// FreeType's `FT_DivFix`: `a / b` as a 16.16 fixed-point number, rounded to nearest.
-fn div_fix(a: i64, b: i64) -> i64 {
+pub(super) fn div_fix(a: i64, b: i64) -> i64 {
     if b == 0 {
         return 0;
     }
@@ -64,7 +70,7 @@ fn div_fix(a: i64, b: i64) -> i64 {
 }
 
 /// FreeType's `FT_MulFix`: `a * b / 65536`, rounded to nearest, halves away from zero.
-fn mul_fix(a: i64, b: i64) -> i64 {
+pub(super) fn mul_fix(a: i64, b: i64) -> i64 {
     let negative = (a < 0) != (b < 0);
     let product = (a.abs() * b.abs() + 0x8000) >> 16;
     if negative { -product } else { product }
@@ -95,6 +101,16 @@ pub struct PlatformFont {
     synthetic_bold: bool,
     /// Draws the outlines in font units, for the ink boxes. Made when first needed.
     outlines: OnceLock<ScalerFont>,
+    /// Set if the font is of bitmaps, which FreeType does not scale: what is asked of the font
+    /// is then answered from the strike that the size selects, not from outlines.
+    bitmaps: Option<Bitmaps>,
+}
+
+/// A font of bitmaps, and the strike that was chosen for its size.
+struct Bitmaps {
+    font: BitmapFont,
+    /// `None` if no size was asked for.
+    selected: Option<Selected>,
 }
 
 impl fmt::Debug for PlatformFont {
@@ -117,9 +133,17 @@ impl PlatformFont {
         ) else {
             return Err("Could not read font with Skrifa");
         };
-        if default_font.outline_glyphs().is_empty() {
-            // A font of bitmaps only. Strikes are step 2 of the plan.
-            return Err("The Skrifa backend does not read fonts that have no outlines yet");
+        let bitmaps = data_and_index
+            .font_ref()
+            .ok()
+            .as_ref()
+            .and_then(BitmapFont::new)
+            .map(|font| Bitmaps {
+                selected: requested_size.map(|size| font.select_strike(size)),
+                font,
+            });
+        if bitmaps.is_none() && default_font.outline_glyphs().is_empty() {
+            return Err("The font has neither outlines nor bitmap strikes");
         }
         Ok(PlatformFont {
             font: default_font.clone(),
@@ -128,6 +152,7 @@ impl PlatformFont {
             size: requested_size.unwrap_or_else(Au::zero),
             synthetic_bold: false,
             outlines: OnceLock::new(),
+            bitmaps,
         })
     }
 
@@ -179,6 +204,51 @@ impl PlatformFont {
         metrics.win_line.map_or((0.0, 0.0, 0.0), |line| {
             (line.ascender.to_f64(), line.descender.to_f64(), 0.0)
         })
+    }
+
+    /// The measurements of the whole font for a font that FreeType scales: from its outlines'
+    /// tables, at the size asked for.
+    fn outline_line_metrics(&self) -> LineMetrics {
+        let global = self.font.metrics();
+        let units_per_em = f64::from(self.font.units_per_em());
+
+        // The scale in pixels per font unit, from the same 16.16 number FreeType uses.
+        let y_scale = self.scale() as f64 / 65536.0 / 64.0;
+
+        let (ascender, descender, line_gap) = self.line();
+        let max_advance = global
+            .max_h_advance
+            .map_or(0.0, |advance| advance.to_f64() * y_scale);
+        let max_ascent = ascender * y_scale;
+        let max_descent = -descender * y_scale;
+        let line_height = (ascender - descender + line_gap) * y_scale;
+        let em_height = units_per_em * y_scale;
+
+        // Skrifa reports the top edge of the underline, FreeType and so the FreeType backend
+        // its centre (plus half a pixel, which is kept: the layout code was written for it).
+        let (underline_size, underline_centre) =
+            self.font
+                .style_metrics()
+                .underline
+                .map_or((0.0, 0.0), |underline| {
+                    let thickness = underline.thickness.to_f64();
+                    (
+                        thickness * y_scale,
+                        (underline.position.to_f64() - thickness / 2.0) * y_scale,
+                    )
+                });
+        let underline_offset = underline_centre + 0.5;
+
+        LineMetrics {
+            max_advance,
+            max_ascent,
+            max_descent,
+            line_height,
+            em_height,
+            y_scale,
+            underline_size,
+            underline_offset,
+        }
     }
 }
 
@@ -262,6 +332,17 @@ impl PlatformFontMethods for PlatformFont {
             return None;
         }
 
+        if let Some(bitmaps) = &self.bitmaps {
+            let font_ref = self.data_and_index.font_ref().ok()?;
+            return bitmaps.font.h_advance(
+                &font_ref,
+                bitmaps.selected.as_ref(),
+                self.size,
+                SkrifaGlyphId::new(glyph),
+                self.synthetic_bold,
+            );
+        }
+
         let units = self
             .font
             .glyph_metrics()
@@ -279,20 +360,24 @@ impl PlatformFontMethods for PlatformFont {
 
     fn metrics(&self) -> FontMetrics {
         let font_ref = self.data_and_index.font_ref();
-        let global = self.font.metrics();
-        let units_per_em = f64::from(self.font.units_per_em());
 
-        // The scale in pixels per font unit, from the same 16.16 number FreeType uses.
-        let y_scale = self.scale() as f64 / 65536.0 / 64.0;
-
-        let (ascender, descender, line_gap) = self.line();
-        let max_advance = global
-            .max_h_advance
-            .map_or(0.0, |advance| advance.to_f64() * y_scale);
-        let max_ascent = ascender * y_scale;
-        let max_descent = -descender * y_scale;
-        let line_height = (ascender - descender + line_gap) * y_scale;
-        let em_height = units_per_em * y_scale;
+        let LineMetrics {
+            max_advance,
+            max_ascent,
+            max_descent,
+            line_height,
+            em_height,
+            y_scale,
+            underline_size,
+            underline_offset,
+        } = match (&self.bitmaps, &font_ref) {
+            (Some(bitmaps), Ok(font_ref)) => {
+                bitmaps
+                    .font
+                    .line_metrics(font_ref, bitmaps.selected.as_ref(), self.size)
+            },
+            _ => self.outline_line_metrics(),
+        };
 
         // 'leading' is supposed to be the vertical distance between two baselines,
         // reflected by the height attribute in freetype. On OS X (w/ CTFont),
@@ -301,21 +386,6 @@ impl PlatformFontMethods for PlatformFont {
         // see http://stackoverflow.com/a/5635981 for CTFont implementation.
         // Convert using a formula similar to what CTFont returns for consistency.
         let leading = line_height - (max_ascent + max_descent);
-
-        // Skrifa reports the top edge of the underline, FreeType and so the FreeType backend
-        // its centre (plus half a pixel, which is kept: the layout code was written for it).
-        let (underline_size, underline_centre) =
-            self.font
-                .style_metrics()
-                .underline
-                .map_or((0.0, 0.0), |underline| {
-                    let thickness = underline.thickness.to_f64();
-                    (
-                        thickness * y_scale,
-                        (underline.position.to_f64() - thickness / 2.0) * y_scale,
-                    )
-                });
-        let underline_offset = underline_centre + 0.5;
 
         // The default values for strikeout size and offset. Use OpenType spec's suggested position
         // for Roman font as the default for offset.
@@ -399,6 +469,17 @@ impl PlatformFontMethods for PlatformFont {
         if glyph_id >= self.font.num_glyphs() {
             debug!("Unable to load glyph {glyph_id}.");
             return Rect::default();
+        }
+
+        if let Some(bitmaps) = &self.bitmaps {
+            let Ok(font_ref) = self.data_and_index.font_ref() else {
+                return Rect::default();
+            };
+            return bitmaps.font.bounds(
+                &font_ref,
+                bitmaps.selected.as_ref(),
+                SkrifaGlyphId::new(glyph_id),
+            );
         }
 
         // Measure the outline, as FreeType does, rather than read the box that the glyph's
