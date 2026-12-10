@@ -19,8 +19,13 @@ on:
 permissions:
   contents: read
 
+# A pull request has one group for all its runs, and a new push to it cancels
+# the run that it makes out of date. A push to dev or main has a group of its
+# own (the run id), so no run of a push is cancelled, and none waits behind
+# another: with one group for the branch, GitHub cancels a run that is waiting
+# when a newer one arrives, and a cancelled run turns the badges red.
 concurrency:
-  group: build-windows-${{ github.event.pull_request.number || github.ref }}
+  group: build-windows-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -66,7 +71,7 @@ jobs:
           New-Item -ItemType Directory -Force $bin, $tmp | Out-Null
 
           function Get-Checked($Url, $Sha256, $Path) {
-            Invoke-WebRequest -Uri $Url -OutFile $Path
+            Invoke-WebRequest -Uri $Url -OutFile $Path -MaximumRetryCount 4 -RetryIntervalSec 15
             $actual = (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLowerInvariant()
             if ($actual -ne $Sha256) { throw "Wrong SHA-256 for ${Url}: $actual" }
           }
@@ -101,13 +106,32 @@ jobs:
           rustc --version
           cargo --version
 
+      # GitHub's release storage now and then answers a download with an
+      # error (502, in run 48581087451), and `.\mach bootstrap-gstreamer`
+      # downloads from it. So each command is tried up to four times, with
+      # a wait that grows (15, 30 and 45 seconds), before the step fails. A
+      # command that fails four times in a row still fails the job.
       - name: Fetch the crates and the Windows dependencies (.\mach fetch, bootstrap-gstreamer)
         run: |
           $ErrorActionPreference = 'Stop'
-          .\mach fetch
-          if ($LASTEXITCODE -ne 0) { throw 'mach fetch failed' }
-          .\mach bootstrap-gstreamer
-          if ($LASTEXITCODE -ne 0) { throw 'mach bootstrap-gstreamer failed' }
+
+          function Invoke-WithRetry([string]$Name, [scriptblock]$Command) {
+            $attempts = 4
+            for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+              $global:LASTEXITCODE = 0
+              & $Command
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -lt $attempts) {
+                $wait = 15 * $attempt
+                Write-Host "::warning::$Name failed with exit code $LASTEXITCODE (attempt $attempt of $attempts). Trying again in $wait seconds."
+                Start-Sleep -Seconds $wait
+              }
+            }
+            throw "$Name failed $attempts times"
+          }
+
+          Invoke-WithRetry 'mach fetch' { .\mach fetch }
+          Invoke-WithRetry 'mach bootstrap-gstreamer' { .\mach bootstrap-gstreamer }
 
       - name: Install crown, Servo's own lints for its Rust code
         run: |
