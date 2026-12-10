@@ -17,6 +17,8 @@ pub mod context;
 pub mod conversions;
 pub mod error;
 pub mod gc;
+pub mod glue;
+pub mod interop;
 pub mod jsapi;
 pub mod jsval;
 pub mod realm;

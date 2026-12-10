@@ -30,7 +30,7 @@ skrifa = { workspace = true }
 app_units = { workspace = true }
 # `bundled_freetype` makes the test use the FreeType that Servo's default build
 # uses, whatever version the machine has installed.
-fonts = { workspace = true, features = ["bundled_freetype", "harfrust"] }
+fonts = { workspace = true, features = ["bundled_freetype", "harfrust", "skrifa_backend"] }
 uuid = { workspace = true }
 
 [lints]

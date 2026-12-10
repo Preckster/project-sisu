@@ -6,8 +6,9 @@
 
 # Style: Servo's own tidy check, which covers the licence headers, line and
 # file rules, the Python and WebIDL lints, and the formatting of Rust, Python
-# and TOML files, and a check that no new file calls the JavaScript engine
-# directly. See docs/checks.md.
+# and TOML files, a check that no new file calls the JavaScript engine
+# directly, and a check that docs/checks.md lists the tests of the build
+# workflows. See docs/checks.md.
 
 name: Style
 
@@ -20,8 +21,13 @@ on:
 permissions:
   contents: read
 
+# A pull request has one group for all its runs, and a new push to it cancels
+# the run that it makes out of date. A push to dev or main has a group of its
+# own (the run id), so no run of a push is cancelled, and none waits behind
+# another: with one group for the branch, GitHub cancels a run that is waiting
+# when a newer one arrives, and a cancelled run turns the badges red.
 concurrency:
-  group: style-${{ github.event.pull_request.number || github.ref }}
+  group: style-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,6 +58,11 @@ jobs:
       # comes before the downloads so that a failure shows within seconds.
       - name: Direct use of the JavaScript engine (etc/ci/check_engine_calls.py)
         run: python3 etc/ci/check_engine_calls.py
+
+      # Reads text files only: the `cargo test` commands of the build workflows against
+      # the table of tests in docs/checks.md.
+      - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
+        run: python3 etc/ci/check_checks_doc.py
 
       - name: Install uv, taplo and cargo-deny
         run: |

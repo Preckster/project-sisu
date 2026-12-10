@@ -21,15 +21,39 @@ use unicode_script::Script;
     not(target_env = "ohos")
 ))]
 use crate::FallbackFontSelectionOptions;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
+    not(all(
+        feature = "skrifa_backend",
+        target_os = "linux",
+        not(target_env = "ohos")
+    ))
+))]
+pub use crate::platform::freetype::font;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-pub use crate::platform::freetype::{font, font_list};
+pub use crate::platform::freetype::font_list;
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::{font, font_list};
+#[cfg(all(
+    feature = "skrifa_backend",
+    target_os = "linux",
+    not(target_env = "ohos")
+))]
+pub use crate::platform::skrifa::font;
 #[cfg(target_os = "windows")]
 pub use crate::platform::windows::{font, font_list};
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub mod freetype;
+
+/// The Skrifa backend (Linux only, behind the feature `skrifa_backend`). The FreeType backend
+/// stays: its font list is used by both, and the test of `preck/fonts-check` compares the two.
+#[cfg(all(
+    feature = "skrifa_backend",
+    target_os = "linux",
+    not(target_env = "ohos")
+))]
+pub mod skrifa;
 
 #[cfg(target_os = "macos")]
 mod macos {

@@ -1,0 +1,65 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Commits that the Sign-off check accepts without a Signed-off-by line of their
+# own. Read by .github/workflows/sign-off.yml; see "Sign-off" in docs/checks.md.
+#
+# Each of these is a squash merge on dev. Its pull request had several commits
+# and every one of them was signed off (the Sign-off check passed on both pull
+# requests), but GitHub wrote the pull request's description as the message of
+# the squash and left the trailers out. dev cannot be rewritten, so the
+# sign-offs are recorded here, as they were on the pull request.
+#
+# Format: a line that starts with a full 40-character commit id, in lower case,
+# is an exception, and nothing after the id is read. Indented lines say which
+# commits the squash holds and who signed them off; they are not read. Lines
+# that start with # and blank lines are not read. Any other line fails the
+# check, so that a short id or a typing mistake is noticed and not ignored.
+#
+# This list is for these two only. Add to it only if a squash merge loses its
+# trailers by mistake again, in a pull request of its own that says how it
+# happened (docs/checks.md, "Sign-off"). A squash must keep its trailers:
+# CONTRIBUTING.md, "Merging a pull request into dev". The check reads this
+# file from dev, never from the pull request being checked, so a pull request
+# cannot excuse its own commits.
+
+e2be147edaad4d34a421341ae35cacc4e4d9adb6  pull request #64: A minimal browser window in Iced (#55) (#64)
+    b21bafb63b808dc9de88f0bf24fdf5d103872cbf  Add preck-shell: a minimal browser window in Iced (#55)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    808ca2da8fb94d577dc4a593459c1f2a42ed99a6  Merge dev into feat/shell-iced
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    8559d3330c1dfa5989f78cad7f4363ad0c81e883  Build preck-shell without crown; format with Servo's rustfmt settings (#55)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    fc622987a555ee122bd4e984da301c1e42db5a99  Merge dev into feat/shell-iced
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    39f3eca2b5f8444055289d517464d14dba02ff68  Make the window's interface ready for what follows (#55)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    6c554845135a46515e1594c56f67cca0c999ea70  Merge dev into feat/shell-iced
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    685c372c75a8049ee0e0365b9f3d6702b10dbfd9  Format preck-shell with the style check's rustfmt settings (#55)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    86a6aa2085eb6d012916a741ebd0f869423cd21c  Fill in the check results of #55 in docs/shell.md; drop a test that named the codename
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    6433e40747a57dbb34b813c3cca220ba2deeb215  Merge dev into feat/shell-iced
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    8cec0159bc9844801f1666ebdd198c4a20b873ae  Merge dev into feat/shell-iced
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    3b09c57e5540f27aaf044144a72927e099d69fff  preck-shell: say "Not secure", link the address-field specification, correct the docs
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    3f169c3266bb381cb3cdc781b5d03eec37ec91d9  docs/shell.md: say which check runs the table of results refers to
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    106be33cf4d649508a5d8324aa75cee93cec711a  Merge dev into feat/shell-iced
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+
+23a1b68cb8110b44f4e291838ecaa74e39745bbf  pull request #62: Fonts: plan the replacement of FreeType with Skrifa, and add the measuring stick (#52) (#62)
+    f69002969b2ca950031b29828cf828ef50b31ba9  Plan the replacement of FreeType with Skrifa, and add the measuring stick (#52)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    e9889eb2fa94968bc2a64a748c0d4d6f6b85f9bf  Make the text page load its fonts, and say when it does not (#52)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    fdf32ce6dfa4164675471e719f1ddd938c5fd8c0  Merge dev into the font plan branch (#52)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+    3fd8994c64dfa9d173cd5b30921a13fa14dd8167  Annotate the types of render-text-page.py, as the Python rules of the style check want (#52)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>

@@ -9,7 +9,7 @@
 //! The types are opaque or minimal. `JSClass` and `JSClassOps` have the fields of SpiderMonkey's,
 //! but only `name`, `flags`, `cOps` and, in `JSClassOps`, `finalize` do anything on Boa.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 
 pub use super::context::RawJSContext as JSContext;
 pub use super::gc::Heap;
@@ -38,6 +38,67 @@ pub struct JSTracer {
 #[repr(C)]
 pub struct GCContext {
     _private: [u8; 0],
+}
+
+/// The kinds of thing that SpiderMonkey's collector traces, with its values. Boa's collector
+/// does not ask for anything to be traced, so nothing here is used by the engine; the type is
+/// there so that code that names a kind compiles (`script_bindings/trace.rs` passes
+/// `TraceKind::Object`).
+#[repr(i32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum TraceKind {
+    /// An object.
+    Object = 0,
+    /// A big integer.
+    BigInt = 1,
+    /// A string.
+    String = 2,
+    /// A getter or setter pair.
+    GetterSetter = 3,
+    /// A symbol.
+    Symbol = 4,
+    /// A shape.
+    Shape = 5,
+    /// Nothing.
+    Null = 6,
+    /// A base shape.
+    BaseShape = 7,
+    /// Compiled code.
+    JitCode = 8,
+    /// A script.
+    Script = 9,
+    /// A scope.
+    Scope = 10,
+    /// A shared regular expression.
+    RegExpShared = 11,
+    /// A property map.
+    PropMap = 12,
+}
+
+/// The name of a kind of traced thing, as a static C string.
+///
+/// This is the only one of the tracing functions that does something on Boa, and only because it
+/// is a table: it is used to describe what is traced, and nothing else reads it.
+///
+/// # Safety
+/// None needed; `unsafe` as on SpiderMonkey, where it is a foreign function.
+pub unsafe fn GCTraceKindToAscii(kind: TraceKind) -> *const c_char {
+    let name: &'static CStr = match kind {
+        TraceKind::Object => c"Object",
+        TraceKind::BigInt => c"BigInt",
+        TraceKind::String => c"String",
+        TraceKind::GetterSetter => c"GetterSetter",
+        TraceKind::Symbol => c"Symbol",
+        TraceKind::Shape => c"Shape",
+        TraceKind::Null => c"Null",
+        TraceKind::BaseShape => c"BaseShape",
+        TraceKind::JitCode => c"JitCode",
+        TraceKind::Script => c"Script",
+        TraceKind::Scope => c"Scope",
+        TraceKind::RegExpShared => c"RegExpShared",
+        TraceKind::PropMap => c"PropMap",
+    };
+    name.as_ptr()
 }
 
 /// Principals of a realm. Not used by this slice.
