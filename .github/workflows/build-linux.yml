@@ -132,6 +132,28 @@ jobs:
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: target/debug/preck-headless smoke --single-process
 
+      # The browser window of issue #55 (docs/shell.md). Its engine features differ from
+      # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
+      # fails on that second build, so it is built without crown. The self-check opens the
+      # window in a virtual display, types an address, goes back, goes forward and reloads,
+      # and saves a screenshot.
+      - name: Build the browser window (./mach build -p preck-shell)
+        id: build-shell
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./mach build --locked -p preck-shell
+
+      - name: Self-check of the browser window (preck-shell --check)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
+
+      - name: Unit tests of preck-shell (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --no-default-features
+
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: ./mach test-scripts

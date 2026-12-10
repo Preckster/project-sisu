@@ -223,6 +223,15 @@ skip = [
     # duplicated by wgpu
     "glow",
 
+    # Duplicated by Iced, the window toolkit of preck/shell (issue #55). Iced's text and
+    # drawing crates (cosmic-text, iced_tiny_skia, window_clipboard) use these at other versions
+    # than Servo's fonts and canvas do. Drop the entries as the two sides come together.
+    "ctor",
+    "font-types",
+    "fontdb",
+    "harfrust",
+    "kurbo",
+
     # Duplicated by boa_macros (a derive helper, so no binary size increase)
     "synstructure",
 
