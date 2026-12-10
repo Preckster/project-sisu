@@ -1,0 +1,37 @@
+Where the files in this directory come from. All of it was run on 10 December 2026.
+
+branch:      trial/t_4667d6c3-uia (pull request #84, "DO NOT MERGE", closed without
+             merging). Each run built GitHub's merge of the branch into dev at
+             028abe657ad614a393d7e0ace790306ec9f46257.
+
+run 48538916811, "Accessibility trial (throwaway)", job 149125561491
+             branch at e9ca2b20b61b369695df094d778fd8d08ef503f8, the fourth and last push
+             https://github.com/Preckster/project-sisu/actions/runs/48538916811
+             tree-tests.txt    step "Test the tree (cargo test)"
+             iced-probe.txt    step "Read the Iced window through UI Automation"
+             fork-crates.txt   step "Build the second probe, on the fork of Iced"
+             fork-probe.txt    step "Read the fork's window through UI Automation"
+             The run also kept a11y-probe.exe, a11y-probe-fork.exe and uia-dump.exe
+             as the download "a11y-probes-windows", until 10 March 2027.
+
+run 48532548751, "Windows build and test", job 149103500239
+             branch at e8a714648af74cf652f35305be5f9d3162102bd1, the third push;
+             the fourth changed only the workflow of the run above
+             https://github.com/Preckster/project-sisu/actions/runs/48532548751
+             servoshell.txt    step "Accessibility trial, a page in servoshell (throwaway)"
+
+runner:      GitHub's windows-2022 image, version 20261129.381.1
+             Microsoft Windows Server 2022, 10.0.20348, Datacenter
+             The steps ran in session 2, which Windows reported as interactive.
+toolchain:   the probes: cargo 1.100.1 (3acc79c0c 2026-11-05), the runner's stable,
+             with RUSTFLAGS "-C target-feature=+crt-static" in the last run so that
+             the programs kept from it start without a Visual C++ runtime
+             servoshell: Rust 1.99.1, as rust-toolchain.toml asks
+
+Each file is the output of its step from the first line the step's script printed,
+with the time stamps of the log taken off and nothing else changed.
+
+linux-tree.txt is not from a runner. It is what `a11y-probe --dump-tree --exit-after 5`
+printed on Linux (Debian 13, Rust 1.99.1) under a virtual display (xvfb-run), where no
+adapter is attached. It shows that the tree is built without Windows. The same nine
+tests passed there.

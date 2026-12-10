@@ -1,0 +1,543 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Reads a window through UI Automation, the interface that screen readers on Windows read
+//! through, and prints what it finds. It is the stand-in for a screen reader where nobody can
+//! listen to one: it sees what NVDA or Narrator would be given, though not what they would say.
+//!
+//! ```text
+//! uia-dump --pid PROCESS [--wait SECONDS] COMMAND...
+//! ```
+//!
+//! The commands run in order:
+//!
+//! - `dump`: print every element of the window, one to a line.
+//! - `expect TYPE NAME`: fail unless an element has this control type (`Button`, `Edit`,
+//!   `Text`…) and this name. Prints the name and the type as a screen reader pairs them.
+//! - `expect-heading NAME`: fail unless an element with this name says it is a heading.
+//! - `invoke NAME`: press it (the Invoke pattern).
+//! - `set-value NAME VALUE`: type into it (the Value pattern).
+//! - `select-text NAME START END`: select its text from the character numbered START up to
+//!   the one numbered END (the Text pattern), as a screen reader does to move the caret.
+//! - `focus NAME`: give it the keyboard.
+//! - `focused`: print the element that has the keyboard.
+//! - `resize WIDTH HEIGHT`: change the size of the window, as a person dragging its edge
+//!   does. This is not UI Automation; it gives the window an event to answer.
+//! - `sleep MILLISECONDS`.
+//!
+//! The process ends with 1 if an `expect` failed or an element was not found.
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("uia-dump: UI Automation exists on Windows only");
+    std::process::exit(2);
+}
+
+#[cfg(windows)]
+fn main() {
+    match client::run() {
+        Ok(true) => {},
+        Ok(false) => std::process::exit(1),
+        Err(error) => {
+            eprintln!("uia-dump: {error}");
+            std::process::exit(2);
+        },
+    }
+}
+
+// The names of UI Automation's constants are Windows' own, and are matched on below.
+#[cfg(windows)]
+#[allow(non_upper_case_globals)]
+mod client {
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+    };
+    use windows::core::{BOOL, BSTR, Interface, Result as ComResult};
+
+    type Element = IUIAutomationElement;
+
+    fn text(value: ComResult<BSTR>) -> String {
+        value.map(|text| text.to_string()).unwrap_or_default()
+    }
+
+    fn flag(value: ComResult<BOOL>) -> bool {
+        value.map(|flag| flag.as_bool()).unwrap_or(false)
+    }
+
+    fn control_type_name(id: UIA_CONTROLTYPE_ID) -> String {
+        let name = match id {
+            UIA_ButtonControlTypeId => "Button",
+            UIA_CheckBoxControlTypeId => "CheckBox",
+            UIA_ComboBoxControlTypeId => "ComboBox",
+            UIA_CustomControlTypeId => "Custom",
+            UIA_DocumentControlTypeId => "Document",
+            UIA_EditControlTypeId => "Edit",
+            UIA_GroupControlTypeId => "Group",
+            UIA_HyperlinkControlTypeId => "Hyperlink",
+            UIA_ImageControlTypeId => "Image",
+            UIA_ListControlTypeId => "List",
+            UIA_ListItemControlTypeId => "ListItem",
+            UIA_MenuBarControlTypeId => "MenuBar",
+            UIA_MenuControlTypeId => "Menu",
+            UIA_MenuItemControlTypeId => "MenuItem",
+            UIA_PaneControlTypeId => "Pane",
+            UIA_ScrollBarControlTypeId => "ScrollBar",
+            UIA_StatusBarControlTypeId => "StatusBar",
+            UIA_TabControlTypeId => "Tab",
+            UIA_TabItemControlTypeId => "TabItem",
+            UIA_TextControlTypeId => "Text",
+            UIA_TitleBarControlTypeId => "TitleBar",
+            UIA_ToolBarControlTypeId => "ToolBar",
+            UIA_WindowControlTypeId => "Window",
+            other => return format!("ControlType{}", other.0),
+        };
+        name.to_owned()
+    }
+
+    struct Client {
+        automation: IUIAutomation,
+        walker: IUIAutomationTreeWalker,
+    }
+
+    impl Client {
+        fn children(&self, element: &Element) -> Vec<Element> {
+            let mut found = Vec::new();
+            let mut next = unsafe { self.walker.GetFirstChildElement(element) }.ok();
+            while let Some(child) = next {
+                next = unsafe { self.walker.GetNextSiblingElement(&child) }.ok();
+                found.push(child);
+            }
+            found
+        }
+
+        /// The first element under `root`, itself included, that `wanted` accepts.
+        fn find(&self, root: &Element, wanted: &dyn Fn(&Element) -> bool) -> Option<Element> {
+            if wanted(root) {
+                return Some(root.clone());
+            }
+            self.children(root)
+                .iter()
+                .find_map(|child| self.find(child, wanted))
+        }
+
+        fn find_named(&self, root: &Element, name: &str) -> Option<Element> {
+            self.find(root, &|element| {
+                text(unsafe { element.CurrentName() }) == name
+            })
+        }
+
+        fn describe(&self, element: &Element) -> String {
+            let name = text(unsafe { element.CurrentName() });
+            let control_type = unsafe { element.CurrentControlType() }.unwrap_or_default();
+            let localized = text(unsafe { element.CurrentLocalizedControlType() });
+            let mut line = format!(
+                "{} {name:?} said-as={localized:?}",
+                control_type_name(control_type)
+            );
+
+            let automation_id = text(unsafe { element.CurrentAutomationId() });
+            if !automation_id.is_empty() {
+                line.push_str(&format!(" id={automation_id:?}"));
+            }
+            let aria_role = text(unsafe { element.CurrentAriaRole() });
+            if !aria_role.is_empty() {
+                line.push_str(&format!(" aria-role={aria_role:?}"));
+            }
+            let aria_properties = text(unsafe { element.CurrentAriaProperties() });
+            if !aria_properties.is_empty() {
+                line.push_str(&format!(" aria-properties={aria_properties:?}"));
+            }
+            let level = unsafe { element.GetCurrentPropertyValue(UIA_LevelPropertyId) }
+                .ok()
+                .and_then(|value| i32::try_from(&value).ok())
+                .unwrap_or(0);
+            if level != 0 {
+                line.push_str(&format!(" level={level}"));
+            }
+            let help = text(unsafe { element.CurrentHelpText() });
+            if !help.is_empty() {
+                line.push_str(&format!(" help={help:?}"));
+            }
+
+            if !flag(unsafe { element.CurrentIsEnabled() }) {
+                line.push_str(" disabled");
+            }
+            if flag(unsafe { element.CurrentIsKeyboardFocusable() }) {
+                line.push_str(" focusable");
+            }
+            if flag(unsafe { element.CurrentHasKeyboardFocus() }) {
+                line.push_str(" HAS-KEYBOARD");
+            }
+            if let Ok(element2) = element.cast::<IUIAutomationElement2>() {
+                match unsafe { element2.CurrentLiveSetting() } {
+                    Ok(Polite) => line.push_str(" live=polite"),
+                    Ok(Assertive) => line.push_str(" live=assertive"),
+                    _ => {},
+                }
+            }
+
+            let mut patterns = Vec::new();
+            if unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            }
+            .is_ok()
+            {
+                patterns.push("Invoke".to_owned());
+            }
+            if let Ok(value) = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            } {
+                let current = text(unsafe { value.CurrentValue() });
+                patterns.push(format!("Value={current:?}"));
+            }
+            if let Ok(pattern) = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            } {
+                patterns.push(format!("Text{}", text_pattern_note(&pattern)));
+            }
+            if !patterns.is_empty() {
+                line.push_str(&format!(" patterns=[{}]", patterns.join(", ")));
+            }
+
+            if let Ok(rect) = unsafe { element.CurrentBoundingRectangle() } {
+                line.push_str(&format!(
+                    " at=({},{}) size={}x{}",
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top
+                ));
+            }
+            let framework = text(unsafe { element.CurrentFrameworkId() });
+            if !framework.is_empty() {
+                line.push_str(&format!(" framework={framework:?}"));
+            }
+            if !flag(unsafe { element.CurrentIsControlElement() }) {
+                line.push_str(" (raw view only)");
+            }
+            line
+        }
+
+        fn dump(&self, element: &Element, depth: usize) {
+            println!("{}{}", "  ".repeat(depth), self.describe(element));
+            for child in self.children(element) {
+                self.dump(&child, depth + 1);
+            }
+        }
+
+        /// The window of the process, once it has one with a name.
+        fn window_of(&self, pid: u32, wait: Duration) -> Result<Element, String> {
+            let root = unsafe { self.automation.GetRootElement() }
+                .map_err(|error| format!("no desktop element: {error}"))?;
+            let pid_value = VARIANT::from(pid.cast_signed());
+            let condition = unsafe {
+                self.automation
+                    .CreatePropertyCondition(UIA_ProcessIdPropertyId, &pid_value)
+            }
+            .map_err(|error| format!("no condition: {error}"))?;
+            let started = Instant::now();
+            loop {
+                if let Ok(windows) = unsafe { root.FindAll(TreeScope_Children, &condition) } {
+                    let count = unsafe { windows.Length() }.unwrap_or(0);
+                    for index in 0..count {
+                        let Ok(window) = (unsafe { windows.GetElement(index) }) else {
+                            continue;
+                        };
+                        if !text(unsafe { window.CurrentName() }).is_empty() {
+                            return Ok(window);
+                        }
+                    }
+                }
+                if started.elapsed() > wait {
+                    return Err(format!(
+                        "process {pid} showed no window with a name within {} s",
+                        wait.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+
+    /// What the Text pattern says: the text, how many characters are before the caret, and
+    /// what is selected.
+    fn text_pattern_note(pattern: &IUIAutomationTextPattern) -> String {
+        let Ok(document) = (unsafe { pattern.DocumentRange() }) else {
+            return String::new();
+        };
+        let mut note = format!(" text={:?}", text(unsafe { document.GetText(-1) }));
+        let selection = unsafe { pattern.GetSelection() }
+            .ok()
+            .filter(|ranges| unsafe { ranges.Length() }.unwrap_or(0) > 0)
+            .and_then(|ranges| unsafe { ranges.GetElement(0) }.ok());
+        if let Some(selection) = selection {
+            // The text from the start of the field to the start of the selection.
+            let before = unsafe { document.Clone() }.ok().and_then(|before| {
+                unsafe {
+                    before.MoveEndpointByRange(
+                        TextPatternRangeEndpoint_End,
+                        &selection,
+                        TextPatternRangeEndpoint_Start,
+                    )
+                }
+                .ok()?;
+                Some(text(unsafe { before.GetText(-1) }))
+            });
+            if let Some(before) = before {
+                note.push_str(&format!(" caret-after={}", before.chars().count()));
+            }
+            note.push_str(&format!(
+                " selected={:?}",
+                text(unsafe { selection.GetText(-1) })
+            ));
+        }
+        note
+    }
+
+    fn need(args: &mut dyn Iterator<Item = String>, what: &str) -> Result<String, String> {
+        args.next().ok_or(format!("missing {what}"))
+    }
+
+    pub fn run() -> Result<bool, String> {
+        let mut args = std::env::args().skip(1).peekable();
+        let mut pid = None;
+        let mut wait = Duration::from_secs(60);
+        while let Some(arg) = args.peek().cloned() {
+            match arg.as_str() {
+                "--pid" => {
+                    args.next();
+                    pid = args.next().and_then(|value| value.parse::<u32>().ok());
+                },
+                "--wait" => {
+                    args.next();
+                    let seconds = args
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .ok_or("--wait needs a number of seconds")?;
+                    wait = Duration::from_secs(seconds);
+                },
+                _ => break,
+            }
+        }
+        let pid = pid.ok_or("--pid PROCESS is needed")?;
+
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .map_err(|error| format!("COM did not start: {error}"))?;
+        let automation: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|error| format!("UI Automation is not available: {error}"))?;
+        // The raw view: every element the window offers. Elements that the control view
+        // leaves out are marked in the output.
+        let walker = unsafe { automation.RawViewWalker() }
+            .map_err(|error| format!("no tree walker: {error}"))?;
+        let client = Client { automation, walker };
+
+        let window = client.window_of(pid, wait)?;
+        println!(
+            "uia-dump: window {:?} of process {pid}",
+            text(unsafe { window.CurrentName() })
+        );
+
+        let mut passed = true;
+        while let Some(command) = args.next() {
+            match command.as_str() {
+                "dump" => {
+                    println!("uia-dump: the tree");
+                    client.dump(&window, 1);
+                },
+                "expect" => {
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let found = client.find(&window, &|element| {
+                        text(unsafe { element.CurrentName() }) == name &&
+                            control_type_name(
+                                unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                            ) == wanted_type
+                    });
+                    match found {
+                        Some(element) => {
+                            let said = text(unsafe { element.CurrentLocalizedControlType() });
+                            println!(
+                                "uia-dump: PASS expect {wanted_type} {name:?}: name and type \
+                                 as a screen reader pairs them: \"{name}, {said}\""
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!("uia-dump: FAIL expect {wanted_type} {name:?}: not found");
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-heading" => {
+                    let name = need(&mut args, "a name")?;
+                    let found = client.find(&window, &|element| {
+                        text(unsafe { element.CurrentName() }) == name &&
+                            text(unsafe { element.CurrentAriaRole() }) == "heading"
+                    });
+                    match found {
+                        Some(element) => {
+                            println!("uia-dump: PASS expect-heading {name:?}");
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!("uia-dump: FAIL expect-heading {name:?}: not found");
+                            passed = false;
+                        },
+                    }
+                },
+                "invoke" => {
+                    let name = need(&mut args, "a name")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(
+                                UIA_InvokePatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe { pattern.Invoke() })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: invoke {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                "set-value" => {
+                    let name = need(&mut args, "a name")?;
+                    let value = need(&mut args, "a value")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationValuePattern>(
+                                UIA_ValuePatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe {
+                            pattern.SetValue(&BSTR::from(value.as_str()))
+                        })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: set-value {name:?} to {value:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                "select-text" => {
+                    let name = need(&mut args, "a name")?;
+                    let start: i32 = need(&mut args, "a start")?
+                        .parse()
+                        .map_err(|_| "select-text needs two numbers")?;
+                    let end: i32 = need(&mut args, "an end")?
+                        .parse()
+                        .map_err(|_| "select-text needs two numbers")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        let pattern = unsafe {
+                            element
+                                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                        }
+                        .ok()?;
+                        let range = unsafe { pattern.DocumentRange() }.ok()?;
+                        unsafe {
+                            // Shrink the range to the start of the text, then stretch it.
+                            range
+                                .MoveEndpointByRange(
+                                    TextPatternRangeEndpoint_End,
+                                    &range,
+                                    TextPatternRangeEndpoint_Start,
+                                )
+                                .ok()?;
+                            range
+                                .MoveEndpointByUnit(
+                                    TextPatternRangeEndpoint_End,
+                                    TextUnit_Character,
+                                    end,
+                                )
+                                .ok()?;
+                            range
+                                .MoveEndpointByUnit(
+                                    TextPatternRangeEndpoint_Start,
+                                    TextUnit_Character,
+                                    start,
+                                )
+                                .ok()?;
+                            let wanted = text(range.GetText(-1));
+                            range.Select().ok()?;
+                            Some(wanted)
+                        }
+                    });
+                    match &done {
+                        Some(wanted) => println!(
+                            "uia-dump: select-text {name:?} {start} {end}: asked for {wanted:?}"
+                        ),
+                        None => println!("uia-dump: select-text {name:?} {start} {end}: FAILED"),
+                    }
+                    passed &= done.is_some();
+                },
+                "focus" => {
+                    let name = need(&mut args, "a name")?;
+                    let done = client
+                        .find_named(&window, &name)
+                        .and_then(|element| unsafe { element.SetFocus() }.ok());
+                    println!(
+                        "uia-dump: focus {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                "focused" => match unsafe { client.automation.GetFocusedElement() } {
+                    Ok(element) => println!(
+                        "uia-dump: the keyboard is on: {}",
+                        client.describe(&element)
+                    ),
+                    Err(error) => println!("uia-dump: no focused element: {error}"),
+                },
+                "resize" => {
+                    let width: i32 = need(&mut args, "a width")?
+                        .parse()
+                        .map_err(|_| "resize needs a width in pixels")?;
+                    let height: i32 = need(&mut args, "a height")?
+                        .parse()
+                        .map_err(|_| "resize needs a height in pixels")?;
+                    let done = unsafe { window.CurrentNativeWindowHandle() }
+                        .and_then(|handle| unsafe {
+                            SetWindowPos(
+                                handle,
+                                None,
+                                0,
+                                0,
+                                width,
+                                height,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            )
+                        })
+                        .ok();
+                    println!(
+                        "uia-dump: resize to {width}x{height}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                "sleep" => {
+                    let milliseconds = need(&mut args, "a number of milliseconds")?
+                        .parse()
+                        .map_err(|_| "sleep needs a number of milliseconds")?;
+                    std::thread::sleep(Duration::from_millis(milliseconds));
+                },
+                other => return Err(format!("unknown command: {other}")),
+            }
+        }
+        Ok(passed)
+    }
+}
