@@ -27,10 +27,12 @@ use std::ptr::{self, NonNull};
 
 use boa_gc::{Finalize, Gc, Trace as BoaTrace, Tracer};
 
+pub use super::collections::{RootableVec, RootedTraceableBox, RootedVec};
 use super::context::{NoGC, RawJSContext};
 use super::jsapi::{JSObject, JSString, JSTracer};
 use super::jsval::JSVal;
 use super::object::{ObjBox, StrBox, object_from_raw, string_from_raw};
+use super::roots;
 
 /// The counted handle that a rooting slot holds for the value in it. Dropping it gives the count
 /// back. Only Boa's collector reads it, through `Trace`, and only when the slot sits inside an
@@ -291,6 +293,8 @@ impl<T: RootKind> Rooted<T> {
         let keep = T::keep(&value);
         self.keep = keep;
         self.value = value;
+        // If this slot's value is a raw value root (`AddRawValueRoot`), the root follows it.
+        roots::follow(&raw const self.value as usize, || T::keep(&self.value));
     }
 }
 
@@ -602,6 +606,32 @@ unsafe impl<T: GCMethods + Copy> BoaTrace for Heap<T> {
         Finalize::finalize(self);
         // SAFETY: nothing else borrows the slot while the collector runs.
         BoaTrace::run_finalizer(unsafe { &*self.slot.get() });
+    }
+}
+
+impl<T: Traceable + BoaTrace + 'static> Finalize for RootedTraceableBox<T> {}
+
+// SAFETY: the one thing that a `RootedTraceableBox` owns is its contents, and each method hands the
+// call on to them, as `Box<T>` does in Boa. So a box outside Boa's heap is traced by nothing and
+// whatever handles it holds are roots; a box that is a field of an object in the collector reports
+// its contents with the object, and they are not roots there, and are given back when the object
+// goes (`run_finalizer`; without it a handle in a swept object keeps its count, and what it points
+// at is never freed). SpiderMonkey roots the box wherever it is; see the pull request's list of
+// differences.
+unsafe impl<T: Traceable + BoaTrace + 'static> BoaTrace for RootedTraceableBox<T> {
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        // SAFETY: as for the caller, which is the collector.
+        unsafe { BoaTrace::trace(&**self, tracer) }
+    }
+
+    unsafe fn trace_non_roots(&self) {
+        // SAFETY: as above.
+        unsafe { BoaTrace::trace_non_roots(&**self) }
+    }
+
+    fn run_finalizer(&self) {
+        Finalize::finalize(self);
+        BoaTrace::run_finalizer(&**self);
     }
 }
 
