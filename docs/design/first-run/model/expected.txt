@@ -4,27 +4,65 @@
 | Before you start                                               Step 1 of 2 |
 |                                                                            |
 | Privacy notice                                                             |
-|   [PLACEHOLDER: the short privacy notice, in a few plain sentences. To be  |
-|   written by a lawyer and the owner.]                                      |
+|   [PLACEHOLDER: the short privacy notice, about eight lines of plain       |
+|   sentences. To be written by a lawyer and the owner.]                     |
+|   .                                                                        |
+|   .                                                                        |
+|   .                                                                        |
+|   .                                  (room for about eight lines in all)   |
+|   .                                                                        |
+|   .                                                                        |
 |   [ Read the full privacy notice ]                                         |
 |                                                                            |
 | Terms of use                                                               |
-|   [PLACEHOLDER: one or two sentences that say what the terms of use are.   |
-|   To be written by a lawyer and the owner.]                                |
+|   [PLACEHOLDER: a few lines that say what the terms of use are. To be      |
+|   written by a lawyer and the owner.]                                      |
 |   [ Read the full terms of use ]                                           |
 |                                                                            |
 | [PLACEHOLDER: the sentence that says what choosing "Accept and continue"   |
-| means. To be written by a lawyer and the owner.]                           |
+| means: that the person agrees to the terms of use, and that the privacy    |
+| notice is information. To be written by a lawyer and the owner.]           |
 |                                                                            |
 | If you quit, nothing is saved on this computer and nothing is sent.        |
 |                                                                            |
 | [ Quit ]                                           [ Accept and continue ] |
 +----------------------------------------------------------------------------+
 
+== Section 5.5: step 1, shown again ==
++----------------------------------------------------------------------------+
+| The terms of use have changed                                              |
+|                                                                            |
+| What has changed                                                           |
+|   Terms of use: [the line that says what changed, which comes with         |
+|   terms-0002 in the list of versions]                                      |
+|                                                                            |
+| Privacy notice                                                             |
+|   ... the short notice and its button, as in section 5.1 ...               |
+|                                                                            |
+| Terms of use                                                               |
+|   ... the lines about the terms and their button, as in section 5.1 ...    |
+|                                                                            |
+| [PLACEHOLDER: the sentence that says what choosing "Accept and continue"   |
+| means: that the person agrees to the terms of use, and that the privacy    |
+| notice is information. To be written by a lawyer and the owner.]           |
+|                                                                            |
+| If you quit, nothing on this computer changes and nothing is sent. Your    |
+| bookmarks, history and settings stay as they are.                          |
+|                                                                            |
+| [ Quit ]                                           [ Accept and continue ] |
++----------------------------------------------------------------------------+
+
+== Section 5.5: the three cases ==
+| What changed | Heading, and title of the window | Under "What has changed" | The sentence on what accepting means | Buttons |
+| --- | --- | --- | --- | --- |
+| The terms | "The terms of use have changed" | One line for each version of the terms that matters | shown | "Quit", "Accept and continue" |
+| Only the privacy notice | "The privacy notice has changed" | One line for each version of the notice that matters | left out | "Quit", "Continue" |
+| Both | "The terms of use and the privacy notice have changed" | The lines of both, those of the terms first | shown | "Quit", "Accept and continue" |
+
 == Section 5.3: a full text ==
 +----------------------------------------------------------------------------+
 | Terms of use                                                               |
-| Version: terms-0000                                                        |
+| Version: terms-0001                                                        |
 |                                                                            |
 |   [PLACEHOLDER: the full terms of use. To be written by a lawyer and the   |
 |   owner.]                                                                  |
@@ -32,7 +70,7 @@
 |   .                                              (the text scrolls here)   |
 |   .                                                                        |
 |                                                                            |
-| This text is also at https://example.org/terms/terms-0000                  |
+| This text is also at https://example.org/terms/terms-0001                  |
 |                                                                            |
 | [ Back ]                                                  [ Copy address ] |
 +----------------------------------------------------------------------------+
@@ -80,7 +118,7 @@
 | 2 | The Windows installer, run with its screens; the same account starts the browser | nothing | yes | The installer asked, and this account answered (FI2) |
 | 3 | The Windows installer, run without its screens (a silent install) | step 1 and step 2 | yes | Nothing was handed over (FI3) |
 | 4 | The installer asked Ana; Ben, who has another account on the computer, starts the browser | step 1 and step 2 | yes | The installer's answers belong to another account (FI2) |
-| 5 | The installer asked, and the browser was replaced by a newer one, with newer texts, before its first start | step 1 | yes | The texts handed over are not the texts this browser carries (FI4) |
+| 5 | The installer asked, and the browser was replaced by a newer one before its first start, with newer terms that are a change that matters | step 1 | yes | The texts handed over differ from this browser's in a way that matters (FI4) |
 | 6 | The installer's hand-over holds the texts and no mode | step 2 | yes | No mode was handed over (FI4) |
 | 7 | The installer's hand-over cannot be read | step 1 and step 2 | yes | The hand-over holds neither answer (FI4) |
 | 8 | The person quit at step 1 last time | step 1 and step 2 | yes | Quitting wrote nothing (FR5) |
@@ -88,6 +126,15 @@
 | 10 | The screen was finished on an earlier start | nothing | no | The record is there (FR1) |
 | 11 | The person deleted the profile folder | step 1 and step 2 | yes | The record went with the folder (FR1) |
 | 12 | The window's self-check (`--check`), in its throwaway profile | nothing | no | The window's self-check is not use by a person (FR10) |
+| 13 | The screen was finished; an update brought new terms, marked as a change that matters | step 1 again, with "Accept and continue" | no | The terms changed in a way that matters (FR11) |
+| 14 | The screen was finished; an update brought a new privacy notice, marked as a change that matters; the terms are the same | step 1 again, with "Continue" | no | The privacy notice changed in a way that matters (FR11) |
+| 15 | The screen was finished; an update brought new versions of both texts in which only the wording was corrected | nothing | no | Only the wording changed: a line under About, and no screen (FR11) |
+| 16 | The screen was finished; two updates were installed before the next start, the first with a change to the terms that matters, the second with a correction of their wording | step 1 again, with "Accept and continue" | no | The terms changed in a way that matters (FR11) |
+| 17 | The person quit at step 1 shown again last time | step 1 again, with "Accept and continue" | no | Quitting wrote nothing: the record is as it was (FR11) |
+| 18 | Step 1 shown again was finished on an earlier start | nothing | no | The record names the texts this browser carries (FR11) |
+| 19 | An older browser was put back over a newer one: the record names terms that it does not know | step 1 again, with "Accept and continue" | no | The record names a text that this browser does not know (FR11) |
+| 20 | The screen was finished; an update brought new terms and a new privacy notice, both marked as changes that matter | step 1 again, with "Accept and continue" | no | Both texts changed in a way that matters (FR11) |
+| 21 | The installer asked, and the browser was replaced by a newer one before its first start, with texts in which only the wording was corrected | nothing | yes | The texts handed over differ from this browser's only in wording (FI4) |
 
 == Section 7.1: what each mode sets ==
 | Setting | What it decides | User-friendly | Privacy first | Leaves the computer in User-friendly | Leaves the computer in Privacy first |
@@ -147,6 +194,8 @@
 | The full terms | the heading | the text, "Copy address", "Back" | the text again | back to step 1, with focus on "Read the full terms of use" |
 | Step 2 | the heading | the two modes, "Compare the two modes", "Quit", "Back", "Start browsing" | the two modes again | does nothing |
 | The comparison | the heading | the table, "Back" | the table again | back to step 2, with focus on "Compare the two modes" |
+| Step 1, shown again because the terms changed | the heading | "Read the full privacy notice", "Read the full terms of use", "Quit", "Accept and continue" | "Read the full privacy notice" again | does nothing |
+| Step 1, shown again because only the privacy notice changed | the heading | "Read the full privacy notice", "Read the full terms of use", "Quit", "Continue" | "Read the full privacy notice" again | does nothing |
 
 == Section 10.3: the screen from the keyboard, worked ==
 | # | The person | Keys | Ends | Written to the profile | Sent | Opened |
@@ -159,26 +208,30 @@
 | 6 | Accepts, then quits at step 2 | Tab, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
 | 7 | Accepts, chooses Privacy first, then closes the window | Tab, Tab, Tab, Tab, Enter, Tab, Down, Close | The program has ended | nothing | nothing | nothing |
 | 8 | Accepts, and presses "Start browsing" with nothing chosen | Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | Still on step 2; the message "Choose User-friendly or Privacy first to continue."; focus on the two modes | nothing | nothing | nothing |
-| 9 | Accepts, chooses User-friendly with Space, starts | Tab, Tab, Tab, Tab, Enter, Tab, Space, Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode user-friendly, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
-| 10 | Accepts, chooses Privacy first with the Down key, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
-| 11 | Accepts, chooses Privacy first, goes back to step 1, accepts again, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
-| 12 | Was started with an address, and finishes | Tab, Tab, Tab, Tab, Enter, Tab, Space, Shift+Tab, Enter | The browser's window is open | the record: mode user-friendly, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page, then `https://example.org/guide/start` |
+| 9 | Accepts, chooses User-friendly with Space, starts | Tab, Tab, Tab, Tab, Enter, Tab, Space, Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode user-friendly; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 10 | Accepts, chooses Privacy first with the Down key, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 11 | Accepts, chooses Privacy first, goes back to step 1, accepts again, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 12 | Was started with an address, and finishes | Tab, Tab, Tab, Tab, Enter, Tab, Space, Shift+Tab, Enter | The browser's window is open | the record: mode user-friendly; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page, then `https://example.org/guide/start` |
 | 13 | Was started with an address, and quits | Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
-| 14 | The installer asked for the mode only; accepts | Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 14 | The installer asked for the mode only; accepts | Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode privacy-first; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 15 | Step 1 is shown again because the terms changed; accepts | Tab, Tab, Tab, Tab, Enter | The browser's window is open | one more entry in the record: accepted terms-0002, shown privacy-0001, 2027-03-01 | nothing | what an ordinary start opens |
+| 16 | Step 1 is shown again because the terms changed; quits | Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
+| 17 | Step 1 is shown again because only the privacy notice changed; continues | Tab, Tab, Tab, Tab, Enter | The browser's window is open | one more entry in the record: shown privacy-0002, 2027-03-01 | nothing | what an ordinary start opens |
+| 18 | Step 1 is shown again, and the browser was started with an address; closes the window | Close | The program has ended | nothing | nothing | nothing |
 
 == Section 12: every word of the screen ==
 | Name | Text | Where |
 | --- | --- | --- |
 | `window_title` | Before you start | The title of the window, followed by the application's name, which comes from the one constant that holds it |
-| `step` | Step {n} of {total} | Top right of both steps; when the installer has answered one step, the line is left out |
+| `step` | Step {n} of {total} | Top right of both steps; left out when the installer has answered one step, and at step 1 shown again |
 | `s1_heading` | Before you start | Step 1, heading |
 | `s1_privacy_heading` | Privacy notice | Step 1, heading of the first part |
-| `s1_privacy_short` | [PLACEHOLDER: the short privacy notice, in a few plain sentences. To be written by a lawyer and the owner.] | Step 1, the short notice |
+| `s1_privacy_short` | [PLACEHOLDER: the short privacy notice, about eight lines of plain sentences. To be written by a lawyer and the owner.] | Step 1, the short notice |
 | `s1_read_privacy` | Read the full privacy notice | Step 1, button |
 | `s1_terms_heading` | Terms of use | Step 1, heading of the second part |
-| `s1_terms_short` | [PLACEHOLDER: one or two sentences that say what the terms of use are. To be written by a lawyer and the owner.] | Step 1, under that heading |
+| `s1_terms_short` | [PLACEHOLDER: a few lines that say what the terms of use are. To be written by a lawyer and the owner.] | Step 1, under that heading |
 | `s1_read_terms` | Read the full terms of use | Step 1, button |
-| `s1_accept_meaning` | [PLACEHOLDER: the sentence that says what choosing "Accept and continue" means. To be written by a lawyer and the owner.] | Step 1, above the buttons |
+| `s1_accept_meaning` | [PLACEHOLDER: the sentence that says what choosing "Accept and continue" means: that the person agrees to the terms of use, and that the privacy notice is information. To be written by a lawyer and the owner.] | Step 1, above the buttons |
 | `quit_note` | If you quit, nothing is saved on this computer and nothing is sent. | Both steps, above the buttons |
 | `quit` | Quit | Both steps, button |
 | `accept` | Accept and continue | Step 1, button |
@@ -191,6 +244,12 @@
 | `full_address` | This text is also at {address} | Both full texts, under the text |
 | `copy_address` | Copy address | Both full texts, button |
 | `address_copied` | Address copied. | Both full texts, said after the button is pressed |
+| `again_heading_terms` | The terms of use have changed | Step 1 shown again (FR11), heading and title of the window, when the terms changed |
+| `again_heading_privacy` | The privacy notice has changed | Step 1 shown again, heading and title of the window, when only the privacy notice changed |
+| `again_heading_both` | The terms of use and the privacy notice have changed | Step 1 shown again, heading and title of the window, when both changed |
+| `again_what` | What has changed | Step 1 shown again, above the lines that say what changed |
+| `quit_note_again` | If you quit, nothing on this computer changes and nothing is sent. Your bookmarks, history and settings stay as they are. | Step 1 shown again, above the buttons, in the place of `quit_note` |
+| `continue` | Continue | Step 1 shown again, button, in the place of `accept` when only the privacy notice changed |
 | `s2_heading` | Choose a protection mode | Step 2, heading |
 | `s2_intro` | Both modes block ads and trackers, and neither sends anything about you to the makers of this browser. You can change the mode later in Settings, under Privacy and protection. | Step 2, under the heading |
 | `mode_group` | Protection mode | Step 2, the name of the group of two choices |
@@ -223,5 +282,5 @@
 | `cmp_makers_both` | Nothing | The comparison, row 5, both modes |
 
 == Check ==
-52 strings, 5 of them placeholders; User-friendly: 43 words, Privacy first: 53 words, longest sentence 24 words; 4 settings set by a mode, for 4 of which the engine cannot carry out both values today; 12 starts, 14 runs, 5 switches, 5 closes; effective values with nothing changed: partitioned/off/off/standard and blocked/on/on/strict
+58 strings, 5 of them placeholders; User-friendly: 43 words, Privacy first: 53 words, longest sentence 24 words; 4 settings set by a mode, for 4 of which the engine cannot carry out both values today; 21 starts, 18 runs, 5 switches, 5 closes; effective values with nothing changed: partitioned/off/off/standard and blocked/on/on/strict
 model checks: all passed

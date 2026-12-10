@@ -257,10 +257,35 @@ Two things to know about this mode:
 - **A servoshell that is killed leaves its content processes running** (measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it also ends the content processes, on Linux only. A `preck-headless` that is itself killed with SIGKILL leaves them behind on every system.
 - **Isolation is unchanged.** Cookies, storage and the HTTP cache stay in the servoshell process, not in the content processes, and the isolation check passes in both modes.
 
+## The terms of use and the privacy notice
+
+**None of this is built yet.** It is what a build of `preck-headless` owes before it is published for anyone to download. (Changed after the legal review of the first-run screen, #172: this section is new, and issue #175 asked for it.) A build that a developer makes from this repository, which is the only kind there is today, has none of it.
+
+The browser shows its privacy notice and its terms of use on a screen before first use ([design/first-run.md](design/first-run.md)). `preck-headless` has no window and is started by scripts, so it cannot show that screen, and it does not stop to ask anything: a program that waited for an answer would break every script that runs it, the project's own tests among them. The two texts reach the people who run a published build by notice instead, in three ways.
+
+| What | How | Today |
+| --- | --- | --- |
+| Two commands that print the texts | `preck-headless terms` prints the terms of use, and `preck-headless privacy` prints the privacy notice, on standard output, with exit code 0 | Not built |
+| A line in the help and in the version output | `--help`, the usage text that is printed when no command is given, and `--version` each end with one line. It points to the terms of use and the privacy notice, and names the two commands. What else it says is for a lawyer and the owner | Not built. There is no `--version` yet |
+| The files in every package | `TERMS.txt` and `PRIVACY.txt` beside the program, in every package that is published, of whatever kind. They are the same two files, under the same names, as beside the browser ([rule FN7 of the first-run screen](design/first-run.md#52-the-rules)) | Not built. No package is made yet |
+
+What each of them owes:
+
+- **The two commands need nothing but the program.** The texts are inside it. The commands start no engine, look for no servoshell, make no profile, open no connection and write no file, so they work on a machine with no network and before anything else has been run. `terms` prints what `TERMS.txt` holds and `privacy` what `PRIVACY.txt` holds, with the identifier of the text (of the form `terms-0001` or `privacy-0001`) as the first line, and nothing else.
+- **`terms` and `privacy` are commands, like `load` and `smoke`,** and not options, so that the usage text lists them with the others. The two names are a proposal.
+- **The line is the same in the help, in the usage text and in the version output, and it is the last line,** so that it is still on the screen when the output has scrolled past. It is legal wording. Until a lawyer and the owner have approved it, it is a placeholder that says so in capitals, like the texts themselves.
+- **The texts are placeholders today.** Their drafts are not approved and are not in this repository. A build with the word PLACEHOLDER in either text, in either file or in the line must not be published: the release check of the first-run screen ([its rule FN9](design/first-run.md#52-the-rules) and [its test FT5](design/first-run.md#135-ft5-the-words)) covers this program too.
+- **The files and the commands give the same text.** A test compares what `terms` prints with `TERMS.txt`, and what `privacy` prints with `PRIVACY.txt`.
+- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well. That is #179.
+- **The program keeps no record** that anyone read or accepted anything. Each run has a throw-away profile ([Isolation](#isolation)), and nothing is sent.
+
+Whether notice of this kind is enough for this program is one of the two questions of the legal review that are left to a qualified lawyer (#172). If the answer asks for more, this section changes.
+
 ## What is not there yet
 
 Each of these is a later issue.
 
+- **The terms of use and the privacy notice:** the two commands that print them, the line in the help and version output, `--version` itself, and the two files in every package ([above](#the-terms-of-use-and-the-privacy-notice)). They are owed before a build is published.
 - The Chrome DevTools Protocol server and the Model Context Protocol server.
 - Markdown and accessibility-tree output of a page.
 - PDF output.

@@ -17,6 +17,7 @@ import {
   SETTINGS,
   STRINGS,
   STRING_USE,
+  againView,
   atClose,
   begin,
   changed,
@@ -39,6 +40,7 @@ const check = (ok, what) => {
 // ---------- Drawings ----------
 
 const WIDTH = 74;
+const NOTICE_WORD = "eight";
 
 function wrap(text, width) {
   const lines = [];
@@ -63,13 +65,26 @@ const button = (id) => `[ ${STRINGS[id]} ]`;
 const step = (n) => STRINGS.step.replace("{n}", n).replace("{total}", 2);
 const box = (lines) => [edge, ...lines.flat(), edge].join("\n");
 
+// Section 5.1: the short notice takes about eight lines at this width. The
+// placeholder is shorter, so the drawing leaves the room and says so.
+const NOTICE_LINES = 8;
+function withRoom(lines, total, note) {
+  const out = [...lines];
+  const middle = lines.length + Math.floor((total - lines.length) / 2);
+  while (out.length < total) {
+    const dot = "  .";
+    out.push(pad(out.length === middle ? dot + " ".repeat(WIDTH - dot.length - note.length - 2) + note : dot));
+  }
+  return out;
+}
+
 section("Section 5.1: step 1");
 console.log(
   box([
     ends(STRINGS.s1_heading, step(1)),
     pad(""),
     pad(STRINGS.s1_privacy_heading),
-    para(STRINGS.s1_privacy_short, 2),
+    withRoom(para(STRINGS.s1_privacy_short, 2), NOTICE_LINES, `(room for about ${NOTICE_WORD} lines in all)`),
     pad(`  ${button("s1_read_privacy")}`),
     pad(""),
     pad(STRINGS.s1_terms_heading),
@@ -84,18 +99,54 @@ console.log(
   ]),
 );
 
+// FR11. The identifiers, the date and the line in square brackets are made up.
+section("Section 5.5: step 1, shown again");
+console.log(
+  box([
+    pad(STRINGS[againView({ terms: true, privacy: false }).heading]),
+    pad(""),
+    pad(STRINGS.again_what),
+    para(`${STRINGS.s1_terms_heading}: [the line that says what changed, which comes with terms-0002 in the list of versions]`, 2),
+    pad(""),
+    pad(STRINGS.s1_privacy_heading),
+    pad("  ... the short notice and its button, as in section 5.1 ..."),
+    pad(""),
+    pad(STRINGS.s1_terms_heading),
+    pad("  ... the lines about the terms and their button, as in section 5.1 ..."),
+    pad(""),
+    para(STRINGS.s1_accept_meaning),
+    pad(""),
+    para(STRINGS.quit_note_again),
+    pad(""),
+    ends(button("quit"), button("accept")),
+  ]),
+);
+
+section("Section 5.5: the three cases");
+console.log(row(["What changed", "Heading, and title of the window", `Under "${STRINGS.again_what}"`, "The sentence on what accepting means", "Buttons"]));
+console.log(row(["---", "---", "---", "---", "---"]));
+for (const [what, again, lines] of [
+  ["The terms", { terms: true, privacy: false }, "One line for each version of the terms that matters"],
+  ["Only the privacy notice", { terms: false, privacy: true }, "One line for each version of the notice that matters"],
+  ["Both", { terms: true, privacy: true }, "The lines of both, those of the terms first"],
+]) {
+  const view = againView(again);
+  console.log(row([what, `"${STRINGS[view.heading]}"`, lines, view.accepts ? "shown" : "left out", `"${STRINGS.quit}", "${STRINGS[view.button]}"`]));
+}
+check(againView({ terms: false, privacy: true }).button === "continue" && !againView({ terms: false, privacy: true }).accepts, "a changed notice alone has something to accept");
+
 section("Section 5.3: a full text");
 console.log(
   box([
     pad(STRINGS.full_terms_heading),
-    pad(STRINGS.full_version.replace("{id}", "terms-0000")),
+    pad(STRINGS.full_version.replace("{id}", "terms-0001")),
     pad(""),
     para(STRINGS.full_terms_text, 2),
     pad("  ."),
     pad("  .                                              (the text scrolls here)"),
     pad("  ."),
     pad(""),
-    para(STRINGS.full_address.replace("{address}", "https://example.org/terms/terms-0000")),
+    para(STRINGS.full_address.replace("{address}", "https://example.org/terms/terms-0001")),
     pad(""),
     ends(button("back"), button("copy_address")),
   ]),
@@ -135,13 +186,26 @@ console.log(row([STRINGS.cmp_makers, STRINGS.cmp_makers_both, STRINGS.cmp_makers
 
 const shipped = { terms_id: "terms-0001", privacy_id: "privacy-0001" };
 const answered = { account: "ana", mode: "privacy-first", ...shipped };
-const done = { done: true, mode: "user-friendly", ...shipped, accepted_on: "2026-12-10", asked_by: "browser" };
+const first = { ...shipped, on: "2026-12-10", asked_by: "browser" };
+const done = { done: true, mode: "user-friendly", entries: [first] };
+// FR11: later versions of the texts, made up. `matters` is set by those who
+// write a version, not by the program.
+const newer = { terms_id: "terms-0002", privacy_id: "privacy-0001" };
+const v = (id, matters = false) => ({ id, matters });
+const termsChanged = { terms: [v("terms-0001"), v("terms-0002", true)], privacy: [v("privacy-0001")] };
+const noticeChanged = { terms: [v("terms-0001")], privacy: [v("privacy-0001"), v("privacy-0002", true)] };
+const wordingOnly = { terms: [v("terms-0001"), v("terms-0002")], privacy: [v("privacy-0001"), v("privacy-0002")] };
+const twoUpdates = { terms: [v("terms-0001"), v("terms-0002", true), v("terms-0003")], privacy: [v("privacy-0001")] };
+const bothChanged = { terms: [v("terms-0001"), v("terms-0002", true)], privacy: [v("privacy-0001"), v("privacy-0002", true)] };
+const carried = (versions) => ({ versions, shipped: { terms_id: versions.terms.at(-1).id, privacy_id: versions.privacy.at(-1).id } });
+const acceptedAgain = { ...done, entries: [first, { ...newer, on: "2027-03-01", asked_by: "browser" }] };
+const fromLater = { ...done, entries: [{ terms_id: "terms-0003", privacy_id: "privacy-0001", on: "2026-12-10", asked_by: "browser" }] };
 const starts = [
   ["A zip, or a Linux package: there is no installer", {}],
   ["The Windows installer, run with its screens; the same account starts the browser", { handover: answered }],
   ["The Windows installer, run without its screens (a silent install)", {}],
   ["The installer asked Ana; Ben, who has another account on the computer, starts the browser", { account: "ben", handover: answered }],
-  ["The installer asked, and the browser was replaced by a newer one, with newer texts, before its first start", { handover: { ...answered, terms_id: "terms-0000" } }],
+  ["The installer asked, and the browser was replaced by a newer one before its first start, with newer terms that are a change that matters", { handover: answered, ...carried(termsChanged) }],
   ["The installer's hand-over holds the texts and no mode", { handover: { account: "ana", ...shipped } }],
   ["The installer's hand-over cannot be read", { handover: { account: "ana" } }],
   ["The person quit at step 1 last time", {}, "Quitting wrote nothing (FR5)"],
@@ -149,19 +213,34 @@ const starts = [
   ["The screen was finished on an earlier start", { record: done }],
   ["The person deleted the profile folder", {}, "The record went with the folder (FR1)"],
   ["The window's self-check (`--check`), in its throwaway profile", { selfCheck: true }],
+  ["The screen was finished; an update brought new terms, marked as a change that matters", { record: done, ...carried(termsChanged) }],
+  ["The screen was finished; an update brought a new privacy notice, marked as a change that matters; the terms are the same", { record: done, ...carried(noticeChanged) }],
+  ["The screen was finished; an update brought new versions of both texts in which only the wording was corrected", { record: done, ...carried(wordingOnly) }],
+  ["The screen was finished; two updates were installed before the next start, the first with a change to the terms that matters, the second with a correction of their wording", { record: done, ...carried(twoUpdates) }],
+  ["The person quit at step 1 shown again last time", { record: done, ...carried(termsChanged) }, "Quitting wrote nothing: the record is as it was (FR11)"],
+  ["Step 1 shown again was finished on an earlier start", { record: acceptedAgain, ...carried(termsChanged) }, "The record names the texts this browser carries (FR11)"],
+  ["An older browser was put back over a newer one: the record names terms that it does not know", { record: fromLater, ...carried(termsChanged) }],
+  ["The screen was finished; an update brought new terms and a new privacy notice, both marked as changes that matter", { record: done, ...carried(bothChanged) }],
+  ["The installer asked, and the browser was replaced by a newer one before its first start, with texts in which only the wording was corrected", { handover: answered, ...carried(wordingOnly) }, "The texts handed over differ from this browser's only in wording (FI4)"],
 ];
 const stepName = { terms: "step 1", mode: "step 2" };
+const shownAgain = (again) => `step 1 again, with ${CONTROL_NAME[againView(again).button]}`;
 
 section("Section 3.3: when the screen is shown");
 console.log(row(["#", "The start", "The screen shows", "Then the welcome page", "Why"]));
 console.log(row(["---", "---", "---", "---", "---"]));
 starts.forEach(([what, given, why], index) => {
   const result = firstStart({ shipped, ...given });
-  const shows = result.steps.length === 0 ? "nothing" : result.steps.map((s) => stepName[s]).join(" and ");
+  const shows = result.steps.length === 0 ? "nothing" : result.again ? shownAgain(result.again) : result.steps.map((s) => stepName[s]).join(" and ");
   console.log(row([index + 1, what, shows, result.welcome ? "yes" : "no", why ?? result.why]));
 });
 check(firstStart({ shipped, handover: answered }).steps.length === 0, "a full hand-over still shows a step");
 check(firstStart({ shipped }).steps.join() === "terms,mode", "no hand-over does not show both steps");
+check(firstStart({ record: done, ...carried(wordingOnly) }).steps.length === 0, "a correction of wording shows a screen");
+check(firstStart({ record: done, ...carried(noticeChanged) }).again.terms === false, "a changed notice asks for the terms to be accepted again");
+check(firstStart({ record: done, ...carried(termsChanged) }).welcome === false, "step 1 shown again leads to the welcome page");
+check(firstStart({ handover: answered, ...carried(wordingOnly) }).steps.length === 0, "a hand-over that is behind only by a correction of wording shows a step");
+check(firstStart({ handover: answered, ...carried(termsChanged) }).steps.join() === "terms", "a hand-over with older terms that matter does not show step 1");
 
 // ---------- Section 7: what each mode sets ----------
 
@@ -239,18 +318,27 @@ check(atClose({ mode: "privacy-first", keep: ["example.org"] }, data)[2].deleted
 
 const fresh = (extra = {}) => begin({ shipped, today: "2026-12-10", ...extra });
 const VIEW_NAME = { step1: "Step 1", privacy: "The full privacy notice", terms: "The full terms", step2: "Step 2", compare: "The comparison" };
+// FR11: step 1 shown again, in a profile whose record is `done`.
+const againTerms = { steps: ["terms"], again: { terms: true, privacy: false }, record: done, shipped: newer, today: "2027-03-01" };
+const againNotice = { steps: ["terms"], again: { terms: false, privacy: true }, record: done, shipped: { terms_id: "terms-0001", privacy_id: "privacy-0002" }, today: "2027-03-01" };
 const views = [
   ["step1", fresh()],
   ["privacy", run(fresh(), ["Tab", "Enter"])],
   ["terms", run(fresh(), ["Tab", "Tab", "Enter"])],
   ["step2", run(fresh(), ["Tab", "Tab", "Tab", "Tab", "Enter"])],
   ["compare", run(fresh(), ["Tab", "Tab", "Tab", "Tab", "Enter", "Tab", "Tab", "Enter"])],
+  ["step1", fresh(againTerms), "Step 1, shown again because the terms changed"],
+  ["step1", fresh(againNotice), "Step 1, shown again because only the privacy notice changed"],
 ];
+// FR11: a changed notice is shown and not accepted; changed terms are accepted.
+check(controls(fresh(againNotice)).includes("continue") && !controls(fresh(againNotice)).includes("accept"), "a changed notice alone offers \"Accept and continue\"");
+check(controls(fresh(againTerms)).includes("accept") && !controls(fresh(againTerms)).includes("continue"), "changed terms offer \"Continue\"");
+check(!controls(fresh()).includes("continue"), "the first run offers \"Continue\"");
 
 section("Section 10.2: focus order");
 console.log(row(["View", "Focus when it opens", "Tab goes to, in this order", "Then", "Escape"]));
 console.log(row(["---", "---", "---", "---", "---"]));
-for (const [view, state] of views) {
+for (const [view, state, name] of views) {
   check(state.view === view, `the keys did not reach ${view}`);
   const order = [];
   let s = state;
@@ -270,7 +358,7 @@ for (const [view, state] of views) {
   check(reverse.reverse().join() === order.join(), `Shift+Tab is not Tab backwards in ${view}`);
   const escaped = press(state, "Escape");
   const escape = escaped.view === state.view ? "does nothing" : `back to ${VIEW_NAME[escaped.view].toLowerCase()}, with focus on ${CONTROL_NAME[escaped.focus]}`;
-  console.log(row([VIEW_NAME[view], CONTROL_NAME[state.focus], order.join(", "), `${order[0]} again`, escape]));
+  console.log(row([name ?? VIEW_NAME[view], CONTROL_NAME[state.focus], order.join(", "), `${order[0]} again`, escape]));
 }
 
 const toStep2 = ["Tab", "Tab", "Tab", "Tab", "Enter"];
@@ -289,7 +377,13 @@ const runs = [
   ["Was started with an address, and finishes", [...toStep2, "Tab", "Space", "Shift+Tab", "Enter"], { address: "https://example.org/guide/start" }, "done"],
   ["Was started with an address, and quits", ["Tab", "Tab", "Tab", "Enter"], { address: "https://example.org/guide/start" }, "quit"],
   ["The installer asked for the mode only; accepts", ["Tab", "Tab", "Tab", "Tab", "Enter"], { steps: ["terms"], mode: "privacy-first" }, "done"],
+  ["Step 1 is shown again because the terms changed; accepts", ["Tab", "Tab", "Tab", "Tab", "Enter"], againTerms, "done"],
+  ["Step 1 is shown again because the terms changed; quits", ["Tab", "Tab", "Tab", "Enter"], againTerms, "quit"],
+  ["Step 1 is shown again because only the privacy notice changed; continues", ["Tab", "Tab", "Tab", "Tab", "Enter"], againNotice, "done"],
+  ["Step 1 is shown again, and the browser was started with an address; closes the window", ["Close"], { ...againTerms, address: "https://example.org/guide/start" }, "quit"],
 ];
+// FR9: what an entry of the record says.
+const entryText = (entry) => `${entry.terms_id ? `accepted ${entry.terms_id}, ` : ""}shown ${entry.privacy_id}, ${entry.on}`;
 const END = { quit: "The program has ended", done: "The browser's window is open", step1: "Still on step 1", step2: "Still on step 2" };
 
 section("Section 10.3: the screen from the keyboard, worked");
@@ -298,13 +392,20 @@ console.log(row(["---", "---", "---", "---", "---", "---", "---"]));
 runs.forEach(([what, keys, extra, expected], index) => {
   const state = run(fresh(extra), keys);
   check(state.view === expected, `run ${index + 1} ended on ${state.view}, not on ${expected}`);
-  const written = state.record ? `the record: mode ${state.record.mode}, texts ${state.record.terms_id} and ${state.record.privacy_id}, ${state.record.accepted_on}` : "nothing";
+  const before = extra.record ?? null;
+  let written = "nothing";
+  if (state.view === "done" && state.record !== before) {
+    written = before ? `one more entry in the record: ${entryText(state.record.entries.at(-1))}` : `the record: mode ${state.record.mode}; ${entryText(state.record.entries[0])}`;
+    // FR11: everything but the new, last entry is as it was.
+    check(!before || JSON.stringify({ ...state.record, entries: state.record.entries.slice(0, -1) }) === JSON.stringify(before), `run ${index + 1} changed more of the record than one entry`);
+  }
   const opened = state.opened ? state.opened.map((o) => (o.startsWith("http") ? code(o) : o)).join(", then ") : "nothing";
   let end = END[state.view] ?? state.view;
   if (state.message) end += `; the message "${state.message}"; focus on ${CONTROL_NAME[state.focus]}`;
   console.log(row([index + 1, what, keys.join(", "), end, written, state.sent.length === 0 ? "nothing" : state.sent.join(", "), opened]));
   check(state.sent.length === 0, `run ${index + 1} sent something`);
-  check(state.view === "done" || state.record === null, `run ${index + 1} wrote before the end`);
+  check(state.view === "done" || state.record === before, `run ${index + 1} wrote before the end`);
+  check(state.view !== "done" || state.record !== before, `run ${index + 1} reached the end and wrote nothing`);
   check(state.view !== "done" || MODES.includes(state.record.mode), `run ${index + 1} ended without a mode`);
   check(state.view !== "quit" || state.held === null, `run ${index + 1} kept the address after quitting`);
 });
@@ -321,12 +422,16 @@ for (const [key, text] of Object.entries(STRINGS)) console.log(row([code(key), t
 const all = Object.values(STRINGS).join("\n");
 check(Object.keys(STRINGS).join() === Object.keys(STRING_USE).join(), "a string has no place, or a place no string");
 check(!/donat/i.test(all), "a string mentions donations");
-check(!/preck|sisu|mettle|servo/i.test(all), "a string holds a name");
+// FX3: no string holds the name of the product or of the project. The
+// company's name may stand in the strings that are legal wording, and nowhere else.
+check(!/sisu|mettle|servo/i.test(all), "a string holds the name of the product or the project");
 for (const [key, text] of Object.entries(STRINGS)) {
+  check(LEGAL.includes(key) || !/preck/i.test(text), `${key}: a string that is not legal wording holds the company's name`);
   check(LEGAL.includes(key) === text.includes("PLACEHOLDER"), `${key}: legal wording and the placeholder mark do not agree`);
 }
 const words = (keys) => keys.map((k) => STRINGS[k]).join(" ").split(/\s+/).length;
-const longest = Math.max(...["uf_1", "uf_2", "uf_3", "pf_1", "pf_2", "pf_3", "pf_warning", "quit_note", "no_choice"].map((k) => STRINGS[k].split(/\s+/).length));
+const sentences = ["uf_1", "uf_2", "uf_3", "pf_1", "pf_2", "pf_3", "pf_warning", "quit_note", "no_choice", "quit_note_again"].flatMap((k) => STRINGS[k].split(/(?<=\.) /));
+const longest = Math.max(...sentences.map((sentence) => sentence.split(/\s+/).length));
 check(longest <= 25, "a sentence of a description is longer than 25 words");
 
 section("Check");
