@@ -49,12 +49,16 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype.** On the `dev` branch today:
 
+- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has one tab, and the keyboard does not reach the page yet, so a form cannot be typed into ([docs/shell.md](docs/shell.md)).
 - **A headless program, `preck-headless`,** which loads real pages with no window, writes a screenshot and the page's text, and can be driven over WebDriver ([docs/headless.md](docs/headless.md)).
 - **Six automated checks on every pull request,** among them a build and the tests on Linux and on Windows ([docs/checks.md](docs/checks.md)).
 - **The first steps of the move to Rust:** the groundwork for replacing the JavaScript engine, and text shaping in Rust ([how it is built](#how-it-is-built)).
 - **Design documents** for the interface, the process split, fonts and screen readers ([design documents](#design-documents)).
 
-**In review, not on `dev` yet:** the first browser window, written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload ([pull request #64](https://github.com/Preckster/project-sisu/pull/64)).
+<p align="center">
+  <a href="docs/shell.md"><img src="docs/images/shell-window.png" width="720" alt="The first browser window: a tab row with one tab, the buttons Back, Forward and Reload, an address bar with its text selected, and a test page with the heading Page two."></a><br>
+  <em>The first window, showing one of its own test pages at the end of its self-check.<br>The grey panel at the bottom left is drawn by the window over the page, on purpose (<a href="docs/shell.md#the-interface-over-the-page">why</a>).</em>
+</p>
 
 **Released:** [0.1.0](https://github.com/Preckster/project-sisu/releases/tag/v0.1.0), the first release of this fork. It is a Git tag and a release note; no builds are published.
 
@@ -71,7 +75,7 @@ No dates are set. The full browser is not released publicly until it is stable; 
 
 ## Quick start
 
-There is nothing to download, so the quick start is a build from source. Its steps are those of [docs/building.md](docs/building.md) and [docs/headless.md](docs/headless.md), which have been followed by hand on Linux only (Debian 13, x86-64); the state of Windows is under [Limitations](#limitations).
+There is nothing to download, so the quick start is a build from source. Its steps are those of [docs/building.md](docs/building.md), [docs/headless.md](docs/headless.md) and [docs/shell.md](docs/shell.md), which have been followed by hand on Linux only (Debian 13, x86-64); the state of Windows is under [Limitations](#limitations).
 
 **You need** `curl`, `git`, [`uv`](https://docs.astral.sh/uv/) and [`rustup`](https://rustup.rs/) (steps 1 to 4 of [docs/building.md](docs/building.md#steps)), an account that may use `sudo`, about 35 GB of free disk space, and about 7 GiB of memory for a build with 8 compiler jobs. [docs/building.md](docs/building.md#what-a-build-costs) has the measurements.
 
@@ -110,9 +114,16 @@ ok    isolation: a second run shares no cookies, storage or cache
 smoke: 7 passed, 0 failed
 ```
 
-**Next:** [docs/headless.md](docs/headless.md) has every command and option, and says how to drive the engine from a WebDriver client of your own. Read its [security note](docs/headless.md#control-it-over-webdriver) first: the WebDriver server has no password, which is why it listens on `127.0.0.1` only by default.
+**4. Open the browser window.** This builds the window and opens a page in it. It needs a display (X11 or Wayland) and no graphics card. Cargo builds the engine a second time for the window, which takes about as long as the first build, and a few minutes more for the window's own code; the disk space this adds has not been measured.
 
-**The browser window** is not part of the quick start, because it is not on `dev` yet. It arrives with [pull request #64](https://github.com/Preckster/project-sisu/pull/64), which also documents how to build and run it.
+```sh
+./mach build -p preck-shell
+target/debug/preck-shell https://example.org/
+```
+
+Type an address and press Enter, click links, and go back, forward and reload with the buttons or with Alt+Left, Alt+Right and F5. Text that is not an address is refused, because there is no search yet. [docs/shell.md](docs/shell.md#what-is-there-and-what-is-not) lists what is there and what is not.
+
+**Next:** [docs/headless.md](docs/headless.md) has every command and option, and says how to drive the engine from a WebDriver client of your own. Read its [security note](docs/headless.md#control-it-over-webdriver) first: the WebDriver server has no password, which is why it listens on `127.0.0.1` only by default. [docs/shell.md](docs/shell.md#building-and-running) has the commands for Windows and the window's self-check.
 
 ## What works today
 
@@ -121,6 +132,7 @@ Everything in this table is on `dev`, and each row links to where it is document
 | What you can do | Documented in |
 | --- | --- |
 | Build the engine and its test shell from source on Linux | [docs/building.md](docs/building.md#linux) |
+| Open a page in a window of our own, with an address bar, Back, Forward and Reload, and follow links with the mouse | [docs/shell.md](docs/shell.md#using-it) |
 | Load a page with no window and get a screenshot and its visible text | [docs/headless.md, Load a page](docs/headless.md#load-a-page-screenshot-and-text) |
 | Drive the engine over WebDriver, with the program's own client or with any WebDriver client | [docs/headless.md, Control it over WebDriver](docs/headless.md#control-it-over-webdriver) |
 | Get a fresh, isolated session for every run: no cookies, storage or cache shared between runs, and nothing read from or written to your own profile | [docs/headless.md, Isolation](docs/headless.md#isolation) |
@@ -134,7 +146,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 
 | Planned | When |
 | --- | --- |
-| Our own interface, written from scratch in Iced. A first window is in review ([#64](https://github.com/Preckster/project-sisu/pull/64)); tabs, bookmarks, settings and downloads follow | Phases 1 and 2 ([roadmap, Architecture](ROADMAP.md#architecture)) |
+| Our own interface, written from scratch in Iced. The first window is on `dev` ([docs/shell.md](docs/shell.md)); the keyboard on the page, tabs, dialogs, bookmarks, settings and downloads follow | Phases 1 and 2 ([roadmap, Architecture](ROADMAP.md#architecture)) |
 | JavaScript on Boa and WebAssembly on Wasmtime, in place of SpiderMonkey. Under way ([how it is built](#how-it-is-built)) | Phase 1 ([roadmap, JavaScript](ROADMAP.md#javascript)) |
 | Built-in blocking of ads and trackers, with Brave's [adblock-rust](https://github.com/brave/adblock-rust) | Phase 2 ([roadmap, Built-in ad blocking](ROADMAP.md#built-in-ad-blocking)) |
 | A sandbox: content processes with almost no permissions, locked down on Windows first | Phase 2 ([roadmap, Sandboxing](ROADMAP.md#sandboxing)) |
@@ -168,7 +180,8 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 
 ## Limitations
 
-- **It is not a browser yet.** No interface of ours is on `dev`: pages are loaded through servoshell, Servo's test shell, or through `preck-headless`. There are no tabs, bookmarks, settings, downloads or ad blocking.
+- **It is not a browser yet.** The window of ours on `dev` is a first slice: one tab, no typing into pages, no search, no dialogs, and no message of its own when a page fails to load. There are no bookmarks, settings, downloads or ad blocking ([docs/shell.md, What is there and what is not](docs/shell.md#what-is-there-and-what-is-not)).
+- **Nobody has used the window on a real screen.** It was tried in a virtual display on Linux, and its self-check runs in the automated checks on Linux and on Windows. A real screen, a graphics card, Wayland, a high-resolution display and Windows by hand are not tested ([docs/shell.md, Where it was tested](docs/shell.md#where-it-was-tested)).
 - **There is nothing to download.** Release 0.1.0 is a tag and a release note. No builds and no installer are published.
 - **It is not all Rust yet.** JavaScript still runs on SpiderMonkey (C++), and fonts on Linux, graphics and media still use C and C++ libraries ([the table below](#the-move-to-rust)).
 - **JavaScript will be slower after the swap, until phase 3.** Boa has no JIT compiler. On six small test programs it took 6 to 8 times as long as SpiderMonkey with its compilers switched off, and 55 to 67 times as long as SpiderMonkey with them on, depending on how Boa was built. Those are small programs, not websites ([docs/design/boa-swap.md, 2.5](docs/design/boa-swap.md#25-the-probes)).
@@ -180,7 +193,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 
 ## How it is built
 
-A browser is two parts: the engine that renders pages, and the interface around it ([roadmap, Architecture](ROADMAP.md#architecture)). The drawing shows the parts as they are today when `preck-headless` runs a page, and the list under it says the same in words.
+A browser is two parts: the engine that renders pages, and the interface around it ([roadmap, Architecture](ROADMAP.md#architecture)). The drawing shows the parts as they are today when `preck-headless` runs a page through servoshell, and the list under it says the same in words. Our own window, `preck-shell`, takes servoshell's place as the interface, but for now it runs the engine in one process, with no content processes.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
@@ -189,7 +202,7 @@ flowchart TB
 
     subgraph first["First process"]
         direction LR
-        ui["Interface<br/>today: servoshell<br/>in review: our own window"]
+        ui["Interface<br/>servoshell, or our<br/>own window, preck-shell"]
         api["Servo embedding API"]
         services["Engine services<br/>network, storage,<br/>fonts, painting"]
         ui --> api --> services
@@ -210,9 +223,9 @@ flowchart TB
     first <-->|messages| content
 ```
 
-- **Interface.** Ours is written from scratch in Iced, a native Rust toolkit that needs no browser engine. Until its first window is merged, the engine is reached through servoshell, Servo's test shell.
+- **Interface.** Ours is written from scratch in Iced, a native Rust toolkit that needs no browser engine. Its first slice is the window `preck-shell`; the engine draws the page in software and the window copies the picture in, so that the interface can draw over the page ([docs/shell.md](docs/shell.md#how-the-page-gets-into-the-window)). `preck-headless` still reaches the engine through servoshell, Servo's test shell.
 - **Engine.** Servo: layout and styling, page objects, networking, rendering. The interface drives it through Servo's embedding API.
-- **Processes.** Page code runs in content processes, apart from the first process, which keeps the window, the network, storage, fonts and painting. `preck-headless` runs pages this way by default; servoshell started by hand does so only when asked. The split is there, the confinement is not: what Servo's mode does today and what a sandbox still needs is in [docs/design/process-split.md](docs/design/process-split.md).
+- **Processes.** Page code runs in content processes, apart from the first process, which keeps the window, the network, storage, fonts and painting. `preck-headless` runs pages this way by default; servoshell started by hand does so only when asked, and `preck-shell` does not yet. The split is there, the confinement is not: what Servo's mode does today and what a sandbox still needs is in [docs/design/process-split.md](docs/design/process-split.md).
 - **The JavaScript swap.** Servo's scripting code reaches the JavaScript engine through one crate of ours, `preck-js`. Built one way it passes SpiderMonkey through unchanged; built the other way it offers the same names on top of Boa. Both stay buildable until Boa passes the gate of the last milestone, and only then is SpiderMonkey removed. The plan has ten milestones; the code on `dev` belongs to the first, and the second is broken into issues ([docs/design/boa-swap.md](docs/design/boa-swap.md), [milestone 2](docs/design/boa-swap/milestone-2.md)).
 
 ### The move to Rust
