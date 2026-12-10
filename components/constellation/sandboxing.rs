@@ -492,7 +492,7 @@ mod tests {
     fn message(error: IpcError) -> String {
         match error {
             IpcError::Io(error) => error.to_string(),
-            error => panic!("unexpected error: {error:?}"),
+            error => format!("not an I/O error: {error:?}"),
         }
     }
 
@@ -500,9 +500,9 @@ mod tests {
     #[test]
     fn a_program_that_does_not_exist_is_an_error() {
         let program = Path::new("/this/program/does/not/exist");
-        let Err(error) = spawn_unsandboxed_program(program, "token".to_owned()) else {
-            panic!("a program that does not exist cannot start");
-        };
+        let error = spawn_unsandboxed_program(program, "token".to_owned())
+            .err()
+            .expect("a program that does not exist cannot start");
         let message = message(error);
         assert!(message.contains("Could not start a content process"));
         assert!(message.contains("/this/program/does/not/exist"));
@@ -517,9 +517,9 @@ mod tests {
         let mut process = spawn_unsandboxed(token).expect("the test program starts");
 
         let started = Instant::now();
-        let Err(error) = wait_for_content_process(server, &mut process) else {
-            panic!("a process that does not connect is an error");
-        };
+        let error = wait_for_content_process(server, &mut process)
+            .err()
+            .expect("a process that does not connect is an error");
         assert!(started.elapsed() < CONTENT_PROCESS_START_TIMEOUT);
 
         let message = message(error);
