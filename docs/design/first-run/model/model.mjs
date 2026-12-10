@@ -21,12 +21,12 @@ export const STRINGS = {
   step: "Step {n} of {total}",
   s1_heading: "Before you start",
   s1_privacy_heading: "Privacy notice",
-  s1_privacy_short: `[PLACEHOLDER: the short privacy notice, in a few plain sentences. ${PLACEHOLDER}]`,
+  s1_privacy_short: `[PLACEHOLDER: the short privacy notice, about eight lines of plain sentences. ${PLACEHOLDER}]`,
   s1_read_privacy: "Read the full privacy notice",
   s1_terms_heading: "Terms of use",
-  s1_terms_short: `[PLACEHOLDER: one or two sentences that say what the terms of use are. ${PLACEHOLDER}]`,
+  s1_terms_short: `[PLACEHOLDER: a few lines that say what the terms of use are. ${PLACEHOLDER}]`,
   s1_read_terms: "Read the full terms of use",
-  s1_accept_meaning: `[PLACEHOLDER: the sentence that says what choosing "Accept and continue" means. ${PLACEHOLDER}]`,
+  s1_accept_meaning: `[PLACEHOLDER: the sentence that says what choosing "Accept and continue" means: that the person agrees to the terms of use, and that the privacy notice is information. ${PLACEHOLDER}]`,
   quit_note: "If you quit, nothing is saved on this computer and nothing is sent.",
   quit: "Quit",
   accept: "Accept and continue",
@@ -39,6 +39,12 @@ export const STRINGS = {
   full_address: "This text is also at {address}",
   copy_address: "Copy address",
   address_copied: "Address copied.",
+  again_heading_terms: "The terms of use have changed",
+  again_heading_privacy: "The privacy notice has changed",
+  again_heading_both: "The terms of use and the privacy notice have changed",
+  again_what: "What has changed",
+  quit_note_again: "If you quit, nothing on this computer changes and nothing is sent. Your bookmarks, history and settings stay as they are.",
+  continue: "Continue",
   s2_heading: "Choose a protection mode",
   s2_intro:
     "Both modes block ads and trackers, and neither sends anything about you to the makers of this browser. You can change the mode later in Settings, under Privacy and protection.",
@@ -75,7 +81,7 @@ export const STRINGS = {
 // Where each string is used, for the table of section 12.
 export const STRING_USE = {
   window_title: "The title of the window, followed by the application's name, which comes from the one constant that holds it",
-  step: "Top right of both steps; when the installer has answered one step, the line is left out",
+  step: "Top right of both steps; left out when the installer has answered one step, and at step 1 shown again",
   s1_heading: "Step 1, heading",
   s1_privacy_heading: "Step 1, heading of the first part",
   s1_privacy_short: "Step 1, the short notice",
@@ -96,6 +102,12 @@ export const STRING_USE = {
   full_address: "Both full texts, under the text",
   copy_address: "Both full texts, button",
   address_copied: "Both full texts, said after the button is pressed",
+  again_heading_terms: "Step 1 shown again (FR11), heading and title of the window, when the terms changed",
+  again_heading_privacy: "Step 1 shown again, heading and title of the window, when only the privacy notice changed",
+  again_heading_both: "Step 1 shown again, heading and title of the window, when both changed",
+  again_what: "Step 1 shown again, above the lines that say what changed",
+  quit_note_again: "Step 1 shown again, above the buttons, in the place of `quit_note`",
+  continue: "Step 1 shown again, button, in the place of `accept` when only the privacy notice changed",
   s2_heading: "Step 2, heading",
   s2_intro: "Step 2, under the heading",
   mode_group: "Step 2, the name of the group of two choices",
@@ -239,14 +251,62 @@ export function changed(mode, own = {}) {
 
 // ---------- FR, FI: when the screen is shown ----------
 
-// FI2, FI3: what the first start of a profile shows. `handover` is what the
-// installer left for one account; `shipped` are the identifiers of the two
-// texts that the installed browser carries; `record` is the profile's record.
-export function firstStart({ account = "ana", record = null, handover = null, shipped, selfCheck = false }) {
+// FR9: the record holds one entry for each time step 1 was finished. An entry
+// names the terms that were accepted then (none, if only the notice was
+// shown again) and the privacy notice that was shown.
+export function lastSeen(record) {
+  return {
+    terms_id: record.entries.filter((entry) => entry.terms_id).at(-1).terms_id,
+    privacy_id: record.entries.at(-1).privacy_id,
+  };
+}
+
+// FR11: which of the two texts changed in a way that matters since the
+// record's last entry. `versions` lists, for each text, every version the
+// browser knows, oldest first; each says whether it is a change that matters.
+// An identifier that the browser does not know counts as such a change.
+export function changedSince(record, versions) {
+  const last = lastSeen(record);
+  const one = (list, id) => {
+    const at = list.findIndex((version) => version.id === id);
+    return at === -1 || list.slice(at + 1).some((version) => version.matters);
+  };
+  return { terms: one(versions.terms, last.terms_id), privacy: one(versions.privacy, last.privacy_id) };
+}
+
+// FI2, FI3, FR11: what a start shows. `handover` is what the installer left
+// for one account; `shipped` are the identifiers of the two texts that the
+// installed browser carries; `record` is the profile's record; `versions` is
+// the list of versions that the browser carries.
+export function firstStart({ account = "ana", record = null, handover = null, shipped, versions = null, selfCheck = false }) {
   if (selfCheck) return { steps: [], welcome: false, why: "The window's self-check is not use by a person (FR10)" };
-  if (record && record.done) return { steps: [], welcome: false, why: "The record is there (FR1)" };
+  if (record && record.done) {
+    const last = lastSeen(record);
+    const again = versions ? changedSince(record, versions) : { terms: false, privacy: false };
+    if (!again.terms && !again.privacy) {
+      const same = last.terms_id === shipped.terms_id && last.privacy_id === shipped.privacy_id;
+      return { steps: [], welcome: false, why: same ? "The record is there (FR1)" : "Only the wording changed: a line under About, and no screen (FR11)" };
+    }
+    const known = versions.terms.some((v) => v.id === last.terms_id) && versions.privacy.some((v) => v.id === last.privacy_id);
+    let reason;
+    if (!known) reason = "The record names a text that this browser does not know (FR11)";
+    else if (again.terms && again.privacy) reason = "Both texts changed in a way that matters (FR11)";
+    else if (again.terms) reason = "The terms changed in a way that matters (FR11)";
+    else reason = "The privacy notice changed in a way that matters (FR11)";
+    return { steps: ["terms"], again, welcome: false, why: reason };
+  }
   const mine = handover && handover.account === account ? handover : null;
-  const termsDone = Boolean(mine && mine.terms_id === shipped.terms_id && mine.privacy_id === shipped.privacy_id);
+  // FI4: the texts handed over are those the browser carries, or differ from
+  // them only by corrections of wording (FR11).
+  let termsDone = false;
+  if (mine && mine.terms_id && mine.privacy_id) {
+    if (versions) {
+      const since = changedSince({ entries: [{ terms_id: mine.terms_id, privacy_id: mine.privacy_id }] }, versions);
+      termsDone = !since.terms && !since.privacy;
+    } else {
+      termsDone = mine.terms_id === shipped.terms_id && mine.privacy_id === shipped.privacy_id;
+    }
+  }
   const modeDone = Boolean(mine && MODES.includes(mine.mode));
   const steps = [];
   if (!termsDone) steps.push("terms");
@@ -255,10 +315,17 @@ export function firstStart({ account = "ana", record = null, handover = null, sh
   if (!handover) why = "Nothing was handed over (FI3)";
   else if (!mine) why = "The installer's answers belong to another account (FI2)";
   else if (steps.length === 0) why = "The installer asked, and this account answered (FI2)";
-  else if (!termsDone && modeDone) why = "The texts handed over are not the texts this browser carries (FI4)";
+  else if (!termsDone && modeDone) why = "The texts handed over differ from this browser's in a way that matters (FI4)";
   else if (termsDone && !modeDone) why = "No mode was handed over (FI4)";
   else why = "The hand-over holds neither answer (FI4)";
   return { steps, welcome: true, why, mode: modeDone ? mine.mode : null, askedBy: steps.length === 0 ? "installer" : "browser" };
+}
+
+// FR11: what step 1 shows when it is shown again: which heading, whether
+// there is something to accept, and so which button stands at the right.
+export function againView(again) {
+  const heading = again.terms && again.privacy ? "again_heading_both" : again.terms ? "again_heading_terms" : "again_heading_privacy";
+  return { heading, accepts: again.terms, button: again.terms ? "accept" : "continue" };
 }
 
 // ---------- FN, FM, FK: the screen as a machine ----------
@@ -269,7 +336,8 @@ export function firstStart({ account = "ana", record = null, handover = null, sh
 export function controls(state) {
   switch (state.view) {
     case "step1":
-      return ["read-privacy", "read-terms", "quit", "accept"];
+      // FR11: when only the notice changed, there is nothing to accept.
+      return ["read-privacy", "read-terms", "quit", state.again ? againView(state.again).button : "accept"];
     case "privacy":
     case "terms":
       return ["text", "copy-address", "back"];
@@ -288,6 +356,7 @@ export const CONTROL_NAME = {
   "read-terms": `"${STRINGS.s1_read_terms}"`,
   quit: `"${STRINGS.quit}"`,
   accept: `"${STRINGS.accept}"`,
+  continue: `"${STRINGS.continue}"`,
   text: "the text",
   "copy-address": `"${STRINGS.copy_address}"`,
   back: `"${STRINGS.back}"`,
@@ -297,15 +366,19 @@ export const CONTROL_NAME = {
   table: "the table",
 };
 
-export function begin({ steps = ["terms", "mode"], mode = null, shipped, address = null, today }) {
+// `again` and `record` are given when step 1 is shown again (FR11): which
+// texts changed, and the record as the profile holds it.
+export function begin({ steps = ["terms", "mode"], mode = null, shipped, address = null, today, again = null, record = null }) {
   return {
     view: steps[0] === "terms" ? "step1" : "step2",
     steps,
+    again,
+    before: record,
     focus: "heading",
     radio: 0,
     choice: mode,
     message: null,
-    record: null, // FR5: what has been written to the profile
+    record, // FR5: what is written in the profile
     sent: [], // FR2: what has left the computer; nothing in this model adds to it
     held: address, // FR8
     opened: null,
@@ -319,20 +392,30 @@ function open(state, view, focus = "heading") {
   return { ...state, view, focus, message: null, said: null };
 }
 
-// FM10, FR5: the one write, at the end.
+// FM10, FR5: the one write, at the end. FR9: the entry says which terms were
+// accepted and which notice was shown. FR11: when step 1 was shown again, one
+// entry is added and nothing else in the record changes.
 function finish(state) {
+  const entry = {
+    terms_id: state.again && !state.again.terms ? null : state.shipped.terms_id,
+    privacy_id: state.shipped.privacy_id,
+    on: state.today,
+    asked_by: "browser",
+  };
+  if (state.again) {
+    return {
+      ...state,
+      view: "done",
+      focus: null,
+      record: { ...state.before, entries: [...state.before.entries, entry] },
+      opened: ["what an ordinary start opens", ...(state.held ? [state.held] : [])], // FH2: no welcome page
+    };
+  }
   return {
     ...state,
     view: "done",
     focus: null,
-    record: {
-      done: true,
-      mode: state.choice,
-      terms_id: state.shipped.terms_id,
-      privacy_id: state.shipped.privacy_id,
-      accepted_on: state.today,
-      asked_by: "browser",
-    },
+    record: { done: true, mode: state.choice, entries: [entry] },
     opened: ["the welcome page", ...(state.held ? [state.held] : [])], // FH1, FH3
   };
 }
@@ -345,12 +428,14 @@ export function activate(state, control) {
     case "step1/read-terms":
       return { ...open(state, "terms"), from: "read-terms" };
     case "step1/accept":
+    case "step1/continue":
       // FN4: the next step, or the end if the installer asked for the mode.
       return state.steps.includes("mode") ? open(state, "step2") : finish(state);
     case "step1/quit":
     case "step2/quit":
       // FN10: nothing written, nothing sent, the address given at start dropped.
-      return { ...state, view: "quit", focus: null, record: null, held: null };
+      // FR11: at step 1 shown again, the record stays as it was.
+      return { ...state, view: "quit", focus: null, record: state.before, held: null };
     case "privacy/back":
     case "terms/back":
       return open(state, "step1", state.from); // FK4
@@ -413,7 +498,7 @@ export function press(state, key) {
     case "Close":
       // The window's own close button, or the system's key for it (FN10).
       // From any view: the same as "Quit".
-      return { ...state, view: "quit", focus: null, record: null, held: null };
+      return { ...state, view: "quit", focus: null, record: state.before, held: null };
     default:
       return state;
   }
