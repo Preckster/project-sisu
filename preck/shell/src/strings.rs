@@ -30,7 +30,7 @@ pub const CANCEL: &str = "Put back the address";
 
 pub const ADDRESS: &str = "Address";
 pub const ADDRESS_PLACEHOLDER: &str = "Type an address, then press Enter";
-pub const NOT_ENCRYPTED: &str = "Not encrypted";
+pub const NOT_SECURE: &str = "Not secure";
 pub const NO_TITLE: &str = "New tab";
 pub const LOADING: &str = "Loading...";
 pub const PAGE: &str = "Page";

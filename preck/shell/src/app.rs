@@ -383,7 +383,7 @@ impl App {
         .spacing(look::GAP)
         .align_y(iced::Center);
         let toolbar = if is_unencrypted(&tab.address) {
-            toolbar.push(text(strings::NOT_ENCRYPTED).size(look::SMALL_TEXT))
+            toolbar.push(text(strings::NOT_SECURE).size(look::SMALL_TEXT))
         } else {
             toolbar
         };

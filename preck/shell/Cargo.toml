@@ -57,10 +57,11 @@ iced = { version = "0.14", optional = true, default-features = false, features =
 ] }
 image = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true, features = ["aws-lc-rs"] }
-# The engine features are the ones servoshell turns on in a default build. They are listed in
-# full, and not cut down, so that Cargo builds the engine once for both programs, and so that the
-# engine's own checks (warnings are errors in the automated checks) see the configuration that
-# they were written for.
+# The engine features are close to the ones servoshell turns on in a default build, and are
+# listed in full and not cut down, so that the engine is built in the configuration its own
+# checks (warnings are errors in the automated checks) were written for. They are not quite
+# servoshell's, so Cargo still builds the engine a second time for this program, and that is why
+# it is built without crown: see docs/shell.md, "Building and running".
 servo = { workspace = true, optional = true, features = [
     "background_hang_monitor",
     "bluetooth",

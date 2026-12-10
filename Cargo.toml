@@ -206,6 +206,10 @@ phf_codegen = "0.14"
 phf_shared = "0.14"
 pkcs8 = "0.11"
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
+# The same crate as `js` above, without its default feature, for the test suite of issue #39
+# (preck/js-check), which chooses its engine by a feature of its own. Its `intl` and `libz-sys`
+# are the ones that `js` asks for, so that SpiderMonkey is built as the browser builds it.
+preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, features = ["intl", "libz-sys"] }
 prettyplease = "0.2.32"
 proc-macro2 = "1"
 quick_cache = { version = "0.7.0", default-features = false, features = ["custom-hasher"] }

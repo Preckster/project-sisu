@@ -119,17 +119,18 @@ jobs:
         run: ./mach build --use-crown --locked -p preck-headless
 
       # The headless smoke test of issue #5 (docs/headless.md): it loads
-      # pages in servoshell with no window and checks what they show.
+      # pages in servoshell with no window and checks what they show. Page
+      # content runs in content processes by default (issue #85,
+      # docs/design/process-split.md), and the test also checks that a page
+      # really ran in a content process and that none is left behind.
       - name: Headless smoke test (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: target/debug/preck-headless smoke
 
-      # The same test with page content in content processes (issue #54,
-      # docs/design/process-split.md). It also checks that a page really ran
-      # in a content process and that none is left behind.
-      - name: Headless smoke test, multi-process (preck-headless smoke --multiprocess)
+      # The same test with every page in the servoshell process.
+      - name: Headless smoke test, single process (preck-headless smoke --single-process)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
-        run: target/debug/preck-headless smoke --multiprocess
+        run: target/debug/preck-headless smoke --single-process
 
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
@@ -187,6 +188,20 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-fonts-check
+
+      # The test suite of issue #39 (docs/design/boa-swap/stand-in-slice-1.md): the same source,
+      # built and run once with each JavaScript engine. `./mach test-unit` does not cover it.
+      - name: JavaScript engine tests with SpiderMonkey (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js-check
+
+      - name: JavaScript engine tests with Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js -p preck-js-check --no-default-features --features boa
 
       - name: Report disk and memory use
         if: ${{ always() }}
