@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Page two</title>
+<style>
+  body { font-family: sans-serif; margin: 2em; background: #eaf3ec; color: #1b1b1b; }
+  h1 { color: #2d6a4f; }
+  .box { width: 14em; padding: 1em; margin: 1em 0; background: #ffffff; border: 2px solid #2d6a4f; }
+</style>
+</head>
+<body>
+<h1>Page two</h1>
+<p>This is the second page. The check types its address, goes back, goes forward and reloads it.</p>
+<div class="box">The title of this page carries a new number every time it runs: <b id="run"></b></div>
+<p><a href="one.html">Go to page one</a></p>
+<script>
+  var run = Math.random().toFixed(6);
+  document.getElementById("run").textContent = run;
+  document.title = "Page two " + run;
+</script>
+</body>
+</html>

@@ -1,0 +1,338 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The engine, as the window uses it.
+//!
+//! This is the one place that talks to Servo's embedding API (`servo::Servo`, `WebView`). The
+//! rest of the program asks it to load, go back, go forward, reload, resize and pass on input, and
+//! asks it for the page's address, title and the next picture of the page.
+//!
+//! Servo draws with OpenGL, through its own rendering context. This program gives it a software
+//! rendering context that has no window of its own (`SoftwareRenderingContext`), and reads the
+//! finished picture back as RGBA pixels. Why that way, and what it costs, is in `docs/shell.md`.
+//!
+//! Everything here runs on the thread that made the [`Engine`]. The only thing that may be called
+//! from another thread is the wake-up function that is given to [`Engine::new`].
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use dpi::PhysicalSize;
+use euclid::Scale;
+use servo::{
+    DeviceIntRect, DeviceIntSize, DevicePoint, EventLoopWaker, InputEvent, LoadStatus, Modifiers,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, TraversalId, WebView, WebViewBuilder, WebViewDelegate,
+    WheelDelta, WheelEvent, WheelMode,
+};
+use url::Url;
+
+use crate::page::PageState;
+use crate::stats::FrameTiming;
+
+/// A mouse button on the page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageButton {
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+impl From<PageButton> for MouseButton {
+    fn from(button: PageButton) -> Self {
+        match button {
+            PageButton::Left => MouseButton::Primary,
+            PageButton::Middle => MouseButton::Auxiliary,
+            PageButton::Right => MouseButton::Secondary,
+            PageButton::Back => MouseButton::Back,
+            PageButton::Forward => MouseButton::Forward,
+        }
+    }
+}
+
+/// How far the wheel turned, and in what unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageWheel {
+    /// Whole lines, as a mouse wheel reports.
+    Lines { x: f32, y: f32 },
+    /// Pixels, as a touchpad reports.
+    Pixels { x: f32, y: f32 },
+}
+
+/// One picture of the page, ready to be shown.
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes, RGBA, top row first.
+    pub rgba: Vec<u8>,
+    pub timing: FrameTiming,
+}
+
+/// What the engine's delegate learns, shared with the [`Engine`].
+#[derive(Default)]
+struct Shared {
+    url: RefCell<Option<Url>>,
+    title: RefCell<Option<String>>,
+    status: Cell<Option<LoadStatus>>,
+    changes: Cell<u64>,
+    loads: Cell<u64>,
+    frame_ready: Cell<bool>,
+    crashed: RefCell<Option<String>>,
+}
+
+impl Shared {
+    fn changed(&self) {
+        self.changes.set(self.changes.get() + 1);
+    }
+}
+
+struct Delegate(Rc<Shared>);
+
+impl WebViewDelegate for Delegate {
+    fn notify_url_changed(&self, _webview: WebView, url: Url) {
+        *self.0.url.borrow_mut() = Some(url);
+        self.0.changed();
+    }
+
+    fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
+        *self.0.title.borrow_mut() = title;
+        self.0.changed();
+    }
+
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Complete {
+            self.0.loads.set(self.0.loads.get() + 1);
+        }
+        self.0.status.set(Some(status));
+        self.0.changed();
+    }
+
+    fn notify_history_changed(&self, _webview: WebView, _entries: Vec<Url>, _current: usize) {
+        self.0.changed();
+    }
+
+    fn notify_traversal_complete(&self, _webview: WebView, _traversal_id: TraversalId) {
+        self.0.changed();
+    }
+
+    fn notify_new_frame_ready(&self, _webview: WebView) {
+        self.0.frame_ready.set(true);
+    }
+
+    fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
+        *self.0.crashed.borrow_mut() = Some(reason);
+        self.0.changed();
+    }
+}
+
+/// Servo calls this from any thread when it wants the embedder to call `spin_event_loop`.
+#[derive(Clone)]
+struct Waker(Arc<dyn Fn() + Send + Sync>);
+
+impl EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {
+        (self.0)();
+    }
+}
+
+/// Why the engine could not be started.
+#[derive(Debug)]
+pub struct EngineError(pub String);
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the engine could not be started: {}", self.0)
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+/// Servo, with one page in it.
+pub struct Engine {
+    // The page goes before the engine and the context, so that it is dropped first.
+    webview: WebView,
+    servo: Servo,
+    context: Rc<SoftwareRenderingContext>,
+    shared: Rc<Shared>,
+}
+
+impl Engine {
+    /// Starts the engine with one page, at `size` physical pixels, showing `url`.
+    ///
+    /// `wake` is called, on any thread, whenever the engine wants [`Engine::spin`] to be called.
+    /// It should be quick and must not call into the engine.
+    pub fn new(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+    ) -> Result<Self, EngineError> {
+        // Servo does not choose a cryptography provider for the secure connections. An error
+        // here only says that one was installed already.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let context = SoftwareRenderingContext::new(size)
+            .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
+        let context = Rc::new(context);
+        context.make_current().map_err(|error| {
+            EngineError(format!("the rendering context is not usable: {error:?}"))
+        })?;
+
+        let servo = ServoBuilder::default()
+            .event_loop_waker(Box::new(Waker(Arc::new(wake))))
+            .build();
+        servo.setup_logging();
+
+        let shared = Rc::new(Shared::default());
+        let webview = WebViewBuilder::new(&servo, context.clone())
+            .url(url)
+            .hidpi_scale_factor(Scale::new(scale))
+            .delegate(Rc::new(Delegate(shared.clone())))
+            .build();
+
+        Ok(Engine {
+            webview,
+            servo,
+            context,
+            shared,
+        })
+    }
+
+    /// Lets the engine do the work that is waiting. Call it after every wake-up.
+    pub fn spin(&self) {
+        self.servo.spin_event_loop();
+    }
+
+    /// What the engine knows about the page now.
+    pub fn page(&self) -> PageState {
+        PageState {
+            url: self.shared.url.borrow().as_ref().map(Url::to_string),
+            title: self.shared.title.borrow().clone(),
+            loaded: self.shared.status.get() == Some(LoadStatus::Complete),
+            can_go_back: self.webview.can_go_back(),
+            can_go_forward: self.webview.can_go_forward(),
+            changes: self.shared.changes.get(),
+            loads: self.shared.loads.get(),
+            crashed: self.shared.crashed.borrow().clone(),
+        }
+    }
+
+    /// Whether the page has loaded some content that is still being fetched or run.
+    pub fn is_loading(&self) -> bool {
+        matches!(
+            self.shared.status.get(),
+            Some(LoadStatus::Started | LoadStatus::HeadParsed)
+        )
+    }
+
+    /// Loads `url`. It becomes a new entry in the history.
+    pub fn load(&self, url: Url) {
+        self.webview.load(url);
+    }
+
+    pub fn go_back(&self) {
+        if self.webview.can_go_back() {
+            let _ = self.webview.go_back(1);
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if self.webview.can_go_forward() {
+            let _ = self.webview.go_forward(1);
+        }
+    }
+
+    pub fn reload(&self) {
+        self.webview.reload();
+    }
+
+    /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.
+    pub fn resize(&self, size: PhysicalSize<u32>, scale: f32) {
+        self.webview.set_hidpi_scale_factor(Scale::new(scale));
+        self.webview
+            .resize(PhysicalSize::new(size.width.max(1), size.height.max(1)));
+    }
+
+    /// The pointer moved to `x`, `y` (physical pixels from the page's top left corner).
+    pub fn mouse_moved(&self, x: f32, y: f32) {
+        let event = MouseMoveEvent::new(DevicePoint::new(x, y).into());
+        let _ = self
+            .webview
+            .notify_input_event(InputEvent::MouseMove(event));
+    }
+
+    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) {
+        let action = if pressed {
+            MouseButtonAction::Down
+        } else {
+            MouseButtonAction::Up
+        };
+        let event = MouseButtonEvent::new(action, button.into(), DevicePoint::new(x, y).into());
+        let _ = self
+            .webview
+            .notify_input_event(InputEvent::MouseButton(event));
+    }
+
+    /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
+        // The same size of a line as servoshell uses, in pixels.
+        const LINE: f32 = 76.0;
+        let (dx, dy) = match wheel {
+            PageWheel::Lines { x, y } => (x * LINE, y * LINE),
+            PageWheel::Pixels { x, y } => (x, y),
+        };
+        let delta = WheelDelta {
+            x: f64::from(dx),
+            y: f64::from(dy),
+            z: 0.0,
+            mode: WheelMode::DeltaPixel,
+        };
+        let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        let _ = self.webview.notify_input_event(InputEvent::Wheel(event));
+    }
+
+    /// The next picture of the page, if the engine has drawn something new since the last call.
+    pub fn take_frame(&self) -> Option<Frame> {
+        if !self.shared.frame_ready.replace(false) {
+            return None;
+        }
+
+        let started = Instant::now();
+        if let Err(error) = self.context.make_current() {
+            eprintln!("preck-shell: the rendering context is not usable: {error:?}");
+            return None;
+        }
+        self.webview.paint();
+        let painted = Instant::now();
+
+        let size = self.context.size();
+        let area =
+            DeviceIntRect::from_size(DeviceIntSize::new(size.width as i32, size.height as i32));
+        let image = self.context.read_to_image(area);
+        // Servo wants the buffers swapped after every frame it draws.
+        self.context.present();
+        let image = image?;
+        let read = Instant::now();
+
+        Some(Frame {
+            width: image.width(),
+            height: image.height(),
+            rgba: image.into_raw(),
+            timing: FrameTiming {
+                paint: painted - started,
+                read_back: read - painted,
+            },
+        })
+    }
+}
