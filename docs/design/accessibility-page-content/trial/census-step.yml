@@ -1,0 +1,74 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# A RECORD, NOT A WORKFLOW. This is the one step that the trial of issue #121
+# added to .github/workflows/build-windows.yml on its two branches, after the
+# step "Smoke test": it starts the servoshell that the job has just built on the
+# census page and reads its window through UI Automation, once for each word of
+# PROBE_MODES. The branch with Servo as it is had "PROBE_MODES: none"; the
+# branch with the probe had the line below. Neither branch was merged.
+# docs/design/accessibility-page-content.md, section 11, says how to run it again.
+#
+# A FAULT TO MEND BEFORE ANY REUSE: Stop-Process ends one process, and a run with
+# --multiprocess starts more. They were most likely still running when the job's
+# next step tried to replace the engine's libraries, and that step failed. A step
+# that is kept has to end every process it started.
+
+# THROWAWAY, for the trial of issue #121 only: read the census page in the
+# servoshell that was just built, through UI Automation.
+- name: Page content trial, the census page in servoshell (throwaway)
+  if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+  continue-on-error: true
+  env:
+    # One run of servoshell for each word. `none` is Servo as it is;
+    # `multiprocess` is the same with the page in a content process.
+    PROBE_MODES: none multiprocess roles,label roles,runs
+  run: |
+    $probe = 'docs/design/accessibility-route/probe'
+    cargo build --manifest-path "$probe/Cargo.toml" --bin uia-dump
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build of uia-dump failed' }
+    "Session: $((Get-Process -Id $PID).SessionId); interactive: $([Environment]::UserInteractive)"
+    [System.Environment]::OSVersion.VersionString
+    "Runner image: $env:ImageOS $env:ImageVersion"
+
+    $page = (Resolve-Path 'docs/design/accessibility-page-content/census/page.html').Path
+    $url = 'file:///' + ($page -replace '\\', '/')
+    foreach ($mode in $env:PROBE_MODES.Split(' ')) {
+      "=== mode: $mode"
+      $arguments = @('--pref', 'accessibility_enabled=true')
+      if ($mode -eq 'multiprocess') { $arguments += '--multiprocess' }
+      if ($mode -eq 'none' -or $mode -eq 'multiprocess') {
+        Remove-Item Env:PRECK_A11Y_PROBE -ErrorAction SilentlyContinue
+        $actions = @('focused')
+      } else {
+        $env:PRECK_A11Y_PROBE = $mode
+        $actions = @(
+          'focused',
+          'expect', 'Button', 'A button',
+          'invoke', 'A button', 'sleep', '3000',
+          'expect', 'Button', 'A button that was pressed',
+          'focus', 'Field with a placeholder', 'sleep', '1000', 'focused',
+          'set-value', 'Field with a placeholder', 'typed from outside', 'sleep', '2000',
+          'dump'
+        )
+      }
+      $tag = $mode -replace ',', '-'
+      $log = Join-Path $env:RUNNER_TEMP "servoshell-$tag.log"
+      $err = Join-Path $env:RUNNER_TEMP "servoshell-$tag.err"
+      $servo = Start-Process -FilePath 'target\debug\servoshell.exe' -ArgumentList ($arguments + $url) `
+        -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+      "servoshell process: $($servo.Id), page: $url"
+
+      & "$probe/target/debug/uia-dump.exe" --pid $servo.Id --wait 120 dump sleep 15000 dump @actions
+      "=== mode: ${mode}: uia-dump ended with $LASTEXITCODE"
+
+      Stop-Process -Id $servo.Id -ErrorAction SilentlyContinue
+      Start-Sleep -Seconds 2
+      "--- what servoshell printed ($mode)"
+      Get-Content $log -ErrorAction SilentlyContinue | Select-Object -First 40
+      "--- what servoshell printed as errors ($mode)"
+      Get-Content $err -ErrorAction SilentlyContinue | Select-Object -First 40
+    }

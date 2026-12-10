@@ -1,0 +1,94 @@
+Where the files in this directory come from. All of it was run on 10 December 2026.
+
+The census page and the program that reads Servo's tree are in ../census/. The
+change to Servo that the probe runs used is ../probe/servo-probe.patch. It was
+never merged.
+
+LINUX, in a build container (Debian 13, Rust 1.99.1 as rust-toolchain.toml
+asks, a debug build). The census program was copied to components/servo/tests/ for
+the run and removed afterwards; nothing else in the checkout differed from the
+commit named.
+
+census-as-it-is.txt
+             Servo as it is. The checkout was the branch trial/t_7479acf4-page-tree
+             at b3ef2bd9ca01e4b7b77151aeb3227f4713d6ce2b: dev at
+             71d2d1905f824c636edf91d4f28b1d9e4d773ead with the census page, the
+             census program and one workflow step added, and no change under
+             components/ or ports/.
+             ./mach test-unit -p servo --nocapture --test accessibility_census
+             1 test, passed.
+
+census-probe-roles-label.txt
+census-probe-roles-runs.txt
+             The same page with the probe. The checkout was the branch
+             trial/t_7479acf4-probe at 2ddc29f02f0996fda0c07fde4a38dbe142eea9e7:
+             the commit above with servo-probe.patch applied. The same command,
+             with PRECK_A11Y_PROBE=roles,label and PRECK_A11Y_PROBE=roles,runs.
+             1 test each, passed. A third run on this checkout with the variable
+             set to "none", which switches nothing on, gave the same output as
+             census-as-it-is.txt apart from the two identifiers of the trees,
+             which are random.
+
+wpt-summary.txt
+             The accessibility directories of the Web Platform Tests, which
+             Servo's usual run leaves out (tests/wpt/include.ini). Checkout at
+             b3ef2bd9ca01e4b7b77151aeb3227f4713d6ce2b, as for census-as-it-is.txt.
+             ./mach test-wpt --log-wptreport FILE accname html-aam wai-aria core-aam svg-aam
+             102 test files ran, in 31.8 seconds. The summary was made from FILE:
+             for each test file, how many of its subtests passed. Of the 2,061
+             subtests, 206 passed where the tree's expectation files say they fail,
+             and 262 failed where the files say nothing; the expectation files of
+             these directories are not kept in step, so the figures here are from
+             the run and not from those files.
+
+WINDOWS, on the checks' runner. Each trial ran on a branch of its own behind a pull
+request titled "DO NOT MERGE", closed without merging.
+
+uia-as-it-is.txt
+             Servo as it is. Pull request #126, branch trial/t_7479acf4-page-tree
+             at b3ef2bd9ca01e4b7b77151aeb3227f4713d6ce2b. The run built GitHub's
+             merge of the branch into dev at
+             71d2d1905f824c636edf91d4f28b1d9e4d773ead.
+             run 48557066958, "Windows build and test", job 149189050365
+             https://github.com/Preckster/project-sisu/actions/runs/48557066958
+             step "Page content trial, the census page in servoshell (throwaway)"
+             uia-dump ended with 0.
+
+uia-probe.txt
+             Four runs of servoshell in one step: as it is ("none"), as it is with
+             --multiprocess ("multiprocess"), and the probe in its two arrangements
+             ("roles,label" and "roles,runs"). Pull request #127, branch
+             trial/t_7479acf4-probe at 2ddc29f02f0996fda0c07fde4a38dbe142eea9e7.
+             The run built GitHub's merge of the branch into dev at
+             424dee7438a80666f26d881983651364dc1a7086; dev had moved by one commit,
+             which changed nothing under components/ or ports/.
+             run 48559353263, "Windows build and test", job 149197173041
+             https://github.com/Preckster/project-sisu/actions/runs/48559353263
+             the same step. uia-dump ended with 0, 0, 1 and 0: in "roles,label" the
+             request to set a field's value was refused, which is a finding and is
+             in the document.
+             The job itself ended as failed, at its next step, "Build the headless
+             test program": copying the engine's libraries into target\debug failed
+             for 47 of them. The step above stops servoshell with Stop-Process, which
+             ends one process; the --multiprocess run starts others, and they were
+             most likely still running and holding those files. That is a fault of
+             the throwaway step, not of dev: the same job passed for pull request
+             #126, whose step had no --multiprocess run. It was not run a second
+             time to confirm.
+
+runner:      GitHub's windows-2022 image, version 20261129.381.1
+             Microsoft Windows Server 2022, 10.0.20348
+             The steps ran in session 2, which Windows reported as interactive.
+toolchain:   Rust 1.99.1, as rust-toolchain.toml asks, for servoshell and for
+             uia-dump (docs/design/accessibility-route/probe/src/bin/uia-dump.rs)
+
+Each of the two files is the output of its step from the first line the step's
+script printed, with the time stamps of the log taken off and nothing else changed.
+Two lines of uia-probe.txt are about 3,700 characters long each: the text of the
+whole page, before and after a button on it was pressed.
+
+upstream-state.txt
+             What GitHub answered about servo/servo on 10 December 2026: read-only
+             queries with the gh command (gh api, gh pr list, gh issue list,
+             gh issue view, gh search issues). Nothing was opened, commented on or
+             reacted to.
