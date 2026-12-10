@@ -37,6 +37,7 @@ const CHILD_VARIABLE: &str = "PRECK_NO_NEW_MACHINE_CODE_CHILD";
 
 /// The line the child prints last, when every check passed. Without it the parent fails the
 /// test, so a child that ran no checks (a renamed test, a filter that matched nothing) is caught.
+#[cfg(target_os = "linux")]
 const SUCCESS_LINE: &str = "no-new-machine-code: all checks passed";
 
 /// The parent: starts the child, which applies the ban, and reads what it says.

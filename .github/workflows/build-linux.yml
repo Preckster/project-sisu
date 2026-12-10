@@ -124,6 +124,13 @@ jobs:
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: target/debug/preck-headless smoke
 
+      # The same test with page content in content processes (issue #54,
+      # docs/design/process-split.md). It also checks that a page really ran
+      # in a content process and that none is left behind.
+      - name: Headless smoke test, multi-process (preck-headless smoke --multiprocess)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: target/debug/preck-headless smoke --multiprocess
+
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: ./mach test-scripts
@@ -150,6 +157,14 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shaping-check
+
+      # Sets what FreeType says about a font beside what Skrifa says
+      # (docs/design/fonts-skrifa.md). `./mach test-unit` does not cover preck/.
+      - name: Unit tests of preck-fonts-check (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-fonts-check
 
       # The check that nothing in a content process maps executable memory (issue #40,
       # docs/design/boa-swap.md, section 3). It builds Boa and Wasmtime, which the build above

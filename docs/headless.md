@@ -184,9 +184,19 @@ blank-ok                    the screenshot may have only one colour
 
 A page also fails, with no rule written, if its screenshot is not a PNG or has only one colour, which is what a page that did not render looks like. A page without a `.expect` file, or without a rule that expects something, fails too. To add a page, add the two files.
 
+**A page may finish after its load event.** A page that waits for a `fetch` or a timer is not complete when WebDriver says it has loaded. So the test reads a page again every 100 ms, for up to 10 seconds, until its rules hold, and judges the last reading. A page that is right at once costs no time; a page that is wrong takes the 10 seconds to fail. When a rule about the text fails, the report ends with the text that was read. `fetch.html` makes certain that this is used: it asks the test server to hold `data.json` back for 300 ms (`?delay=300` in the address), so the data arrives after the load event in every run. With the waiting taken out (`PAGE_PATIENCE` set to zero in `preck/headless/src/smoke.rs`), the page fails, as it should:
+
+```console
+FAIL  fetch.html
+        the page text does not contain "Fetched: Grüße from the test server (3 items)"
+        the page text was "Waiting for data.json"
+```
+
+The test did read each page only once at first. That went well as long as the answer was faster than the test, and then failed once on Windows in several processes ([design/process-split.md](design/process-split.md), 2.6). `load` and `element` still read once.
+
 Besides the pages, one check loads an address that nothing listens on and requires an error, not a page (see [Load a page](#load-a-page-screenshot-and-text)).
 
-The pages test text and scripts (`hello`), layout with flexbox and grid and exact colours (`layout`), the network and `fetch` with non-ASCII text (`fetch`), and text extraction (`text`).
+The pages test text and scripts (`hello`), layout with flexbox and grid and exact colours (`layout`), the network and `fetch` with non-ASCII text, answered after the load event (`fetch`), and text extraction (`text`).
 
 **It fails on a broken page.** `preck/headless/tests/broken/` has a page that is wrong on purpose. The test must fail on it:
 
@@ -195,6 +205,7 @@ $ target/debug/preck-headless smoke --pages preck/headless/tests/broken --skip-i
 FAIL  broken.html
         the page text does not contain "Everything is fine"
         pixel 50,50 is #000000, expected #336699
+        the page text was "This is not what the test expects"
 ok    a page that cannot be loaded is reported as an error
 smoke: 1 passed, 1 failed
 $ echo $?
@@ -203,7 +214,38 @@ $ echo $?
 
 Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--skip-isolation` leaves the isolation check out.
 
-Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke` on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
+Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke`, and then `smoke --multiprocess` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
+
+### In several processes
+
+By default the engine is one process: servoshell, with every page in a thread of it. `--multiprocess`, which every command takes, passes servoshell its own `--multiprocess`: each page then runs in a content process, a second copy of servoshell that the first one starts. What that mode does today, and what it lacks, is in [design/process-split.md](design/process-split.md).
+
+```console
+$ target/debug/preck-headless smoke --multiprocess
+ok    fetch.html
+ok    hello.html
+ok    layout.html
+ok    text.html
+ok    a page that cannot be loaded is reported as an error
+ok    multi-process: the page runs in a content process, and none is left behind
+ok    isolation: a second run shares no cookies, storage or cache
+smoke: 7 passed, 0 failed
+```
+
+The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look.
+
+**It fails without content processes.** With the line that passes `--multiprocess` to servoshell taken out of `preck/headless/src/shell.rs`, the same command gave:
+
+```console
+FAIL  multi-process: the page runs in a content process, and none is left behind
+        servoshell was started with --multiprocess, but it has no content process: the page ran in the servoshell process itself
+smoke: 6 passed, 1 failed
+```
+
+Two things to know about this mode:
+
+- **A servoshell that is killed leaves its content processes running** (measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it also ends the content processes, on Linux only. A `preck-headless` that is itself killed with SIGKILL leaves them behind on every system.
+- **Isolation is unchanged.** Cookies, storage and the HTTP cache stay in the servoshell process, not in the content processes, and the isolation check passes in both modes.
 
 ## What is not there yet
 

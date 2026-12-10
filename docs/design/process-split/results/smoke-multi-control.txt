@@ -1,0 +1,11 @@
+$ target/debug/preck-headless smoke --multiprocess
+ok    fetch.html
+ok    hello.html
+ok    layout.html
+ok    text.html
+ok    a page that cannot be loaded is reported as an error
+FAIL  multi-process: the page runs in a content process, and none is left behind
+        servoshell was started with --multiprocess, but it has no content process: the page ran in the servoshell process itself
+ok    isolation: a second run shares no cookies, storage or cache
+smoke: 6 passed, 1 failed
+exit code: 1

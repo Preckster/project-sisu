@@ -1,0 +1,9 @@
+$ target/debug/preck-headless smoke
+ok    fetch.html
+ok    hello.html
+ok    layout.html
+ok    text.html
+ok    a page that cannot be loaded is reported as an error
+ok    isolation: a second run shares no cookies, storage or cache
+smoke: 6 passed, 0 failed
+exit code: 0
