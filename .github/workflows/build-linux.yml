@@ -124,6 +124,13 @@ jobs:
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: target/debug/preck-headless smoke
 
+      # The same test with page content in content processes (issue #54,
+      # docs/design/process-split.md). It also checks that a page really ran
+      # in a content process and that none is left behind.
+      - name: Headless smoke test, multi-process (preck-headless smoke --multiprocess)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: target/debug/preck-headless smoke --multiprocess
+
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
       # fails on that second build, so it is built without crown. The self-check opens the

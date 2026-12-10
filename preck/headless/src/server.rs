@@ -9,7 +9,7 @@
 //! It serves the files of a directory over HTTP, so that test pages can use cookies, storage and
 //! `fetch`, which `file:` pages cannot. It also serves two built-in resources that the isolation
 //! test needs, and keeps a log of the requests it gets, tagged with the number of the run that
-//! made them.
+//! made them. A request with `?delay=300` in its address is answered 300 ms late.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -142,6 +142,7 @@ fn handle(
         request_line.next().unwrap_or("/"),
     );
     let path = target.split(['?', '#']).next().unwrap_or("/").to_owned();
+    let pause = answer_delay(target);
     let mut if_none_match = None;
     let mut conditional = false;
     for line in lines.take_while(|line| !line.is_empty()) {
@@ -168,6 +169,7 @@ fn handle(
     if method != "GET" && method != "HEAD" {
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
+    thread::sleep(pause);
     match path.as_str() {
         "/isolation.html" => respond(
             &mut stream,
@@ -212,6 +214,24 @@ fn handle(
             None => respond(&mut stream, 404, "text/plain", &[], b"not found"),
         },
     }
+}
+
+/// The longest pause a request may ask for with `?delay=`.
+const LONGEST_DELAY: Duration = Duration::from_secs(5);
+
+/// How long the answer to a request is held back: `?delay=300` in its address asks for 300 ms.
+/// A test page uses it to be certain that something arrives after its load event.
+fn answer_delay(target: &str) -> Duration {
+    let query = target
+        .split_once('?')
+        .map_or("", |(_, query)| query.split('#').next().unwrap_or(""));
+    query
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("delay="))
+        .find_map(|milliseconds| milliseconds.parse().ok())
+        .map_or(Duration::ZERO, |milliseconds| {
+            Duration::from_millis(milliseconds).min(LONGEST_DELAY)
+        })
 }
 
 /// The file a request path names, if it is a file inside `root`.
@@ -304,5 +324,44 @@ mod tests {
             .expect("request");
         assert_eq!(first.status, 200);
         assert!(!server.hits()[0].conditional);
+    }
+
+    #[test]
+    fn a_delay_is_read_from_the_address() {
+        assert_eq!(answer_delay("/data.json"), Duration::ZERO);
+        assert_eq!(
+            answer_delay("/data.json?delay=300"),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            answer_delay("/data.json?a=1&delay=20#top"),
+            Duration::from_millis(20)
+        );
+        assert_eq!(answer_delay("/data.json?delay=soon"), Duration::ZERO);
+        assert_eq!(answer_delay("/data.json?delay=999999999"), LONGEST_DELAY);
+    }
+
+    #[test]
+    fn a_delayed_answer_comes_late_and_whole() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "hello").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+
+        let start = std::time::Instant::now();
+        let late = http::request(
+            &address,
+            "GET",
+            "/a.txt?delay=200",
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("request");
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        assert_eq!(
+            (late.status, late.body.as_slice()),
+            (200, b"hello".as_slice())
+        );
+        assert_eq!(server.hits()[0].path, "/a.txt");
     }
 }

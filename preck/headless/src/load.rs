@@ -6,7 +6,8 @@
 
 //! One isolated run: start the engine, load a page, collect what is wanted, stop the engine.
 
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::shell::{Shell, ShellOptions};
@@ -73,6 +74,11 @@ impl Run {
     pub fn log_tail(&self) -> String {
         self.shell.log_tail()
     }
+
+    /// The process ids of the engine's content processes; see [`Shell::content_processes`].
+    pub fn content_processes(&self) -> Result<Vec<u32>> {
+        self.shell.content_processes()
+    }
 }
 
 /// Loads `url` in a new, isolated engine process and returns the page's screenshot and text.
@@ -83,16 +89,59 @@ pub fn load_page(url: &str, options: &LoadOptions) -> Result<Page> {
     result
 }
 
-/// Loads `url` in a run that is already started, and collects what the page gives.
+/// Loads `url` in a run that is already started, and collects what the page gives, at once.
 pub fn collect_page(run: &mut Run, url: &str) -> Result<Page> {
-    let client = &mut run.client;
-    open_page(client, url)?;
+    open_page(&mut run.client, url)?;
+    read_page(&mut run.client)
+}
+
+/// How long the page is left alone between two readings in [`collect_page_when`].
+const READING_STEP: Duration = Duration::from_millis(100);
+
+/// Like [`collect_page`], for a page that may finish after its load event, as a page does that
+/// waits for a `fetch` or a timer. The page is read again every 100 ms until `finished` accepts a
+/// reading or `patience` is over. The last reading is returned either way.
+pub fn collect_page_when(
+    run: &mut Run,
+    url: &str,
+    patience: Duration,
+    finished: impl Fn(&Page) -> bool,
+) -> Result<Page> {
+    open_page(&mut run.client, url)?;
+    read_until(
+        patience,
+        READING_STEP,
+        || read_page(&mut run.client),
+        finished,
+    )
+}
+
+/// What the page in the session gives right now.
+fn read_page(client: &mut Client) -> Result<Page> {
     Ok(Page {
         url: client.current_url()?,
         title: client.title()?,
         text: client.page_text()?,
         screenshot_png: client.screenshot()?,
     })
+}
+
+/// Calls `read` until `finished` accepts what it gave or `patience` is over, with a pause of
+/// `step` between two calls. Returns the last reading, accepted or not; a failed reading ends it.
+fn read_until<T>(
+    patience: Duration,
+    step: Duration,
+    mut read: impl FnMut() -> Result<T>,
+    finished: impl Fn(&T) -> bool,
+) -> Result<T> {
+    let deadline = Instant::now() + patience;
+    loop {
+        let reading = read()?;
+        if finished(&reading) || Instant::now() >= deadline {
+            return Ok(reading);
+        }
+        sleep(step);
+    }
 }
 
 /// Navigates to `url`. Fails when the engine ends on its "could not load" page, which WebDriver
@@ -128,4 +177,66 @@ pub fn read_element(url: &str, selector: &str, options: &LoadOptions) -> Result<
         text: result?,
         transcript,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    const STEP: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_reading_that_is_accepted_at_once_is_read_once() {
+        let calls = Cell::new(0);
+        let read = || {
+            calls.set(calls.get() + 1);
+            Ok(calls.get())
+        };
+        let reading = read_until(Duration::from_secs(5), STEP, read, |_| true);
+        assert_eq!(reading.expect("reading"), 1);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_page_that_finishes_late_is_read_until_it_has() {
+        let calls = Cell::new(0);
+        let read = || {
+            calls.set(calls.get() + 1);
+            Ok(calls.get())
+        };
+        let reading = read_until(Duration::from_secs(5), STEP, read, |count| *count == 3);
+        assert_eq!(reading.expect("reading"), 3);
+    }
+
+    #[test]
+    fn a_page_that_never_finishes_gives_its_last_reading() {
+        let calls = Cell::new(0);
+        let read = || {
+            calls.set(calls.get() + 1);
+            Ok(calls.get())
+        };
+        let reading = read_until(Duration::from_millis(20), STEP, read, |_| false);
+        assert_eq!(reading.expect("reading"), calls.get());
+        assert!(calls.get() > 1, "the page was read {} time(s)", calls.get());
+    }
+
+    #[test]
+    fn without_patience_the_page_is_read_once() {
+        let calls = Cell::new(0);
+        let read = || {
+            calls.set(calls.get() + 1);
+            Ok(calls.get())
+        };
+        let reading = read_until(Duration::ZERO, STEP, read, |_| false);
+        assert_eq!(reading.expect("reading"), 1);
+    }
+
+    #[test]
+    fn a_reading_that_fails_ends_the_waiting() {
+        let read = || -> Result<u32> { Err(Error::new("the engine is gone")) };
+        let reading = read_until(Duration::from_secs(5), STEP, read, |_| false);
+        assert!(reading.is_err());
+    }
 }
