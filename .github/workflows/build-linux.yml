@@ -211,6 +211,14 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-check
 
+      # The crate through which every child process is started (issue #90,
+      # docs/design/process-launch.md). Its tests start a real child.
+      - name: Unit tests of preck-process (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-process
+
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only: the feature that builds HarfBuzz is off.
       - name: Shaping check of preck-shaping-check (cargo test)

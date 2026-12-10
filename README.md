@@ -246,6 +246,7 @@ All of them are in the folder [docs/design/](docs/design). The main ones:
 
 - [docs/design/boa-swap.md](docs/design/boa-swap.md): the plan for replacing SpiderMonkey with Boa.
 - [docs/design/process-split.md](docs/design/process-split.md): the state of the process split, and what the sandbox needs.
+- [docs/design/process-launch.md](docs/design/process-launch.md): the crate through which every child process is started, and where a lockdown is applied.
 - [docs/design/shaping-harfrust.md](docs/design/shaping-harfrust.md) and [docs/design/fonts-skrifa.md](docs/design/fonts-skrifa.md): text shaping and fonts in Rust.
 - [docs/design/ux-direction.md](docs/design/ux-direction.md): how the major browsers work, the direction for our interface, and the owner's decisions on it.
 - [docs/design/ux/address-field.md](docs/design/ux/address-field.md) and [docs/design/ux/site-button.md](docs/design/ux/site-button.md): the specifications of the address field, and of the site button and its panel.

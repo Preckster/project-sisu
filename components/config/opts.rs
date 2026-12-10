@@ -48,8 +48,16 @@ pub struct Opts {
     /// Whether we want background hang monitor enabled or not
     pub background_hang_monitor: bool,
 
-    /// Whether we're running inside the sandbox.
+    /// Whether to ask for a lockdown of child processes (`--sandbox`, with `multiprocess`). A
+    /// child that is asked to be locked down is not started when the build has no lockdown for
+    /// this system, and none exists yet: see `docs/design/process-launch.md`.
     pub sandbox: bool,
+
+    /// The program that serves as a content process, which the embedder names. It is started with
+    /// `--content-process` and the name of a connection, and must pass both to
+    /// `servo::run_content_process` before it does anything else. `None` is the program that is
+    /// running now. servoshell names itself.
+    pub content_process_program: Option<PathBuf>,
 
     /// Probability of randomly closing a pipeline,
     /// used for testing the hardening of the constellation.
@@ -259,6 +267,7 @@ impl Default for Opts {
             random_pipeline_closure_probability: None,
             random_pipeline_closure_seed: None,
             sandbox: false,
+            content_process_program: None,
             debug: Default::default(),
             storage_directory: None,
             cache_directory: None,

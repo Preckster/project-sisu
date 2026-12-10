@@ -1,6 +1,8 @@
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A content process ends when the first process does, however the first process ended
 //! (`docs/design/process-split.md`, gap G10).
@@ -20,10 +22,11 @@
 //! * **Elsewhere:** nothing yet. On macOS the way would be a pipe that the content process
 //!   watches, which needs a change in the content process's own start-up.
 //!
-//! Content processes that are started inside `gaol`'s sandbox (`--sandbox`) are not covered: `gaol`
-//! starts them through two `fork`s, so the parent that the signal would watch is a process that
-//! ends at once. Its Linux sandbox never starts a page anyway (gap G2), and it is to be replaced by
-//! a lockdown layer of our own, which will do this itself.
+//! This is not a lockdown, and it runs for every child, locked down or not. The launcher calls
+//! [`before_spawn`] on the command just before it starts the child, and [`after_spawn`] on the
+//! child just after (issue #87, moved here by issue #90). A lockdown that starts the child some
+//! other way has `Lockdown::prepare` and `Lockdown::adopt` to keep the child under the first
+//! process.
 
 use std::process::{Child, Command};
 

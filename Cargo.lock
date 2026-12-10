@@ -3521,16 +3521,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gaol"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "061957ca7a966a39a79ebca393a9a6c7babda10bf9dd6f11d00041558d929c22"
-dependencies = [
- "libc",
- "log",
-]
-
-[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7937,6 +7927,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-process"
+version = "0.1.0"
+dependencies = [
+ "ipc-channel",
+ "libc",
+ "log",
+ "serde",
+ "tempfile",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "preck-shaping-check"
 version = "0.1.0"
 dependencies = [
@@ -9190,7 +9192,6 @@ dependencies = [
  "env_logger",
  "euclid",
  "futures",
- "gaol",
  "gleam",
  "glow 0.17.0",
  "gstreamer",
@@ -9205,6 +9206,7 @@ dependencies = [
  "mozangle",
  "ohos-pasteboard",
  "parking_lot",
+ "preck-process",
  "rustc-hash 2.1.3",
  "rustls",
  "serde",
@@ -9452,12 +9454,11 @@ dependencies = [
  "content-security-policy",
  "crossbeam-channel",
  "euclid",
- "gaol",
  "ipc-channel",
  "keyboard-types",
- "libc",
  "log",
  "parking_lot",
+ "preck-process",
  "rand 0.10.4",
  "rustc-hash 2.1.3",
  "serde",
@@ -9487,7 +9488,6 @@ dependencies = [
  "servo-webxr-api",
  "stylo",
  "tracing",
- "windows-sys 0.101.0",
 ]
 
 [[package]]

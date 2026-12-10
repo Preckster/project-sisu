@@ -1,0 +1,53 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The one crate through which the engine starts its child processes.
+//!
+//! Servo's constellation used to start a content process itself, with `gaol` for a sandbox and a
+//! plain `spawn` otherwise. It now asks this crate (`docs/design/process-launch.md`, issue #90):
+//!
+//! * [`Launcher::spawn`] starts a child of a given [`ChildKind`], runs the lockdown's hooks, and
+//!   sends the child what it is to run, its first channels, only when the lockdown is on it.
+//! * [`enter`] is the other end: the first thing a child does.
+//! * [`Lockdown`] is the hook. Nothing implements it yet; the lockdown of each system is issues
+//!   #92 (Linux) and #96 (Windows).
+//!
+//! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
+//!
+//! 1. the launcher calls [`Lockdown::prepare`], starts the child, then calls [`Lockdown::adopt`];
+//! 2. the child connects and says so; **nothing has been sent to it yet**;
+//! 3. the launcher tells the child to begin; the child calls [`Lockdown::enter`] and says that it
+//!    has;
+//! 4. only then does the launcher send the payload: the channels, options and preferences;
+//! 5. the child sets itself up and says that it has started.
+//!
+//! A child that is not to be locked down skips the hooks and the reply of step 3; the rest is the
+//! same.
+
+mod child;
+mod error;
+mod kind;
+mod launcher;
+mod lifetime;
+mod lockdown;
+mod process;
+mod protocol;
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::child::{Bootstrap, enter, enter_with};
+pub use crate::error::StartError;
+pub use crate::kind::{ChildKind, Confinement};
+pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, Launcher};
+pub use crate::lockdown::{Lockdown, lockdown_for_this_system};
+pub use crate::process::ChildProcess;
+
+/// What a child is sent to run: everything it needs that the launcher knows (its channels, the
+/// options and preferences), as one value. It crosses the process boundary, so it is serialised
+/// by the launcher and deserialised in the child.
+pub trait Payload: Serialize + for<'a> Deserialize<'a> + Send + 'static {}
+
+impl<T> Payload for T where T: Serialize + for<'a> Deserialize<'a> + Send + 'static {}

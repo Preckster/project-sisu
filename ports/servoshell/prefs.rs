@@ -527,7 +527,9 @@ struct CmdArgs {
     /// A fixed seed for repeatbility of random pipeline closure.
     random_pipeline_closure_seed: Option<usize>,
 
-    /// Run in a sandbox if multiprocess.
+    /// Ask for a lockdown of content processes, with `--multiprocess`. This build has no lockdown
+    /// yet, so a content process that is asked to be locked down is not started, and servoshell
+    /// says so and ends.
     #[bpaf(short('S'), long)]
     sandbox: bool,
 
@@ -785,6 +787,8 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         multiprocess: cmd_args.multiprocess,
         background_hang_monitor: cmd_args.background_hang_monitor,
         sandbox: cmd_args.sandbox,
+        // servoshell is its own content process: it passes itself.
+        content_process_program: std::env::current_exe().ok(),
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,
         random_pipeline_closure_seed: cmd_args.random_pipeline_closure_seed,
         storage_directory,
