@@ -24,6 +24,8 @@
 //!   the one numbered END (the Text pattern), as a screen reader does to move the caret.
 //! - `focus NAME`: give it the keyboard.
 //! - `focused`: print the element that has the keyboard.
+//! - `resize WIDTH HEIGHT`: change the size of the window, as a person dragging its edge
+//!   does. This is not UI Automation; it gives the window an event to answer.
 //! - `sleep MILLISECONDS`.
 //!
 //! The process ends with 1 if an `expect` failed or an element was not found.
@@ -57,6 +59,9 @@ mod client {
     };
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+    };
     use windows::core::{BOOL, BSTR, Interface, Result as ComResult};
 
     type Element = IUIAutomationElement;
@@ -497,6 +502,32 @@ mod client {
                         client.describe(&element)
                     ),
                     Err(error) => println!("uia-dump: no focused element: {error}"),
+                },
+                "resize" => {
+                    let width: i32 = need(&mut args, "a width")?
+                        .parse()
+                        .map_err(|_| "resize needs a width in pixels")?;
+                    let height: i32 = need(&mut args, "a height")?
+                        .parse()
+                        .map_err(|_| "resize needs a height in pixels")?;
+                    let done = unsafe { window.CurrentNativeWindowHandle() }
+                        .and_then(|handle| unsafe {
+                            SetWindowPos(
+                                handle,
+                                None,
+                                0,
+                                0,
+                                width,
+                                height,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            )
+                        })
+                        .ok();
+                    println!(
+                        "uia-dump: resize to {width}x{height}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
                 },
                 "sleep" => {
                     let milliseconds = need(&mut args, "a number of milliseconds")?

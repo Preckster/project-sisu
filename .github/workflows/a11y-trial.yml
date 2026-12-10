@@ -122,6 +122,8 @@ jobs:
           & "$bin/uia-dump.exe" --pid $probe.Id --wait 60 `
             dump sleep 2000 `
             dump `
+            resize 940 660 sleep 2000 `
+            dump `
             expect Button Back `
             expect Edit Address `
             focused `
