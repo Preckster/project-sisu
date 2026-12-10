@@ -45,7 +45,7 @@ The plan leaves these open or does not see them. They are written down once, so 
 
 **D2. `JSTraceable` is Boa's `Trace` on Boa, and hand-written impls go through one macro.** `script_bindings/lib.rs:107` makes `JSTraceable` an alias of `js::gc::Traceable`. On Boa that name becomes Boa's `Trace`, because only a `Trace` type can be put in a `Gc`. The 44 hand-written impls (section 3, item 4) are rewritten once, in the shape of Boa's own `custom_trace!(this, mark, { mark(&this.field); })`, so that the same text compiles against both traits. On SpiderMonkey the macro expands to the code that is there now. (Issue 4, then 10.)
 
-**D3. `Dom<T>` and `DomRoot<T>` stay two names, with one representation.** A handle outside Boa's heap is a root, and one inside a traced field is not, so the type does not have to say which it is. Keeping both names keeps the source of the 480 `DomRoot::from_ref` and 595 `Dom::from_ref` calls, and of `as_traced` and `as_rooted`, as it is. (Issue 8.)
+**D3. `Dom<T>` and `DomRoot<T>` stay two names, with one representation.** A handle outside Boa's heap is a root, and one inside a traced field is not, so the type does not have to say which it is. Keeping both names keeps the source of the 512 `DomRoot::from_ref` and 600 `Dom::from_ref` calls, and of `as_traced` and `as_rooted`, as it is. (Issue 8.)
 
 **D4. The page world's wrapper is made when the object is reflected; other worlds' wrappers are made on first use.** The probe made every wrapper on first use. In Servo, `Reflector::get_jsobject(&self)` takes no context and has 55 call sites, so it cannot create anything; `reflect_dom_object` (`script_bindings/reflector.rs:302`) takes `cx` and can. Lazy creation for the page world would also be possible through `JSContext::get_from_thread()`, which `reflector.rs:252` already uses, and would save one `JsObject` for every node that script never touches. Whether to do that is decided by issue 17's bytes per node, not now. (Issue 9.)
 
@@ -61,7 +61,7 @@ The plan leaves these open or does not see them. They are written down once, so 
 
 Each item says what the plan says, what was found, the evidence, and what changes.
 
-**1. A handle cannot be made from a plain reference (plan, 4.1, "On Boa").** The plan says `Dom<T>` becomes one handle and `DomRoot<T>` a clone of it. Servo makes both from references: `Dom::from_ref(&T)` 595 times and `DomRoot::from_ref(&T)` 480 times, in every method that hands out `self` (`script_bindings/root.rs:198`, `:328`), and `WeakRef::root` and `Trusted::root` do the same (`weakref.rs`, `refcounted.rs:116`). A `Gc<T>` is a pointer to a `GcBox<T>`, not to the `T` (`core/gc/src/pointers/gc.rs:155-158`). The `GcBox` is `#[repr(C)]` with a header, a table pointer and then the value, and its fields are private (`core/gc/src/internals/gc_box.rs:5-12`), so nothing public gets from `&T` back to the handle. `Gc::from_raw` wants a pointer to the `GcBox`. The only ways round it are to store a second pointer to the allocation in every DOM object (8 bytes each) or to compute the offset ourselves from a layout that Boa does not promise. [`hazards.rs`](probe/src/bin/hazards.rs) measures that offset, 16 bytes for any alignment up to 16, which agrees with the plan's 16-byte rule and shows how small the change is. *What changes:* a new topic of the fork, `gc-from-ref` (issue 1), which gives the offset to Boa's own code, where it belongs. It is not among the four in the plan or the six in record 0003.
+**1. A handle cannot be made from a plain reference (plan, 4.1, "On Boa").** The plan says `Dom<T>` becomes one handle and `DomRoot<T>` a clone of it. Servo makes both from references: `Dom::from_ref(&T)` 600 times and `DomRoot::from_ref(&T)` 512 times (occurrences over the four crates, counted with `git grep -h -o -E '(^|[^A-Za-z_])Dom::from_ref'` and `git grep -h -o 'DomRoot::from_ref'`, which leaves out the 33 of `UnrootedDom::from_ref`), in every method that hands out `self` (`script_bindings/root.rs:198`, `:328`), and `WeakRef::root` and `Trusted::root` do the same (`weakref.rs`, `refcounted.rs:116`). A `Gc<T>` is a pointer to a `GcBox<T>`, not to the `T` (`core/gc/src/pointers/gc.rs:155-158`). The `GcBox` is `#[repr(C)]` with a header, a table pointer and then the value, and its fields are private (`core/gc/src/internals/gc_box.rs:5-12`), so nothing public gets from `&T` back to the handle. `Gc::from_raw` wants a pointer to the `GcBox`. The only ways round it are to store a second pointer to the allocation in every DOM object (8 bytes each) or to compute the offset ourselves from a layout that Boa does not promise. [`hazards.rs`](probe/src/bin/hazards.rs) measures that offset, 16 bytes for any alignment up to 16, which agrees with the plan's 16-byte rule and shows how small the change is. *What changes:* a new topic of the fork, `gc-from-ref` (issue 1), which gives the offset to Boa's own code, where it belongs. It is not among the four in the plan or the six in record 0003.
 
 **2. "A tree of 100,000 and of 1,000,000 real `Node` structs" cannot be built in milestone 2 (plan, milestone 2, Check).** `Node` is in `components/script`, and so is everything it holds: `owner_doc: MutNullableDom<Document>`, `rare_data: DomRefCell<Option<Box<NodeRareData>>>`, an `EventTarget` and more (`script/dom/node/node.rs:135-173`). That crate builds on Boa at milestone 4. Today's size test goes through the same crate (`tests/unit/script/size_of.rs` uses `script::test::size_of`; `Node` is 136 bytes and `EventTarget` 32 there). The plan's own table of tests (4.9) agrees: pictures come at milestone 4. *What changes:* issue 17 measures a model with the fields of `Node` in the same types (five `MutNullableDom<Node>`, one `MutNullableDom<Document>`, a rare-data box, three `Cell`s, a boxed layout slot, an event-target parent), which is 136 bytes today with the reflector inside the event target, and the model's size is printed next to that figure. Issue 17's figures are repeated with the real struct in milestone 4, which gets that as an item of its check. The `size_of.rs` assertions for Boa are written in milestone 4 too.
 
@@ -107,7 +107,7 @@ Eighteen, in the order they can be done. "Depends on" names issues of this list.
 
 ### Issue 1 (fork): topic `gc-from-ref`: a handle from a reference to the value
 
-**Goal.** Let code that holds `&T`, got by dereferencing a `Gc<T>`, get a counted handle to the same allocation. Servo does this 1,075 times (section 3, item 1).
+**Goal.** Let code that holds `&T`, got by dereferencing a `Gc<T>`, get a counted handle to the same allocation. Servo does this about 1,100 times: 512 `DomRoot::from_ref` and 600 `Dom::from_ref` (section 3, item 1).
 
 **Acceptance criteria.**
 
@@ -298,7 +298,7 @@ Eighteen, in the order they can be done. "Depends on" names issues of this list.
 - [ ] A test that makes a leak on purpose (an untraced `Dom`, as in probe check 14) and shows that the count names its type.
 - [ ] The live-object count is zero at the end of every test of issues 8 to 13, checked by a helper that all of them use.
 
-**Depends on.** 2, 9, 13. **Boa.** Uses `collector-control`.
+**Depends on.** 2, 9, 11, 12, 13. **Boa.** Uses `collector-control`.
 
 ### Issue 15: Collect at every allocation
 
@@ -311,7 +311,7 @@ Eighteen, in the order they can be done. "Depends on" names issues of this list.
 - [ ] Every failure found in the mode is a bug of the code under test, fixed in this pull request, or is listed with its cause. A passing run that finds nothing is not believed until the mode has been run against two deliberately broken versions (a trace that forgets a field; a `Heap` that is not reported), each of which fails some test, as #39 did.
 - [ ] The first observation of the plan's section 8 ("the memory model cannot be made sound on Boa's collector") is stated in the pull request as true or not, on this evidence.
 
-**Depends on.** 2, 9, 10, 11, 12, 13, 14. **Boa.** Uses `collector-control`.
+**Depends on.** 2, 5, 6, 9, 10, 11, 12, 13, 14. **Boa.** Uses `collector-control`.
 
 ### Issue 16: The trial's checks as unit tests
 
@@ -323,7 +323,7 @@ Eighteen, in the order they can be done. "Depends on" names issues of this list.
 - [ ] *Inheritance*: upcast and downcast through three levels, and a method resolved on a parent's prototype from a child's wrapper. *Wrapper identity*: the same object, the same wrapper, across a collection. *Events*: a listener registered from script (a JavaScript function held in a `Heap`) is called by a dispatch written in Rust, with `this` and the argument right, survives a collection, and is freed with the target. *Collection*: a mixed tree collected as in issue 11, and the same under stress (issue 15). *Jobs*: a promise job queued from a native method runs at the checkpoint, through a `JobExecutor` of ours, and an unhandled rejection reaches the host hook. *Realms*: two worlds on one model. *Proxies*: a `JsProxyBuilder` with Rust traps wrapping a DOM wrapper, with a trap that reads through the handle.
 - [ ] All pass in normal mode and under `gc-stress`.
 
-**Depends on.** 5, 9, 10, 11. **Boa.** None.
+**Depends on.** 5, 9, 10, 11, 15. **Boa.** None.
 
 ### Issue 17: The milestone's check: sizes, pauses and bytes per node
 
