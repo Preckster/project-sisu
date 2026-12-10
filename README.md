@@ -189,16 +189,16 @@ flowchart TB
         direction LR
         ui["Interface<br/>today: servoshell<br/>in review: our own window"]
         api["Servo embedding API"]
-        services["Engine services<br/>network, storage, fonts, painting"]
+        services["Engine services<br/>network, storage,<br/>fonts, painting"]
         ui --> api --> services
     end
 
     subgraph content["Content process: one for each tab and site"]
         direction LR
-        page["Page code<br/>scripts, layout and style"]
-        seam["preck-js, the seam<br/>the same names for two engines"]
+        page["Page code<br/>scripts, layout,<br/>style"]
+        seam["preck-js, the seam<br/>the same names<br/>for two engines"]
         sm["SpiderMonkey, C++<br/>runs every page today"]
-        boa["Boa and Wasmtime, Rust<br/>being built: no pages yet"]
+        boa["Boa and Wasmtime, Rust<br/>being built"]
         page --> seam
         seam --> sm
         seam -.-> boa
