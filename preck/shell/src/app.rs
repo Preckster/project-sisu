@@ -30,11 +30,10 @@ use crate::check::{Action, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
-use crate::look;
 use crate::page_view::{PageEvent, PageView};
 use crate::stats::Stats;
-use crate::strings;
 use crate::tab::Tabs;
+use crate::{look, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -107,8 +106,8 @@ static WAKE_RECEIVER: Mutex<Option<UnboundedReceiver<()>>> = Mutex::new(None);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn wake() {
-    if !WAKE_PENDING.swap(true, Ordering::SeqCst)
-        && let Some(sender) = WAKE_SENDER.get()
+    if !WAKE_PENDING.swap(true, Ordering::SeqCst) &&
+        let Some(sender) = WAKE_SENDER.get()
     {
         let _ = sender.unbounded_send(());
     }
@@ -445,8 +444,8 @@ impl App {
 
         let page = engine.page();
         let tab = self.tabs.active_mut();
-        if page.url != tab.page.url
-            && let Some(url) = &page.url
+        if page.url != tab.page.url &&
+            let Some(url) = &page.url
         {
             tab.address = url.clone();
             tab.address_edited = false;
@@ -515,8 +514,8 @@ impl App {
     /// One step of the timing of redraws: records the one that just ended (if any) and asks for
     /// the next, or ends the program once there are enough.
     fn bench_round(&mut self, mut bench: Bench, ended: Option<&Screenshot>) -> Task<Message> {
-        if ended.is_some()
-            && let Some(started) = bench.started.take()
+        if ended.is_some() &&
+            let Some(started) = bench.started.take()
         {
             self.stats.record_redraw(started.elapsed());
             bench.rounds += 1;
