@@ -1,0 +1,254 @@
+
+== Drawing 3.1a ==
+ (S) Use your location?   example.org/guide/start
+  +----------------------------------------------------------+
+  | example.org wants to know your location.                 |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Drawing 3.1b ==
+ (S) 4 Show notifications?   mail.example.org/inbox
+  +----------------------------------------------------------+
+  | mail.example.org wants to show you notifications.        |
+  | They can appear while you are looking at another tab.    |
+  | In a private window, your answer is forgotten when the   |
+  | last private window is closed.                           |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Drawing 3.1c ==
+ (S) Use your camera and microphone?   meet.example.net/room/blue
+  +----------------------------------------------------------+
+  | meet.example.net wants to use your camera and            |
+  | microphone.                                              |
+  | You allowed this before. It was taken back after 8 weeks |
+  | without use.                                             |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Table 3.3 ==
+| Kind | Label beside the site button | First line | Second line | Row in the panel | Can be "in use" |
+| --- | --- | --- | --- | --- | --- |
+| location | Use your location? | example.org wants to know your location. |  | Use your location | yes |
+| camera | Use your camera? | example.org wants to use your camera. |  | Use your camera | yes |
+| microphone | Use your microphone? | example.org wants to use your microphone. |  | Use your microphone | yes |
+| camera and microphone, asked for together | Use your camera and microphone? | example.org wants to use your camera and microphone. |  | Use your camera; Use your microphone | yes |
+| notifications | Show notifications? | example.org wants to show you notifications. | They can appear while you are looking at another tab. | Show notifications | no |
+| clipboard, reading | Read your clipboard? | example.org wants to read your clipboard. | The clipboard holds what you last copied, in any program. | Read your clipboard | no |
+
+== Table 3.4 ==
+| In the engine's list | What the component does |
+| --- | --- |
+| `Geolocation` | The question for the location |
+| `Camera` | The question for the camera |
+| `Microphone` | The question for the microphone |
+| `Notifications` | The question for notifications |
+| `DeviceInfo` | No question of its own. The names of cameras and microphones are given only to a page that is allowed one of them |
+| `ScreenWakeLock` | Allowed without a question, while the tab is in front. It keeps the screen from dimming and gives the page nothing |
+| `Push` | Refused without a question. Nothing in the roadmap delivers messages to a page that is not open |
+| `BackgroundSync` | Refused without a question, for the same reason |
+| `PersistentStorage` | Refused without a question. What a site stores is kept or deleted by the rules of the first-run screen's specification, and a site cannot ask to be exempt |
+| `Midi` | Refused without a question. Not offered in the first version |
+| `Speaker` | Refused without a question. Not offered in the first version |
+| `Bluetooth` | Refused without a question. Not offered in the first version |
+| `Gamepad` | Refused without a question, until the window passes gamepads on to pages at all |
+
+== Table 4.3 ==
+| # | What happens | Result | The row for the location in that tab's panel |
+| --- | --- | --- | --- |
+| 1 | Tab 1 shows `example.org`. The person clicks "Find a shop near me", and the page asks | The question is shown | no row |
+| 2 | The person chooses "Allow this time" | Allowed, in tab 1 | allowed this time, in this tab [Remove] |
+| 3 | Ten minutes later the page asks again, with no click | Allowed without a question | allowed this time, in this tab [Remove] |
+| 4 | Tab 2 opens the same site. A click, and the page asks | The question is shown | no row |
+| 5 | The person presses F6 and then Escape | Closed without an answer | asked, not answered [Show the question] |
+| 6 | A click in tab 2, and the page asks again | Refused quietly: this page's question was already closed without an answer | asked, not answered [Show the question] |
+| 7 | Tab 1 is reloaded, and the page asks with no click | Allowed without a question | allowed this time, in this tab [Remove] |
+| 8 | Tab 1 goes to `example.net` and comes back to `example.org`. A click, and the page asks | The question is shown | no row |
+| 9 | The person chooses "Always allow" | Allowed, in every tab | always allowed [Remove] |
+| 10 | Tab 2 is reloaded, and the page asks with no click | Allowed without a question | always allowed [Remove] |
+| 11 | The browser is closed and started again. A tab opens `example.org`, and the page asks with no click | Allowed without a question | always allowed [Remove] |
+| 12 | A private window opens `example.org`. The page asks with no click | Refused quietly: no click or key press on the page in the last 5 seconds | asked, not answered [Show the question] |
+| 13 | A click in the private window, and the page asks | The question is shown | no row |
+| 14 | The person chooses "Block" there | Blocked, in private windows | blocked [Remove] |
+| 15 | In the ordinary window, the page asks with no click | Allowed without a question | always allowed [Remove] |
+| 16 | The last private window is closed. A new one opens `example.org`; a click, and the page asks | The question is shown | no row |
+| 17 | In the ordinary window, the person presses "Remove" in the panel | Forgotten | no row |
+| 18 | The page asks with no click | Refused quietly: no click or key press on the page in the last 5 seconds | asked, not answered [Show the question] |
+| 19 | A click, and the page asks | The question is shown | no row |
+| 20 | The person chooses "Block" | Blocked, in every tab | blocked [Remove] |
+| 21 | Next week the person clicks "Find a shop near me" again | Refused without a question: blocked. The label "Location blocked" stands beside the site button | blocked [Remove] |
+
+== Table 5.2 ==
+| # | What happens | What the person sees | Why |
+| --- | --- | --- | --- |
+| 1 | The person clicks a button on the page. One second later the page asks for the location | The question "Use your location?", naming `example.org` | The question is shown |
+| 2 | The page asks for the location while it is loading. Nobody has clicked | No question. A row in the panel: "asked, not answered" | Refused quietly: no click or key press on the page in the last 5 seconds |
+| 3 | The person clicks. Six seconds later the page asks to show notifications | No question. A row in the panel: "asked, not answered" | Refused quietly: no click or key press on the page in the last 5 seconds |
+| 4 | The person presses a key in a field of the page. Two seconds later the page asks for the microphone | The question "Use your microphone?", naming `example.org` | The question is shown |
+| 5 | The person clicks, and at once goes to another tab. The page, now behind, asks for the location | No question. A row in the panel: "asked, not answered" | Refused quietly: the tab is not in front |
+| 6 | The person clicks "Join". The page asks for the camera and the microphone in one request | The question "Use your camera and microphone?", naming `meet.example.net` | The question is shown |
+| 7 | A question for the location is open. The page also asks to show notifications | The first question stays; the second waits behind it | Waits: another question is open in this tab |
+| 8 | A page loaded without encryption (`http://example.com/login`) asks for the location after a click | No question | Refused without a question: the connection is not secure |
+| 9 | A page from this computer (`http://localhost:3000/`) asks for the camera after a click | The question "Use your camera?", naming `localhost:3000` | The question is shown |
+| 10 | A file on this computer asks for the microphone after a click | No question | Refused without a question: the page is not from a site |
+| 11 | A map from `maps.example.net`, shown inside a page of `example.org` that passes the location on to it, asks after a click on the map | The question "Use your location?", naming `example.org` | The question is shown |
+| 12 | The question about notifications was closed without an answer on 3 visits to the page today. On the fourth, after a click, the page asks again | No question. A row in the panel: "asked, not answered" | Refused quietly: closed without an answer 3 times since the browser was started |
+| 13 | The camera is always allowed. The page tries to start it while its tab is behind another | No question | Refused this once: a page can start only while its tab is in front |
+| 14 | Reading the clipboard is always allowed. A minute after the last click, the page reads it | No question | Refused this once: a read needs a click or key press in the last 5 seconds, also when it is allowed |
+| 15 | The person clicks "Paste" on the page, and the page reads the clipboard | No question. It is allowed | Allowed without a question |
+| 16 | The camera is always allowed and in use. The person presses "Stop". Two seconds later the page starts it again | No question | Refused this once: stopped by the person, and no click or key press since |
+| 17 | The person clicks "Turn camera on" on the page | No question. It is allowed | Allowed without a question |
+| 18 | The page asks for something this browser does not offer (MIDI devices) | No question | Refused without a question: not offered |
+
+== Table 6.2 ==
+| # | What was answered, and what happened since | On | Then |
+| --- | --- | --- | --- |
+| 1 | "Always allow" for the camera on 10 December 2026, used that day and not since | 3 February 2027 | Still allowed |
+| 2 | The same, one day later | 4 February 2027 | Taken back |
+| 3 | "Always allow" for the camera on 10 December 2026, used again on 20 January 2027 | 17 March 2027 | Taken back |
+| 4 | "Always allow" for the camera on 10 December 2026. The site is visited every day, and the camera is never used | 4 February 2027 | Taken back |
+| 5 | "Always allow" for notifications on 10 December 2026. A page of the site was last open on 1 January 2027 | 26 February 2027 | Taken back |
+| 6 | "Block" for the location on 10 December 2026 | 10 December 2027 | Still blocked |
+| 7 | "Always allow" for the microphone on 10 December 2026. The browser is not started for eleven weeks | 25 February 2027 | Taken back, at the start, before any page is loaded |
+| 8 | After that, the person opens the site and clicks "Join" | 25 February 2027 | The question, with the line "You allowed this before. It was taken back after 8 weeks without use." Until then the panel's row reads "taken back after 8 weeks without use" |
+
+== Table 7.3 ==
+| # | Page on screen | In use | Also | Room in the field | Beside the address | Description of the site button | Name of the tab |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `https://example.org/guide/start` |  |  | wide | `(S)  11` | Blocking is on. 11 requests blocked on this page. | Example Domain |
+| 2 | `https://example.org/guide/start` | camera |  | wide | `(S)  11  Camera in use [Stop]` | Blocking is on. 11 requests blocked on this page. Camera in use. | Example Domain, camera in use |
+| 3 | `https://meet.example.net/room/blue` | camera, microphone |  | wide | `(S)  Camera and microphone in use [Stop]` | Blocking is on. Camera and microphone in use. | Blue room, camera and microphone in use |
+| 4 | `https://meet.example.net/room/blue` | camera, microphone, location |  | wide | `(S)  Camera, microphone and location in use [Stop]` | Blocking is on. Camera, microphone and location in use. | Blue room, camera, microphone and location in use |
+| 5 | `https://example.org/guide/start` | location |  | wide | `(S)  11  Location in use [Stop]` | Blocking is on. 11 requests blocked on this page. Location in use. | Example Domain, location in use |
+| 6 | `https://meet.example.net/room/blue` | camera | a question is open: Use your microphone? | wide | `(S)  Camera in use [Stop]  Use your microphone?` | Blocking is on. Camera in use. | Blue room, camera in use |
+| 7 | `https://example.org/guide/start` |  | a question is open: Use your location? | wide | `(S)  11  Use your location?` | Blocking is on. 11 requests blocked on this page. | Example Domain |
+| 8 | `https://example.org/guide/start` |  | a blocked request followed a click | wide | `(S)  11  Location blocked` | Blocking is on. 11 requests blocked on this page. Location blocked. | Example Domain |
+| 9 | `http://localhost:3000/` | microphone |  | wide | `(!)  Not secure  Microphone in use [Stop]` | Not secure. The connection is not encrypted. This page comes from this computer. Blocking is on. Microphone in use. | Test page, microphone in use |
+| 10 | `https://meet.example.net/room/blue` | camera |  | wide | `(S/)  Camera in use [Stop]` | Blocking is off for this site. Camera in use. | Blue room, camera in use |
+| 11 | `https://meet.example.net/room/blue` | camera | a question is open: Use your microphone? | narrow | `(S)  Camera in use [Stop]` | Blocking is on. Camera in use. | Blue room, camera in use |
+| 12 | `https://example.org/guide/start` |  | a blocked request followed a click | narrow | `(S)  11  Blocked` | Blocking is on. 11 requests blocked on this page. Location blocked. | Example Domain |
+| 13 | `https://meet.example.net/room/blue` | camera, microphone |  | narrowest | `(S)  In use [Stop]` | Blocking is on. Camera and microphone in use. | Blue room, camera and microphone in use |
+
+== Table 9.1 ==
+| Default | What it decides | User-friendly | Privacy first |
+| --- | --- | --- | --- |
+| `permissions.location` | What a site that wants the location gets with no answer remembered | `ask` | `ask` |
+| `permissions.camera` | The same, for the camera | `ask` | `ask` |
+| `permissions.microphone` | The same, for the microphone | `ask` | `ask` |
+| `permissions.notifications` | The same, for notifications | `ask` | `ask` |
+| `permissions.clipboard_read` | The same, for reading the clipboard | `ask` | `ask` |
+| `permissions.take_back_after_weeks` | How long an "Always allow" may go unused before it is taken back | `8` | `8` |
+| The three answers | Which answers a question offers, and in which order | Block, Allow this time, Always allow | Block, Allow this time, Always allow |
+| The answer that is chosen in advance | Which answer has focus or is marked when the question opens | none | none |
+| A click or key press first | Whether a question needs one | always | always |
+| The mark while something is in use | Whether it is shown | always | always |
+
+== Table 11.3 ==
+| # | The person | Keys and clicks | The question | Remembered | Focus ends on | The page received |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Goes on typing in the page | h, e, Enter | still open | nothing | the page | h, e, Enter |
+| 2 | Presses Escape while focus is in the page | Escape | still open | nothing | the page | Escape |
+| 3 | Goes to the question with F6 and reads it | F6 | still open | nothing | question: the sentence | nothing |
+| 4 | Blocks | F6, Tab, Enter | answered: Block | blocked | the page | nothing |
+| 5 | Allows this time | F6, Tab, Tab, Space | answered: Allow this time | allowed this time | the page | nothing |
+| 6 | Allows always, going backwards with Shift+Tab | F6, Shift+Tab, Enter | answered: Always allow | always allowed | the page | nothing |
+| 7 | Goes round the three answers and back to the first | F6, Tab, Tab, Tab, Tab | still open | nothing | question: Block | nothing |
+| 8 | Closes the question with Escape | F6, Escape | closed without an answer | nothing | the page | nothing |
+| 9 | Passes through the question to the toolbar and back to the page | F6, F6, F6 | still open | nothing | the page | nothing |
+| 10 | Comes from the address field: Shift+Tab to the site button, Enter, then blocks | Shift+Tab, Enter, Tab, Enter | answered: Block | blocked | the site button | nothing |
+| 11 | Presses Enter on the sentence | F6, Enter | still open | nothing | question: the sentence | nothing |
+| 12 | Double-clicks on the page as the question appears, with the pointer where "Allow this time" comes up | click: Allow this time (after 0.2 s) | still open; 1 click dropped | nothing | the page | nothing |
+| 13 | Clicks "Allow this time" twice in quick succession, then once more after a pause | click: Allow this time (after 0.2 s), click: Allow this time (after 0.3 s), click: Allow this time (after 0.9 s) | answered: Allow this time; 2 clicks dropped | allowed this time | the page | nothing |
+| 14 | Clicks "Block" a fifth of a second after the question appears | click: Block (after 0.2 s) | answered: Block | blocked | the page | nothing |
+| 15 | Clicks on the page two seconds after the question appears | click: the page (after 2 s) | closed without an answer | nothing | the page | a click |
+| 16 | Clicks on the page a fifth of a second after the question appears | click: the page (after 0.2 s) | still open | nothing | the page | a click |
+| 17 | Clicks the label beside the site button, then presses Tab and Enter | click: the label, Tab, Enter | answered: Block | blocked | the page | nothing |
+
+== Table 12 ==
+| Part | Type | Name | Description |
+| --- | --- | --- | --- |
+| The question | `Dialog` | Use your location? | example.org wants to know your location. You can change your answer later, in Site information. |
+| Its opening | `Alert` |  | example.org wants to know your location. Press F6 to answer. |
+| The sentence, where focus lands | `Group` | example.org wants to know your location. |  |
+| "Block" | `Button` | Block | Refuses this now and on later visits, until you change it. |
+| "Allow this time" | `Button` | Allow this time | Allows this in this tab, until you close the tab or leave example.org. |
+| "Always allow" | `Button` | Always allow | Allows this now and on later visits. It is taken back if it is not used for 8 weeks. |
+| The label beside the site button | none of its own: it is part of the question |  |  |
+| The mark | `Group` | Camera in use |  |
+| "Stop" in the mark | `Button` | Stop: camera | Camera in use. |
+| The label after a blocked request | `Button` | Location blocked | Opens Site information. |
+| An answer given | `Status` |  | Allowed this time for example.org: Use your location. |
+| A use beginning | `Status` |  | meet.example.net is using your camera and microphone. |
+| A use ending | `Status` |  | meet.example.net has stopped using your camera and microphone. |
+| After "Stop" | `Status` |  | Stopped for meet.example.net: camera and microphone. |
+| A tab whose page is using something | `Tab` | Blue room, camera and microphone in use |  |
+
+== Table 13 ==
+| Name | Text | Where |
+| --- | --- | --- |
+| `q_label_location` | Use your location? | The label beside the site button while the question is open, and the name of the question |
+| `q_label_camera` | Use your camera? | The same, for the camera |
+| `q_label_microphone` | Use your microphone? | The same, for the microphone |
+| `q_label_camera_microphone` | Use your camera and microphone? | The same, when a page asks for both at once |
+| `q_label_notifications` | Show notifications? | The same, for notifications |
+| `q_label_clipboard` | Read your clipboard? | The same, for reading the clipboard |
+| `q_sentence_location` | {host} wants to know your location. | The question, first line |
+| `q_sentence_camera` | {host} wants to use your camera. | The question, first line |
+| `q_sentence_microphone` | {host} wants to use your microphone. | The question, first line |
+| `q_sentence_camera_microphone` | {host} wants to use your camera and microphone. | The question, first line |
+| `q_sentence_notifications` | {host} wants to show you notifications. | The question, first line |
+| `q_sentence_clipboard` | {host} wants to read your clipboard. | The question, first line |
+| `q_more_notifications` | They can appear while you are looking at another tab. | The question, second line, for notifications only |
+| `q_more_clipboard` | The clipboard holds what you last copied, in any program. | The question, second line, for the clipboard only |
+| `q_taken_back` | You allowed this before. It was taken back after {weeks} weeks without use. | The question, when an earlier "Always allow" was taken back (PU6) |
+| `q_private` | In a private window, your answer is forgotten when the last private window is closed. | The question, in a private window (PA9) |
+| `q_change` | You can change your answer later, in Site information. | The question, last line |
+| `answer_block` | Block | The question, first answer |
+| `answer_once` | Allow this time | The question, second answer |
+| `answer_always` | Always allow | The question, third answer |
+| `tip_block` | Refuses this now and on later visits, until you change it. | Tooltip and description of "Block" |
+| `tip_once` | Allows this in this tab, until you close the tab or leave {host}. | Tooltip and description of "Allow this time" |
+| `tip_always` | Allows this now and on later visits. It is taken back if it is not used for {weeks} weeks. | Tooltip and description of "Always allow" |
+| `mark_in_use` | {what} in use | The mark beside the site button (PI2); {what} is "Camera", "Microphone", "Location", or two or three of them joined |
+| `mark_short` | In use | The mark, when the address field is too narrow for its words (PI8) |
+| `stop` | Stop | The button of the mark, and of a row that is in use |
+| `stop_name` | Stop: {what} | The name of that button for assistive tools |
+| `blocked_label` | {what} blocked | The label beside the site button after a blocked request that followed a click or key press (PA6); {what} is "Location", "Camera", "Microphone", "Camera and microphone", "Notifications" or "Clipboard" |
+| `blocked_short` | Blocked | That label, when the address field is narrow (PI8) |
+| `row_location` | Use your location | The site button's panel, the row for the location |
+| `row_camera` | Use your camera | The panel, the row for the camera |
+| `row_microphone` | Use your microphone | The panel, the row for the microphone |
+| `row_notifications` | Show notifications | The panel, the row for notifications |
+| `row_clipboard` | Read your clipboard | The panel, the row for the clipboard |
+| `state_always` | always allowed | A row, after "Always allow" |
+| `state_once` | allowed this time, in this tab | A row, after "Allow this time" |
+| `state_block` | blocked | A row, after "Block" |
+| `state_in_use` | in use now | A row, while the thing is in use |
+| `state_asked` | asked, not answered | A row, when the page asked and no question was answered (PL4) |
+| `state_taken_back` | taken back after {weeks} weeks without use | A row, after an allowance was taken back (PU6) |
+| `btn_remove` | Remove | A row's button (the word is the site button's) |
+| `btn_show` | Show the question | A row's button, on "asked, not answered" and "taken back" |
+| `said_question` | {sentence} Press F6 to answer. | Said when the question opens (PS1) |
+| `said_block` | Blocked for {host}: {row}. | Said after "Block" |
+| `said_once` | Allowed this time for {host}: {row}. | Said after "Allow this time" |
+| `said_always` | Always allowed for {host}: {row}. | Said after "Always allow" |
+| `said_not_now` | Question closed for {host}. Nothing was remembered. | Said when the question is closed without an answer |
+| `said_gone` | Question closed. The page changed. | Said when the question closes because the page was left |
+| `said_start` | {host} is using your {what}. | Said when the camera, the microphone or the location comes into use (PS5) |
+| `said_end` | {host} has stopped using your {what}. | Said when the page itself stops using it |
+| `said_stopped` | Stopped for {host}: {what}. | Said after "Stop" |
+| `tab_mark` | {title}, {mark} | The name of a tab whose page is using something (PI3) |
+
+== Check ==
+Worked: 6 kinds, 13 engine kinds, 21 answers, 18 requests, 8 taking back, 13 marks, 10 defaults, 17 runs, 15 parts, 52 strings.
+Numbers used: a click or key press counts for 5 seconds; the allowing answers wait 0.5 second; 8 weeks without use; 3 closings.
+All the model's own checks passed.
