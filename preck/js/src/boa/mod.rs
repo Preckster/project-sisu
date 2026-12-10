@@ -24,5 +24,7 @@ pub mod jsval;
 pub mod realm;
 pub mod rust;
 
+mod collections;
 mod object;
+mod roots;
 mod value;
