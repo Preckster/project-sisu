@@ -54,7 +54,7 @@ Everything was looked at on 10 December 2026. Browsers change every few weeks, s
 | Mullvad Browser | 16.0.4 | **Seen running** on Linux, and Mullvad's pages |
 | Arc | no version | **Sources only**, and only two pages: its help centre refused to be read by a program, and Arc does not run on Linux |
 
-**How the browsers were run.** Each was downloaded from its maker, started with a new, empty profile in a virtual display of 1366 by 860 pixels, used without signing in to anything, and closed. The steps taken and what each screen showed are written down in [ux/observations.md](ux/observations.md). In this document, **(seen)** after a statement means it comes from that record and not from a source.
+**How the browsers were run.** Each was downloaded from its maker (Chromium was the package Debian provides), started with a new, empty profile in a virtual display of 1366 by 860 pixels, used without signing in to anything, and closed. The steps taken and what each screen showed are written down in [ux/observations.md](ux/observations.md). In this document, **(seen)** after a statement means it comes from that record and not from a source.
 
 **What this does not cover.** Nothing was run on Windows, which is the first platform; where a browser differs between Windows and Linux, this document does not know. Nothing was run on macOS. Pages opened in the browsers were few (one news site and one permissions test page). No person was watched using any of these browsers, and no interviews were held.
 
