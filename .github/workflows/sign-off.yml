@@ -21,8 +21,13 @@ on:
 permissions:
   contents: read
 
+# A pull request has one group for all its runs, and a new push to it cancels
+# the run that it makes out of date. A push to dev or main has a group of its
+# own (the run id), so no run of a push is cancelled, and none waits behind
+# another: with one group for the branch, GitHub cancels a run that is waiting
+# when a newer one arrives, and a cancelled run turns the badges red.
 concurrency:
-  group: sign-off-${{ github.event.pull_request.number || github.ref }}
+  group: sign-off-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
