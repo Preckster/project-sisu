@@ -813,7 +813,9 @@ def direct(flags: list[str], log: Log, out_dir: str, mode: str, site: str) -> No
 
 def run_mode(mode: str, out_dir: str, site: str, other_site: str) -> None:
     flags = MODES[mode]
-    log = Log(os.path.join(out_dir, f"linux-{mode}.txt"), [(ROOT, "<checkout>"), (out_dir, "<out>")])
+    # Panic messages name files under the home directory of whoever built servoshell.
+    places = [(ROOT, "<checkout>"), (out_dir, "<out>"), (os.path.expanduser("~"), "<home>")]
+    log = Log(os.path.join(out_dir, f"linux-{mode}.txt"), places)
     log(f"mode {mode}: servoshell {' '.join(flags) if flags else '(no flag: one process)'}")
     tour(flags, log, out_dir, mode, site, other_site)
     if "--multiprocess" in flags:
