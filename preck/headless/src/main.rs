@@ -47,9 +47,12 @@ Options for every command:
                        to this program.
   --window-size WxH    Size of the page area in pixels. Default 1024x740.
   --timeout SECONDS    How long loading a page may take. Default 60.
-  --multiprocess       Run page content in content processes, apart from the servoshell process
-                       (servoshell's --multiprocess). `smoke` then also checks that a page really
-                       ran in a content process and that none is left behind.
+  --single-process     Run every page in a thread of the servoshell process, as the engine did
+                       before. By default page content runs in content processes, apart from the
+                       servoshell process (servoshell's --multiprocess), and `smoke` also checks
+                       that a page really ran in a content process and that none is left behind.
+  --multiprocess       The default, kept so that older scripts still work. It cannot be combined
+                       with --single-process.
 
 Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
@@ -209,7 +212,15 @@ fn load_options(args: &mut Args) -> Result<LoadOptions> {
         profile_dir: args.value("--profile-dir")?.map(PathBuf::from),
         ..ShellOptions::default()
     };
-    options.shell.multiprocess = args.flag("--multiprocess");
+    // Several processes are the default; `--multiprocess` only says so again.
+    let multiprocess = args.flag("--multiprocess");
+    let single_process = args.flag("--single-process");
+    if multiprocess && single_process {
+        return Err(usage(
+            "--multiprocess and --single-process cannot be used together",
+        ));
+    }
+    options.shell.multiprocess = !single_process;
     if let Some(size) = args.value("--window-size")? {
         options.shell.window_size = parse_size(&size)?;
     }
@@ -333,6 +344,36 @@ impl Args {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options_for(arguments: &[&str]) -> Result<LoadOptions> {
+        load_options(&mut Args(arguments.iter().map(|a| a.to_string()).collect()))
+    }
+
+    #[test]
+    fn several_processes_are_the_default() {
+        assert!(options_for(&[]).unwrap().shell.multiprocess);
+    }
+
+    #[test]
+    fn multiprocess_says_the_default_again() {
+        assert!(options_for(&["--multiprocess"]).unwrap().shell.multiprocess);
+    }
+
+    #[test]
+    fn single_process_turns_it_off() {
+        assert!(
+            !options_for(&["--single-process"])
+                .unwrap()
+                .shell
+                .multiprocess
+        );
+    }
+
+    #[test]
+    fn the_two_options_cannot_be_combined() {
+        let error = options_for(&["--multiprocess", "--single-process"]).unwrap_err();
+        assert!(error.to_string().starts_with("usage:"), "{error}");
+    }
 
     #[test]
     fn addresses_are_left_alone() {
