@@ -1,0 +1,227 @@
+
+== Section 5.1: step 1 ==
++----------------------------------------------------------------------------+
+| Before you start                                               Step 1 of 2 |
+|                                                                            |
+| Privacy notice                                                             |
+|   [PLACEHOLDER: the short privacy notice, in a few plain sentences. To be  |
+|   written by a lawyer and the owner.]                                      |
+|   [ Read the full privacy notice ]                                         |
+|                                                                            |
+| Terms of use                                                               |
+|   [PLACEHOLDER: one or two sentences that say what the terms of use are.   |
+|   To be written by a lawyer and the owner.]                                |
+|   [ Read the full terms of use ]                                           |
+|                                                                            |
+| [PLACEHOLDER: the sentence that says what choosing "Accept and continue"   |
+| means. To be written by a lawyer and the owner.]                           |
+|                                                                            |
+| If you quit, nothing is saved on this computer and nothing is sent.        |
+|                                                                            |
+| [ Quit ]                                           [ Accept and continue ] |
++----------------------------------------------------------------------------+
+
+== Section 5.3: a full text ==
++----------------------------------------------------------------------------+
+| Terms of use                                                               |
+| Version: terms-0000                                                        |
+|                                                                            |
+|   [PLACEHOLDER: the full terms of use. To be written by a lawyer and the   |
+|   owner.]                                                                  |
+|   .                                                                        |
+|   .                                              (the text scrolls here)   |
+|   .                                                                        |
+|                                                                            |
+| This text is also at https://example.org/terms/terms-0000                  |
+|                                                                            |
+| [ Back ]                                                  [ Copy address ] |
++----------------------------------------------------------------------------+
+
+== Section 6.1: step 2 ==
++----------------------------------------------------------------------------+
+| Choose a protection mode                                       Step 2 of 2 |
+| Both modes block ads and trackers, and neither sends anything about you to |
+| the makers of this browser. You can change the mode later in Settings,     |
+| under Privacy and protection.                                              |
+|                                                                            |
+| ( ) User-friendly                                                          |
+|     You stay signed in to sites when you close the browser. A site shown   |
+|     inside another site, such as an embedded video, cannot use its cookies |
+|     to follow you from one site to the next. A page without encryption     |
+|     opens, marked "Not secure".                                            |
+|                                                                            |
+| ( ) Privacy first                                                          |
+|     Every time you close the browser, cookies and site data are deleted,   |
+|     so you are signed out of every site. A site shown inside another site  |
+|     cannot store cookies at all. A page without encryption opens only      |
+|     after you agree.                                                       |
+|     Some sites will not work properly, and some logins will not be kept.   |
+|                                                                            |
+| [ Compare the two modes ]                                                  |
+|                                                                            |
+| If you quit, nothing is saved on this computer and nothing is sent.        |
+|                                                                            |
+| [ Quit ]  [ Back ]                                      [ Start browsing ] |
++----------------------------------------------------------------------------+
+
+== Section 6.4: the comparison ==
+| Setting | User-friendly | Privacy first |
+| --- | --- | --- |
+| Cookies of a site shown inside another site | Kept apart for each site it is shown in | Not stored and not sent |
+| Cookies and site data when you close the browser | Kept | Deleted, except for sites you choose to keep |
+| Pages without encryption | Opened, marked "Not secure" | Tried with encryption first; opened without it only after you agree |
+| Blocking ads and trackers | On | On |
+| Sent to the makers of this browser | Nothing | Nothing |
+
+== Section 3.3: when the screen is shown ==
+| # | The start | The screen shows | Then the welcome page | Why |
+| --- | --- | --- | --- | --- |
+| 1 | A zip, or a Linux package: there is no installer | step 1 and step 2 | yes | Nothing was handed over (FI3) |
+| 2 | The Windows installer, run with its screens; the same account starts the browser | nothing | yes | The installer asked, and this account answered (FI2) |
+| 3 | The Windows installer, run without its screens (a silent install) | step 1 and step 2 | yes | Nothing was handed over (FI3) |
+| 4 | The installer asked Ana; Ben, who has another account on the computer, starts the browser | step 1 and step 2 | yes | The installer's answers belong to another account (FI2) |
+| 5 | The installer asked, and the browser was replaced by a newer one, with newer texts, before its first start | step 1 | yes | The texts handed over are not the texts this browser carries (FI4) |
+| 6 | The installer's hand-over holds the texts and no mode | step 2 | yes | No mode was handed over (FI4) |
+| 7 | The installer's hand-over cannot be read | step 1 and step 2 | yes | The hand-over holds neither answer (FI4) |
+| 8 | The person quit at step 1 last time | step 1 and step 2 | yes | Quitting wrote nothing (FR5) |
+| 9 | The person pressed "Accept and continue" last time and quit at step 2 | step 1 and step 2 | yes | Quitting wrote nothing, the acceptance included (FR5) |
+| 10 | The screen was finished on an earlier start | nothing | no | The record is there (FR1) |
+| 11 | The person deleted the profile folder | step 1 and step 2 | yes | The record went with the folder (FR1) |
+| 12 | The window's self-check (`--check`), in its throwaway profile | nothing | no | The window's self-check is not use by a person (FR10) |
+
+== Section 7.1: what each mode sets ==
+| Setting | What it decides | User-friendly | Privacy first | Leaves the computer in User-friendly | Leaves the computer in Privacy first |
+| --- | --- | --- | --- | --- | --- |
+| `cookies.third_party` | Cookies and storage of a site shown inside another site | **partitioned**: kept apart for each site it is shown in | **blocked**: not stored, and not sent | Nothing to the makers. An embedded site gets back only the cookies it set while shown inside this same site | Nothing. An embedded site gets no cookies |
+| `site_data.clear_on_close` | Cookies and site data when the browser closes | **off**: kept until they run out or the person clears them | **on**: deleted for every site that is not on the list of sites to keep | Nothing to the makers. On a later visit a site gets its own cookies back, which is how it keeps a person signed in | Nothing. After the browser was closed, a site gets no cookie from before |
+| `connections.https_only` | An address that begins with `http:` | **off**: loaded as it is written, and marked "Not secure" | **on**: tried with encryption first; if that fails, the browser asks before it opens the page without | Nothing to the makers. What goes to and from such a page can be read on the network on the way | Nothing. The try with encryption goes to the same host that was asked for; nothing goes out without encryption until the person agrees |
+| `fingerprinting.protection` (reserved, FP6) | Protection against fingerprinting | **standard**: the protections that are not known to break sites; today there is none to turn on | **strict**: every protection the browser has; today there is none to turn on | Nothing | Nothing |
+
+== Section 7.2: the same in both modes ==
+| Setting | In both modes | What leaves the computer | Specified in |
+| --- | --- | --- | --- |
+| `blocking.enabled` | on | Nothing because of the setting: a blocked request is not sent | [The site button](ux/site-button.md#13-settings-this-specification-needs), section 13 |
+| `search.engine` | Qwant | The text of a search, to Qwant, when the person presses Enter | [The address field](ux/address-field.md#53-the-engine-is-a-setting), sections 5.3 and 5.5 |
+| `search.suggestions` | off | Nothing until the person turns it on | [The address field](ux/address-field.md#6-the-switch-for-suggestions-from-the-search-engine), section 6 |
+| The interface itself | sends nothing: opening a window, a tab, the settings or the address field causes no request | Nothing | [The UX direction](ux-direction.md#51-principles), principle 4 |
+| Telemetry | there is none, and no setting for it | Nothing | The roadmap's privacy commitments |
+| Crash reports | asked about after a crash, each time | Nothing, unless the person says yes to that one report | [The UX direction](ux-direction.md#512-updates-and-attention), section 5.12 |
+| The mode, and the record of the first-run screen | kept in the profile | Nothing: neither is reported to anyone (FR9) | This document |
+| A site's own cookies while the browser is open | kept | A site gets its own cookies back, as in any browser | Section 7.4 |
+| History, bookmarks, the list of downloads | kept | Nothing | Section 7.4, and FC10 |
+| Answers to permission questions | as #76 specifies | Nothing because of the mode | #76 |
+| What a private window forgets | the same in both modes; the four settings of the mode apply in private windows too (FP5) | Nothing because of the mode | [The UX direction](ux-direction.md#58-private-windows), section 5.8 |
+| The name the browser gives to sites | its own, honest name | The same name in both modes | The roadmap's privacy commitments |
+
+== Section 6.3: each sentence and its setting ==
+| Setting | Sentence of User-friendly | Sentence of Privacy first |
+| --- | --- | --- |
+| `cookies.third_party` | A site shown inside another site, such as an embedded video, cannot use its cookies to follow you from one site to the next. | A site shown inside another site cannot store cookies at all. |
+| `site_data.clear_on_close` | You stay signed in to sites when you close the browser. | Every time you close the browser, cookies and site data are deleted, so you are signed out of every site. |
+| `connections.https_only` | A page without encryption opens, marked "Not secure". | A page without encryption opens only after you agree. |
+| `fingerprinting.protection` | none, until there is a protection to describe (FP6) | none, until there is a protection to describe (FP6) |
+
+== Section 8.3: switching, worked ==
+| # | Before | Switched to | Asks first | Deleted at the switch | Pages reloaded | Settings afterwards | At the next close |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | User-friendly, nothing changed by hand | Privacy first | yes: it leads to deleting at the next close | nothing | no page | `cookies.third_party` blocked, `site_data.clear_on_close` on, `connections.https_only` on | Cookies and site data of every site not on the list to keep are deleted |
+| 2 | Privacy first, nothing changed by hand | User-friendly | no | nothing | no page | `cookies.third_party` partitioned, `site_data.clear_on_close` off, `connections.https_only` off | Nothing is deleted |
+| 3 | Privacy first, with deleting at close turned off by hand | User-friendly | yes: it puts back a setting the person changed | nothing | no page | `cookies.third_party` partitioned, `site_data.clear_on_close` off, `connections.https_only` off | Nothing is deleted |
+| 4 | User-friendly, with `connections.https_only` turned on by hand | Privacy first | yes: it leads to deleting at the next close, and it puts back a setting the person changed | nothing | no page | `cookies.third_party` blocked, `site_data.clear_on_close` on, `connections.https_only` on | Cookies and site data of every site not on the list to keep are deleted |
+| 5 | User-friendly, with `connections.https_only` turned on by hand and put back since | Privacy first | yes: it leads to deleting at the next close | nothing | no page | `cookies.third_party` blocked, `site_data.clear_on_close` on, `connections.https_only` on | Cookies and site data of every site not on the list to keep are deleted |
+
+== Section 8.4: closing, worked ==
+| # | The browser is in | `example.org`: a sign-in | `example.net`: a basket | `tracker.example`: an identifier, set while shown inside example.org |
+| --- | --- | --- | --- | --- |
+| 1 | User-friendly | kept | kept | kept |
+| 2 | Privacy first, nothing on the list of sites to keep | deleted | deleted | deleted |
+| 3 | Privacy first, `example.org` on the list | kept | deleted | deleted |
+| 4 | Privacy first, with deleting at close turned off by hand | kept | kept | kept |
+| 5 | User-friendly, switched to Privacy first an hour ago, `example.net` on the list | deleted | kept | deleted |
+
+== Section 10.2: focus order ==
+| View | Focus when it opens | Tab goes to, in this order | Then | Escape |
+| --- | --- | --- | --- | --- |
+| Step 1 | the heading | "Read the full privacy notice", "Read the full terms of use", "Quit", "Accept and continue" | "Read the full privacy notice" again | does nothing |
+| The full privacy notice | the heading | the text, "Copy address", "Back" | the text again | back to step 1, with focus on "Read the full privacy notice" |
+| The full terms | the heading | the text, "Copy address", "Back" | the text again | back to step 1, with focus on "Read the full terms of use" |
+| Step 2 | the heading | the two modes, "Compare the two modes", "Quit", "Back", "Start browsing" | the two modes again | does nothing |
+| The comparison | the heading | the table, "Back" | the table again | back to step 2, with focus on "Compare the two modes" |
+
+== Section 10.3: the screen from the keyboard, worked ==
+| # | The person | Keys | Ends | Written to the profile | Sent | Opened |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Presses Enter as soon as the screen opens | Enter | Still on step 1 | nothing | nothing | nothing |
+| 2 | Presses Escape at step 1 | Escape | Still on step 1 | nothing | nothing | nothing |
+| 3 | Quits at step 1 | Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
+| 4 | Closes the window at step 1 | Close | The program has ended | nothing | nothing | nothing |
+| 5 | Reads the full terms, comes back with Escape, quits | Tab, Tab, Enter, Tab, Escape, Tab, Enter | The program has ended | nothing | nothing | nothing |
+| 6 | Accepts, then quits at step 2 | Tab, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
+| 7 | Accepts, chooses Privacy first, then closes the window | Tab, Tab, Tab, Tab, Enter, Tab, Down, Close | The program has ended | nothing | nothing | nothing |
+| 8 | Accepts, and presses "Start browsing" with nothing chosen | Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | Still on step 2; the message "Choose User-friendly or Privacy first to continue."; focus on the two modes | nothing | nothing | nothing |
+| 9 | Accepts, chooses User-friendly with Space, starts | Tab, Tab, Tab, Tab, Enter, Tab, Space, Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode user-friendly, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 10 | Accepts, chooses Privacy first with the Down key, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 11 | Accepts, chooses Privacy first, goes back to step 1, accepts again, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 12 | Was started with an address, and finishes | Tab, Tab, Tab, Tab, Enter, Tab, Space, Shift+Tab, Enter | The browser's window is open | the record: mode user-friendly, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page, then `https://example.org/guide/start` |
+| 13 | Was started with an address, and quits | Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
+| 14 | The installer asked for the mode only; accepts | Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
+
+== Section 12: every word of the screen ==
+| Name | Text | Where |
+| --- | --- | --- |
+| `window_title` | Before you start | The title of the window, followed by the application's name, which comes from the one constant that holds it |
+| `step` | Step {n} of {total} | Top right of both steps; when the installer has answered one step, the line is left out |
+| `s1_heading` | Before you start | Step 1, heading |
+| `s1_privacy_heading` | Privacy notice | Step 1, heading of the first part |
+| `s1_privacy_short` | [PLACEHOLDER: the short privacy notice, in a few plain sentences. To be written by a lawyer and the owner.] | Step 1, the short notice |
+| `s1_read_privacy` | Read the full privacy notice | Step 1, button |
+| `s1_terms_heading` | Terms of use | Step 1, heading of the second part |
+| `s1_terms_short` | [PLACEHOLDER: one or two sentences that say what the terms of use are. To be written by a lawyer and the owner.] | Step 1, under that heading |
+| `s1_read_terms` | Read the full terms of use | Step 1, button |
+| `s1_accept_meaning` | [PLACEHOLDER: the sentence that says what choosing "Accept and continue" means. To be written by a lawyer and the owner.] | Step 1, above the buttons |
+| `quit_note` | If you quit, nothing is saved on this computer and nothing is sent. | Both steps, above the buttons |
+| `quit` | Quit | Both steps, button |
+| `accept` | Accept and continue | Step 1, button |
+| `back` | Back | Step 2, and every view opened from a step, button |
+| `full_privacy_heading` | Privacy notice | The full privacy notice, heading |
+| `full_privacy_text` | [PLACEHOLDER: the full privacy notice. To be written by a lawyer and the owner.] | The full privacy notice, the text |
+| `full_terms_heading` | Terms of use | The full terms, heading |
+| `full_terms_text` | [PLACEHOLDER: the full terms of use. To be written by a lawyer and the owner.] | The full terms, the text |
+| `full_version` | Version: {id} | Both full texts, under the heading |
+| `full_address` | This text is also at {address} | Both full texts, under the text |
+| `copy_address` | Copy address | Both full texts, button |
+| `address_copied` | Address copied. | Both full texts, said after the button is pressed |
+| `s2_heading` | Choose a protection mode | Step 2, heading |
+| `s2_intro` | Both modes block ads and trackers, and neither sends anything about you to the makers of this browser. You can change the mode later in Settings, under Privacy and protection. | Step 2, under the heading |
+| `mode_group` | Protection mode | Step 2, the name of the group of two choices |
+| `mode_uf` | User-friendly | Step 2, first choice |
+| `uf_1` | You stay signed in to sites when you close the browser. | Step 2, first choice, sentence 1 |
+| `uf_2` | A site shown inside another site, such as an embedded video, cannot use its cookies to follow you from one site to the next. | Step 2, first choice, sentence 2 |
+| `uf_3` | A page without encryption opens, marked "Not secure". | Step 2, first choice, sentence 3 |
+| `mode_pf` | Privacy first | Step 2, second choice |
+| `pf_1` | Every time you close the browser, cookies and site data are deleted, so you are signed out of every site. | Step 2, second choice, sentence 1 |
+| `pf_2` | A site shown inside another site cannot store cookies at all. | Step 2, second choice, sentence 2 |
+| `pf_3` | A page without encryption opens only after you agree. | Step 2, second choice, sentence 3 |
+| `pf_warning` | Some sites will not work properly, and some logins will not be kept. | Step 2, second choice, on a line of its own |
+| `compare` | Compare the two modes | Step 2, button |
+| `start` | Start browsing | Step 2, button |
+| `no_choice` | Choose User-friendly or Privacy first to continue. | Step 2, shown and said when "Start browsing" is pressed with nothing chosen |
+| `cmp_heading` | What each mode sets | The comparison, heading |
+| `cmp_col_what` | Setting | The comparison, first column; the other two columns are headed by the names of the modes |
+| `cmp_embedded` | Cookies of a site shown inside another site | The comparison, row 1 |
+| `cmp_embedded_uf` | Kept apart for each site it is shown in | The comparison, row 1 |
+| `cmp_embedded_pf` | Not stored and not sent | The comparison, row 1 |
+| `cmp_close` | Cookies and site data when you close the browser | The comparison, row 2 |
+| `cmp_close_uf` | Kept | The comparison, row 2 |
+| `cmp_close_pf` | Deleted, except for sites you choose to keep | The comparison, row 2 |
+| `cmp_http` | Pages without encryption | The comparison, row 3 |
+| `cmp_http_uf` | Opened, marked "Not secure" | The comparison, row 3 |
+| `cmp_http_pf` | Tried with encryption first; opened without it only after you agree | The comparison, row 3 |
+| `cmp_blocking` | Blocking ads and trackers | The comparison, row 4 |
+| `cmp_blocking_both` | On | The comparison, row 4, both modes |
+| `cmp_makers` | Sent to the makers of this browser | The comparison, row 5 |
+| `cmp_makers_both` | Nothing | The comparison, row 5, both modes |
+
+== Check ==
+52 strings, 5 of them placeholders; User-friendly: 43 words, Privacy first: 53 words, longest sentence 24 words; 4 settings set by a mode, for 4 of which the engine cannot carry out both values today; 12 starts, 14 runs, 5 switches, 5 closes; effective values with nothing changed: partitioned/off/off/standard and blocked/on/on/strict
+model checks: all passed
