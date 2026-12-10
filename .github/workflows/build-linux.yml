@@ -178,6 +178,20 @@ jobs:
           uname -r
           cargo test --locked -p preck-js --no-default-features --features boa -- --nocapture
 
+      # The test suite of issue #39 (docs/design/boa-swap/stand-in-slice-1.md): the same source,
+      # built and run once with each JavaScript engine. `./mach test-unit` does not cover it.
+      - name: JavaScript engine tests with SpiderMonkey (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js-check
+
+      - name: JavaScript engine tests with Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js -p preck-js-check --no-default-features --features boa
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true
