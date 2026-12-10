@@ -1,0 +1,42 @@
+# TEMPORARY: lists where the licence texts are. Removed before review.
+name: Explore licences (temporary)
+
+on:
+  push:
+    branches: [ci/windows-download-licences]
+
+permissions:
+  contents: read
+
+jobs:
+  explore:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Look
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $t = Join-Path $env:RUNNER_TEMP 'gst'
+          New-Item -ItemType Directory -Force $t | Out-Null
+          Invoke-WebRequest -Uri 'https://github.com/servo/servo-build-deps/releases/download/msvc-deps/gstreamer-1.0-msvc-x86_64-1.22.8.msi' -OutFile "$t\g.msi"
+          $p = Start-Process msiexec.exe -ArgumentList '/a', "$t\g.msi", '/qn', "TARGETDIR=$t\root" -Wait -PassThru
+          "msiexec exit $($p.ExitCode)"
+          $root = Get-ChildItem $t\root -Recurse -Directory -Filter 'msvc_x86_64' | Select-Object -First 1
+          "root: $($root.FullName)"
+          Get-ChildItem $root.FullName | Format-Table Name
+          "--- share"
+          Get-ChildItem "$($root.FullName)\share" -Directory | Format-Table Name
+          "--- licenses"
+          if (Test-Path "$($root.FullName)\share\licenses") { Get-ChildItem "$($root.FullName)\share\licenses" -Recurse -File | ForEach-Object { "{0}  {1}" -f $_.FullName.Substring($root.FullName.Length), $_.Length } }
+          "--- other licence-like files"
+          Get-ChildItem $root.FullName -Recurse -File | Where-Object { $_.Name -match '^(COPYING|LICEN[SC]E|NOTICE|COPYRIGHT)' } | ForEach-Object { "{0}  {1}" -f $_.FullName.Substring($root.FullName.Length), $_.Length }
+          "--- VC redist"
+          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC' -Recurse -File | Where-Object { $_.Name -notmatch '\.(dll|lib|pdb)$' -or $_.Name -match 'msvcp140.dll|vcruntime140.dll' } | Select-Object -First 40 FullName
+          "--- VS licence files"
+          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise' -Depth 2 -File | Where-Object { $_.Name -match 'licen|redist|notice' } | Select-Object -First 20 FullName
+          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\*' -Depth 1 | Select-Object -First 30 FullName
+          "--- SDK"
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10' -Depth 0 -File | Select-Object FullName
