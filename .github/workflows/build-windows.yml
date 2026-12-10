@@ -134,8 +134,9 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         continue-on-error: true
         env:
-          # One run of servoshell for each word. `none` is Servo as it is.
-          PROBE_MODES: none
+          # One run of servoshell for each word. `none` is Servo as it is;
+          # `multiprocess` is the same with the page in a content process.
+          PROBE_MODES: none multiprocess roles,label roles,runs
         run: |
           $probe = 'docs/design/accessibility-route/probe'
           cargo build --manifest-path "$probe/Cargo.toml" --bin uia-dump
@@ -148,7 +149,9 @@ jobs:
           $url = 'file:///' + ($page -replace '\\', '/')
           foreach ($mode in $env:PROBE_MODES.Split(' ')) {
             "=== mode: $mode"
-            if ($mode -eq 'none') {
+            $arguments = @('--pref', 'accessibility_enabled=true')
+            if ($mode -eq 'multiprocess') { $arguments += '--multiprocess' }
+            if ($mode -eq 'none' -or $mode -eq 'multiprocess') {
               Remove-Item Env:PRECK_A11Y_PROBE -ErrorAction SilentlyContinue
               $actions = @('focused')
             } else {
@@ -166,7 +169,7 @@ jobs:
             $tag = $mode -replace ',', '-'
             $log = Join-Path $env:RUNNER_TEMP "servoshell-$tag.log"
             $err = Join-Path $env:RUNNER_TEMP "servoshell-$tag.err"
-            $servo = Start-Process -FilePath 'target\debug\servoshell.exe' -ArgumentList '--pref', 'accessibility_enabled=true', $url `
+            $servo = Start-Process -FilePath 'target\debug\servoshell.exe' -ArgumentList ($arguments + $url) `
               -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
             "servoshell process: $($servo.Id), page: $url"
 
