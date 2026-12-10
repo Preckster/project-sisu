@@ -38,6 +38,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 PAGE = "preck/fonts-check/pages/text.html"
 WINDOW_SIZE = "800x640"
@@ -47,21 +48,21 @@ CHECK_TIMEOUT = 30
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format, *args):
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 
-def free_port():
+def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+        return int(probe.getsockname()[1])
 
 
 class WebDriver:
-    def __init__(self, port):
+    def __init__(self, port: int) -> None:
         self.base = f"http://127.0.0.1:{port}"
 
-    def call(self, method, path, body=None):
+    def call(self, method: str, path: str, body: Any = None) -> Any:
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(
             self.base + path,
@@ -73,7 +74,7 @@ class WebDriver:
             return json.load(response).get("value")
 
 
-def main():
+def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} OUTPUT.png", file=sys.stderr)
         return 2
