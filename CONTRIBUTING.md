@@ -51,8 +51,11 @@ msg="${TMPDIR:-/tmp}/squash-$n.txt"
 cat "$msg"    # the description, then a blank line, then one line for each person who signed off
 gh pr merge "$n" --squash --repo "$repo" \
   --subject "$(gh api "repos/$repo/pulls/$n" --jq '"\(.title) (#\(.number))"')" \
-  --body-file "$msg"
+  --body-file "$msg" \
+  --author-email 6562599+Preckster@users.noreply.github.com
 ```
+
+`--author-email` sets the email address that GitHub writes into the author field of the squashed commit. The address above is the no-reply address of the GitHub account that the maintainers merge from. Always give it, so that no personal address reaches the history: `dev` cannot be rewritten, and an address that has landed there stays.
 
 Afterwards, check the commit that landed: `git fetch origin && git show -s --format=%B origin/dev` must end with the `Signed-off-by` lines, and the `Sign-off` run for the push to `dev` must pass. A release (a pull request into `main`) is merged with `--merge` and has no squash message to keep (see above). Why `Sign-off` does not read the co-authors of the squash instead is in [`docs/checks.md`](docs/checks.md), under "Sign-off".
 
@@ -115,7 +118,9 @@ This adds a line such as:
 Signed-off-by: Your Name <your-email-address>
 ```
 
-Use your real name and an email address you control. If you forget, you can fix the last commit with `git commit --amend -s`.
+Use a name you are known by and an email address you control. A GitHub no-reply address is accepted. If you forget, you can fix the last commit with `git commit --amend -s`.
+
+By contributing, you license your contribution under the Mozilla Public License 2.0, the licence of the project. The sign-off certifies that you have the right to do so.
 
 ```
 Developer Certificate of Origin
@@ -156,7 +161,7 @@ By making a contribution to this project, I certify that:
 
 ## Licence and file header
 
-All of the project's code is under the [Mozilla Public License 2.0](LICENSE). Every new file of ours carries the header below, with a Preck.Dev copyright notice. The licence forbids removing the notice.
+The project's own files are under the [Mozilla Public License 2.0](LICENSE). Every new file of ours carries the header below, with a Preck.Dev copyright notice. The licence forbids removing the notice. Which files are under which licence is in [docs/licences.md](docs/licences.md).
 
 For source code, put this at the top of the file, using the comment style of the language (`//` for Rust):
 
@@ -168,6 +173,28 @@ For source code, put this at the top of the file, using the comment style of the
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 ```
 
-For other file types, use that file's comment style (`#` for shell, Python and TOML). Files that cannot hold comments, such as data files, are covered by the licence of the repository.
+For other file types, use that file's comment style (`#` for shell, Python and TOML). Files of ours that cannot hold comments, such as data files, are covered by the notice in `docs/licences.md`. A file that comes from another project keeps its own licence and is listed there.
 
 Servo's existing files keep the headers they already have. Do not change, replace or add to them, and do not put our header on a file that came from Servo. If you change a file that came from Servo, keep its existing header and notices as they are.
+
+If a new file of ours takes code from one of Servo's files, say so in a line under the header, naming the file it came from. `components/fonts/platform/skrifa/font.rs` shows the form:
+
+```rust
+// Parts of this file are taken from Servo's components/fonts/platform/freetype/font.rs
+// (the Servo Project Developers), under the same licence.
+```
+
+## Code and files from other projects
+
+This section is about projects other than Servo. Code or a file copied from another project is accepted only if all of this holds:
+
+- **Its licence is on our list.** The licence of that project is on the `allow` list in `deny.toml`.
+- **It keeps its header.** The file keeps its original header and notices, and does not get ours.
+- **It is listed.** The same pull request adds the file to the table in [docs/licences.md](docs/licences.md), with its origin and its licence.
+- **A change to an Apache-licensed file is marked.** A file that was changed from an original under the Apache licence says in the file that it was changed.
+
+A dependency is added as a crate, and not as a copy of its source.
+
+## Contributions made with AI tools
+
+Whoever signs off a commit answers for it, whatever tool wrote it. They have read it, and they have no reason to think that it reproduces someone else's code. The commits that the project's own agents make are signed off for the owner of the repository, who answers for them.

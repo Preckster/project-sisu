@@ -258,7 +258,7 @@ Requests on the same subjects that were written and argued by a person are treat
 2. **A contribution to either project needs a person** who has read it, understands it, can answer questions about it, and sends it under their own name. This project is managed mainly through AI, so whether there is such a person is a question for the owner ([question 3](#8-questions-for-the-owner)). Until there is, nothing is offered.
 3. **The same holds for a security fault we find in either engine.** The Bytecode Alliance's policy names vulnerability reports explicitly. Such a finding goes to the owner, who reports it.
 4. **We plan as if nothing of ours is taken.** The fork of Boa carries every change. For Wasmtime we use the public interface as it is.
-5. **We take from upstream freely.** Both licences allow it (Boa: Unlicense or MIT; Wasmtime: Apache 2.0 with the LLVM exception; both on the list in `deny.toml`).
+5. **We take from upstream freely.** The licences allow it. Boa is offered under the Unlicense or the MIT licence. The browser takes it under the MIT licence, which is on the list in `deny.toml`; the Unlicense is deliberately not on the list. Wasmtime is under Apache 2.0 with the LLVM exception, which is on the list.
 6. **In a fork that is a GitHub fork, `gh` aims pull requests at the parent** (0001, section 0, cost 1). With Boa's maintainers on record as above, a pull request opened there by mistake would cost more than one opened at Servo. This weighs on [question 1](#8-questions-for-the-owner).
 
 ## 6. Cargo features

@@ -202,7 +202,7 @@ Review has three layers:
 
 ### Licence and credit
 
-All of the project's code is under MPL 2.0, the same licence as Servo. Every file carries a Preck.Dev copyright notice, which the licence forbids removing. The name and logo stay with Preck.Dev as a trademark, so a fork must rename itself. The trademark side needs a lawyer's check before release.
+The project's own files are under MPL 2.0, the same licence as Servo. Every new file of ours carries a Preck.Dev copyright notice; Servo's files keep their own. A few files come from other projects and keep their own licences; [docs/licences.md](docs/licences.md) lists them. The licence covers the code and not the name or the logo; once the browser has a name, a trademark policy will say how it may be used. The trademark side needs a lawyer's check before release.
 
 ### Privacy commitments
 

@@ -4,6 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+// Parts of this file are taken from Servo's components/fonts/platform/freetype/font.rs
+// (the Servo Project Developers), under the same licence.
+
 //! [`PlatformFont`] for Linux, read with Skrifa.
 //!
 //! What FreeType's backend (`platform/freetype/font.rs`) returns is what this one has to return

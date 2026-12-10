@@ -275,6 +275,8 @@ The person who created this repository is somewhat technically challenged. Until
 
 ## Licence
 
-All of the project's code is under the [Mozilla Public License 2.0](LICENSE), the same licence as Servo. Every new file of ours carries a Preck.Dev copyright notice, which the licence forbids removing. Servo's existing files keep their own headers and notices.
+The project's own files are under the [Mozilla Public License 2.0](LICENSE), the same licence as Servo. Our new files carry a Preck.Dev copyright notice and the licence notice; [docs/licences.md](docs/licences.md) covers the files that cannot carry one. Servo's files keep their own headers and notices. A few files come from other projects and keep their own licences; the same document lists them.
 
-The future name and logo stay with Preck.Dev as a trademark, so a fork must rename itself.
+## Name and logo
+
+The licence covers the code. It gives no right to use the names or logos of the project or of Preck.Dev (section 2.3 of the licence). The browser has no name yet. When it has one, a trademark policy in this repository will say how the name and the logo may be used. The intention is that a changed version that is passed on to others uses a name and a logo of its own.
