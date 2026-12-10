@@ -21,7 +21,7 @@ Paths without a link are in this repository, with the line numbers of that commi
 
 | Question | Answer |
 | --- | --- |
-| Does the multi-process mode work? | On Linux, for pages, yes: scripts, `fetch`, cookies and storage, frames from two sites, a second tab, workers, canvas and WebGL gave the same text and the same screenshot, byte for byte, as in one process. The headless smoke test passes in both modes on Linux and on Windows. What happens when a process dies does not work, and shutting down ended with a panic in two runs of three ([2.3](#23-what-the-probe-found-on-linux)). The mode is off by default and little used. Of 653 web platform tests on messaging, workers, storage and cookies, 13 passed in one process only, all of them service worker tests that crash in several processes, and none the other way round ([2.5](#25-a-slice-of-the-web-platform-tests)). |
+| Does the multi-process mode work? | On Linux, for pages, yes: scripts, `fetch`, cookies and storage, frames from two sites, a second tab, workers, canvas and WebGL gave the same text and the same screenshot, byte for byte, as in one process. The headless smoke test passes in both modes on Linux. On Windows it passed in both modes once and then failed once in several processes, by a fault of the test itself, which is repaired ([2.6](#26-windows)). What happens when a process dies does not work, and shutting down ended with a panic in two runs of three ([2.3](#23-what-the-probe-found-on-linux)). The mode is off by default and little used. Of 653 web platform tests on messaging, workers, storage and cookies, 13 passed in one process only, all of them service worker tests that crash in several processes, and none the other way round ([2.5](#25-a-slice-of-the-web-platform-tests)). |
 | What runs where? | The first servoshell process keeps the window, the constellation, the network, storage, the font service, painting, WebGL and canvas. Each content process, a second copy of servoshell, has the script thread, layout and style, the JavaScript engine and the media library. One content process is made per tab and site, so a frame from another site already gets its own. |
 | Is that the roadmap's shape? | The outline is: a content process asks the first process for network, storage and painting, and holds no TCP socket. The substance is not: nothing confines a content process, and the first process believes whatever a content process tells it. |
 | Is there a sandbox? | Not a working one. Servo's `--sandbox` exists for macOS and for Linux on x86, through `gaol`. On Linux the content process was killed by `gaol`'s own system call filter before it loaded anything, and servoshell then hung without a message. On Windows there is no code at all: the option ends the content process with a panic. |
@@ -46,7 +46,7 @@ Paths without a link are in this repository, with the line numbers of that commi
 
 ### 2.1 Where, and on which commit
 
-Commit `7a576a234fadf476a99b395f007d6afded83d4f8` of this branch, built with `./mach build` (a debug build of servoshell) and `./mach build -p preck-headless`, on Debian 13, x86-64, with no display and no graphics card; servoshell renders in software there. The commits after it add this document and the results, and make `probe.py` replace one more path in what it prints ([section 8](#8-how-to-repeat-it)). [`results/environment.txt`](process-split/results/environment.txt):
+Commit `7a576a234fadf476a99b395f007d6afded83d4f8` of this branch, built with `./mach build` (a debug build of servoshell) and `./mach build -p preck-headless`, on Debian 13, x86-64, with no display and no graphics card; servoshell renders in software there. The commits after it add this document and the results, make `probe.py` replace one more path in what it prints ([section 8](#8-how-to-repeat-it)), and make the smoke test wait for a page that finishes late ([2.6](#26-windows)). [`results/environment.txt`](process-split/results/environment.txt):
 
 ```text
 commit:     7a576a234fadf476a99b395f007d6afded83d4f8
@@ -207,7 +207,7 @@ One pair of runs cannot tell a test that fails now and then from one that the mo
 
 Nothing can be run on Windows in the build environment. Two things were done instead.
 
-- **The Windows check ran it.** The job `Windows build and test` of this pull request built servoshell and `preck-headless` on a `windows-2022` runner (Windows Server 2022) and ran the smoke test in both modes, on the first commit of this branch, `0806d10`; the commits after it change no Rust code. Run [48497007728](https://github.com/Preckster/project-sisu/actions/runs/48497007728) printed:
+- **The Windows check ran it.** The job `Windows build and test` of this pull request built servoshell and `preck-headless` on a `windows-2022` runner (Windows Server 2022) and ran the smoke test in both modes. On the first commit of this branch, `0806d10`, run [48497007728](https://github.com/Preckster/project-sisu/actions/runs/48497007728) printed:
 
   ```console
   target\debug\preck-headless.exe smoke --multiprocess
@@ -222,6 +222,9 @@ Nothing can be run on Windows in the build environment. Two things were done ins
   ```
 
   So on Windows a page loads, runs script, fetches and paints in a content process, and the content processes end when servoshell is shut down through WebDriver.
+- **The same check failed the second time, and the smoke test was at fault.** On commit `0366895`, whose Rust code is the same, run [48505052404](https://github.com/Preckster/project-sisu/actions/runs/48505052404) printed `FAIL  fetch.html`, "the page text does not contain "Fetched: Grüße from the test server (3 items)"", in several processes; the run in one process, a minute earlier in the same job, passed. `fetch.html` writes that text when a `fetch` is answered, and a page's load event does not wait for a `fetch`. The smoke test read each page once, straight after the load event. That is a race, in every mode and on every system, which the test had won in every run seen before. From the commit after `0366895` on, the test reads a page until its rules hold, and the test server holds that answer back for 300 ms so that every run takes the late path ([headless.md](../headless.md#the-smoke-test)). With the waiting taken out again, the page fails on Linux in both modes, and the text it reads is "Waiting for data.json".
+
+  What the failure says about the mode is little: one run of two is not a measurement. It fits that an answer from the network has one more hop to a page in a content process, from the first process to the content process.
 - **The source was read**; see [3.5](#35-on-windows).
 
 Not tried on Windows: frames, tabs, workers, what happens when a process dies, and anything with a window.

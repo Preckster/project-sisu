@@ -184,9 +184,19 @@ blank-ok                    the screenshot may have only one colour
 
 A page also fails, with no rule written, if its screenshot is not a PNG or has only one colour, which is what a page that did not render looks like. A page without a `.expect` file, or without a rule that expects something, fails too. To add a page, add the two files.
 
+**A page may finish after its load event.** A page that waits for a `fetch` or a timer is not complete when WebDriver says it has loaded. So the test reads a page again every 100 ms, for up to 10 seconds, until its rules hold, and judges the last reading. A page that is right at once costs no time; a page that is wrong takes the 10 seconds to fail. When a rule about the text fails, the report ends with the text that was read. `fetch.html` makes certain that this is used: it asks the test server to hold `data.json` back for 300 ms (`?delay=300` in the address), so the data arrives after the load event in every run. With the waiting taken out (`PAGE_PATIENCE` set to zero in `preck/headless/src/smoke.rs`), the page fails, as it should:
+
+```console
+FAIL  fetch.html
+        the page text does not contain "Fetched: Grüße from the test server (3 items)"
+        the page text was "Waiting for data.json"
+```
+
+The test did read each page only once at first. That went well as long as the answer was faster than the test, and then failed once on Windows in several processes ([design/process-split.md](design/process-split.md), 2.6). `load` and `element` still read once.
+
 Besides the pages, one check loads an address that nothing listens on and requires an error, not a page (see [Load a page](#load-a-page-screenshot-and-text)).
 
-The pages test text and scripts (`hello`), layout with flexbox and grid and exact colours (`layout`), the network and `fetch` with non-ASCII text (`fetch`), and text extraction (`text`).
+The pages test text and scripts (`hello`), layout with flexbox and grid and exact colours (`layout`), the network and `fetch` with non-ASCII text, answered after the load event (`fetch`), and text extraction (`text`).
 
 **It fails on a broken page.** `preck/headless/tests/broken/` has a page that is wrong on purpose. The test must fail on it:
 
@@ -195,6 +205,7 @@ $ target/debug/preck-headless smoke --pages preck/headless/tests/broken --skip-i
 FAIL  broken.html
         the page text does not contain "Everything is fine"
         pixel 50,50 is #000000, expected #336699
+        the page text was "This is not what the test expects"
 ok    a page that cannot be loaded is reported as an error
 smoke: 1 passed, 1 failed
 $ echo $?
