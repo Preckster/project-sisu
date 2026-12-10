@@ -271,7 +271,7 @@ unsafe impl<T: CustomTraceable> CustomTraceable for DomRefCell<T> {
 }
 
 unsafe impl<T: js::gc::Traceable> js::gc::Traceable for DomRefCell<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { (*self).borrow().trace(trc) };
-    }
+    js::custom_trace!(this, mark, {
+        mark(&*this.borrow());
+    });
 }

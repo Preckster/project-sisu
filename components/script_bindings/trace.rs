@@ -79,10 +79,9 @@ macro_rules! unsafe_no_jsmanaged_fields(
         $(
             #[expect(unsafe_code)]
             unsafe impl crate::JSTraceable for $ty {
-                #[inline]
-                unsafe fn trace(&self, _: *mut ::js::jsapi::JSTracer) {
+                ::js::custom_trace!(this, mark, {
                     // Do nothing
-                }
+                });
             }
         )+
     );
@@ -117,53 +116,51 @@ unsafe impl<T: CustomTraceable> CustomTraceable for Box<T> {
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for OnceCell<T> {
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        if let Some(value) = self.get() {
-            unsafe { value.trace(tracer) }
+    js::custom_trace!(this, mark, {
+        if let Some(value) = this.get() {
+            mark(value);
         }
-    }
+    });
 }
 
 unsafe impl<T> CustomTraceable for Sender<T> {
-    unsafe fn trace(&self, _: *mut JSTracer) {}
+    js::custom_trace!(this, mark, {});
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for ServoArc<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { (**self).trace(trc) }
-    }
+    js::custom_trace!(this, mark, {
+        mark(&**this);
+    });
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for RwLock<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { self.read().trace(trc) }
-    }
+    js::custom_trace!(this, mark, {
+        mark(&*this.read());
+    });
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for AtomicRefCell<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { self.borrow().trace(trc) }
-    }
+    js::custom_trace!(this, mark, {
+        mark(&*this.borrow());
+    });
 }
 
 unsafe impl<T: JSTraceable + Eq + Hash> CustomTraceable for indexmap::IndexSet<T> {
-    #[inline]
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        for e in self.iter() {
-            unsafe { e.trace(trc) };
+    js::custom_trace!(this, mark, {
+        for e in this.iter() {
+            mark(e);
         }
-    }
+    });
 }
 
 // XXXManishearth Check if the following three are optimized to no-ops
 // if e.trace() is a no-op (e.g it is an unsafe_no_jsmanaged_fields type)
 unsafe impl<T: JSTraceable + 'static, const N: usize> CustomTraceable for SmallVec<[T; N]> {
-    #[inline]
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        for e in self.iter() {
-            unsafe { e.trace(trc) };
+    js::custom_trace!(this, mark, {
+        for e in this.iter() {
+            mark(e);
         }
-    }
+    });
 }
 
 unsafe impl<K, V, S> CustomTraceable for IndexMap<K, V, S>
@@ -172,35 +169,34 @@ where
     V: JSTraceable,
     S: BuildHasher,
 {
-    #[inline]
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        for (k, v) in self {
-            unsafe { k.trace(trc) };
-            unsafe { v.trace(trc) };
+    js::custom_trace!(this, mark, {
+        for (k, v) in this {
+            mark(k);
+            mark(v);
         }
-    }
+    });
 }
 
 unsafe impl<S> CustomTraceable for DocumentStylesheetSet<S>
 where
     S: JSTraceable + ::style::stylesheets::StylesheetInDocument + PartialEq + 'static,
 {
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        for (s, _origin) in self.iter() {
-            unsafe { s.trace(tracer) };
+    js::custom_trace!(this, mark, {
+        for (s, _origin) in this.iter() {
+            mark(s);
         }
-    }
+    });
 }
 
 unsafe impl<S> CustomTraceable for AuthorStylesheetSet<S>
 where
     S: JSTraceable + ::style::stylesheets::StylesheetInDocument + PartialEq + 'static,
 {
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        for s in self.iter() {
-            unsafe { s.trace(tracer) };
+    js::custom_trace!(this, mark, {
+        for s in this.iter() {
+            mark(s);
         }
-    }
+    });
 }
 
 unsafe impl<S> CustomTraceable for AuthorStyles<S>
@@ -216,9 +212,9 @@ unsafe impl<Sink> CustomTraceable for LossyDecoder<Sink>
 where
     Sink: JSTraceable + TendrilSink<UTF8>,
 {
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        unsafe { self.inner_sink().trace(tracer) };
-    }
+    js::custom_trace!(this, mark, {
+        mark(this.inner_sink());
+    });
 }
 
 #[cfg(feature = "webxr")]
@@ -259,8 +255,7 @@ unsafe impl<J> CustomTraceable for Finger<J>
 where
     J: JSTraceable,
 {
-    #[inline]
-    unsafe fn trace(&self, trc: *mut JSTracer) {
+    js::custom_trace!(this, mark, {
         // exhaustive match so we don't miss new fields
         let Finger {
             ref metacarpal,
@@ -268,36 +263,32 @@ where
             ref phalanx_intermediate,
             ref phalanx_distal,
             ref phalanx_tip,
-        } = *self;
-        unsafe {
-            metacarpal.trace(trc);
-            phalanx_proximal.trace(trc);
-            phalanx_intermediate.trace(trc);
-            phalanx_distal.trace(trc);
-            phalanx_tip.trace(trc);
-        }
-    }
+        } = *this;
+        mark(metacarpal);
+        mark(phalanx_proximal);
+        mark(phalanx_intermediate);
+        mark(phalanx_distal);
+        mark(phalanx_tip);
+    });
 }
 
 unsafe impl<Handle: JSTraceable + Clone, Sink: TreeSink<Handle = Handle> + JSTraceable>
     CustomTraceable for TreeBuilder<Handle, Sink>
 {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        struct Tracer<Handle>(*mut JSTracer, PhantomData<Handle>);
-        let tracer = Tracer::<Handle>(trc, PhantomData);
+    js::custom_trace!(this, mark, {
+        // html5ever calls this for every handle that the tree builder holds.
+        struct Tracer<'a, Handle, M>(&'a M, PhantomData<Handle>);
 
-        impl<Handle: JSTraceable> HtmlTracer for Tracer<Handle> {
+        impl<Handle: JSTraceable, M: Fn(&dyn JSTraceable)> HtmlTracer for Tracer<'_, Handle, M> {
             type Handle = Handle;
             fn trace_handle(&self, node: &Handle) {
-                unsafe {
-                    node.trace(self.0);
-                }
+                (self.0)(node);
             }
         }
 
-        self.trace_handles(&tracer);
-        unsafe { self.sink.trace(trc) };
-    }
+        this.trace_handles(&Tracer::<Handle, _>(&mark, PhantomData));
+        mark(&this.sink);
+    });
 }
 
 #[expect(unsafe_code)]
@@ -313,23 +304,21 @@ unsafe impl<Handle: JSTraceable + Clone, Sink: TokenSink<Handle = Handle> + Cust
 unsafe impl<Handle: JSTraceable + Clone, Sink: JSTraceable + XmlTreeSink<Handle = Handle>>
     CustomTraceable for XmlTokenizer<XmlTreeBuilder<Handle, Sink>>
 {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        struct Tracer<Handle>(*mut JSTracer, PhantomData<Handle>);
-        let tracer = Tracer(trc, PhantomData);
+    js::custom_trace!(this, mark, {
+        // html5ever calls this for every handle that the tree builder holds.
+        struct Tracer<'a, Handle, M>(&'a M, PhantomData<Handle>);
 
-        impl<Handle: JSTraceable> XmlTracer for Tracer<Handle> {
+        impl<Handle: JSTraceable, M: Fn(&dyn JSTraceable)> XmlTracer for Tracer<'_, Handle, M> {
             type Handle = Handle;
             fn trace_handle(&self, node: &Handle) {
-                unsafe {
-                    node.trace(self.0);
-                }
+                (self.0)(node);
             }
         }
 
-        let tree_builder = &self.sink;
-        tree_builder.trace_handles(&tracer);
-        unsafe { tree_builder.sink.trace(trc) };
-    }
+        let tree_builder = &this.sink;
+        tree_builder.trace_handles(&Tracer::<Handle, _>(&mark, PhantomData));
+        mark(&tree_builder.sink);
+    });
 }
 
 /// Roots any JSTraceable thing, at the cost of wrapping it in a Box.
@@ -345,9 +334,9 @@ unsafe impl<Handle: JSTraceable + Clone, Sink: JSTraceable + XmlTreeSink<Handle 
 pub struct RootedTraceableBox<T: JSTraceable + 'static>(js::gc::RootedTraceableBox<T>);
 
 unsafe impl<T: JSTraceable + 'static> JSTraceable for RootedTraceableBox<T> {
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        unsafe { self.0.trace(tracer) };
-    }
+    js::custom_trace!(this, mark, {
+        mark(&this.0);
+    });
 }
 
 impl<T: JSTraceable + 'static> RootedTraceableBox<T> {
@@ -431,8 +420,7 @@ impl<T> From<T> for NoTrace<T> {
 
 #[expect(unsafe_code)]
 unsafe impl<T> JSTraceable for NoTrace<T> {
-    #[inline]
-    unsafe fn trace(&self, _: *mut ::js::jsapi::JSTracer) {}
+    js::custom_trace!(this, mark, {});
 }
 
 impl<T: MallocSizeOf> MallocSizeOf for NoTrace<T> {
@@ -442,13 +430,11 @@ impl<T: MallocSizeOf> MallocSizeOf for NoTrace<T> {
 }
 
 unsafe impl CustomTraceable for Utf8CodeUnits {
-    #[inline]
-    unsafe fn trace(&self, _: *mut JSTracer) {}
+    js::custom_trace!(this, mark, {});
 }
 
 unsafe impl CustomTraceable for Utf16CodeUnits {
-    #[inline]
-    unsafe fn trace(&self, _: *mut JSTracer) {}
+    js::custom_trace!(this, mark, {});
 }
 
 unsafe impl<T: CustomTraceable> CustomTraceable for Option<T> {
@@ -488,10 +474,9 @@ unsafe impl<A: Array> js::rust::Trace for TraceableSmallVec<A>
 where
     A::Item: JSTraceable,
 {
-    #[inline]
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        for value in self.0.iter() {
-            unsafe { value.trace(tracer) };
+    js::custom_trace!(this, mark, {
+        for value in this.0.iter() {
+            mark(value);
         }
-    }
+    });
 }

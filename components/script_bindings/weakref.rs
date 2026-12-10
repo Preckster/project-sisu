@@ -16,7 +16,6 @@ use std::rc::{Rc, Weak};
 use std::{mem, ptr};
 
 use js::context::NoGC;
-use js::jsapi::JSTracer;
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 
 use crate::JSTraceable;
@@ -102,7 +101,7 @@ impl<T: WeakReferenceable> PartialEq<T> for WeakRef<T> {
 }
 
 unsafe impl<T: WeakReferenceable> JSTraceable for WeakRef<T> {
-    unsafe fn trace(&self, _: *mut JSTracer) {
+    js::custom_trace!(this, mark, {
         // Do nothing.
-    }
+    });
 }

@@ -23,7 +23,7 @@ use std::thread;
 use crossbeam_channel::{Receiver, SendError, Sender, unbounded};
 use dom_struct::dom_struct;
 use js::context::JSContext;
-use js::jsapi::{GCReason, JSGCParamKey, JSTracer};
+use js::jsapi::{GCReason, JSGCParamKey};
 use js::realm::CurrentRealm;
 use js::rust::wrappers2::{JS_GC, JS_GetGCParameter};
 use malloc_size_of::malloc_size_of_is_0;
@@ -554,10 +554,10 @@ struct WorkletThread {
 
 #[expect(unsafe_code)]
 unsafe impl JSTraceable for WorkletThread {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
+    js::custom_trace!(this, mark, {
         debug!("Tracing worklet thread.");
-        unsafe { self.global_scopes.trace(trc) };
-    }
+        mark(&this.global_scopes);
+    });
 }
 
 impl WorkletThread {

@@ -58,9 +58,9 @@ unsafe impl JSTraceable for TraceableTokenizer {
 
 #[expect(unsafe_code)]
 unsafe impl CustomTraceable for PrefetchSink {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { <Self as JSTraceable>::trace(self, trc) }
-    }
+    js::custom_trace!(this, mark, {
+        mark(this);
+    });
 }
 
 impl Tokenizer {

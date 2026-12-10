@@ -4506,9 +4506,9 @@ pub(crate) struct LayoutValue<T: MallocSizeOf> {
 
 #[expect(unsafe_code)]
 unsafe impl<T: JSTraceable + MallocSizeOf> JSTraceable for LayoutValue<T> {
-    unsafe fn trace(&self, trc: *mut js::jsapi::JSTracer) {
-        unsafe { self.value.trace(trc) };
-    }
+    js::custom_trace!(this, mark, {
+        mark(&this.value);
+    });
 }
 
 impl<T: Copy + MallocSizeOf> LayoutValue<T> {

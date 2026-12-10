@@ -49,9 +49,9 @@ pub(crate) struct JobQueue(*mut RustJobQueue);
 
 #[expect(unsafe_code)]
 unsafe impl JSTraceable for JobQueue {
-    unsafe fn trace(&self, _trc: *mut JSTracer) {
+    js::custom_trace!(this, mark, {
         // RustJobQueue does not contain any GC things.
-    }
+    });
 }
 
 impl MallocSizeOf for JobQueue {
