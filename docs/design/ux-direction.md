@@ -58,7 +58,7 @@ Everything was looked at on 10 December 2026. Browsers change every few weeks, s
 
 **What this does not cover.** Nothing was run on Windows, which is the first platform; where a browser differs between Windows and Linux, this document does not know. Nothing was run on macOS. Pages opened in the browsers were few (one news site and one permissions test page). No person was watched using any of these browsers, and no interviews were held.
 
-**How to read the references.** A number in square brackets, such as [5], points to the list of [sources](#sources) at the end. Each was fetched on 10 December 2026, and the sentence it supports was checked against the text of the page.
+**How to read the references.** A number in square brackets, such as [5], points to the list of [sources](#sources) at the end. Each was fetched on 10 December 2026. For all but two, the sentences this document relies on were copied from the page and compared with the page's text by a program; [ux/evidence.md](ux/evidence.md) gives those sentences and says which two have none. That check shows the sentence was on the page. Whether it supports what is said here is the author's reading, and a reviewer can check it against the same file.
 
 **Screenshots of the other browsers are not in the repository.** They show other makers' logos and artwork. Assumption: adding them to a repository under MPL 2.0 would need each maker's permission, which nobody has asked for. The written record stands in for them.
 
@@ -362,6 +362,8 @@ Assumption: nobody has been interviewed. These four sketches are working guesses
 +------------------------------------------------------------------------------+
 ```
 
+The numbers in this drawing, and in the drawing of section 5.6, are made up to show the layout.
+
 - **Opens at once, with the cursor in the address field.**
 - **Shows only the person's own pinned sites,** empty at first, with nothing preset; and one line counting what was blocked, which can be hidden.
 - **Makes no network request.** No icons fetched from a service, no weather, no feed, no "what's new".
@@ -443,7 +445,7 @@ Rules for every setting: it says in one sentence what it does; if turning it on 
 
 - **The common keys, unchanged.** A table of every command and its keys on Windows and Linux is a follow-up; where Firefox and the Chromium family differ, both keys work when they do not clash.[8][24]
 - **Every command has a name and lives in one list,** so that buttons, menus, keys, a settings page for changing keys,[9][51] and later a box that runs a command by name[50] all draw on the same thing.
-- **F6 moves between the toolbar and the page,** and focus never gets stuck in either. Passing focus between an interface and an embedded page is a place where embedded browsers commonly go wrong (assumption, from experience and not from a source).
+- **F6 moves between the toolbar and the page,** and focus never gets stuck in either. Passing focus between an interface and an embedded page is a likely place for an embedded browser to go wrong (assumption: no source was looked for, and it has not been tried here).
 - **Focus is always visible and never covered** by a panel of ours.[62]
 - **Colour is never the only signal,** and all colours come from one palette that is checked by a script for contrast, with a variant for Windows' high-contrast themes.
 - **Screen readers:** see [finding 1](#9-findings-about-the-plan). On Windows, assistive tools read applications through UI Automation.[67] Servo can now hand an embedder the accessibility tree of each page;[71][73] the missing half is our own interface, which Iced does not expose.[68] Servo's pages gained movement with the Tab key in March 2026.[72]
