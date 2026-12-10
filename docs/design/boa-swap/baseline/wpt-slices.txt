@@ -1,0 +1,51 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The slices of the two runs: each line is the name of a slice and the directories passed to ./mach test-wpt.
+# Every slice was its own run of the command in baseline/README.md.
+
+# default
+s01 css/CSS2 ecmascript html/canvas preload
+s02 _webgl css/css-painting css/css-style-attr css/css-text-decor html/semantics
+d01 css/css-easing css/selectors referrer-policy
+d02 css/WOFF2 css/css-device-adapt css/css-grid wasm
+d03 compat css/css-flexbox encoding
+d04 css/compositing fetch svg
+d05 acid content-security-policy css/css-motion-path css/css-text css/fetching selection
+d06 console css/reference dom editing streams
+d07 IndexedDB css/css-zoom html/browsers html/meta mathml
+d08 _mozilla css/css-box css/css-writing-modes websockets
+d09 css/css-overflow css/css-sizing html/rendering html/syntax xhr
+d10 css/css-anchor-position css/css-lists css/css-ui css/css-values mixed-content shadow-dom
+d11 WebCryptoAPI css/css-borders css/css-conditional css/css-link-params css/css-transforms html/webappapis webaudio
+d12 container-timing css/css-align css/css-fonts css/css-gaps css/cssom html/dom pointerevents workers
+d13 css/css-backgrounds css/css-break css/css-masking css/css-tables css/cssom-view custom-elements html/editing trusted-types webdriver
+d14 css/css-animations css/css-color css/css-images css/css-position css/css-pseudo css/filter-effects html/interaction old-tests resource-timing upgrade-insecure-requests webmessaging webxr
+d15 FileAPI compression cookiestore css/css-cascade css/css-display css/css-inline css/css-logical css/css-navigation css/css-properties-values-api css/css-shadow css/css-transitions css/css-variables domparsing eventsource fullscreen html/infrastructure infrastructure intersection-observer performance-timeline url
+d16 clipboard-apis close-watcher contenteditable cookies cors css/css-content css/css-font-loading css/css-mixins css/css-nesting css/css-paint-api css/css-syntax css/css-viewport css/geometry css/mediaqueries domxpath encoding-detection focus geolocation hr-time html/anonymous-iframe html/document-isolation-policy html/user-activation import-maps inert js largest-contentful-paint navigation-timing notifications paint-timing png quirks reporting resize-observer sanitizer-api service-workers subresource-integrity uievents urlpattern user-timing visual-viewport web-animations webgl webidl webstorage webvtt
+d17 beacon credential-management css/css-color-hdr css/css-env css/css-forms css/css-image-animation css/css-namespaces css/css-will-change css/fill-stroke entries-api gamepad html/capability-delegation html/links html/obsolete html/the-xhtml-syntax imagebitmap-renderingcontext mediasession mimesniff page-visibility permissions screen-wake-lock secure-contexts speech-api touch-events x-frame-options
+
+# nojit
+s01 css/CSS2 ecmascript html/canvas preload
+n01 css/css-easing css/css-painting css/selectors referrer-policy
+n02 css/css-grid css/fetching html/semantics/forms html/user-activation
+n03 compat css/css-flexbox encoding
+n04 _webgl/conformance2 css/css-motion-path css/css-navigation editing
+n05 css/compositing fetch svg
+n06 _webgl/conformance content-security-policy contenteditable html/interaction
+n07 css/css-text html/rendering html/semantics/edits html/semantics/embedded-content
+n08 dom html/browsers html/semantics/obsolete mixed-content
+n09 IndexedDB _webgl/deqp css/css-writing-modes html/semantics/sections
+n10 _mozilla acid css/css-zoom html/semantics/interestfor websockets xhr
+n11 css/css-anchor-position css/css-overflow html/semantics/scripting-1 page-visibility wasm
+n12 css/css-sizing css/css-ui css/reference html/meta html/semantics/interfaces.html html/semantics/rellist-feature-detection.html html/syntax mathml shadow-dom
+n13 css/css-conditional css/css-tables css/css-transforms css/css-values html/webappapis webaudio
+n14 WebCryptoAPI css/css-fonts css/cssom css/fill-stroke css/filter-effects html/dom streams workers
+n15 css/css-align css/css-backgrounds css/css-borders css/css-break css/css-gaps html/editing html/semantics/disabled-elements pointerevents webdriver
+n16 css/css-animations css/css-images css/css-position css/cssom-view custom-elements html/semantics/interactive-elements selection trusted-types upgrade-insecure-requests webxr
+n17 css/css-cascade css/css-color css/css-lists css/css-pseudo css/css-shadow css/css-text-decor css/css-transitions css/css-variables html/infrastructure html/semantics/document-metadata infrastructure intersection-observer resource-timing webmessaging
+n18 FileAPI close-watcher compression cookies cookiestore css/WOFF2 css/css-display css/css-inline css/css-link-params css/css-logical css/css-masking css/css-mixins css/css-properties-values-api css/css-viewport domparsing encoding-detection eventsource fullscreen html/semantics/permission-element html/semantics/popovers largest-contentful-paint performance-timeline uievents url webvtt
+n19 beacon clipboard-apis console container-timing cors credential-management css/css-box css/css-color-hdr css/css-content css/css-device-adapt css/css-env css/css-font-loading css/css-forms css/css-image-animation css/css-namespaces css/css-nesting css/css-paint-api css/css-style-attr css/css-syntax css/css-will-change css/geometry css/mediaqueries domxpath entries-api focus gamepad geolocation hr-time html/anonymous-iframe html/capability-delegation html/document-isolation-policy html/links html/obsolete html/semantics/grouping-content html/semantics/links html/semantics/menu html/semantics/selectors html/semantics/tabular-data html/semantics/text-level-semantics html/semantics/the-button-element html/the-xhtml-syntax imagebitmap-renderingcontext import-maps inert js mediasession mimesniff navigation-timing notifications old-tests paint-timing permissions png quirks reporting resize-observer sanitizer-api screen-wake-lock secure-contexts service-workers speech-api subresource-integrity touch-events urlpattern user-timing visual-viewport web-animations webgl webidl webstorage x-frame-options
