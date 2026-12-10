@@ -1,0 +1,46 @@
+probe: started, process 209784; Iced 0.14.0 as published, AccessKit 0.25.2
+probe: no adapter on this system: the tree is built and can be printed, nothing reads it
+probe: the tree is now:
+probe:   tree of the window; focus on node 1
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation"
+probe:         10 Button name="Back" actions=click,focus
+probe:         11 Button name="Forward" disabled
+probe:         12 Button name="Reload" actions=click,focus
+probe:         13 TextInput name="Address" value="https://example.org/second" actions=focus,set-value
+probe:           100 TextRun value="https://example.org/second"
+probe:       20 Status name="Showing https://example.org/second"
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The second page" level=1
+probe:           4 TextRun value="The second page"
+probe:         5 Paragraph
+probe:           6 TextRun value="This text stands in for the page at https://example.org/second. In the browser, Servo describes the page."
+probe: tree handed to the adapter: NoAdapter
+probe: the tree is now:
+probe:   tree of the window; focus on node 1
+probe:     1 Window name="Accessibility probe"
+probe:       2 Toolbar name="Navigation" at=(0,0)-(900,43)
+probe:         10 Button name="Back" actions=click,focus at=(6,6)-(39,37)
+probe:         11 Button name="Forward" disabled at=(47,6)-(81,37)
+probe:         12 Button name="Reload" actions=click,focus at=(89,6)-(164,37)
+probe:         13 TextInput name="Address" value="https://example.org/second" actions=focus,set-value at=(172,6)-(894,37) caret=node 100 character 0
+probe:           100 TextRun value="https://example.org/second" at=(172,6)-(894,37)
+probe:       20 Status name="Showing https://example.org/second" at=(0,43)-(900,65)
+probe:       30 GenericContainer <another tree is grafted here>
+probe:   tree of the page's view; focus on node 0
+probe:     0 ScrollView at=(0,0)-(900,535)
+probe:       1 GenericContainer <another tree is grafted here>
+probe:   tree of the document; focus on node 1
+probe:     1 GenericContainer
+probe:       2 RootWebArea
+probe:         3 Heading name="The second page" level=1 at=(16,16)-(273,55)
+probe:           4 TextRun value="The second page" at=(16,16)-(273,55)
+probe:         5 Paragraph at=(16,63)-(859,84)
+probe:           6 TextRun value="This text stands in for the page at https://example.org/second. In the browser, Servo describes the page." at=(16,63)-(859,84)
+probe: the time of --exit-after is up

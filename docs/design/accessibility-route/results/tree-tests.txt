@@ -1,0 +1,13 @@
+running 9 tests
+test tree::tests::a_button_that_cannot_be_used_is_disabled ... ok
+test tree::tests::an_empty_address_still_has_a_place_for_the_caret ... ok
+test tree::tests::a_long_address_is_cut_into_runs ... ok
+test tree::tests::a_second_set_of_updates_is_accepted ... ok
+test tree::tests::the_heading_of_the_page_is_reached_through_two_grafts ... ok
+test tree::tests::the_address_field_has_its_text_and_its_selection ... ok
+test tree::tests::focus_follows_the_model ... ok
+test tree::tests::the_heading_is_where_the_window_draws_it ... ok
+test tree::tests::toolbar_controls_have_a_name_and_a_role ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

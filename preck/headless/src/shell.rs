@@ -56,7 +56,8 @@ pub struct ShellOptions {
     /// How long to wait for the WebDriver server to come up.
     pub start_timeout: Duration,
     /// Run page content in content processes of its own (servoshell's `--multiprocess`),
-    /// not in threads of the one servoshell process.
+    /// not in threads of the one servoshell process. On by default; `--single-process` turns it
+    /// off.
     pub multiprocess: bool,
 }
 
@@ -69,7 +70,7 @@ impl Default for ShellOptions {
             port: None,
             listen: IpAddr::V4(Ipv4Addr::LOCALHOST),
             start_timeout: Duration::from_secs(60),
-            multiprocess: false,
+            multiprocess: true,
         }
     }
 }

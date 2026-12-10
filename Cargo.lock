@@ -7509,8 +7509,16 @@ version = "0.1.0"
 dependencies = [
  "boa_engine",
  "boa_gc",
+ "libc",
  "mozjs",
  "wasmtime",
+]
+
+[[package]]
+name = "preck-js-check"
+version = "0.1.0"
+dependencies = [
+ "preck-js",
 ]
 
 [[package]]

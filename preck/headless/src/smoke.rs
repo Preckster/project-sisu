@@ -17,7 +17,7 @@
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
 //!   that "found nothing" means something.
 //!
-//! With `--multiprocess` a third kind runs: the page must be in a content process, and stopping
+//! Unless `--single-process` is given, a third kind runs: the page must be in a content process, and stopping
 //! the engine must leave no content process behind.
 
 use std::collections::BTreeMap;
@@ -224,7 +224,7 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
     result
 }
 
-/// With `--multiprocess`, a page must really run in a content process: servoshell also starts
+/// In the default mode, a page must really run in a content process: servoshell also starts
 /// when it cannot do that, and the pages would pass all the same. And when the engine is
 /// stopped, its content processes must go with it.
 fn check_multiprocess(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {

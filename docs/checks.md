@@ -116,6 +116,8 @@ done
 
 **Run it yourself.** `./mach clippy --locked -- -- --deny warnings`.
 
+**The stand-in on Boa.** `./mach clippy` builds `preck-js` with SpiderMonkey, so it never compiles the stand-in on Boa (`preck/js/src/boa/`, issue #39). A second step runs the same lint on it, with Boa and not SpiderMonkey: `cargo clippy --locked --all-targets -p preck-js -p preck-js-check --no-default-features --features boa -- --deny warnings`. It adds the time of compiling Boa and Wasmtime in check mode.
+
 ### Linux build and test
 
 **What it does.** In this order, on `ubuntu-24.04` (4 processor cores, 16 GB of memory):
@@ -123,10 +125,16 @@ done
 1. **Prepare.** `uv`, `cargo-nextest` and `cargo-binstall` are downloaded at pinned versions and checked against SHA-256 sums. Then `./mach bootstrap --yes --skip-lints --skip-nextest` installs the system packages and the Rust toolchain, which is step 6 of [building.md](building.md) less the lint tools (the `Style` job has those) and `nextest` (which the job installs itself, so that its version and sum are ours). `crown` is installed with `cargo install --path support/crown --locked`.
 2. **Build.** `./mach build --use-crown --locked`, with `RUSTFLAGS=-D warnings`. This is the debug build of building.md, step 7, with three additions, all things Servo's own workflows do for their builds: `--locked` (the build fails if `Cargo.lock` would change), `--use-crown` (Servo's own lints for its Rust code, which catch rules about DOM objects and garbage collection that the compiler does not) and `-D warnings` (a compiler warning in our crates is an error; warnings in dependencies from crates.io are not).
 3. **Smoke test, Servo's: `xvfb-run ./mach smoketest`.** It starts servoshell on a page that closes itself (`tests/manual/close-on-load.html`) and requires it to exit cleanly, in a virtual display. Takes seconds.
-4. **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it. It loads four pages, a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`). It is the place in the workflow that was kept free for #5. Then **`target/debug/preck-headless smoke --multiprocess`** runs the same test with page content in content processes, and also checks that a page really ran in a content process and that none is left behind when the engine stops (issue #54, `docs/design/process-split.md`).
+4. **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it. It loads four pages, a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`). It is the place in the workflow that was kept free for #5. Since issue #85 page content runs in content processes by default, so this run also checks that a page really ran in a content process and that none is left behind when the engine stops (issue #54, `docs/design/process-split.md`). Then **`target/debug/preck-headless smoke --single-process`** runs the same test with every page in the servoshell process.
 5. **Script tests: `./mach test-scripts`.** The tests of `mach`'s own Python code (the tidy rules, the try-job parser, the build scripts). Seconds.
+<<<<<<< HEAD
 6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, and `cargo test -p preck-shaping-check`, the shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). `./mach test-unit` covers none of them. Then `cargo test -p preck-fonts-check`, which sets what FreeType, the font reader on Linux, says about the repository's test fonts beside what Skrifa says, and, since the Skrifa backend of `servo-fonts` (feature `skrifa_backend`, off by default) was added, beside what that backend says, and fails if they move apart by more than the limits it records (`docs/design/fonts-skrifa.md`, sections 3 and 4). Those tests exist on Linux only, because FreeType is the font backend only there; the other tests (the comparison of screenshots) run everywhere, but the Windows job does not run them.
 7. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
+=======
+6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, and `cargo test -p preck-shaping-check`, the shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). `./mach test-unit` covers none of them. Then `cargo test -p preck-fonts-check`, which sets what FreeType, the font reader on Linux, says about the repository's test fonts beside what Skrifa says, and fails if they move apart by more than the limits it records (`docs/design/fonts-skrifa.md`, section 3). That test exists on Linux only, because FreeType is the font backend only there; its other tests (the comparison of screenshots) run everywhere, but the Windows job does not run them. Then `cargo test --locked -p preck-js --no-default-features --features boa`, the check that nothing in a content process maps executable memory ([below](#no-new-machine-code)). It exists on Linux only, because on Windows it would only skip, so the Windows job does not run it. Step 7 runs the same command without `--nocapture`; this one is the run that prints the kernel and every check in the log.
+7. **JavaScript engine tests, issue #39: `cargo test --locked -p preck-js-check`, then `cargo test --locked -p preck-js -p preck-js-check --no-default-features --features boa`.** The same test source, built and run once with SpiderMonkey and once with the stand-in on Boa (`design/boa-swap/stand-in-slice-1.md`). Both builds must pass. `./mach test-unit` covers neither. They run on Linux only for now; the Windows job does not build Boa.
+8. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
+>>>>>>> origin/dev
 
 Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
 
@@ -143,12 +151,28 @@ RUSTFLAGS='-D warnings' ./mach build --use-crown --locked   # crown: cargo insta
 xvfb-run ./mach smoketest                                   # or without xvfb-run, on a desktop
 RUSTFLAGS='-D warnings' ./mach build --use-crown --locked -p preck-headless
 target/debug/preck-headless smoke
-target/debug/preck-headless smoke --multiprocess
+target/debug/preck-headless smoke --single-process
 ./mach test-scripts
 ./mach test-unit
 cargo test -p preck-headless
 cargo test -p preck-shaping-check
 cargo test -p preck-fonts-check
+cargo test -p preck-js-check
+cargo test -p preck-js -p preck-js-check --no-default-features --features boa
+```
+
+#### No new machine code
+
+**What it checks.** The plan ([`design/boa-swap.md`](design/boa-swap.md), section 3) runs JavaScript on Boa and WebAssembly on Wasmtime's interpreter, Pulley, so that a content process never has to create machine code. The test `no_new_machine_code` in `preck/js/tests/no_new_machine_code.rs` makes that a check that fails when it stops being true. It is the probe `design/boa-swap/probe/src/bin/nojit.rs`, kept as a test. In a process that has applied `prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN)` it confirms that the kernel accepted the ban and refuses both ways of making machine code (a mapping that is writable and executable, and making written memory executable); that Boa runs JavaScript (a regular expression, typed arrays, JSON and a promise job); that Wasmtime compiles a module to Pulley and interprets it; that JavaScript calls Wasm and Wasm calls back into JavaScript; and that compiling the same module to the machine's own code, with Cranelift, is refused.
+
+**How it is kept away from the other tests.** The ban cannot be lifted, so the test starts its own test program again as a child process and applies the ban there. The test runner is not affected. The child test, `child_checks`, is marked `#[ignore]` and does nothing unless the parent asks for it, so it shows as "ignored" in a run. The parent fails unless the child exits cleanly and prints its closing line, so a child that ran no checks cannot pass by mistake.
+
+**When it is skipped.** On a system that is not Linux, and on a Linux kernel older than 6.3 (the first with `PR_SET_MDWE`), the test passes after printing why to standard error (visible with `-- --nocapture`). The runner of the `Linux build and test` job is `ubuntu-24.04`, which has a kernel newer than 6.3, so the test runs there. The job prints `uname -r` and runs the test with `--nocapture`, so its log shows the kernel and every check, and tells a run from a skip. It is not run on Windows, where it would only skip.
+
+**Run it yourself,** on Linux, from the root of a checkout (this builds Boa and Wasmtime, which a default build does not):
+
+```sh
+cargo test -p preck-js --no-default-features --features boa -- --nocapture
 ```
 
 ### Windows build and test
@@ -158,7 +182,7 @@ cargo test -p preck-fonts-check
 1. **Prepare.** `uv` and `cargo-nextest` are downloaded at pinned versions and checked against SHA-256 sums. The Rust toolchain named in `rust-toolchain.toml` is installed with `rustup toolchain install`. `.\mach fetch` downloads the crates and the Windows build tools Servo keeps (`moztools`), and `.\mach bootstrap-gstreamer` downloads and unpacks GStreamer 1.22.8 from Servo's `servo-build-deps` releases. `crown` is installed as on Linux.
 2. **Build.** `.\mach build --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile.
 3. **Smoke test, Servo's: `.\mach smoketest`.**
-4. **Headless smoke test, issue #5:** `.\mach build --use-crown --locked -p preck-headless`, then `target\debug\preck-headless.exe smoke`. `docs/headless.md` says the program has been run on Linux only, so this is also its first run on Windows. Then `target\debug\preck-headless.exe smoke --multiprocess`, as on Linux; it is the only place where the multi-process mode is tried on Windows.
+4. **Headless smoke test, issue #5:** `.\mach build --use-crown --locked -p preck-headless`, then `target\debug\preck-headless.exe smoke`. `docs/headless.md` says the program has been run on Linux only, so this is also its first run on Windows. Page content runs in content processes by default, and this run is the only place where that mode is tried on Windows. Then `target\debug\preck-headless.exe smoke --single-process`, as on Linux.
 5. **Unit tests: `.\mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=3` (Servo's figure for Windows). Then `cargo test --locked -p preck-shaping-check`, as on Linux.
 6. **Report.** The disk and memory used.
 
@@ -186,8 +210,9 @@ $env:RUSTFLAGS = '-D warnings'
 | --- | --- | --- |
 | Debug build of servoshell, with `crown`, `--locked` and warnings as errors | Linux and Windows | A change that does not compile, or that adds a warning, or changes `Cargo.lock` without saying so, is the commonest breakage and must never reach `dev`. Windows is the first target, so it is not left to a later job. |
 | Servo's smoke test (`./mach smoketest`) | Linux and Windows | It shows that the program that was built starts and exits. About 2 to 5 seconds. |
-| Headless smoke test (`preck-headless smoke`, then again with `--multiprocess`) | Linux and Windows | It shows that pages load, run scripts, lay out and render, that failures are reported, and that runs are isolated; the second run shows the same with page content in content processes. Seconds each. |
+| Headless smoke test (`preck-headless smoke`, then again with `--single-process`) | Linux and Windows | It shows that pages load, run scripts, lay out and render, that failures are reported, and that runs are isolated; the first run does so with page content in content processes (the default), the second with every page in the servoshell process. Seconds each. |
 | Unit tests (`./mach test-unit`, 1,117 tests in 66 programs, the `preck-headless` unit tests and the `preck-shaping-check` tests) | Linux and Windows | They are the project's own safety net. After the build they cost 5 to 11 minutes, which is the price of compiling the tests; running them takes under a minute. |
+| JavaScript engine tests (`preck-js-check`, once with SpiderMonkey and once with Boa) | Linux | They are the test of the plan's central claim, that code written against SpiderMonkey's names means the same on Boa. Seconds to run; the cost is compiling Boa, Wasmtime and the tests. |
 | Script tests (`./mach test-scripts`) | Linux | They test `mach`'s Python code, which is the same on both systems. |
 | Clippy, warnings as errors | Linux | Rust's lints catch mistakes the compiler does not, at a cost of about 8 minutes. |
 

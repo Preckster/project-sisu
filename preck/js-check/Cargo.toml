@@ -1,0 +1,33 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-js-check"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "One test suite for both JavaScript engines: it is built once with SpiderMonkey and once with Boa, from the same source."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_js_check"
+path = "src/lib.rs"
+
+[features]
+# Exactly one of the two. Build with `--no-default-features --features boa` for the second.
+default = ["spidermonkey"]
+spidermonkey = ["preck-js/spidermonkey"]
+boa = ["preck-js/boa"]
+
+[dependencies]
+# `preck-js` without its default feature, as the root manifest declares it for this crate. Its
+# library is named `js`, so the tests write `use js::…` as Servo's scripting crates do.
+preck-js = { workspace = true }
+
+[lints]
+workspace = true
