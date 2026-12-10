@@ -20,7 +20,7 @@
 #![cfg(target_os = "linux")]
 
 use app_units::Au;
-use fonts::platform::font::PlatformFont;
+use fonts::platform::freetype::font::PlatformFont;
 use fonts::{FontData, FontIdentifier, PlatformFontMethods};
 use preck_fonts_check::reader::Reader;
 use uuid::Uuid;

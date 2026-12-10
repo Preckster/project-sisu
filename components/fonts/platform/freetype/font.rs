@@ -36,8 +36,9 @@ fn fixed_26_dot_6_to_float(fixed: FT_F26Dot6) -> f64 {
 
 #[derive(Debug)]
 pub struct FontTable {
-    data: FontDataAndIndex,
-    tag: Tag,
+    // `pub(crate)`: the Skrifa backend (feature `skrifa_backend`) hands out this same type.
+    pub(crate) data: FontDataAndIndex,
+    pub(crate) tag: Tag,
 }
 
 impl FontTableMethods for FontTable {

@@ -24,6 +24,9 @@ harfrust = ["dep:harfrust", "fonts_traits/harfrust"]
 # Only affects targets where freetype-sys is a dependency (Linux/Android/OHOS)
 bundled_freetype = ["freetype-sys/bundled"]
 tracing = ["dep:tracing"]
+# Read fonts with Skrifa instead of FreeType on Linux (docs/design/fonts-skrifa.md, step 1).
+# Off by default.
+skrifa_backend = []
 
 [dependencies]
 app_units = { workspace = true }

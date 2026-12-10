@@ -54,6 +54,9 @@ brotli-compression-stream = ["script/brotli-compression-stream"]
 harfrust = ["fonts/harfrust"]
 harfbuzz = ["fonts/harfbuzz"]
 
+# Read fonts with Skrifa instead of FreeType on Linux. Off by default.
+skrifa_backend = ["fonts/skrifa_backend"]
+
 # This is slightly magical, but this will also work on ohos, where `servo-default-resource` is not added,
 # which makes `baked-in-resources a no-op (as intended) on ohos (and perhaps other platforms in the future).
 baked-in-resources = ["dep:servo-default-resources"]
