@@ -51,6 +51,43 @@ target\debug\preck-shell.exe https://example.org/
 
 The automated checks build it on Windows in every pull request and run its unit tests there. See [Where it was tested](#where-it-was-tested) for what has been run on Windows and what has not.
 
+### Download a Windows build
+
+You do not need to build anything to try the window, or to test servoshell with a screen reader. Every time a change is merged into `dev`, the Windows check builds both programs, runs them once to see that they start, and keeps them as a download.
+
+**This is a test build, and it is not signed.** It is a debug build of an unfinished browser. The browser cannot yet run real web sites well: pages may be slow, broken or blank, forms on a page cannot be typed into in `preck-shell.exe`, and the move of the JavaScript engine from SpiderMonkey to Boa (which has no JIT compiler, so it will be slower at first) is not finished. The programs in the download still use SpiderMonkey. Nobody has signed the programs with a certificate, so Windows will warn you about them (see below). Use it to try the interface and for testing, not for banking or anything else that matters.
+
+**Where to get it.**
+
+1. Open [the runs of the Windows check on `dev`](https://github.com/Preckster/project-sisu/actions/workflows/build-windows.yml?query=branch%3Adev+event%3Apush) and choose the newest run with a green tick. (A run for a pull request has no download.)
+2. At the bottom of the run's page, under **Artifacts**, click `windows-test-build-<commit>`. The name ends with the commit that was built.
+3. **You must be signed in to GitHub** to download an artifact, even though the repository is public. That is GitHub's rule, not ours.
+4. The download is a zip file of **213 MiB (223 million bytes)** (**667 MiB, 123 files** once unpacked). Right-click it and choose **Extract All**. Do not run the programs from inside the zip.
+5. **It is kept for 30 days** after the run. After that GitHub deletes it, and you must take a newer one (every merge into `dev` makes one).
+
+**What is in it.** `preck-shell.exe` (the window of this page), `servoshell.exe` (the engine's own test shell, which has its own interface), the DLLs that both load (the graphics layer ANGLE, GStreamer for audio and video, and the Visual C++ runtime), a `resources` folder and a `README.txt` that names the commit. Nothing else. Keep the files together in one folder: each program fails to start, or stops, if a DLL or the `resources` folder is missing. Each program contains the whole engine, which is why the folder is so large.
+
+**What Windows will say.** The first time you start either program, Windows SmartScreen is likely to show a blue window titled **Windows protected your PC**, with the text "Microsoft Defender SmartScreen prevented an unrecognised app from starting. Running this app might put your PC at risk", and the line "Publisher: Unknown publisher". There is only a **Don't run** button at first. Click **More info** (a link in the window's text), and a **Run anyway** button appears. It shows because the files came from the internet and are unsigned and not widely known, not because something was found in them. A company's antivirus program may also ask about the DLLs. If you do not trust the files, do not run them: the source is in this repository, and the build log of the run that made them is one click from the artifact. Whether SmartScreen appears at all depends on your Windows settings and on the file's reputation, and it has not been seen on a real machine yet: the programs were only run in the check, on a hosted runner.
+
+**How to run them.** Double-click, or in PowerShell, from the folder you extracted:
+
+```powershell
+.\preck-shell.exe https://example.org/        # the browser window; no address gives a blank page
+.\preck-shell.exe --help
+.\servoshell.exe https://example.org/         # the engine's own shell
+.\servoshell.exe --help
+```
+
+**For the screen-reader test** (issue #115) start servoshell with the accessibility support turned on:
+
+```powershell
+.\servoshell.exe --pref accessibility_enabled=true https://example.org/
+```
+
+`preck-shell.exe` does not take that setting. Its window is drawn by Iced, which does not tell a screen reader about its parts yet (see [What the window respects](#what-the-window-respects-for-what-comes-next)), so a screen reader will not read it; test servoshell for that.
+
+**What the check does before it offers the files.** Only a push to `dev` makes a download, and only after every step of the check has passed. The programs are then copied, with what they need, to a clean folder. Both are started from that copy, in another directory and with nothing but Windows' own folders on the `PATH`: servoshell loads Servo's page that closes itself and must exit with code 0, and `preck-shell.exe --check` must pass its five steps. A file missing from the copy therefore fails the check, and not your first start. The workflow is `.github/workflows/build-windows.yml`, and [checks.md](checks.md#the-windows-download) says what the artifact may and may not contain.
+
 ## Using it
 
 - **Address bar.** Type and press Enter. A full address with `http:`, `https:`, `file:`, `about:` or `data:` is used as typed. The absolute path of a file becomes a `file:` address. A host name (`example.org`, `localhost:8000`, `127.0.0.1:3000`) gets `https://` in front, or `http://` for `localhost` and numeric addresses. Anything else (`hello`, `ftp://…`, `javascript:…`) is refused with a message under the page, and nothing is loaded. **There is no search yet.** While the page loads, the address bar shows the address the engine reports, which is also what it shows after a link was followed.
@@ -206,7 +243,8 @@ Some small things were done now so that the interface that follows does not have
 | The keys, with `xdotool`: Ctrl+L then the path of the second page then Enter; Alt+Left; Alt+Right; F5; Ctrl+R; Alt+D then text then Escape; F6 then a word then Enter then Escape | The same Debian 13 machine, in a virtual display | The title was the second page, the first, the second, a new number, a new number. Escape put the page's address back in the bar. The word was refused with the panel over the page ("That is not an address…"), the page stayed, and Escape put the address back and closed the panel. Not run: the keys on Windows, and Ctrl+L with an input method. |
 | Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request (on every commit of the pull request; the last one before the merge with `dev` of 10 December 2026 was run 48535463032 for Linux and 48535462987 for Windows, and each later commit has its own runs) | All six checks passed. `preck-shell` built on both (without `--use-crown`, see [Building](#linux)), and its unit tests passed on both. |
 | The self-check | The Linux check (in `xvfb-run`) and the Windows check (on the runner's own desktop session, with no virtual display) | Passed on both: the five steps and the screenshot, 1100x800. **So the window opened, loaded pages and went back, forward and reloaded on Windows, with the engine drawing in software.** What the Windows run does not show is a person's mouse and keyboard, and a real graphics card. |
-| **Not tested** | A real screen, a graphics card, Wayland, a HiDPI display, macOS, Windows by hand. | |
+| The Windows download (issue #122) | A trial run of the Windows check on a branch (run 48628292808), with the upload switched on for that branch | Both programs ran from the collected copy, with a bare `PATH`: `servoshell.exe` exited with code 0 on the self-closing page and `preck-shell.exe --check` passed. The artefact was 223,196,299 bytes, and 699,435,763 bytes unpacked in 123 files. A push to `dev` itself could not be tried before the merge. |
+| **Not tested** | A real screen, a graphics card, Wayland, a HiDPI display, macOS, Windows by hand, and the download on a real Windows machine (SmartScreen, an unpacked folder double-clicked). | |
 
 ## Changes outside `preck/shell`
 

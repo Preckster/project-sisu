@@ -158,6 +158,8 @@ The last row was measured on the whole disk, before step 1 and after step 8. It 
 
 ## Windows
 
+**If you only want to try the programs, you do not need to build them.** Every merge into `dev` leaves a Windows test build for download, unsigned, for 30 days: see [Download a Windows build](shell.md#download-a-windows-build). The rest of this section is for building them yourself.
+
 **This repository is built on Windows in the automated checks, and has not been built by hand.** Every pull request builds and tests it on GitHub's hosted `windows-2022` runner (Windows Server 2022), and the job passes ([checks.md](checks.md#windows-build-and-test)). The steps below are Servo's, read from the Servo Book[4] and from the tree; nobody has followed them on a freshly installed Windows 10 or 11. What the automated job did differently is under [What the automated build shows](#what-the-automated-build-shows).
 
 ### What Servo's instructions require
