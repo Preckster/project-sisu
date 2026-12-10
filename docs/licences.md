@@ -34,10 +34,10 @@ The files that came from Servo are under the Mozilla Public License 2.0, with Se
 
 Each of these keeps the licence it came with, and none carries our header.
 
-| Path | Origin | Licence | Where the licence text is |
+| Path | Origin | Licence | Licence text |
 | --- | --- | --- | --- |
-| `components/fonts/tests/support/bitmap-strikes/NotoColorEmoji-subset.ttf` | Four glyphs cut from Noto Color Emoji (<https://github.com/googlefonts/noto-emoji>). The `README.md` beside the font says how. | SIL Open Font License 1.1 | `OFL.txt`, beside the font |
-| `components/fonts/tests/support/open-sans-variable/OpenSans-VF-subset.ttf` | A subset of the variable font Open Sans (<https://github.com/googlefonts/opensans>). The `README.md` beside the font says how it was made. | SIL Open Font License 1.1 | `OFL.txt`, beside the font |
+| `components/fonts/tests/support/bitmap-strikes/NotoColorEmoji-subset.ttf` | Four glyphs cut from [Noto Color Emoji](https://github.com/googlefonts/noto-emoji). The `README.md` beside the font says how. | SIL Open Font License 1.1 | `OFL.txt`, beside the font |
+| `components/fonts/tests/support/open-sans-variable/OpenSans-VF-subset.ttf` | A subset of the variable font [Open Sans](https://github.com/googlefonts/opensans). The `README.md` beside the font says how it was made. | SIL Open Font License 1.1 | `OFL.txt`, beside the font |
 | `docs/third-party-licences/windows-build/`, every file but `index.txt` | The licence texts of the libraries that travel with the Windows download (GStreamer, FFmpeg, GLib, OpenSSL, ANGLE and others), taken from those projects. `index.txt`, which is ours, says which libraries each text covers and where their source is; [checks.md](checks.md#the-windows-download) says how the download uses them. | Each file is the licence document of its project | The files are the texts |
 
 The two `OFL.txt` files are the licence texts of the two font projects, unchanged. A licence text is its authors' own and never gets our header.
