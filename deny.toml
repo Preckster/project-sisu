@@ -222,6 +222,16 @@ skip = [
 
     # duplicated by wgpu
     "glow",
+
+    # Duplicated by boa_macros (a derive helper, so no binary size increase)
+    "synstructure",
+
+    # Duplicated by wasmtime and cranelift
+    "gimli",
+    "object",
+
+    # Duplicated by wasmtime, which is still on 0.6 (macOS only)
+    "mach2",
 ]
 
 # github.com organizations to allow git sources for
@@ -234,3 +244,5 @@ github = [
 # so explicitly allow unused allow-org entries to avoid errors.
 [sources]
 unused-allowed-org = "allow"
+# Our fork of Boa. See docs/decisions/0003-boa-and-wasmtime.md.
+allow-git = ["https://github.com/Preckster/boa"]
