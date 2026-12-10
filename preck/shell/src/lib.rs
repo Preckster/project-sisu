@@ -1,0 +1,39 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A minimal browser window.
+//!
+//! The window is written in Iced. The engine is Servo, used through its embedding API, and drawn
+//! into the window as a picture. See `docs/shell.md` for how to build and run it, what is in it
+//! and what is not.
+//!
+//! The parts that need neither the window nor the engine are always built, and are what
+//! `cargo test -p preck-shell --no-default-features` tests, quickly and on any system:
+//!
+//! * [`address`] reads what is typed in the address bar.
+//! * [`check`] is the self-check script behind `preck-shell --check`.
+//! * [`cli`] reads the command line.
+//! * [`page`] is what the window knows about the page.
+//! * [`stats`] is the report of `--stats`.
+//!
+//! The rest is built with the `window` feature, which is on by default:
+//!
+//! * [`engine`] is the only code that touches the embedding API.
+//! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
+//! * [`app`] is the window: address bar, buttons, and the glue between the two.
+
+pub mod address;
+pub mod check;
+pub mod cli;
+pub mod page;
+pub mod stats;
+
+#[cfg(feature = "window")]
+pub mod app;
+#[cfg(feature = "window")]
+pub mod engine;
+#[cfg(feature = "window")]
+pub mod page_view;

@@ -1,0 +1,191 @@
+# The browser window
+
+`preck-shell` is the first slice of the browser's interface: a window that shows a page, with an address bar and Back, Forward and Reload buttons. The window is written from scratch in [Iced](https://iced.rs), a native Rust toolkit. The engine is Servo, used through its embedding API, in the same process. The roadmap puts the interface under *Engine, Architecture (Interface)*.
+
+This page says how to build and run it, how the engine's picture gets into the window and what that costs, what is in the window and what is not, and where it was tested.
+
+![The window after the self-check: Back, Forward and Reload, the address bar, and the second test page.](images/shell-window.png)
+
+*The window after its self-check (see [The self-check](#the-self-check-and-the-screenshot)), taken in a virtual display on Linux.*
+
+## What it is
+
+A package in `preck/shell/`, `preck-shell`, which builds the program `preck-shell`. It does not change Servo: the engine is used as a library, through `servo::Servo` and `servo::WebView`, as Servo's own `winit_minimal` example does. The only code that touches that API is `preck/shell/src/engine.rs`. The window is `preck/shell/src/app.rs`, and the widget that shows the page is `preck/shell/src/page_view.rs`.
+
+The window opens, starts the engine with a software rendering context, loads the page, and then:
+
+- takes the engine's picture of the page whenever it has a new one, and draws it in the page area;
+- passes the pointer (moving, pressing, the wheel) over the page area on to the engine;
+- gives the engine the size of the page area, in physical pixels, whenever the window changes size;
+- shows the address, and the title of the page (in the window's title bar), as the engine reports them;
+- sends Back, Forward, Reload, and the address typed in the address bar to the engine.
+
+## Building and running
+
+### Linux
+
+Build the engine's own dependencies as in [building.md](building.md) (`./mach bootstrap`), then:
+
+```sh
+./mach build -p preck-shell
+target/debug/preck-shell https://example.org/
+```
+
+`./mach build -p preck-shell` is a debug build, like `./mach build`. The program is built with the same engine features as servoshell, so if servoshell has been built, Cargo reuses almost all of it. A first build of the engine takes as long as building.md says (about six minutes with 8 jobs). The window's own code, Iced and its dependencies add a few minutes to that the first time.
+
+It needs a display (X11 or Wayland, as for any window) and no graphics card: the engine draws in software, and so does Iced.
+
+```sh
+target/debug/preck-shell                    # a blank page
+target/debug/preck-shell example.org        # an address, or the path of a file
+target/debug/preck-shell --help
+```
+
+### Windows
+
+```powershell
+.\mach build -p preck-shell
+target\debug\preck-shell.exe https://example.org/
+```
+
+The automated checks build it on Windows in every pull request and run its unit tests there. See [Where it was tested](#where-it-was-tested) for what has been run on Windows and what has not.
+
+## Using it
+
+- **Address bar.** Type and press Enter. A full address with `http:`, `https:`, `file:`, `about:` or `data:` is used as typed. The absolute path of a file becomes a `file:` address. A host name (`example.org`, `localhost:8000`, `127.0.0.1:3000`) gets `https://` in front, or `http://` for `localhost` and numeric addresses. Anything else (`hello`, `ftp://…`, `javascript:…`) is refused with a message under the page, and nothing is loaded. **There is no search yet.** While the page loads, the address bar shows the address the engine reports, which is also what it shows after a link was followed.
+- **Back, Forward, Reload.** Back and Forward are greyed out when there is nowhere to go. Going back or forward may show the earlier page as it was left, without running it again: that is how the engine keeps its history. Reload runs the page again.
+- **The page.** Moving, clicking (left, middle, right, and the side buttons) and the wheel are passed to the page, so links work and pages scroll. **The keyboard is not passed on yet** (see below), so a form on a page cannot be typed into.
+- **The window's title** is the page's title.
+
+### The self-check and the screenshot
+
+```sh
+target/debug/preck-shell --check --screenshot shell.png
+```
+
+`--check` opens the window and does what a person would: it waits for the first of two test pages (`preck/shell/tests/pages/`), puts the address of the second in the address bar and submits it, goes back, goes forward and reloads. After each step it compares what the engine reports with what the step should have caused (the address, that Back and Forward are possible, that a reload ran the page again: each test page puts a new random number in its title every time it runs). It prints one line per step, and the exit code is 0 when every step did what it should, 1 otherwise (also after 120 seconds). `--screenshot FILE` saves a PNG of the window when the check has finished, and without `--check` it saves one once the page given has loaded.
+
+On a machine with no screen, use a virtual display:
+
+```sh
+xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot shell.png
+```
+
+```console
+$ xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot shell.png
+ok: the first page loaded: Page one 0.913517
+ok: the typed address loaded: Page two 0.222825
+ok: back returned to the first page
+ok: forward returned to the second page
+ok: reload ran the page again: Page two 0.897433
+ok: a screenshot of the window, 1100x800 pixels, is in shell.png
+preck-shell: the check passed
+```
+
+The check calls the same functions that the address bar's Enter key and the three buttons call. It does not click. A real mouse and keyboard were also tried, once, in the virtual display with `xdotool`: see [Where it was tested](#where-it-was-tested).
+
+The automated checks run it, in the Linux job in a virtual display.
+
+## How the page gets into the window
+
+Servo draws a page with OpenGL (through WebRender and the `surfman` library). Iced draws the window with `wgpu`, which uses Vulkan, Metal or Direct3D, or with `tiny-skia`, on the processor. The page's picture has to get from the one to the other. There are three ways.
+
+**1. A shared texture.** Servo draws into a texture, and Iced shows that same texture, without the pixels ever leaving the graphics card. This is the fastest way, and what a finished browser should do. It was not done here, for these reasons:
+
+- Servo's GL and Iced's `wgpu` do not share a graphics API, so there is no portable way to hand a texture from one to the other. Each system needs its own: on Linux a DMA-BUF exported from GL and imported into Vulkan; on Windows a DXGI shared handle from the Direct3D device behind ANGLE, imported into Direct3D 12 or Vulkan; on macOS an IOSurface. `wgpu` exposes the import only through its low-level `wgpu-hal` layer, which is `unsafe` and ties the code to one graphics API at a time. Each of the three needs its own code and its own tests on real graphics hardware, of which this project's build machines have none.
+- It needs Iced's GPU renderer, `wgpu`. That adds `wgpu`, `naga` and the rest of the graphics stack to the build (the lock file already lists them, because Iced's own manifest does), and the build machines can only run it in software. It was left out of the first slice and is a feature that can be turned on later (`iced/wgpu`).
+- Servo's side of the hand-over exists: `RenderingContext::create_texture` gives a `surfman` surface texture. The work is on Iced's side, and has to be done once for each system.
+
+**2. A child surface.** The engine draws straight into a native window (an X11 child window, a Win32 child, an `NSView`, a Wayland subsurface) that is placed over the page area. It costs no copying, but the toolkit cannot draw over it: a menu, a tooltip or a dialog of Iced's that overlaps the page would be hidden behind it (the "airspace" problem), it moves and resizes out of step with the rest of the window, and each system does it differently. A browser's interface is made of things that overlap the page. Rejected.
+
+**3. A copy.** What this program does. The engine draws into a software rendering context that has no window (`SoftwareRenderingContext`, which the engine's own headless mode uses), the finished picture is read back as RGBA pixels (`RenderingContext::read_to_image`), and the pixels become an Iced image (`Handle::from_rgba`) that the page widget draws. Reasons:
+
+- It uses only things the engine already offers and that already work on Linux and Windows (the headless smoke test of [headless.md](headless.md) runs the same rendering context on both), and nothing in Servo had to change.
+- It needs no graphics card. The checks, the build machines and a virtual display have none.
+- It is the same code on every system, so Windows is covered by the same unit tests.
+- It keeps the engine and the toolkit apart: only `engine.rs` knows the engine, only `page_view.rs` knows how a picture is shown. Replacing the copy by a shared texture later changes those two places.
+
+### What the copy costs
+
+Measured with `preck-shell --check --stats`, which prints how long each part of getting the pictures into the window took, on the build container (Debian 13, 8 cores, no graphics card, so the engine draws in software; **a debug build**; a virtual display). Three runs, with the window at 1100x800 logical pixels, which makes the page 1088x726 physical pixels, 3.16 MB of RGBA per picture:
+
+| Window (logical pixels) | The page's picture | The engine draws it | Reading it back, flipping it | Making the Iced image | The whole window drawn again, with the picture in it |
+| --- | --- | --- | --- | --- | --- |
+| 1100x800, three runs | 1088x726, 3.2 MB | 5.8 to 6.7 ms | 2.1 to 2.2 ms | 0 to 0.02 ms | 15.7 to 16.6 ms |
+| 1920x1080 | 1908x1006, 7.7 MB | 7.7 ms | 5.3 ms | 0.05 ms | 37.2 ms |
+| 3840x2160 | 3828x2086, 31.9 MB | 9.9 ms | 26.5 ms | 0.22 ms | 129.5 ms |
+
+Each figure is the average over the 8 to 10 pictures that the check makes (30 redraws for the last column). The largest single value of a picture was about 45 ms for the engine's drawing (the first pictures, which build the page's layers), 4.3 to 4.7 ms for the read-back at 1100x800 and 49.6 ms at 4K.
+
+How to read it:
+
+- **The engine drawing the page** is Servo, in software, in a debug build. It is not the cost of the copy and is not a guide to a release build on a graphics card. It is shown to tell the parts apart.
+- **Reading the pixels back and flipping them** is the copy out of the engine: `glReadPixels` of the whole picture, and flipping it, because GL's rows run upwards. It is done in the engine's code (`RenderingContext::read_to_image`), on the thread that draws.
+- **Making the Iced image** is wrapping the finished pixels in a handle, which moves them and copies nothing.
+- **The whole window drawn, and read back** is what Iced does to show the picture: a screenshot of the window makes it draw everything again, with the latest picture in it, and read the result back. This is Iced's software renderer, **with `tiny-skia` built with optimisations** (see [Changes outside `preck/shell`](#changes-outside-preckshell)); the same number in an entirely unoptimised debug build was about 590 ms, which is why the optimisation is turned on.
+
+What follows from it.
+
+- **The copy out of the engine is small beside Iced's own software drawing.** At 1100x800 the read-back is 2 ms and drawing the window is 16 ms; at 1080p, 5 ms against 37 ms. The 16 ms and the 37 ms are what Iced's `tiny-skia` renderer needs to draw an image of that size on the processor, and they are the larger part of the cost of showing a picture. That points at the renderer (turn on the GPU renderer) before it points at the copy.
+- **The copy grows with the number of pixels.** At 4K the read-back alone is 26 ms, more than a 16 ms frame, and drawing the window 129 ms. In a debug build, in software, on a machine with no graphics card: a release build on a graphics card would be faster in all the columns, and has not been measured.
+- **It is paid only when the engine has a new picture.** The copy and the image are made when the engine says a new frame is ready (`notify_new_frame_ready`). A page that does not change costs nothing: in the same container the window on a still page used no processor time over five seconds (0 clock ticks), and the process held 324 MB of memory in 72 threads.
+- **So the first slice is fine for ordinary pages at ordinary sizes, and the two parts to replace are the renderer and the copy.** Both belong to follow-up 4 below.
+
+On a machine with a graphics card the engine's side of the copy would be a GPU read-back (which waits for the card) instead of a read of memory that the processor drew, so the figures above do not carry over to one.
+
+## What is there and what is not
+
+| | |
+| --- | --- |
+| **There** | A window with an address bar, Back, Forward and Reload. Loading an address typed in the bar. The page's title in the window's title bar. The address bar follows links and redirects. Pointer movement, clicks and the wheel on the page. The page is resized with the window. The window's scale factor (HiDPI) is passed to the engine. A self-check and a screenshot (`--check`, `--screenshot`), a report of the copy's cost (`--stats`). |
+| **Not there: input** | The keyboard on the page (typing into forms, shortcuts), IME and composition, the clipboard, drag and drop, touch, gamepads (the engine has them; the window does not pass them on). Keyboard shortcuts for the window itself (Ctrl+L, Alt+Left, F5). |
+| **Not there: windows and parts** | Tabs, more than one window, and pages that ask for a new window (`target="_blank"`, `window.open`; they are ignored). Dialogs (`alert`, `confirm`, file pickers, colour pickers, the `<select>` drop-down, context menus, permission prompts, sign-in prompts). Downloads, bookmarks, history list, settings, find in page, zoom, fullscreen. |
+| **Not there: feedback** | A stop button and a loading indicator beyond "Loading..." in the status line. The pointer's shape over links and text. The page's icon. A message for a page that failed to load (the engine's own error page is shown). |
+| **Not there: search** | A word that is not an address is refused. There is no search engine, and choosing one is the owner's decision. |
+| **Not there: rendering** | The GPU: Iced draws in software and so does the engine, and the picture is copied. See [How the page gets into the window](#how-the-page-gets-into-the-window). |
+| **Not there: systems** | macOS and Android (not built, not tried). Wayland (it is built in; it was not run). A display with a scale factor other than 1 (it is passed on; it was not run). |
+| **Not there: engine settings** | The window starts the engine with its default settings and a temporary storage directory: nothing is kept between runs, and there is no private-window setting yet. Multiprocess mode and the sandbox, which the engine supports, are not turned on. |
+
+## Where it was tested
+
+| What | Where | Result |
+| --- | --- | --- |
+| Builds | The build container (Debian 13, x86-64, debug) | Builds, with warnings as errors for the new package. |
+| 19 unit tests (`cargo test -p preck-shell --no-default-features`: the address reader, the self-check script, the command line, the report) | The build container | Pass. |
+| The self-check (`--check`, with a screenshot) | The build container, in a virtual display (`xvfb-run`, Xvfb 21.1) | Passes, five steps, in a few seconds. It failed once, at its last step, because of a mistake in the script itself (it waited for pictures that a page which does not change never makes); that was fixed, and it has passed in every one of the seven runs since. |
+| A real mouse and keyboard (`xdotool`): click the address bar, type the path of the second page, Enter, click Back, Forward and Reload, click a link on the page | The build container, in a virtual display | Each step did what it should: the window's title (read with `xdotool getwindowname`) was the second page after typing, the first after Back, the second after Forward, a new number in the second page's title after Reload, and the first page again after the link. |
+| Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request | @@CI@@ |
+| The self-check | The Linux check (in `xvfb-run`) @@CIWIN@@ | @@CICHECK@@ |
+| **Not tested** | A real screen, a graphics card, Wayland, a HiDPI display, macOS, Windows by hand. | |
+
+## Changes outside `preck/shell`
+
+No file of Servo's own components (`components/`, `ports/`, `ffi/`, `tests/`) was changed. These shared files were:
+
+| File | Change | Why |
+| --- | --- | --- |
+| `Cargo.lock` | New entries: `preck-shell`, Iced 0.14 and what it needs (about 50 packages, listed under `iced*` and its dependencies). | A new package and its dependencies. Iced's `wgpu` renderer is not built, but its packages are in the lock file because Iced's manifest names them. |
+| `Cargo.toml` (root) | Three entries in `[profile.dev.package]`: `tiny-skia`, `tiny-skia-path`, `iced_tiny_skia` with `opt-level = 3`. | Without them, drawing one window took about 590 ms in a debug build, which makes the window unusable. The same block Servo has for `crypto-bigint`, `sha1` and `sha2`. They also make Servo's own use of `tiny-skia` (SVG) faster in debug builds. |
+| `deny.toml` | Five names added to the duplicate-crate allow-list: `ctor`, `font-types`, `fontdb`, `harfrust`, `kurbo`. | Iced's text and drawing crates use other versions of them than Servo does (`fontdb`, `harfrust` and `font-types` through `cosmic-text`; `kurbo` through `iced_tiny_skia`; `ctor` through `softbuffer`). Without the entries the dependency check fails. Each can go when the two sides use the same version. |
+| `.github/workflows/build-linux.yml`, `build-windows.yml` | Three steps in each: build `preck-shell`, run the self-check, run its unit tests. | The acceptance criterion that it builds in the Linux and Windows checks. |
+| `docs/checks.md` | The same steps, listed. | The page says what each job does. |
+
+## Proposed follow-up issues
+
+None has been opened. They are in the order that I would do them.
+
+1. **The keyboard on the page**, with the clipboard and text input methods. Without it, no form can be used.
+2. **Tabs**, and pages that ask for a new window (`WebViewDelegate::request_create_new`).
+3. **Dialogs and the engine's controls** (`show_embedder_control`: `<select>`, pickers, context menus, authentication, permissions) drawn by Iced.
+4. **The GPU path.** Turn on Iced's `wgpu` renderer, and measure a shared texture (DMA-BUF on Linux, a DXGI shared handle on Windows, IOSurface on macOS) against the copy, on real graphics hardware.
+5. **Measure the copy in a release build, on real hardware**, at 1080p and 4K, and put the figures in this page.
+6. **HiDPI, zoom and the pointer's shape**, tested on a screen with a scale factor above 1.
+7. **Loading feedback**: stop, a progress indicator, the page's icon, a message for failed loads.
+8. **Window shortcuts** (Ctrl+L, Ctrl+R, Alt+Left and Right) and focus handling between the address bar and the page.
+9. **Run the self-check on Wayland and macOS**, and on Windows if the check below shows that it cannot run there yet.
+10. **Remove the five `deny.toml` entries** as Iced and Servo come to the same versions (the HarfBuzz to HarfRust swap, issue #53, touches `harfrust` and `font-types`).
+
+## Questions for the owner
+
+- **What does the address bar do with a word that is not an address?** Today it refuses it. A search engine is a product decision (which, and whether the browser sends the text anywhere without being asked).
+- **Is the software-rendered first slice acceptable until the GPU path is measured?** It works everywhere and needs no graphics card; it is the part that a user would feel on a large screen.

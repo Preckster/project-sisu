@@ -1,0 +1,159 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The command line.
+
+use std::path::PathBuf;
+
+pub const USAGE: &str = "\
+preck-shell: a minimal browser window, with an address bar, back, forward and reload.
+
+Usage:
+  preck-shell [OPTIONS] [ADDRESS]
+
+ADDRESS is a web address, or the path of a file. With none, the window opens on a blank page.
+
+Options:
+  --check              Run the self-check: load two test pages, type the address of the second,
+                       go back, go forward and reload, and compare what the engine reports with
+                       what each step should cause. Prints one line per step. Exit code 0: every
+                       step did what it should; 1: one did not, or the check timed out.
+  --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
+                       --check: once the check has finished).
+  --stats              Print, on exit, how long getting each picture of the page into the window
+                       took.
+  --size WxH           The size of the window in logical pixels. Default 1100x800.
+  -h, --help           Print this text.
+  -V, --version        Print the version.
+
+Exit code 2: the command line was wrong, or the window could not be opened.
+";
+
+/// What the command line asks for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Options {
+    /// The page to open, as typed.
+    pub address: Option<String>,
+    pub check: bool,
+    pub screenshot: Option<PathBuf>,
+    pub stats: bool,
+    /// The size of the window, in logical pixels.
+    pub size: (u32, u32),
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            address: None,
+            check: false,
+            screenshot: None,
+            stats: false,
+            size: (1100, 800),
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Command {
+    Run(Options),
+    Help,
+    Version,
+}
+
+/// Reads the arguments that follow the program's name.
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let mut options = Options::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
+            "--check" => options.check = true,
+            "--stats" => options.stats = true,
+            "--screenshot" => {
+                let path = args.next().ok_or("--screenshot needs a file name")?;
+                options.screenshot = Some(PathBuf::from(path));
+            },
+            "--size" => {
+                let size = args.next().ok_or("--size needs a size such as 1100x800")?;
+                options.size = parse_size(&size)?;
+            },
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+            _ => {
+                if options.address.is_some() {
+                    return Err("give one address at most".to_string());
+                }
+                options.address = Some(arg);
+            },
+        }
+    }
+    if options.check && options.address.is_some() {
+        return Err("--check uses its own pages; leave the address out".to_string());
+    }
+    Ok(Command::Run(options))
+}
+
+fn parse_size(text: &str) -> Result<(u32, u32), String> {
+    let wrong = || format!("{text:?} is not a size such as 1100x800");
+    let (width, height) = text.split_once('x').ok_or_else(wrong)?;
+    let width: u32 = width.parse().map_err(|_| wrong())?;
+    let height: u32 = height.parse().map_err(|_| wrong())?;
+    if !(200..=16384).contains(&width) || !(200..=16384).contains(&height) {
+        return Err(format!("{text:?} is outside 200x200 to 16384x16384"));
+    }
+    Ok((width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_all(args: &[&str]) -> Result<Command, String> {
+        parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn no_arguments_open_a_blank_window() {
+        assert_eq!(parse_all(&[]), Ok(Command::Run(Options::default())));
+    }
+
+    #[test]
+    fn an_address_and_options() {
+        let command = parse_all(&["--stats", "example.org", "--size", "800x600"]).unwrap();
+        let Command::Run(options) = command else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.address.as_deref(), Some("example.org"));
+        assert!(options.stats);
+        assert_eq!(options.size, (800, 600));
+    }
+
+    #[test]
+    fn the_check_with_a_screenshot() {
+        let command = parse_all(&["--check", "--screenshot", "out.png"]).unwrap();
+        let Command::Run(options) = command else {
+            panic!("expected a run");
+        };
+        assert!(options.check);
+        assert_eq!(options.screenshot, Some(PathBuf::from("out.png")));
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        assert!(parse_all(&["--nothing"]).is_err());
+        assert!(parse_all(&["--screenshot"]).is_err());
+        assert!(parse_all(&["--size", "big"]).is_err());
+        assert!(parse_all(&["--size", "10x10"]).is_err());
+        assert!(parse_all(&["a.org", "b.org"]).is_err());
+        assert!(parse_all(&["--check", "a.org"]).is_err());
+    }
+
+    #[test]
+    fn help_and_version() {
+        assert_eq!(parse_all(&["--help"]), Ok(Command::Help));
+        assert_eq!(parse_all(&["-V"]), Ok(Command::Version));
+    }
+}

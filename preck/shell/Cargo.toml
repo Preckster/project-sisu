@@ -1,0 +1,85 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-shell"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_shell"
+path = "src/lib.rs"
+
+[[bin]]
+name = "preck-shell"
+path = "src/main.rs"
+required-features = ["window"]
+
+[features]
+default = ["window"]
+
+# The window and the engine. Without it, only the parts that need neither are built: the address
+# reader, the self-check script, the command line and the report. That is what
+# `cargo test -p preck-shell --no-default-features` builds, in seconds and on any system.
+window = [
+    "dep:dpi",
+    "dep:euclid",
+    "dep:iced",
+    "dep:image",
+    "dep:rustls",
+    "dep:servo",
+    "dep:tempfile",
+]
+
+# Passed on to the engine by `./mach build --use-crown`, as for servoshell.
+crown = ["window", "servo/crown"]
+
+[dependencies]
+dpi = { workspace = true, optional = true }
+euclid = { workspace = true, optional = true }
+# Only the software renderer (`tiny-skia`) is turned on. The GPU renderer (`wgpu`) is left out
+# for now: see docs/shell.md, "How the page gets into the window".
+iced = { version = "0.14", optional = true, default-features = false, features = [
+    "advanced",
+    "image-without-codecs",
+    "thread-pool",
+    "tiny-skia",
+    "wayland",
+    "x11",
+] }
+image = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true, features = ["aws-lc-rs"] }
+# The engine features are the ones servoshell turns on in a default build. They are listed in
+# full, and not cut down, so that Cargo builds the engine once for both programs, and so that the
+# engine's own checks (warnings are errors in the automated checks) see the configuration that
+# they were written for.
+servo = { workspace = true, optional = true, features = [
+    "background_hang_monitor",
+    "bluetooth",
+    "bundled",
+    "default_tooling",
+    "default_web_features",
+    "gamepad",
+    "geolocation",
+    "harfrust",
+    "js_jit",
+    "media-gstreamer",
+    "multiprocess",
+    "testbinding",
+] }
+tempfile = { workspace = true, optional = true }
+url = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+servo = { workspace = true, optional = true, features = ["no-wgl"] }
+
+[lints]
+workspace = true

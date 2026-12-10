@@ -145,6 +145,32 @@ jobs:
           target\debug\preck-headless.exe smoke
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke failed' }
 
+      # The browser window of issue #55 (docs/shell.md). It is built with the same engine
+      # features as servoshell (and `--features crown`, as the first build has), so that Cargo
+      # reuses the engine that was just built.
+      - name: Build the browser window (.\mach build -p preck-shell)
+        id: build-shell
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          .\mach build --use-crown --locked -p preck-shell --features crown
+          if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell failed' }
+
+      - name: Self-check of the browser window (preck-shell --check)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
+
+      - name: Unit tests of preck-shell (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-shell --no-default-features
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
