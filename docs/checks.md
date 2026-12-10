@@ -125,7 +125,7 @@ done
 3. **Smoke test, Servo's: `xvfb-run ./mach smoketest`.** It starts servoshell on a page that closes itself (`tests/manual/close-on-load.html`) and requires it to exit cleanly, in a virtual display. Takes seconds.
 4. **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it. It loads four pages, a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`). It is the place in the workflow that was kept free for #5. Then **`target/debug/preck-headless smoke --multiprocess`** runs the same test with page content in content processes, and also checks that a page really ran in a content process and that none is left behind when the engine stops (issue #54, `docs/design/process-split.md`).
 5. **Script tests: `./mach test-scripts`.** The tests of `mach`'s own Python code (the tidy rules, the try-job parser, the build scripts). Seconds.
-6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, which `./mach test-unit` does not cover.
+6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, and `cargo test -p preck-shaping-check`, the shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). `./mach test-unit` covers neither.
 7. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
 
 Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
@@ -147,6 +147,7 @@ target/debug/preck-headless smoke --multiprocess
 ./mach test-scripts
 ./mach test-unit
 cargo test -p preck-headless
+cargo test -p preck-shaping-check
 ```
 
 ### Windows build and test
@@ -157,7 +158,7 @@ cargo test -p preck-headless
 2. **Build.** `.\mach build --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile.
 3. **Smoke test, Servo's: `.\mach smoketest`.**
 4. **Headless smoke test, issue #5:** `.\mach build --use-crown --locked -p preck-headless`, then `target\debug\preck-headless.exe smoke`. `docs/headless.md` says the program has been run on Linux only, so this is also its first run on Windows. Then `target\debug\preck-headless.exe smoke --multiprocess`, as on Linux; it is the only place where the multi-process mode is tried on Windows.
-5. **Unit tests: `.\mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=3` (Servo's figure for Windows).
+5. **Unit tests: `.\mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=3` (Servo's figure for Windows). Then `cargo test --locked -p preck-shaping-check`, as on Linux.
 6. **Report.** The disk and memory used.
 
 There is no `mach test-scripts` step: it tests `mach`'s Python code, which is the same on both systems, and the Linux job runs it.
@@ -185,7 +186,7 @@ $env:RUSTFLAGS = '-D warnings'
 | Debug build of servoshell, with `crown`, `--locked` and warnings as errors | Linux and Windows | A change that does not compile, or that adds a warning, or changes `Cargo.lock` without saying so, is the commonest breakage and must never reach `dev`. Windows is the first target, so it is not left to a later job. |
 | Servo's smoke test (`./mach smoketest`) | Linux and Windows | It shows that the program that was built starts and exits. About 2 to 5 seconds. |
 | Headless smoke test (`preck-headless smoke`, then again with `--multiprocess`) | Linux and Windows | It shows that pages load, run scripts, lay out and render, that failures are reported, and that runs are isolated; the second run shows the same with page content in content processes. Seconds each. |
-| Unit tests (`./mach test-unit`, 1,117 tests in 66 programs, and the `preck-headless` unit tests) | Linux and Windows | They are the project's own safety net. After the build they cost 5 to 11 minutes, which is the price of compiling the tests; running them takes under a minute. |
+| Unit tests (`./mach test-unit`, 1,117 tests in 66 programs, the `preck-headless` unit tests and the `preck-shaping-check` tests) | Linux and Windows | They are the project's own safety net. After the build they cost 5 to 11 minutes, which is the price of compiling the tests; running them takes under a minute. |
 | Script tests (`./mach test-scripts`) | Linux | They test `mach`'s Python code, which is the same on both systems. |
 | Clippy, warnings as errors | Linux | Rust's lints catch mistakes the compiler does not, at a cost of about 8 minutes. |
 
