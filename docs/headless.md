@@ -10,7 +10,7 @@ It is the first slice of the headless version for AI agents. What the later slic
 
 It does not contain the engine. It starts Servo's own test shell, servoshell, which Servo already builds with a headless mode (`--headless`) and a WebDriver server (`--webdriver`), and it talks to that over WebDriver. Almost nothing in Servo was changed: the WebDriver server now listens on the loopback address by default, and servoshell has an option to choose another address (see [the security note](#control-it-over-webdriver)). For each run it:
 
-1. starts a new servoshell process with `--headless`, a WebDriver port, `--temporary-storage` and a throw-away profile directory (see [Isolation](#isolation));
+1. starts a new servoshell process with `--headless`, a WebDriver port, `--multiprocess` (unless `--single-process` is given, see [In several processes](#in-several-processes)), `--temporary-storage` and a throw-away profile directory (see [Isolation](#isolation));
 2. opens a WebDriver session, loads the page, and reads the page's title, address and text and takes a screenshot;
 3. closes the session, asks servoshell to exit (`DELETE /session/<id>/servo/shutdown`, a Servo extension to WebDriver) and deletes the profile.
 
@@ -214,14 +214,16 @@ $ echo $?
 
 Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--skip-isolation` leaves the isolation check out.
 
-Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke`, and then `smoke --multiprocess` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
+Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke` (with content processes, the default), and then `smoke --single-process` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
 
 ### In several processes
 
-By default the engine is one process: servoshell, with every page in a thread of it. `--multiprocess`, which every command takes, passes servoshell its own `--multiprocess`: each page then runs in a content process, a second copy of servoshell that the first one starts. What that mode does today, and what it lacks, is in [design/process-split.md](design/process-split.md).
+By default page content runs in content processes, apart from the servoshell process: the program passes servoshell its own `--multiprocess`, and each page then runs in a content process, a second copy of servoshell that the first one starts. This is the default of every command (`load`, `element`, `webdriver` and `smoke`), so that what is tested is what the browser will do. What that mode does today, and what it lacks, is in [design/process-split.md](design/process-split.md).
+
+`--single-process`, which every command takes, gives the old behaviour: the engine is one process, servoshell, with every page in a thread of it. `--multiprocess` is still accepted and means the default; it cannot be combined with `--single-process`.
 
 ```console
-$ target/debug/preck-headless smoke --multiprocess
+$ target/debug/preck-headless smoke
 ok    fetch.html
 ok    hello.html
 ok    layout.html
@@ -230,11 +232,19 @@ ok    a page that cannot be loaded is reported as an error
 ok    multi-process: the page runs in a content process, and none is left behind
 ok    isolation: a second run shares no cookies, storage or cache
 smoke: 7 passed, 0 failed
+$ target/debug/preck-headless smoke --single-process
+ok    fetch.html
+ok    hello.html
+ok    layout.html
+ok    text.html
+ok    a page that cannot be loaded is reported as an error
+ok    isolation: a second run shares no cookies, storage or cache
+smoke: 6 passed, 0 failed
 ```
 
-The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look.
+The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look. With `--single-process` the check does not run.
 
-**It fails without content processes.** With the line that passes `--multiprocess` to servoshell taken out of `preck/headless/src/shell.rs`, the same command gave:
+**It fails without content processes.** With the line that passes `--multiprocess` to servoshell taken out of `preck/headless/src/shell.rs`, the default run gave:
 
 ```console
 FAIL  multi-process: the page runs in a content process, and none is left behind
