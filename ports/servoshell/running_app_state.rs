@@ -879,6 +879,16 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_crashed(&self, webview: WebView, reason: String, backtrace: Option<String>) {
+        // A run that is to end by itself (`--exit`, or `--output`) ends when the page has been
+        // drawn. A page that crashed, or that could not be started, never will be, so end it
+        // here with a failure and the reason, instead of waiting for ever.
+        if self.servoshell_preferences.exit_after_stable_image ||
+            self.servoshell_preferences.output_image_path.is_some()
+        {
+            error!("The page could not be shown: {reason}");
+            std::process::exit(1);
+        }
+
         self.platform_window_for_webview(&webview)
             .notify_crashed(webview, reason, backtrace);
     }

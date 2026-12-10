@@ -66,8 +66,6 @@ use servo_bluetooth_traits::BluetoothRequest;
 use servo_config::opts::{DiagnosticsLoggingOption, Opts};
 use servo_config::prefs::{PrefValue, Preferences};
 use servo_config::{opts, pref, prefs};
-#[cfg(feature = "multiprocess")]
-use servo_constellation::UnprivilegedContent;
 #[cfg(all(
     feature = "multiprocess",
     not(target_os = "windows"),
@@ -83,6 +81,8 @@ use servo_constellation::content_process_sandbox_profile;
 use servo_constellation::{
     Constellation, ConstellationToEmbedderMsg, FromEmbedderLogger, InitialConstellationState,
 };
+#[cfg(feature = "multiprocess")]
+use servo_constellation::{ContentProcessMessage, UnprivilegedContent};
 #[cfg(feature = "multiprocess")]
 use servo_constellation::{FromScriptLogger, NewScriptEventLoopProcessInfo};
 use servo_constellation_traits::EmbedderToConstellationMessage;
@@ -1461,10 +1461,11 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 pub fn run_content_process(token: String) {
     let (unprivileged_content_sender, unprivileged_content_receiver) =
         ipc::channel::<UnprivilegedContent>().unwrap();
-    let connection_bootstrap: IpcSender<IpcSender<UnprivilegedContent>> =
-        IpcSender::connect(token).unwrap();
+    let connection_bootstrap: IpcSender<ContentProcessMessage> = IpcSender::connect(token).unwrap();
     connection_bootstrap
-        .send(unprivileged_content_sender)
+        .send(ContentProcessMessage::Connected(
+            unprivileged_content_sender,
+        ))
         .unwrap();
 
     let unprivileged_content = unprivileged_content_receiver.recv().unwrap();
@@ -1477,6 +1478,12 @@ pub fn run_content_process(token: String) {
     }
 
     let _js_engine_setup = script::init();
+
+    // Tell the constellation that this process is up. If the process does not get this far it
+    // ends, and the constellation sees that the channel is closed.
+    connection_bootstrap
+        .send(ContentProcessMessage::Started)
+        .expect("Failed to tell the constellation that this content process has started.");
 
     match unprivileged_content {
         UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {

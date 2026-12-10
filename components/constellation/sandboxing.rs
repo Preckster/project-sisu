@@ -3,7 +3,10 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::ffi::OsStr;
-use std::{env, process};
+use std::path::Path;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+use std::{env, io, process, thread};
 
 #[cfg(any(
     target_os = "macos",
@@ -19,11 +22,15 @@ use std::{env, process};
     )
 ))]
 use gaol::profile::{Operation, PathPattern, Profile};
+use ipc_channel::ipc::{IpcOneShotServer, IpcReceiver, IpcSender};
+use ipc_channel::{IpcError, TryRecvError};
+use log::error;
 use serde::{Deserialize, Serialize};
 use servo_config::opts::Opts;
 use servo_config::prefs::Preferences;
 
 use crate::event_loop::NewScriptEventLoopProcessInfo;
+use crate::process_manager::Process;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::sharedworker::SharedWorkerUnprivilegedContent;
 
@@ -51,6 +58,192 @@ impl UnprivilegedContent {
             UnprivilegedContent::SharedWorker(content) => &content.prefs,
         }
     }
+}
+
+/// What a new content process says to the constellation, on the channel that it connects to.
+#[derive(Deserialize, Serialize)]
+pub enum ContentProcessMessage {
+    /// The first message: the process is there, and this is where to send what it is to run.
+    Connected(IpcSender<UnprivilegedContent>),
+    /// The last: the process has set itself up (the sandbox, if any, is on, and the JavaScript
+    /// engine is up) and is about to run what it was sent.
+    Started,
+}
+
+/// How long a new content process has to connect back to the constellation, and then to start,
+/// before the start counts as failed. Each of the two takes a fraction of a second.
+const CONTENT_PROCESS_START_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How often the constellation looks at a content process that has not yet connected or started.
+const CONTENT_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The error for a content process that could not be started, with the reason in its message.
+/// The message is also logged, so that it is seen whatever the caller does with the error.
+fn content_process_error(kind: io::ErrorKind, reason: impl std::fmt::Display) -> IpcError {
+    let message = format!("Could not start a content process: {reason}");
+    error!("{message}");
+    IpcError::Io(io::Error::new(kind, message))
+}
+
+/// The one-shot server that a new content process connects to, and the token that names it.
+fn content_process_server() -> Result<(IpcOneShotServer<ContentProcessMessage>, String), IpcError> {
+    IpcOneShotServer::new().map_err(|error| {
+        content_process_error(
+            error.kind(),
+            format!("the connection point for it could not be made ({error})"),
+        )
+    })
+}
+
+/// Look at a content process that has not yet finished a step of its start: an error if it has
+/// ended, or if `deadline` has passed. An unsandboxed child that is past its time is killed.
+fn check_content_process_is_starting(
+    process: &mut Process,
+    deadline: Instant,
+    step: &str,
+) -> Result<(), IpcError> {
+    if let Some(status) = process.exit_status() {
+        return Err(content_process_error(
+            io::ErrorKind::ConnectionAborted,
+            format!(
+                "process {} ended before it could {step} ({status})",
+                process.pid()
+            ),
+        ));
+    }
+    if Instant::now() >= deadline {
+        process.kill();
+        return Err(content_process_error(
+            io::ErrorKind::TimedOut,
+            format!(
+                "process {} did not {step} within {} seconds",
+                process.pid(),
+                CONTENT_PROCESS_START_TIMEOUT.as_secs()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Wait for a content process that has been started to connect to `server`, for at most
+/// [`CONTENT_PROCESS_START_TIMEOUT`]. Without a limit, a child that dies or never runs leaves the
+/// constellation waiting for ever.
+///
+/// The thread that waits for the connection cannot be stopped from outside; if the child never
+/// connects, it ends with the process.
+fn wait_for_content_process(
+    server: IpcOneShotServer<ContentProcessMessage>,
+    process: &mut Process,
+) -> Result<
+    (
+        IpcReceiver<ContentProcessMessage>,
+        IpcSender<UnprivilegedContent>,
+    ),
+    IpcError,
+> {
+    let (result_sender, result_receiver) = channel();
+    thread::Builder::new()
+        .name("ContentProcessAccept".to_owned())
+        .spawn(move || {
+            let _ = result_sender.send(server.accept());
+        })
+        .map_err(|error| {
+            content_process_error(
+                error.kind(),
+                format!("the thread that waits for it could not be started ({error})"),
+            )
+        })?;
+
+    let deadline = Instant::now() + CONTENT_PROCESS_START_TIMEOUT;
+    loop {
+        match result_receiver.recv_timeout(CONTENT_PROCESS_POLL_INTERVAL) {
+            Ok(Ok((receiver, ContentProcessMessage::Connected(sender)))) => {
+                return Ok((receiver, sender));
+            },
+            Ok(Ok((_, ContentProcessMessage::Started))) => {
+                return Err(content_process_error(
+                    io::ErrorKind::InvalidData,
+                    format!("process {} sent a message out of turn", process.pid()),
+                ));
+            },
+            Ok(Err(error)) => {
+                return Err(content_process_error(
+                    io::ErrorKind::ConnectionAborted,
+                    format!("process {} did not connect ({error})", process.pid()),
+                ));
+            },
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(content_process_error(
+                    io::ErrorKind::ConnectionAborted,
+                    format!("the thread that waits for process {} ended", process.pid()),
+                ));
+            },
+            Err(RecvTimeoutError::Timeout) => {},
+        }
+        check_content_process_is_starting(process, deadline, "connect")?;
+    }
+}
+
+/// Wait for a content process that has been sent what it is to run to say that it has set itself
+/// up, for at most [`CONTENT_PROCESS_START_TIMEOUT`]. A process that is sandboxed can fail here
+/// and end, because it is the process itself that enters the sandbox; its end closes the channel
+/// and is seen at once.
+fn wait_for_content_process_to_start(
+    receiver: &IpcReceiver<ContentProcessMessage>,
+    process: &mut Process,
+) -> Result<(), IpcError> {
+    let deadline = Instant::now() + CONTENT_PROCESS_START_TIMEOUT;
+    loop {
+        match receiver.try_recv_timeout(CONTENT_PROCESS_POLL_INTERVAL) {
+            Ok(ContentProcessMessage::Started) => return Ok(()),
+            Ok(ContentProcessMessage::Connected(_)) => {
+                return Err(content_process_error(
+                    io::ErrorKind::InvalidData,
+                    format!("process {} sent a message out of turn", process.pid()),
+                ));
+            },
+            Err(TryRecvError::Empty) => {},
+            Err(TryRecvError::IpcError(error)) => {
+                return Err(content_process_error(
+                    io::ErrorKind::ConnectionAborted,
+                    format!(
+                        "process {} ended before it could start ({error})",
+                        process.pid()
+                    ),
+                ));
+            },
+        }
+        check_content_process_is_starting(process, deadline, "start")?;
+    }
+}
+
+/// Start this program again, without a sandbox, as a content process that is to connect to the
+/// one-shot server that `token` names.
+fn spawn_unsandboxed(token: String) -> Result<Process, IpcError> {
+    let path_to_self = env::current_exe().map_err(|error| {
+        content_process_error(
+            error.kind(),
+            format!("the path of the program to run for it is not known ({error})"),
+        )
+    })?;
+    spawn_unsandboxed_program(&path_to_self, token)
+}
+
+fn spawn_unsandboxed_program(program: &Path, token: String) -> Result<Process, IpcError> {
+    let mut child_process = process::Command::new(program);
+    setup_common(&mut child_process, token);
+
+    #[allow(clippy::zombie_processes)]
+    let child = child_process.spawn().map_err(|error| {
+        content_process_error(
+            error.kind(),
+            format!(
+                "the program {} could not be run ({error})",
+                program.display()
+            ),
+        )
+    })?;
+    Ok(Process::Unsandboxed(child))
 }
 
 /// Our content process sandbox profile on Mac. As restrictive as possible.
@@ -159,26 +352,14 @@ pub fn content_process_sandbox_profile() {
 pub fn spawn_multiprocess(
     content: UnprivilegedContent,
 ) -> Result<crate::process_manager::Process, ipc_channel::IpcError> {
-    use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
-    // Note that this function can panic, due to process creation,
-    // avoiding this panic would require a mechanism for dealing
-    // with low-resource scenarios.
-    let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
-        .expect("Failed to create IPC one-shot server.");
+    let (server, token) = content_process_server()?;
 
-    let path_to_self = env::current_exe().expect("Failed to get current executor.");
-    let mut child_process = process::Command::new(path_to_self);
-    setup_common(&mut child_process, token);
-
-    #[allow(clippy::zombie_processes)]
-    let child = child_process
-        .spawn()
-        .expect("Failed to start unsandboxed child process!");
-
-    let (_receiver, sender) = server.accept().expect("Server failed to accept.");
+    let mut process = spawn_unsandboxed(token)?;
+    let (receiver, sender) = wait_for_content_process(server, &mut process)?;
     sender.send(content)?;
+    wait_for_content_process_to_start(&receiver, &mut process)?;
 
-    Ok(crate::process_manager::Process::Unsandboxed(child))
+    Ok(process)
 }
 
 #[cfg(all(
@@ -195,7 +376,6 @@ pub fn spawn_multiprocess(
     content: UnprivilegedContent,
 ) -> Result<crate::process_manager::Process, ipc_channel::IpcError> {
     use gaol::sandbox::{self, Sandbox, SandboxMethods};
-    use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
 
     // TODO: Move this impl out of the function. It is only currently here to avoid
     // duplicating the feature flagging.
@@ -217,38 +397,37 @@ pub fn spawn_multiprocess(
         }
     }
 
-    // Note that this function can panic, due to process creation,
-    // avoiding this panic would require a mechanism for dealing
-    // with low-resource scenarios.
-    let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
-        .expect("Failed to create IPC one-shot server.");
+    let (server, token) = content_process_server()?;
 
     // If there is a sandbox, use the `gaol` API to create the child process.
-    let process = if content.opts().sandbox {
-        let mut command = sandbox::Command::me().expect("Failed to get current sandbox.");
+    let mut process = if content.opts().sandbox {
+        let mut command = sandbox::Command::me().map_err(|error| {
+            content_process_error(
+                error.kind(),
+                format!("the program to run for it was not found ({error})"),
+            )
+        })?;
         setup_common(&mut command, token);
 
         let profile = content_process_sandbox_profile();
-        crate::process_manager::Process::Sandboxed(
+        Process::Sandboxed(
             Sandbox::new(profile)
                 .start(&mut command)
-                .expect("Failed to start sandboxed child process!")
+                .map_err(|error| {
+                    content_process_error(
+                        error.kind(),
+                        format!("the sandbox did not start it ({error})"),
+                    )
+                })?
                 .pid as u32,
         )
     } else {
-        let path_to_self = env::current_exe().expect("Failed to get current executor.");
-        let mut child_process = process::Command::new(path_to_self);
-        setup_common(&mut child_process, token);
-
-        crate::process_manager::Process::Unsandboxed(
-            child_process
-                .spawn()
-                .expect("Failed to start unsandboxed child process!"),
-        )
+        spawn_unsandboxed(token)?
     };
 
-    let (_receiver, sender) = server.accept().expect("Server failed to accept.");
+    let (receiver, sender) = wait_for_content_process(server, &mut process)?;
     sender.send(content)?;
+    wait_for_content_process_to_start(&receiver, &mut process)?;
 
     Ok(process)
 }
@@ -300,5 +479,103 @@ impl CommandMethods for process::Command {
         U: AsRef<OsStr>,
     {
         self.env(key, val);
+    }
+}
+
+#[cfg(all(test, not(target_os = "ios")))]
+mod tests {
+    use std::path::Path;
+    use std::time::Instant;
+
+    use super::*;
+
+    fn message(error: IpcError) -> String {
+        match error {
+            IpcError::Io(error) => error.to_string(),
+            error => panic!("unexpected error: {error:?}"),
+        }
+    }
+
+    /// A program that cannot be run is an error that names the content process and the program.
+    #[test]
+    fn a_program_that_does_not_exist_is_an_error() {
+        let program = Path::new("/this/program/does/not/exist");
+        let Err(error) = spawn_unsandboxed_program(program, "token".to_owned()) else {
+            panic!("a program that does not exist cannot start");
+        };
+        let message = message(error);
+        assert!(message.contains("Could not start a content process"));
+        assert!(message.contains("/this/program/does/not/exist"));
+    }
+
+    /// A child that ends without connecting ends the wait at once, with an error that says so,
+    /// and does not leave the constellation waiting for ever.
+    #[test]
+    fn a_process_that_ends_without_connecting_is_an_error() {
+        let (server, token) = content_process_server().expect("a one-shot server");
+        // The test program does not know `--content-process` and ends at once.
+        let mut process = spawn_unsandboxed(token).expect("the test program starts");
+
+        let started = Instant::now();
+        let Err(error) = wait_for_content_process(server, &mut process) else {
+            panic!("a process that does not connect is an error");
+        };
+        assert!(started.elapsed() < CONTENT_PROCESS_START_TIMEOUT);
+
+        let message = message(error);
+        assert!(message.contains("Could not start a content process"));
+        assert!(message.contains(&format!("process {}", process.pid())));
+        assert!(message.contains("ended before it could connect"));
+    }
+
+    /// Plays the part of a content process: connects, then does `then` with the connection.
+    fn connect_as_content_process(
+        token: String,
+        then: impl FnOnce(IpcSender<ContentProcessMessage>) + Send + 'static,
+    ) {
+        std::thread::spawn(move || {
+            let (content_sender, _content_receiver) =
+                ipc_channel::ipc::channel::<UnprivilegedContent>().expect("a channel");
+            let connection =
+                IpcSender::<ContentProcessMessage>::connect(token).expect("the connection point");
+            connection
+                .send(ContentProcessMessage::Connected(content_sender))
+                .expect("to send the first message");
+            then(connection);
+        });
+    }
+
+    /// A process that connects and then ends, as one does that cannot enter its sandbox, is an
+    /// error at once, and does not leave the constellation waiting for ever.
+    #[test]
+    fn a_process_that_ends_before_it_starts_is_an_error() {
+        let (server, token) = content_process_server().expect("a one-shot server");
+        connect_as_content_process(token.clone(), drop);
+        let (receiver, _first_message) = server.accept().expect("it connects");
+        // The program that stands in for the process ends at once.
+        let mut process = spawn_unsandboxed(token).expect("the test program starts");
+
+        let started = Instant::now();
+        let error = wait_for_content_process_to_start(&receiver, &mut process)
+            .expect_err("a process that ends before it starts is an error");
+        assert!(started.elapsed() < CONTENT_PROCESS_START_TIMEOUT);
+        assert!(message(error).contains("ended before it could start"));
+    }
+
+    /// A process that connects and says that it has started is started.
+    #[test]
+    fn a_process_that_says_it_has_started_is_started() {
+        let (server, token) = content_process_server().expect("a one-shot server");
+        connect_as_content_process(token.clone(), |connection| {
+            connection
+                .send(ContentProcessMessage::Started)
+                .expect("to send the last message");
+            // The channel stays open, as a running process's does.
+            std::thread::sleep(CONTENT_PROCESS_START_TIMEOUT);
+        });
+        let (receiver, _first_message) = server.accept().expect("it connects");
+        let mut process = spawn_unsandboxed(token).expect("the test program starts");
+
+        wait_for_content_process_to_start(&receiver, &mut process).expect("it has started");
     }
 }
