@@ -1,0 +1,112 @@
+Upstream Servo's accessibility work, as GitHub answered on 2026-12-10. Read-only queries.
+
+== main
+main is at 2ad3e207bc4dbe74fe6a47a55e907515f3dcd297, committed 2026-12-10T12:23:11Z: deps: Depend on the crates.io version of `fontsan@0.8.0` (#50694)
+
+== our baseline against main (commits that main has and the baseline has not; files among them that touch accessibility)
+ahead by 11, behind by 0; files changed: 300; of them with accessib, a11y or accesskit in the path: 0
+
+== pull requests merged in 2026 with a11y, accessibility or accesskit in the title (dependabot left out)
+total: 67
+by month:
+      1 2026-01
+      3 2026-02
+      3 2026-03
+      6 2026-04
+      6 2026-05
+      6 2026-06
+      9 2026-07
+      9 2026-08
+      6 2026-09
+      7 2026-10
+      6 2026-11
+      5 2026-12
+by author:
+     50 alice
+      7 delan
+      3 mukilan
+      2 yezhizhen
+      1 programskillforverification
+      1 philocalyst
+      1 Narfinger
+      1 mxmgorin
+      1 jschwe
+the last fifteen:
+48777	2026-10-12	alice	a11y: Add more helper functions in integration test.
+48830	2026-10-12	alice	 layout: Split `accessibility/mod.rs` into separate files
+48839	2026-10-13	alice	script: Map ARIA role for computed AccessKit role
+49382	2026-10-29	programskillforverification	script: Pass `JSContext` to `accesskit_node_query`
+49530	2026-11-04	alice	Always send the `Tree` with AccessKit `TreeUpdates`
+50007	2026-11-17	alice	layout: Use bit shifting to initialise accessibility bitflags.
+50038	2026-11-18	alice	layout: a11y: Skip bounds check for text nodes.
+49870	2026-11-19	alice	layout: Hide unrendered whitespace nodes for a11y
+50274	2026-11-30	alice	layout: Correctly implement `<a>` a11y role mapping
+50276	2026-11-30	alice	servoshell: Forward accesskit action requests to servo
+50381	2026-12-01	alice	layout: Compute a11y heading level from h1-h6 tags. 
+50411	2026-12-02	alice	layout: Map more a11y roles from HTML elements
+50446	2026-12-02	mukilan	servoshell: upgrade to egui 0.38 and accesskit 0.25
+50507	2026-12-04	mukilan	layout: Expose `id` attribute of elements in the accessibility tree.
+50587	2026-12-08	alice	script: Handle two more AccessKit actions.
+
+== pull requests open with those words in the title
+(end of list)
+
+== issues with the label A-accessibility
+open: 23
+closed: 11
+
+== the issues this document cites: number, state, opened, last changed, assigned to, title
+4344	OPEN	2014-12-12	2026-12-04	nobody	Implement basic accessibility service
+46240	OPEN	2026-07-03	2026-09-04	alice,delan	Add support for actions from assistive technology
+46241	OPEN	2026-07-03	2026-09-28	alice	More sophisticated accessibility role and attribute mapping from DOM nodes
+46242	OPEN	2026-07-03	2026-07-28	mukilan	ARIA role support
+46244	OPEN	2026-07-03	2026-07-03	nobody	Assistive technology compatibility
+46744	OPEN	2026-07-23	2026-08-03	alice	a11y: Expose focused node
+47159	OPEN	2026-08-11	2026-08-11	nobody	Efficient, accurate computation of bounds for accessibility nodes
+47162	OPEN	2026-08-11	2026-08-25	alice	Determine which accessibility nodes need bounds updates after layout
+47163	OPEN	2026-08-11	2026-08-11	nobody	Compute accessibility bounds from child nodes for `display: contents` nodes
+47164	OPEN	2026-08-11	2026-11-27	nobody	Figure out how to handle text nodes/fragments
+47166	OPEN	2026-08-11	2026-08-11	nobody	Apply CSS transforms to the corresponding accessibility node
+47799	OPEN	2026-09-04	2026-09-04	nobody	Orca (linux screen reader) support
+48459	OPEN	2026-09-28	2026-09-28	nobody	Supported roles from ARIA and HTML should be consistent
+48669	OPEN	2026-10-06	2026-10-06	nobody	a11y: Accessibility tree for auxiliary webview is not exposed on linux
+50372	OPEN	2026-11-30	2026-11-30	nobody	Expose available AT actions
+50373	OPEN	2026-11-30	2026-11-30	nobody	Elements with click event listeners should support the `Click` action for ATs
+50374	OPEN	2026-11-30	2026-11-30	nobody	Focusable elements should support the `Focus` and `Blur` actions for AT
+50403	OPEN	2026-12-01	2026-12-02	alice	`<aside>`,  `<footer>` and `<header>` role computation depends on context
+50407	OPEN	2026-12-01	2026-12-01	nobody	Add support for `<ul>`, `<ol>` and `<li>`
+50418	OPEN	2026-12-01	2026-12-01	nobody	Accessible name computation
+50447	OPEN	2026-12-02	2026-12-02	nobody	a11y: Expose the `Document` node in DOM as the `RootWebArea` in a11y tree.
+50514	OPEN	2026-12-04	2026-12-04	alice	Support `aria-labelledby`
+50640	OPEN	2026-12-08	2026-12-08	alice	Allow setting and getting text selection
+50641	OPEN	2026-12-08	2026-12-08	alice	Allow setting and getting document text selection
+50642	OPEN	2026-12-08	2026-12-08	nobody	Allow setting and getting selection in text input fields
+43993	OPEN	2026-04-07	2026-08-19	nobody	a11y: Enable platform accessibility tests in WPT
+
+== searches of open and closed issues and pull requests for kinds of content with no issue of their own
+-- accessibility img alt
+   47802	open	issue	servoshell: Set the accesskit tree's `toolkit_name`
+   46390	closed	issue	Servo doesn't display the default content specified in css via 'content' property if an alt string/content is provided
+-- accessibility image
+   46390	closed	issue	Servo doesn't display the default content specified in css via 'content' property if an alt string/content is provided
+-- a11y table
+-- accessibility table
+   43734	closed	issue	Computed Role is distinct from WAI-ARIA role
+-- accessibility iframe
+-- a11y iframe
+-- accessibility input value
+-- a11y checkbox
+-- accessibility button role
+-- a11y pseudo-element
+-- accessibility list marker
+-- aria-hidden
+   48173	open	issue	Icons missing in parisbaguette.com
+   47633	open	issue	Button with no activation behaviour prevents parent's activation
+   46809	closed	issue	a11y: Mark nodes as hidden when they're non-rendered
+   47781	closed	issue	panic: Must always be active components/script/dom/window/windowproxy.rs:920/923
+   39716	closed	issue	intermitent panic: called `Result::unwrap()` on an `Err` value: Disconnected (thread Script(1,3), at components/script/dom/windowproxy.rs:337
+   41432	closed	issue	Button content vertical alignment is incorrect
+   40095	closed	issue	Some inline SVG content doesn't render
+   38069	closed	issue	Inline SVG content doesn't render
+-- accessibility visibility hidden
+-- a11y multiprocess
