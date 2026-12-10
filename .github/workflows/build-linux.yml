@@ -143,6 +143,14 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-headless
 
+      # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
+      # only: the feature that builds HarfBuzz is off.
+      - name: Shaping check of preck-shaping-check (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shaping-check
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true
