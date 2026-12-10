@@ -197,7 +197,7 @@ passed completely with several processes and not with one process: 0
 
 - **All 13 are service worker tests, and all 13 crash.** So does a fourteenth service worker test, which did not pass completely in one process either. None of the 14 crashed in one process. The log of the multi-process run has 12 panics of the thread `SvcWorkerManager`: "PipelineNamespaceInstaller should have a request_sender setup", at `components/shared/base/id.rs:163`. In several processes the service worker manager runs in a process of its own ([3.2](#32-when-a-content-process-is-made)), and the panic says that this process has nothing set up to ask the constellation for a namespace of ids. This is proposed issue 13.
 - **The panic of G12 is common.** The same log has 19 panics of the thread `MemoryProfiler` at `components/profile/mem.rs:100`, the one of step 6 of the probe.
-- **Everything else was the same**: the same 653 tests finished, the same 16 timed out, the same 2 crashed in both runs (a panic at `components/script/dom/globalscope/globalscope.rs:962`), and no test passed only in several processes.
+- **Nothing else was found**: the same 653 tests finished, the same 16 timed out, the same 2 crashed in both runs (a panic at `components/script/dom/globalscope/globalscope.rs:962`), and no test passed only in several processes.
 
 One pair of runs cannot tell a test that fails now and then from one that the mode breaks. Here the 14 crashes come with 12 panics at one line of a process that only this mode starts, which leaves little doubt for them. The whole suite, 63,968 tests, takes about three hours per run ([the baseline of the Boa swap](boa-swap/baseline/README.md)) and was not run in several processes; that is proposed issue 2.
 
