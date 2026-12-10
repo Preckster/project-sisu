@@ -286,20 +286,28 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'run-from-here'
           New-Item -ItemType Directory -Force $work | Out-Null
           Copy-Item tests\manual\close-on-load.html $work
+          # A file:// address: servoshell reads `D:\...` as an address whose scheme is `d`.
+          $page = ([System.Uri]"$work\close-on-load.html").AbsoluteUri
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
 
+          $failed = @()
           function Invoke-Collected([string]$Program, [string[]]$Arguments) {
             $p = Start-Process -FilePath "$stage\$Program" -ArgumentList $Arguments -WorkingDirectory $work -PassThru
             if (-not $p.WaitForExit(120000)) {
+              Write-Host "Window title: '$($p.MainWindowTitle)'; responding: $($p.Responding); DLLs loaded: $($p.Modules.Count)"
               $p.Kill()
-              throw "$Program did not finish in 120 seconds"
+              $script:failed += "$Program did not finish in 120 seconds"
+            } elseif ($p.ExitCode -ne 0) {
+              $script:failed += "$Program exited with code $($p.ExitCode)"
+            } else {
+              Write-Host "$Program finished with exit code 0"
             }
-            if ($p.ExitCode -ne 0) { throw "$Program exited with code $($p.ExitCode)" }
-            Write-Host "$Program finished with exit code 0"
           }
 
-          Invoke-Collected 'servoshell.exe' @('-f', "$work\close-on-load.html")
+          # Both are run, so that one run shows both problems if there are two.
+          Invoke-Collected 'servoshell.exe' @('-f', $page)
           Invoke-Collected 'preck-shell.exe' @('--check')
+          if ($failed.Count -gt 0) { throw ($failed -join '; ') }
 
       - name: Upload the programs (kept for 30 days)
         id: upload
