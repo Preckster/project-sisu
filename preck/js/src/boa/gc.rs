@@ -1,0 +1,540 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `js::gc` and the rooting types of `js::jsapi` and `js::rust`.
+//!
+//! SpiderMonkey's rules are kept: a raw pointer or a `JSVal` is only valid while something that
+//! the collector knows about holds it. On Boa that something is a counted handle. A rooting slot
+//! (`rooted!`, `Heap`) holds the value together with one counted handle to what it points at, so
+//! that Boa's collector, which treats every handle outside its heap as a root, finds it. Code that
+//! follows SpiderMonkey's rules is then correct here, as the plan (section 3) says.
+
+use std::cell::UnsafeCell;
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
+use std::ops::Deref;
+use std::ptr::{self, NonNull};
+
+use boa_gc::Gc;
+
+use super::context::{NoGC, RawJSContext};
+use super::jsapi::{JSObject, JSString, JSTracer};
+use super::jsval::JSVal;
+use super::object::{ObjBox, StrBox, object_from_raw, string_from_raw};
+
+/// The counted handle that a rooting slot holds for the value in it. It is only held, never
+/// read; dropping it gives the count back.
+pub struct Keep {
+    _kept: KeepInner,
+}
+
+enum KeepInner {
+    Nothing,
+    Object { _held: Gc<ObjBox> },
+    String { _held: Gc<StrBox> },
+}
+
+impl Keep {
+    pub(crate) fn nothing() -> Keep {
+        Keep {
+            _kept: KeepInner::Nothing,
+        }
+    }
+
+    /// # Safety
+    /// `object` must be null or a live object.
+    pub(crate) unsafe fn object(object: *mut JSObject) -> Keep {
+        match NonNull::new(object) {
+            // SAFETY: the caller promises that the object is alive.
+            Some(object) => Keep {
+                _kept: KeepInner::Object {
+                    _held: unsafe { object_from_raw(object) },
+                },
+            },
+            None => Keep::nothing(),
+        }
+    }
+
+    /// # Safety
+    /// `string` must be null or a live string.
+    pub(crate) unsafe fn string(string: *mut JSString) -> Keep {
+        match NonNull::new(string) {
+            // SAFETY: the caller promises that the string is alive.
+            Some(string) => Keep {
+                _kept: KeepInner::String {
+                    _held: unsafe { string_from_raw(string) },
+                },
+            },
+            None => Keep::nothing(),
+        }
+    }
+}
+
+/// A type that can sit in a rooting slot. SpiderMonkey's trait of the same name says which kind
+/// of root a type needs; here it says which counted handle to hold.
+pub trait RootKind: Sized {
+    /// The counted handle for `value`.
+    #[doc(hidden)]
+    fn keep(value: &Self) -> Keep;
+}
+
+impl RootKind for *mut JSObject {
+    fn keep(value: &Self) -> Keep {
+        // SAFETY: a value in a slot is live, by the rules of rooting.
+        unsafe { Keep::object(*value) }
+    }
+}
+
+impl RootKind for *mut JSString {
+    fn keep(value: &Self) -> Keep {
+        // SAFETY: a value in a slot is live, by the rules of rooting.
+        unsafe { Keep::string(*value) }
+    }
+}
+
+impl RootKind for JSVal {
+    fn keep(value: &Self) -> Keep {
+        // SAFETY: a value in a slot is live, by the rules of rooting.
+        unsafe {
+            if value.is_object() {
+                Keep::object(value.to_object())
+            } else if value.is_string() {
+                Keep::string(value.to_string())
+            } else {
+                Keep::nothing()
+            }
+        }
+    }
+}
+
+impl<T: Rootable> RootKind for T {
+    fn keep(_: &Self) -> Keep {
+        // What a `Rootable` struct points at is kept alive by its own `Heap` fields.
+        Keep::nothing()
+    }
+}
+
+/// A value that has a safe starting value, for `rooted!(… let x: T)` and for `Heap::default`.
+pub trait GCMethods: RootKind + Copy {
+    /// The starting value: null, or `undefined`.
+    ///
+    /// # Safety
+    /// The value must not point at anything.
+    unsafe fn initial() -> Self;
+}
+
+impl GCMethods for *mut JSObject {
+    unsafe fn initial() -> Self {
+        ptr::null_mut()
+    }
+}
+
+impl GCMethods for *mut JSString {
+    unsafe fn initial() -> Self {
+        ptr::null_mut()
+    }
+}
+
+impl GCMethods for JSVal {
+    unsafe fn initial() -> Self {
+        JSVal::default()
+    }
+}
+
+/// Anything that can say what it points at to the collector. SpiderMonkey's collector calls it
+/// during a collection. Boa's needs no call, because the slots hold counted handles, so on Boa
+/// the method is never called by the engine; it is there so that code written for SpiderMonkey
+/// compiles and can still call it on its fields (see the pull request's list of differences).
+///
+/// # Safety
+/// An implementation must report everything the value points at, as on SpiderMonkey.
+pub unsafe trait Traceable {
+    /// Report what `self` points at.
+    ///
+    /// # Safety
+    /// `trc` is the tracer that the collector passed in.
+    unsafe fn trace(&self, trc: *mut JSTracer);
+}
+
+/// The name that `js::rust` gives `Traceable`.
+pub use self::Traceable as Trace;
+
+/// Marks a struct that `rooted!` may hold. Its fields are `Heap`s, which hold their own counted
+/// handles.
+pub trait Rootable: Traceable + Sized {}
+
+// SAFETY: these hold their own handles (a `Heap`) or nothing.
+unsafe impl<T: Rootable> Traceable for Option<T> {
+    unsafe fn trace(&self, trc: *mut JSTracer) {
+        if let Some(value) = self {
+            // SAFETY: as for the caller.
+            unsafe { value.trace(trc) }
+        }
+    }
+}
+
+impl<T: Rootable> Rootable for Option<T> {}
+
+// SAFETY: as above.
+unsafe impl<T: Traceable> Traceable for Vec<T> {
+    unsafe fn trace(&self, trc: *mut JSTracer) {
+        for value in self {
+            // SAFETY: as for the caller.
+            unsafe { value.trace(trc) }
+        }
+    }
+}
+
+impl<T: Traceable> Rootable for Vec<T> {}
+
+// SAFETY: as above.
+unsafe impl<T: Traceable> Traceable for Box<T> {
+    unsafe fn trace(&self, trc: *mut JSTracer) {
+        // SAFETY: as for the caller.
+        unsafe { (**self).trace(trc) }
+    }
+}
+
+impl<T: Traceable> Rootable for Box<T> {}
+
+/// A value in a rooting slot, with the counted handle that keeps what it points at alive.
+#[repr(C)]
+pub struct Rooted<T: RootKind> {
+    // Must stay the first field: a handle points at it, and `MutableHandle::set` finds the
+    // whole slot from that address.
+    pub(crate) value: T,
+    keep: Keep,
+}
+
+impl<T: RootKind> Rooted<T> {
+    /// A slot holding `initial`.
+    pub fn new_unrooted(initial: T) -> Rooted<T> {
+        Rooted {
+            keep: T::keep(&initial),
+            value: initial,
+        }
+    }
+
+    pub(crate) fn set_value(&mut self, value: T) {
+        // The new handle is made before the old one is let go.
+        let keep = T::keep(&value);
+        self.keep = keep;
+        self.value = value;
+    }
+}
+
+/// `rooted!` puts the value in a slot of the stack frame and this guard puts the slot to use.
+/// Example: `rooted!(&in(cx) let x = UndefinedValue());`.
+pub struct RootedGuard<'a, T: 'a + RootKind> {
+    root: *mut Rooted<T>,
+    anchor: PhantomData<&'a mut Rooted<T>>,
+}
+
+impl<'a, T: 'a + RootKind> RootedGuard<'a, T> {
+    /// Fills the slot with `initial`. `rooted!` is the better way to call this.
+    pub fn new(_cx: *mut RawJSContext, root: &'a mut MaybeUninit<Rooted<T>>, initial: T) -> Self {
+        let root: *mut Rooted<T> = root.write(Rooted::new_unrooted(initial));
+        RootedGuard {
+            root,
+            anchor: PhantomData,
+        }
+    }
+
+    /// A handle to the value.
+    pub fn handle(&'a self) -> Handle<'a, T> {
+        // SAFETY: the slot is a rooting slot.
+        unsafe { Handle::from_marked_location(self.as_ptr()) }
+    }
+
+    /// A mutable handle to the value.
+    pub fn handle_mut(&'_ mut self) -> MutableHandle<'_, T> {
+        // SAFETY: the slot is a rooting slot.
+        unsafe { MutableHandle::from_marked_location(self.as_ptr()) }
+    }
+
+    /// A pointer to the value in the slot.
+    pub fn as_ptr(&self) -> *mut T {
+        // SAFETY: `root` points into a live allocation.
+        unsafe { &raw mut (*self.root).value }
+    }
+
+    /// A reference to the value. No collection can run while it is alive, because it borrows the
+    /// `NoGC` token.
+    pub fn as_ref<'s: 'r, 'cx: 'r, 'r>(&'s self, _no_gc: &'cx NoGC) -> &'r T
+    where
+        'a: 's,
+    {
+        // SAFETY: the slot is alive for `'a`.
+        unsafe { &*self.as_ptr() }
+    }
+
+    /// The value.
+    pub fn get(&self) -> T
+    where
+        T: Copy,
+    {
+        *self.deref()
+    }
+
+    /// Replaces the value, and with it what is kept alive.
+    pub fn set(&mut self, value: T) {
+        // SAFETY: `root` points at the slot that `new` filled.
+        unsafe { (*self.root).set_value(value) }
+    }
+}
+
+impl<'a, T: 'a + RootKind> Deref for RootedGuard<'a, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: `root` points at the slot that `new` filled.
+        unsafe { &(*self.root).value }
+    }
+}
+
+impl<'a, T: 'a + RootKind> Drop for RootedGuard<'a, T> {
+    fn drop(&mut self) {
+        // SAFETY: `root` points at the slot that `new` filled, and this is its only drop.
+        unsafe { ptr::drop_in_place(self.root) }
+    }
+}
+
+/// A read-only handle to a value that is held in a rooting slot.
+pub struct Handle<'a, T: 'a> {
+    ptr: NonNull<T>,
+    _phantom: PhantomData<&'a T>,
+}
+
+impl<T> Clone for Handle<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Handle<'_, T> {}
+
+/// A handle through which the value in a rooting slot can be replaced.
+pub struct MutableHandle<'a, T: 'a> {
+    ptr: NonNull<T>,
+    anchor: PhantomData<&'a mut T>,
+}
+
+/// A handle to an object pointer.
+pub type HandleObject<'a> = Handle<'a, *mut JSObject>;
+/// A handle to a string pointer.
+pub type HandleString<'a> = Handle<'a, *mut JSString>;
+/// A handle to a value.
+pub type HandleValue<'a> = Handle<'a, JSVal>;
+/// A mutable handle to an object pointer.
+pub type MutableHandleObject<'a> = MutableHandle<'a, *mut JSObject>;
+/// A mutable handle to a string pointer.
+pub type MutableHandleString<'a> = MutableHandle<'a, *mut JSString>;
+/// A mutable handle to a value.
+pub type MutableHandleValue<'a> = MutableHandle<'a, JSVal>;
+
+impl<'a, T> Handle<'a, T> {
+    /// The value.
+    pub fn get(&self) -> T
+    where
+        T: Copy,
+    {
+        // SAFETY: a handle points at a live slot.
+        unsafe { *self.ptr.as_ptr() }
+    }
+
+    /// A reference to the value. No collection can run while it is alive.
+    pub fn as_ref<'s: 'r, 'cx: 'r, 'r>(&'s self, _no_gc: &'cx NoGC) -> &'r T
+    where
+        'a: 's,
+    {
+        // SAFETY: a handle points at a live slot.
+        unsafe { self.ptr.as_ref() }
+    }
+
+    /// A handle to the value at `ptr`.
+    ///
+    /// # Safety
+    /// On SpiderMonkey `ptr` may be any location that the collector knows about. Here it must be
+    /// the value of a rooting slot of this stand-in (a `rooted!` variable, a `Heap`), because a
+    /// mutable handle has to find the counted handle next to the value.
+    pub unsafe fn from_marked_location(ptr: *const T) -> Self {
+        Handle {
+            ptr: NonNull::new(ptr.cast_mut()).expect("a handle needs a location"),
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<'a, T> Deref for Handle<'a, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: a handle points at a live slot.
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<'a, T> MutableHandle<'a, T> {
+    /// A mutable handle to the value at `ptr`.
+    ///
+    /// # Safety
+    /// As for [`Handle::from_marked_location`].
+    pub unsafe fn from_marked_location(ptr: *mut T) -> Self {
+        MutableHandle {
+            ptr: NonNull::new(ptr).expect("a handle needs a location"),
+            anchor: PhantomData,
+        }
+    }
+
+    /// A read-only handle to the same value.
+    pub fn handle(&self) -> Handle<'a, T> {
+        // SAFETY: this handle was made from a rooting slot.
+        unsafe { Handle::from_marked_location(self.ptr.as_ptr()) }
+    }
+
+    /// The value.
+    pub fn get(&self) -> T
+    where
+        T: Copy,
+    {
+        // SAFETY: a handle points at a live slot.
+        unsafe { *self.ptr.as_ptr() }
+    }
+
+    /// Replaces the value, and with it what is kept alive.
+    pub fn set(&mut self, value: T)
+    where
+        T: RootKind + Copy,
+    {
+        // SAFETY: a mutable handle points at the `value` field of a `Rooted<T>`, which is the
+        // first field of a `repr(C)` struct, so the address is that of the whole slot.
+        unsafe { (*self.ptr.as_ptr().cast::<Rooted<T>>()).set_value(value) }
+    }
+
+    /// A reference to the value. No collection can run while it is alive.
+    pub fn as_ref<'s: 'r, 'cx: 'r, 'r>(&'s self, _no_gc: &'cx NoGC) -> &'r T
+    where
+        'a: 's,
+    {
+        // SAFETY: a handle points at a live slot.
+        unsafe { self.ptr.as_ref() }
+    }
+
+    /// A copy with a shorter lifetime that borrows this one, so that a mutable handle can be
+    /// passed on and used again.
+    pub fn reborrow<'b>(&'b mut self) -> MutableHandle<'b, T>
+    where
+        'a: 'b,
+    {
+        MutableHandle {
+            ptr: self.ptr,
+            anchor: PhantomData,
+        }
+    }
+}
+
+impl<'a, T> Deref for MutableHandle<'a, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: a handle points at a live slot.
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+/// A value in a struct, as SpiderMonkey's `Heap<T>`. It holds the counted handle itself, so it
+/// keeps what it points at alive wherever the struct lives, and lets it go when it is dropped or
+/// set to something else.
+#[repr(C)]
+pub struct Heap<T: GCMethods + Copy> {
+    slot: UnsafeCell<Rooted<T>>,
+}
+
+impl<T: GCMethods + Copy> Heap<T> {
+    /// A boxed `Heap` holding `value`.
+    pub fn boxed(value: T) -> Box<Heap<T>> {
+        let boxed = Box::new(Heap::default());
+        boxed.set(value);
+        boxed
+    }
+
+    /// Replaces the value.
+    pub fn set(&self, value: T) {
+        // SAFETY: nothing else borrows the slot while a `Heap` method runs.
+        unsafe { (*self.slot.get()).set_value(value) }
+    }
+
+    /// The value.
+    pub fn get(&self) -> T {
+        // SAFETY: nothing else borrows the slot while a `Heap` method runs.
+        unsafe { (*self.slot.get()).value }
+    }
+
+    /// A pointer to the value. Writing through it skips the counted handle: use `set`.
+    pub fn get_unsafe(&self) -> *mut T {
+        // SAFETY: the slot is alive as long as `self`.
+        unsafe { &raw mut (*self.slot.get()).value }
+    }
+
+    /// A handle to the value.
+    ///
+    /// # Safety
+    /// As on SpiderMonkey, the `Heap` must itself be reachable by the collector, here by being
+    /// alive, and must not be moved or dropped while the handle is in use.
+    pub unsafe fn handle(&self) -> Handle<'_, T> {
+        // SAFETY: the value of a `Heap` is the value of a rooting slot.
+        unsafe { Handle::from_marked_location(self.get_unsafe()) }
+    }
+}
+
+impl<T: GCMethods + Copy> Default for Heap<T> {
+    fn default() -> Self {
+        Heap {
+            // SAFETY: the starting value points at nothing.
+            slot: UnsafeCell::new(Rooted::new_unrooted(unsafe { T::initial() })),
+        }
+    }
+}
+
+impl<T: GCMethods + Copy + PartialEq> PartialEq for Heap<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+// SAFETY: a `Heap` holds its own counted handle, so there is nothing to report.
+unsafe impl<T: GCMethods + Copy> Traceable for Heap<T> {
+    unsafe fn trace(&self, _trc: *mut JSTracer) {}
+}
+
+/// Roots a value for the rest of the scope, as SpiderMonkey's macro of the same name.
+///
+/// `rooted!(&in(cx) let x = value);` and `rooted!(&in(cx) let x: Type);` are supported, with
+/// `let mut` as well.
+#[macro_export]
+macro_rules! rooted {
+    (&in($cx:expr) $($t:tt)*) => {
+        $crate::rooted!(in(unsafe { $cx.raw_cx_no_gc() }) $($t)*);
+    };
+    (in($cx:expr) let $($var:ident)+ = $init:expr) => {
+        let mut __root = ::std::mem::MaybeUninit::uninit();
+        let $($var)+ = $crate::gc::RootedGuard::new($cx, &mut __root, $init);
+    };
+    (in($cx:expr) let $($var:ident)+: $type:ty = $init:expr) => {
+        let mut __root = ::std::mem::MaybeUninit::uninit();
+        let $($var)+: $crate::gc::RootedGuard<$type> =
+            $crate::gc::RootedGuard::new($cx, &mut __root, $init);
+    };
+    (in($cx:expr) let $($var:ident)+: $type:ty) => {
+        let mut __root = ::std::mem::MaybeUninit::uninit();
+        // SAFETY: the starting value points at nothing.
+        let $($var)+: $crate::gc::RootedGuard<$type> = $crate::gc::RootedGuard::new(
+            $cx,
+            &mut __root,
+            unsafe { <$type as $crate::gc::GCMethods>::initial() },
+        );
+    };
+}
