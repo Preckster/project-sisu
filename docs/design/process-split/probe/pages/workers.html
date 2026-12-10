@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Workers</title>
+<p id="dedicated">dedicated worker: pending</p>
+<p id="shared">shared worker: pending</p>
+<p id="service">service worker: pending</p>
+<script>
+  const show = (id, text) => {
+    document.getElementById(id).textContent = text;
+  };
+  try {
+    const worker = new Worker("worker.js");
+    worker.onmessage = (event) => show("dedicated", "dedicated worker: " + event.data);
+    worker.onerror = () => show("dedicated", "dedicated worker: error");
+    worker.postMessage("go");
+  } catch (error) {
+    show("dedicated", "dedicated worker: failed, " + error);
+  }
+  try {
+    const shared = new SharedWorker("shared-worker.js");
+    shared.port.onmessage = (event) => show("shared", "shared worker: " + event.data);
+    shared.onerror = () => show("shared", "shared worker: error");
+    shared.port.postMessage("go");
+  } catch (error) {
+    show("shared", "shared worker: failed, " + error);
+  }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker
+      .register("service-worker.js")
+      .then(() => show("service", "service worker: registered"))
+      .catch((error) => show("service", "service worker: failed, " + error));
+  } else {
+    show("service", "service worker: not available");
+  }
+</script>

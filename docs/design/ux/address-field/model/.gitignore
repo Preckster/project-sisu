@@ -1,0 +1,5 @@
+# The two data files of Unicode Technical Standard 39 are fetched, not kept:
+# see README.md.
+confusables.txt
+IdentifierStatus.txt
+out.txt
