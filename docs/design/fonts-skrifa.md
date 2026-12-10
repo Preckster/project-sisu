@@ -17,7 +17,7 @@ The roadmap replaces FreeType, a C library that Servo uses to read fonts on Linu
 
 | | Version | Commit |
 | --- | --- | --- |
-| This repository | branch `dev` | `775045d92dcc6427deed109861ef939bafc25e45`, where the figures were taken. `dev` has since moved to `0b4ada931f`, which changes only `Cargo.lock` (an update of `p521`), and this pull request is made on that. Its font code is Servo's at the baseline `5118b4a`: `git diff 5118b4a 0b4ada931f -- components/fonts components/shared/fonts` is empty. |
+| This repository | branch `dev` | `775045d92dcc6427deed109861ef939bafc25e45`, where the figures were taken. `dev` has since moved to `935f3f4f65`, which adds other tickets' documents, crates and `Cargo.lock` entries and no font code, and this pull request is made on that. Its font code is Servo's at the baseline `5118b4a`: `git diff 5118b4a 935f3f4f65 -- components/fonts components/shared/fonts` is empty. |
 | Servo | `main` of `servo/servo`, read only | `f8da2e904111d7aafae4f15317f9ee543d0243ba`, 9 December 2026, 20:24 UTC |
 | Skrifa, read-fonts, font-types | 0.49.0, 0.46.0, 0.12.7 | pinned in `Cargo.toml` (lines 93, 215, 241) and `Cargo.lock` |
 | FreeType | `freetype-sys` 0.23.0, which compiles FreeType from source (`bundled`) or finds it with `pkg-config` | `Cargo.lock` |
