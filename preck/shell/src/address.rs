@@ -56,8 +56,8 @@ pub fn parse_address(typed: &str) -> Result<Url, AddressError> {
         return Err(AddressError::NotAnAddress);
     }
 
-    if let Ok(url) = Url::parse(typed)
-        && SCHEMES.contains(&url.scheme())
+    if let Ok(url) = Url::parse(typed) &&
+        SCHEMES.contains(&url.scheme())
     {
         return Ok(url);
     }

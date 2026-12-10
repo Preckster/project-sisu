@@ -75,8 +75,8 @@ static WAKE_RECEIVER: Mutex<Option<UnboundedReceiver<()>>> = Mutex::new(None);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn wake() {
-    if !WAKE_PENDING.swap(true, Ordering::SeqCst)
-        && let Some(sender) = WAKE_SENDER.get()
+    if !WAKE_PENDING.swap(true, Ordering::SeqCst) &&
+        let Some(sender) = WAKE_SENDER.get()
     {
         let _ = sender.unbounded_send(());
     }
@@ -387,8 +387,8 @@ impl App {
         }
 
         let page = engine.page();
-        if page.url != self.page.url
-            && let Some(url) = &page.url
+        if page.url != self.page.url &&
+            let Some(url) = &page.url
         {
             self.address = url.clone();
             self.notice = None;
@@ -468,8 +468,8 @@ impl App {
     /// One step of the timing of redraws: records the one that just ended (if any) and asks for
     /// the next, or ends the program once there are enough.
     fn bench_round(&mut self, mut bench: Bench, ended: Option<&Screenshot>) -> Task<Message> {
-        if ended.is_some()
-            && let Some(started) = bench.started.take()
+        if ended.is_some() &&
+            let Some(started) = bench.started.take()
         {
             self.stats.record_redraw(started.elapsed());
             bench.rounds += 1;
