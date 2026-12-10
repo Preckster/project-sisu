@@ -1,0 +1,23 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The slices of the text web platform test runs (README.md). Commit
+# 222ebf5946e8537c4a981f617f190bdf31195ce9. Each slice was its own ./mach test-wpt
+# --processes 8 --binary KEPT/<backend>/target/debug/servoshell.
+#
+# Slice A (3,274 test ids): css/css-text css/css-text-decor css/css-font-loading css/WOFF2 css/css-inline
+# Slice B (1,853 test ids): css/css-fonts css/css-writing-modes
+#
+# Elapsed time of each slice, with the update of the test manifests, and the time it ended (CET).
+# Run 1 of FreeType was timed before the count of finished tests was made right, so it says 0 lines.
+freetype run 1 A: 259 s, ended 2026-12-10 21:33
+freetype run 1 B: 142 s, ended 2026-12-10 21:40
+skrifa    run 1 A: 253 s, ended 2026-12-10 22:10
+skrifa    run 1 B: 137 s, ended 2026-12-10 22:29
+freetype run 2 A: 248 s, ended 2026-12-10 22:49
+freetype run 2 B: 150 s, ended 2026-12-10 23:16
+skrifa    run 2 A: 259 s, ended 2026-12-10 23:52
+skrifa    run 2 B: 137 s, ended 2026-12-11 00:11
