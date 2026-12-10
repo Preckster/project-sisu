@@ -34,7 +34,7 @@ The reasons are in the [decision record](docs/decisions/0002-dev-and-main.md).
 
 ## Merging a pull request into `dev`
 
-This is for the maintainers who merge. A pull request into `dev` is squashed, and the message of the squash must keep the `Signed-off-by` line of every commit that was squashed, or the `Sign-off` check fails on the push to `dev` and, later, on the release pull request that carries the commit. `dev` cannot be rewritten, so a commit that lost its lines stays without them (issue #161: two did, and are listed in `etc/ci/sign-off-exceptions.txt`).
+This is for the maintainers who merge. A pull request into `dev` is squashed, and the message of the squash must keep the `Signed-off-by` line of every commit that was squashed, or the `Sign-off` check fails on the push to `dev` and, later, on the release pull request that carries the commit. `dev` cannot be rewritten, so a commit that lost its lines stays without them (issues #161 and #122: three did, and are listed in `etc/ci/sign-off-exceptions.txt`).
 
 GitHub makes a description given with `--body` the whole message of the squash, and does not add the trailers of the commits to it. So do not give a description alone. Build the message from the description and the sign-offs, read it, and give it as a file:
 
@@ -42,17 +42,19 @@ GitHub makes a description given with `--body` the whole message of the squash, 
 n=<number of the pull request>
 repo=Preckster/project-sisu
 msg="${TMPDIR:-/tmp}/squash-$n.txt"
-{
-  gh api "repos/$repo/pulls/$n" --jq .body | tr -d '\r'
-  echo
-  gh api --paginate "repos/$repo/pulls/$n/commits" --jq '.[].commit.message' \
-    | grep -E '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$' | sort -u
-} > "$msg"
-cat "$msg"    # the description, then a blank line, then one line for each person who signed off
-gh pr merge "$n" --squash --repo "$repo" \
-  --subject "$(gh api "repos/$repo/pulls/$n" --jq '"\(.title) (#\(.number))"')" \
-  --body-file "$msg"
+body=$(gh api "repos/$repo/pulls/$n" --jq .body) &&
+title=$(gh api "repos/$repo/pulls/$n" --jq '"\(.title) (#\(.number))"') &&
+commits=$(gh api --paginate "repos/$repo/pulls/$n/commits" --jq '.[].commit.message') &&
+signoffs=$(printf '%s\n' "$commits" \
+  | grep -E '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$' | sort -u) &&
+[ -n "$signoffs" ] &&
+printf '%s\n\n%s\n' "$(printf '%s' "$body" | tr -d '\r')" "$signoffs" > "$msg" &&
+cat "$msg" &&    # the description, then a blank line, then one line for each person who signed off
+gh pr merge "$n" --squash --repo "$repo" --subject "$title" --body-file "$msg" ||
+echo "STOPPED: nothing was merged (a call failed, or no Signed-off-by line was found). Run it again." >&2
 ```
+
+Each step runs only if the one before it succeeded. If GitHub answers an error (a 503, for instance) to any of the three calls, or the commits hold no `Signed-off-by` line, nothing is merged and the last line says so. A merge that was refused by GitHub (a failed check, say) prints the same line after GitHub's own message. Do not work round it by merging with `--body` alone (pull request #197 was merged like that after a 503, and is listed in `etc/ci/sign-off-exceptions.txt`).
 
 Afterwards, check the commit that landed: `git fetch origin && git show -s --format=%B origin/dev` must end with the `Signed-off-by` lines, and the `Sign-off` run for the push to `dev` must pass. A release (a pull request into `main`) is merged with `--merge` and has no squash message to keep (see above). Why `Sign-off` does not read the co-authors of the squash instead is in [`docs/checks.md`](docs/checks.md), under "Sign-off".
 

@@ -7,11 +7,14 @@
 # Commits that the Sign-off check accepts without a Signed-off-by line of their
 # own. Read by .github/workflows/sign-off.yml; see "Sign-off" in docs/checks.md.
 #
-# Each of these is a squash merge on dev. Its pull request had several commits
-# and every one of them was signed off (the Sign-off check passed on both pull
-# requests), but GitHub wrote the pull request's description as the message of
-# the squash and left the trailers out. dev cannot be rewritten, so the
-# sign-offs are recorded here, as they were on the pull request.
+# Each of these is a squash merge on dev. Its pull request had one or more
+# commits and every one of them was signed off (the Sign-off check passed on
+# each pull request). For the first two, GitHub wrote the pull request's
+# description as the message of the squash and left the trailers out. For the
+# third (#197), the call that reads the commits failed with HTTP 503 while the
+# message was built, and the squash went in without the trailers. dev cannot be
+# rewritten, so the sign-offs are recorded here, as they were on the pull
+# request.
 #
 # Format: a line that starts with a full 40-character commit id, in lower case,
 # is an exception, and nothing after the id is read. Indented lines say which
@@ -19,7 +22,7 @@
 # that start with # and blank lines are not read. Any other line fails the
 # check, so that a short id or a typing mistake is noticed and not ignored.
 #
-# This list is for these two only. Add to it only if a squash merge loses its
+# This list is for these three only. Add to it only if a squash merge loses its
 # trailers by mistake again, in a pull request of its own that says how it
 # happened (docs/checks.md, "Sign-off"). A squash must keep its trailers:
 # CONTRIBUTING.md, "Merging a pull request into dev". The check reads this
@@ -62,4 +65,8 @@ e2be147edaad4d34a421341ae35cacc4e4d9adb6  pull request #64: A minimal browser wi
     fdf32ce6dfa4164675471e719f1ddd938c5fd8c0  Merge dev into the font plan branch (#52)
         Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
     3fd8994c64dfa9d173cd5b30921a13fa14dd8167  Annotate the types of render-text-page.py, as the Python rules of the style check want (#52)
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+
+3338b1ad231b17a74d02fcd26d29078e52de57b1  pull request #197: Put the licence texts, SOURCE.txt and a licence check into the Windows download (#197)
+    d6e9864e95e12c3d3079e20f2f51de071ab2cb3a  Put the licence texts, SOURCE.txt and a licence check into the Windows download
         Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
