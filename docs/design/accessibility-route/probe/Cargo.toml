@@ -1,0 +1,48 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The probe behind docs/design/accessibility-route.md. It is evidence, not part
+# of the browser: it is its own workspace, so it never touches the browser's
+# Cargo.lock, and nothing in the browser depends on it.
+
+[package]
+name = "a11y-probe"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The versions the browser's own Cargo.lock holds for Servo (root Cargo.toml asks
+# for accesskit 0.25). The tree that Servo hands over and the adapter that
+# receives it must be the same version of AccessKit.
+accesskit = "=0.25.2"
+# Iced as it is published, with no patch: the software renderer only, as in the
+# minimal window of issue #55.
+iced = { version = "=0.14.0", default-features = false, features = [
+    "advanced",
+    "thread-pool",
+    "tiny-skia",
+    "x11",
+] }
+
+[target.'cfg(windows)'.dependencies]
+accesskit_windows = "=0.35.2"
+# For `uia-dump`, the UI Automation client. The version AccessKit's adapter uses.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+] }
+
+[dev-dependencies]
+# The library every AccessKit adapter reads a tree with. The tests use it to
+# check that the trees are ones an adapter accepts.
+accesskit_consumer = "=0.39.2"

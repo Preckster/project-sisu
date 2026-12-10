@@ -1,0 +1,96 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# THROWAWAY, for the trial of issue #72 only. It is on a branch that is never
+# merged. It builds the probe of docs/design/accessibility-route/ on Windows,
+# starts it, and reads its window through UI Automation.
+
+name: Accessibility trial (throwaway)
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a11y-trial-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Accessibility trial (throwaway)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      PROBE: docs/design/accessibility-route/probe
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the probe only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            docs/design/accessibility-route
+
+      - name: Show the tools
+        run: |
+          rustup toolchain list
+          cargo +stable --version
+          [System.Environment]::OSVersion.VersionString
+          "Session: $((Get-Process -Id $PID).SessionId); interactive: $([Environment]::UserInteractive)"
+
+      - name: Test the tree (cargo test)
+        run: |
+          cargo +stable test --manifest-path "$env:PROBE/Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+
+      - name: Build the probe and the UI Automation client
+        run: |
+          cargo +stable build --manifest-path "$env:PROBE/Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          cargo +stable tree --manifest-path "$env:PROBE/Cargo.toml" --depth 1
+
+      - name: Read the Iced window through UI Automation
+        run: |
+          $bin = "$env:PROBE/target/debug"
+          $log = Join-Path $env:RUNNER_TEMP 'probe.log'
+          $err = Join-Path $env:RUNNER_TEMP 'probe.err'
+          $probe = Start-Process -FilePath "$bin/a11y-probe.exe" -ArgumentList '--dump-tree', '--exit-after', '180' `
+            -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+          "probe process: $($probe.Id)"
+
+          & "$bin/uia-dump.exe" --pid $probe.Id --wait 60 `
+            dump `
+            expect Button Back `
+            expect Edit Address `
+            expect-heading 'The second page' `
+            focused `
+            invoke Back sleep 1500 `
+            dump `
+            expect-heading 'The first page' `
+            set-value Address 'https://example.org/third' sleep 1000 `
+            focus Address sleep 1000 `
+            focused `
+            focus Reload sleep 1000 `
+            focused `
+            dump
+          $code = $LASTEXITCODE
+
+          Stop-Process -Id $probe.Id -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+          '--- what the probe printed'
+          Get-Content $log -ErrorAction SilentlyContinue
+          '--- what the probe printed as errors'
+          Get-Content $err -ErrorAction SilentlyContinue
+          if ($code -ne 0) { throw "uia-dump ended with $code" }
