@@ -1,0 +1,70 @@
+name: Retry proof (throwaway, do not merge)
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: Retry proof
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: A command that fails twice and then succeeds
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Invoke-WithRetry([string]$Name, [scriptblock]$Command) {
+            $attempts = 4
+            for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+              $global:LASTEXITCODE = 0
+              & $Command
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -lt $attempts) {
+                $wait = 15 * $attempt
+                Write-Host "::warning::$Name failed with exit code $LASTEXITCODE (attempt $attempt of $attempts). Trying again in $wait seconds."
+                Start-Sleep -Seconds $wait
+              }
+            }
+            throw "$Name failed $attempts times"
+          }
+          $counter = Join-Path $env:RUNNER_TEMP 'tries.txt'
+          Invoke-WithRetry 'fake download' {
+            $n = 1 + [int](Get-Content $counter -ErrorAction SilentlyContinue)
+            Set-Content $counter $n
+            if ($n -lt 3) {
+              Write-Host "Download failed (502): Bad Gateway (try $n)"
+              cmd /c exit 1
+            } else {
+              Write-Host "Downloaded on try $n"
+              cmd /c exit 0
+            }
+          }
+          Write-Host 'The step went on after the retries.'
+
+      - name: A command that always fails (the step must fail after four tries)
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Invoke-WithRetry([string]$Name, [scriptblock]$Command) {
+            $attempts = 4
+            for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+              $global:LASTEXITCODE = 0
+              & $Command
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -lt $attempts) {
+                $wait = 15 * $attempt
+                Write-Host "::warning::$Name failed with exit code $LASTEXITCODE (attempt $attempt of $attempts). Trying again in $wait seconds."
+                Start-Sleep -Seconds $wait
+              }
+            }
+            throw "$Name failed $attempts times"
+          }
+          Invoke-WithRetry 'always failing download' {
+            Write-Host 'Download failed (502): Bad Gateway'
+            cmd /c exit 1
+          }
