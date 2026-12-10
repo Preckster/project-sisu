@@ -1,0 +1,323 @@
+== Section 3.4: what the field shows ==
+1. https://example.org/guide/start
+   parsed   https://example.org/guide/start
+   resting  example.org/guide/start
+   strong   example.org
+   20 wide  example.org/guide/s…
+   focused  https://example.org/guide/start
+   site     example.org
+2. https://www.example.co.uk/
+   parsed   https://www.example.co.uk/
+   resting  www.example.co.uk
+   strong   example.co.uk
+   focused  https://www.example.co.uk/
+   site     example.co.uk
+3. https://example.org:8443/x
+   parsed   https://example.org:8443/x
+   resting  example.org:8443/x
+   strong   example.org
+   focused  https://example.org:8443/x
+   site     example.org
+4. http://example.com/
+   parsed   http://example.com/
+   resting  Not secure | example.com
+   strong   example.com
+   focused  http://example.com/
+   site     example.com
+5. https://shop.example.org/catalogue/garden/tools/spades-and-forks/stainless-steel-digging-spade-with-ash-handle?colour=green&size=large&ref=newsletter-2026-12#reviews
+   parsed   https://shop.example.org/catalogue/garden/tools/spades-and-forks/stainless-steel-digging-spade-with-ash-handle?colour=green&size=large&ref=newsletter-2026-12#reviews
+   resting  shop.example.org/catalogue/garden/tools/spades-and-forks/stainless-steel-digging-spade-with-ash-handle?colour=green&size=large&ref=newsletter-2026-12#reviews
+   strong   example.org
+   30 wide  shop.example.org/catalogue/ga…
+   20 wide  shop.example.org/ca…
+   focused  https://shop.example.org/catalogue/garden/tools/spades-and-forks/stainless-steel-digging-spade-with-ash-handle?colour=green&size=large&ref=newsletter-2026-12#reviews
+   site     example.org
+6. https://de.wikipedia.org/wiki/Z%C3%BCrich
+   parsed   https://de.wikipedia.org/wiki/Z%C3%BCrich
+   resting  de.wikipedia.org/wiki/Zürich
+   strong   wikipedia.org
+   20 wide  de.wikipedia.org/wi…
+   focused  https://de.wikipedia.org/wiki/Z%C3%BCrich
+   site     wikipedia.org
+7. https://[2001:db8::1]:8443/
+   parsed   https://[2001:db8::1]:8443/
+   resting  [2001:db8::1]:8443
+   strong   [2001:db8::1]
+   focused  https://[2001:db8::1]:8443/
+   site     [2001:db8::1]
+8. https://example.com.evil.test/login
+   parsed   https://example.com.evil.test/login
+   resting  example.com.evil.test/login
+   strong   evil.test
+   20 wide  …com.evil.test
+   focused  https://example.com.evil.test/login
+   site     evil.test
+9. https://www.example.com.evil.test/
+   parsed   https://www.example.com.evil.test/
+   resting  www.example.com.evil.test
+   strong   evil.test
+   20 wide  …com.evil.test
+   focused  https://www.example.com.evil.test/
+   site     evil.test
+10. https://example.com.account.security.verification.session.login.evil.test/signin
+   parsed   https://example.com.account.security.verification.session.login.evil.test/signin
+   resting  example.com.account.security.verification.session.login.evil.test/signin
+   strong   evil.test
+   30 wide  …session.login.evil.test
+   20 wide  …login.evil.test
+   focused  https://example.com.account.security.verification.session.login.evil.test/signin
+   site     evil.test
+11. https://example.com@evil.test/
+   parsed   https://example.com@evil.test/
+   resting  evil.test
+   strong   evil.test
+   focused  https://evil.test/
+   site     evil.test
+12. https://example.com:login@evil.test/account
+   parsed   https://example.com:login@evil.test/account
+   resting  evil.test/account
+   strong   evil.test
+   focused  https://evil.test/account
+   site     evil.test
+13. https://example.com%2Flogin@evil.test/
+   parsed   https://example.com%2Flogin@evil.test/
+   resting  evil.test
+   strong   evil.test
+   focused  https://evil.test/
+   site     evil.test
+14. https://evil.test/https://example.com/login
+   parsed   https://evil.test/https://example.com/login
+   resting  evil.test/https://example.com/login
+   strong   evil.test
+   30 wide  evil.test/https://example.com…
+   20 wide  evil.test/https://e…
+   focused  https://evil.test/https://example.com/login
+   site     evil.test
+15. https://example.com-account-security.test/
+   parsed   https://example.com-account-security.test/
+   resting  example.com-account-security.test
+   strong   com-account-security.test
+   30 wide  …com-account-security.test
+   20 wide  com-acc…ecurity.test
+   focused  https://example.com-account-security.test/
+   site     com-account-security.test
+16. https://example-com-account-security.test/
+   parsed   https://example-com-account-security.test/
+   resting  example-com-account-security.test
+   strong   example-com-account-security.test
+   30 wide  example-com-…unt-security.test
+   20 wide  example…ecurity.test
+   focused  https://example-com-account-security.test/
+   site     example-com-account-security.test
+17. https://not-really-examplecorp-secure-account-verification-centre.com/
+   parsed   https://not-really-examplecorp-secure-account-verification-centre.com/
+   resting  not-really-examplecorp-secure-account-verification-centre.com
+   strong   not-really-examplecorp-secure-account-verification-centre.com
+   30 wide  not-really-ex…ation-centre.com
+   20 wide  not-real…-centre.com
+   focused  https://not-really-examplecorp-secure-account-verification-centre.com/
+   site     not-really-examplecorp-secure-account-verification-centre.com
+18. https://evil.test/login%20%20%20%20%20%20%20%20%20%20%20%20example.com
+   parsed   https://evil.test/login%20%20%20%20%20%20%20%20%20%20%20%20example.com
+   resting  evil.test/login%20%20%20%20%20%20%20%20%20%20%20%20example.com
+   strong   evil.test
+   30 wide  evil.test/login%20%20%20%20%2…
+   20 wide  evil.test/login%20%…
+   focused  https://evil.test/login%20%20%20%20%20%20%20%20%20%20%20%20example.com
+   site     evil.test
+19. https://evil.test/%E2%80%AEmoc.elpmaxe//:sptth
+   parsed   https://evil.test/%E2%80%AEmoc.elpmaxe//:sptth
+   resting  evil.test/%E2%80%AEmoc.elpmaxe//:sptth
+   strong   evil.test
+   30 wide  evil.test/%E2%80%AEmoc.elpmax…
+   20 wide  evil.test/%E2%80%AE…
+   focused  https://evil.test/%E2%80%AEmoc.elpmaxe//:sptth
+   site     evil.test
+20. https://evil.test/%F0%9F%94%92%20example.com
+   parsed   https://evil.test/%F0%9F%94%92%20example.com
+   resting  evil.test/%F0%9F%94%92%20example.com
+   strong   evil.test
+   30 wide  evil.test/%F0%9F%94%92%20exam…
+   20 wide  evil.test/%F0%9F%94…
+   focused  https://evil.test/%F0%9F%94%92%20example.com
+   site     evil.test
+21. https://evil.test/example.com%E2%81%84login
+   parsed   https://evil.test/example.com%E2%81%84login
+   resting  evil.test/example.com%E2%81%84login
+   strong   evil.test
+   30 wide  evil.test/example.com%E2%81%8…
+   20 wide  evil.test/example.c…
+   focused  https://evil.test/example.com%E2%81%84login
+   site     evil.test
+21. https://evil.test/example.com%EF%BC%8Flogin
+   parsed   https://evil.test/example.com%EF%BC%8Flogin
+   resting  evil.test/example.com%EF%BC%8Flogin
+   strong   evil.test
+   30 wide  evil.test/example.com%EF%BC%8…
+   20 wide  evil.test/example.c…
+   focused  https://evil.test/example.com%EF%BC%8Flogin
+   site     evil.test
+22. http://3232235777/
+   parsed   http://192.168.1.1/
+   resting  Not secure | 192.168.1.1
+   strong   192.168.1.1
+   focused  http://192.168.1.1/
+   site     192.168.1.1
+23. http://0x7f.1/
+   parsed   http://127.0.0.1/
+   resting  Not secure | 127.0.0.1
+   strong   127.0.0.1
+   focused  http://127.0.0.1/
+   site     127.0.0.1
+24. data:text/html,<h1>https://example.com/login</h1>
+   parsed   data:text/html,<h1>https://example.com/login</h1>
+   resting  data:text/html,…
+   strong   data:
+   focused  data:text/html,<h1>https://example.com/login</h1>
+   site     (none)
+25. https://bücher.example/
+   parsed   https://xn--bcher-kva.example/
+   resting  bücher.example
+   strong   bücher.example
+   focused  https://bücher.example/
+   site     bücher.example
+26. https://日本語.jp/
+   parsed   https://xn--wgv71a119e.jp/
+   resting  日本語.jp
+   strong   日本語.jp
+   focused  https://日本語.jp/
+   site     日本語.jp
+27. https://пример.рф/
+   parsed   https://xn--e1afmkfd.xn--p1ai/
+   resting  пример.рф
+   strong   пример.рф
+   focused  https://пример.рф/
+   site     пример.рф
+28. https://сор.рф/
+   parsed   https://xn--n1aeb.xn--p1ai/
+   resting  сор.рф
+   strong   сор.рф
+   focused  https://сор.рф/
+   site     сор.рф
+29. https://аррӏе.com/
+   parsed   https://xn--80ak6aa92e.com/
+   resting  xn--80ak6aa92e.com
+   strong   xn--80ak6aa92e.com
+   focused  https://xn--80ak6aa92e.com/
+   site     xn--80ak6aa92e.com   refused by test f of D6
+30. https://ѕсоре.example/
+   parsed   https://xn--e1argc3h.example/
+   resting  xn--e1argc3h.example
+   strong   xn--e1argc3h.example
+   focused  https://xn--e1argc3h.example/
+   site     xn--e1argc3h.example   refused by test f of D6
+31. https://pаypal.com/
+   parsed   https://xn--pypal-4ve.com/
+   resting  xn--pypal-4ve.com
+   strong   xn--pypal-4ve.com
+   focused  https://xn--pypal-4ve.com/
+   site     xn--pypal-4ve.com   refused by test c of D6
+32. https://🔒.evil.test/
+   parsed   https://xn--lv8h.evil.test/
+   resting  xn--lv8h.evil.test
+   strong   evil.test
+   focused  https://xn--lv8h.evil.test/
+   site     evil.test   refused by test b of D6
+33. https://ｅｘａｍｐｌｅ.com/
+   parsed   https://example.com/
+   resting  example.com
+   strong   example.com
+   focused  https://example.com/
+   site     example.com
+34. https://googlé.com/
+   parsed   https://xn--googl-fsa.com/
+   resting  googlé.com
+   strong   googlé.com
+   focused  https://googlé.com/
+   site     googlé.com
+35. https://example.org/%D8%B5%D9%81%D8%AD%D8%A9
+   parsed   https://example.org/%D8%B5%D9%81%D8%AD%D8%A9
+   resting  example.org/…
+   strong   example.org
+   focused  https://example.org/%D8%B5%D9%81%D8%AD%D8%A9
+   site     example.org
+36. file:///home/ana/notes/2026/address-field/drafts/second/draft.html
+   parsed   file:///home/ana/notes/2026/address-field/drafts/second/draft.html
+   resting  file:///home/ana/notes/2026/address-field/drafts/second/draft.html
+   strong   (nothing)
+   30 wide  file:///home/an…ond/draft.html
+   20 wide  file:///ho…raft.html
+   focused  file:///home/ana/notes/2026/address-field/drafts/second/draft.html
+   site     (none)
+37. about:settings
+   parsed   about:settings
+   resting  about:settings
+   strong   about:settings
+   focused  about:settings
+   site     (none)
+38. about:blank
+   parsed   about:blank
+   resting  about:blank
+   strong   about:blank
+   focused  about:blank
+   site     (none)
+39. about:newtab
+   parsed   about:newtab
+   resting  (empty)
+   strong   (nothing)
+   focused  about:newtab
+   site     (none)
+40. blob:https://example.org/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10
+   parsed   blob:https://example.org/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10
+   resting  blob:example.org/…
+   strong   example.org
+   focused  blob:https://example.org/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10
+   site     example.org
+41. blob:null/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10
+   parsed   blob:null/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10
+   resting  blob:…
+   strong   blob:
+   focused  blob:null/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10
+   site     (none)
+
+== Section 5.2: what Enter does ==
+"rust programming"                 S7   search for "rust programming"
+"example.org"                      S8d  https://example.org/
+"EXAMPLE.org/Path"                 S8d  https://example.org/Path
+"example.org:8443/x"               S8d  https://example.org:8443/x
+"bücher.example"                   S8d  https://xn--bcher-kva.example/
+"social.example/@ana"              S8d  https://social.example/@ana
+"localhost:8000"                   S8c  http://localhost:8000/
+"printer.local"                    S8c  http://printer.local/
+"192.168.1.1:8080/admin"           S8a  http://192.168.1.1:8080/admin
+"[::1]:3000"                       S8a  http://[::1]:3000/
+"2026"                             S8b  search for "2026"
+"1.5"                              S8b  search for "1.5"
+"0x7f.1"                           S8b  search for "0x7f.1"
+"3232235777"                       S8b  search for "3232235777"
+"readme.md"                        S8d  https://readme.md/
+"rust.rs"                          S8d  https://rust.rs/
+"index.html"                       S9   search for "index.html"
+"node.js"                          S9   search for "node.js"
+"a.b"                              S9   search for "a.b"
+"intranet"                         S9   search for "intranet"
+"intranet/"                        S8e  http://intranet/
+"intranet:8080"                    S8e  http://intranet:8080/
+"c++"                              S9   search for "c++"
+"define:rust"                      S9   search for "define:rust"
+"what is 2+2"                      S7   search for "what is 2+2"
+"user@example.org"                 S7   search for "user@example.org"
+"? example.org"                    S2   search for "example.org"
+"https://example.org/a b"          S4   https://example.org/a%20b
+"https://example.org is down"      S7   search for "https://example.org is down"
+"https://example.com@evil.test/"   S4   https://evil.test/   (user name removed)
+"about:settings"                   S4   about:settings
+"data:text/html,<p>hi</p>"         S4   data:text/html,<p>hi</p>
+"/home/ana/page.html"              S6   file:///home/ana/page.html
+"C:\\Users\\ana\\page.html"        S6   file:///C:/Users/ana/page.html
+"javascript:alert(1)"              S3   refused: script
+"JaVaScRiPt:alert(1)"              S3   refused: script
+"ftp://example.org/"               S5   refused: cannot open ftp
+"mailto:ana@example.org"           S5   refused: cannot open mailto
+"example.org\n/second line"        S7   search for "example.org/second line"
+"   "                              S1   nothing
