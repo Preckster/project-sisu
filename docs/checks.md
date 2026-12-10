@@ -125,7 +125,7 @@ done
 3. **Smoke test, Servo's: `xvfb-run ./mach smoketest`.** It starts servoshell on a page that closes itself (`tests/manual/close-on-load.html`) and requires it to exit cleanly, in a virtual display. Takes seconds.
 4. **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it. It loads four pages, a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`). It is the place in the workflow that was kept free for #5.
 5. **Script tests: `./mach test-scripts`.** The tests of `mach`'s own Python code (the tidy rules, the try-job parser, the build scripts). Seconds.
-6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, and `cargo test -p preck-shaping-check`, the shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). `./mach test-unit` covers neither.
+6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`. Then `cargo test -p preck-headless`, the unit tests of the headless program, and `cargo test -p preck-shaping-check`, the shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). `./mach test-unit` covers neither. Then `cargo test --locked -p preck-js --no-default-features --features boa`, the check that nothing in a content process maps executable memory ([below](#no-new-machine-code)).
 7. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
 
 Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
@@ -147,6 +147,21 @@ target/debug/preck-headless smoke
 ./mach test-unit
 cargo test -p preck-headless
 cargo test -p preck-shaping-check
+cargo test -p preck-js --no-default-features --features boa
+```
+
+#### No new machine code
+
+**What it checks.** The plan ([`design/boa-swap.md`](design/boa-swap.md), section 3) runs JavaScript on Boa and WebAssembly on Wasmtime's interpreter, Pulley, so that a content process never has to create machine code. The test `no_new_machine_code` in `preck/js/tests/no_new_machine_code.rs` makes that a check that fails when it stops being true. It is the probe `design/boa-swap/probe/src/bin/nojit.rs`, kept as a test. In a process that has applied `prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN)` it confirms that the kernel accepted the ban and refuses both ways of making machine code (a mapping that is writable and executable, and making written memory executable); that Boa runs JavaScript (a regular expression, typed arrays, JSON and a promise job); that Wasmtime compiles a module to Pulley and interprets it; that JavaScript calls Wasm and Wasm calls back into JavaScript; and that compiling the same module to the machine's own code, with Cranelift, is refused.
+
+**How it is kept away from the other tests.** The ban cannot be lifted, so the test starts its own test program again as a child process and applies the ban there. The test runner is not affected. The child test, `child_checks`, is marked `#[ignore]` and does nothing unless the parent asks for it, so it shows as "ignored" in a run. The parent fails unless the child exits cleanly and prints its closing line, so a child that ran no checks cannot pass by mistake.
+
+**When it is skipped.** On a system that is not Linux, and on a Linux kernel older than 6.3 (the first with `PR_SET_MDWE`), the test passes after printing why to standard error (visible with `-- --nocapture`). The runner of the `Linux build and test` job is `ubuntu-24.04`, which has a kernel newer than 6.3, so the test runs there. The job prints `uname -r` and runs the test with `--nocapture`, so its log shows the kernel and every check, and tells a run from a skip. It is not run on Windows, where it would only skip.
+
+**Run it yourself,** on Linux, from the root of a checkout (this builds Boa and Wasmtime, which a default build does not):
+
+```sh
+cargo test -p preck-js --no-default-features --features boa -- --nocapture
 ```
 
 ### Windows build and test
