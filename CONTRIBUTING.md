@@ -32,6 +32,30 @@ Please write documents in British English ("licence", "colour") and in plain lan
 
 The reasons are in the [decision record](docs/decisions/0002-dev-and-main.md).
 
+## Merging a pull request into `dev`
+
+This is for the maintainers who merge. A pull request into `dev` is squashed, and the message of the squash must keep the `Signed-off-by` line of every commit that was squashed, or the `Sign-off` check fails on the push to `dev` and, later, on the release pull request that carries the commit. `dev` cannot be rewritten, so a commit that lost its lines stays without them (issue #161: two did, and are listed in `etc/ci/sign-off-exceptions.txt`).
+
+GitHub makes a description given with `--body` the whole message of the squash, and does not add the trailers of the commits to it. So do not give a description alone. Build the message from the description and the sign-offs, read it, and give it as a file:
+
+```sh
+n=<number of the pull request>
+repo=Preckster/project-sisu
+msg="${TMPDIR:-/tmp}/squash-$n.txt"
+{
+  gh api "repos/$repo/pulls/$n" --jq .body | tr -d '\r'
+  echo
+  gh api --paginate "repos/$repo/pulls/$n/commits" --jq '.[].commit.message' \
+    | grep -E '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$' | sort -u
+} > "$msg"
+cat "$msg"    # the description, then a blank line, then one line for each person who signed off
+gh pr merge "$n" --squash --repo "$repo" \
+  --subject "$(gh api "repos/$repo/pulls/$n" --jq '"\(.title) (#\(.number))"')" \
+  --body-file "$msg"
+```
+
+Afterwards, check the commit that landed: `git fetch origin && git show -s --format=%B origin/dev` must end with the `Signed-off-by` lines, and the `Sign-off` run for the push to `dev` must pass. A release (a pull request into `main`) is merged with `--merge` and has no squash message to keep (see above). Why `Sign-off` does not read the co-authors of the squash instead is in [`docs/checks.md`](docs/checks.md), under "Sign-off".
+
 ## Where to open your pull request
 
 This repository is a GitHub fork of Servo (`servo/servo`), and so is every fork of it that you make. GitHub treats all of them as one network, and both the `gh` command line and the GitHub website may aim your pull request at Servo's repository instead of ours. Servo is not expecting it and cannot use it.
