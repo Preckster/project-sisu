@@ -178,33 +178,33 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 
 ## How it is built
 
-A browser is two parts: the engine that renders pages, and the interface around it ([roadmap, Architecture](ROADMAP.md#architecture)). The drawing shows the parts as they are today when `preck-headless` runs a page.
+A browser is two parts: the engine that renders pages, and the interface around it ([roadmap, Architecture](ROADMAP.md#architecture)). The drawing shows the parts as they are today when `preck-headless` runs a page, and the list under it says the same in words.
 
 ```mermaid
 flowchart TB
-    headless["preck-headless<br/>scripts, tests and the automated checks"]
+    headless["preck-headless<br/>scripts and tests"]
 
     subgraph first["First process"]
-        direction TB
-        ui["Interface<br/>today: servoshell, Servo's test shell<br/>in review: our own window, written in Iced"]
-        api["Servo embedding API"]
-        services["Engine services<br/>network, storage, fonts, painting"]
+        direction LR
+        ui["Interface<br/>today: servoshell<br/>in review: our own window"]
+        api["Servo<br/>embedding API"]
+        services["Engine services<br/>network, storage,<br/>fonts, painting"]
         ui --> api --> services
     end
 
     subgraph content["Content process: one for each tab and site"]
-        direction TB
-        page["Page code<br/>scripts, layout and style"]
-        seam["preck-js, the seam<br/>one set of names for two JavaScript engines"]
+        direction LR
+        page["Page code<br/>scripts, layout<br/>and style"]
+        seam["preck-js, the seam<br/>one set of names<br/>for two engines"]
         sm["SpiderMonkey, C++<br/>runs every page today"]
-        boa["Boa and Wasmtime, Rust<br/>being built; runs a test suite, no pages yet"]
+        boa["Boa and Wasmtime, Rust<br/>being built: runs tests,<br/>no pages yet"]
         page --> seam
         seam --> sm
         seam -.-> boa
     end
 
-    headless -->|"WebDriver, on 127.0.0.1 only"| ui
-    services <-->|"messages between processes"| page
+    headless -->|WebDriver| first
+    first <-->|messages| content
 ```
 
 - **Interface.** Ours is written from scratch in Iced, a native Rust toolkit that needs no browser engine. Until its first window is merged, the engine is reached through servoshell, Servo's test shell.
