@@ -100,7 +100,7 @@ struct Worst {
 
 impl Worst {
     fn see(&mut self, difference: f64, at: impl FnOnce() -> String) {
-        if difference > self.value {
+        if difference > self.value || self.at.is_empty() {
             self.value = difference;
             self.at = at();
         }
@@ -278,13 +278,13 @@ fn freetype_and_skrifa_agree_on_the_test_fonts() {
     }
     println!("\nThe width of {SENTENCE:?}, with no kerning, in pixels:");
     println!(
-        "{:<22} {:>5} {:>10} {:>10} {:>10}",
-        "font", "px", "FreeType", "Skrifa", "difference"
+        "{:<22} {:>5} {:>10} {:>10} {:>20}",
+        "font", "px", "FreeType", "Skrifa", "Skrifa less FreeType"
     );
     for (file, size, (with_freetype, with_skrifa)) in sentences {
         println!(
-            "{file:<22} {size:>5} {with_freetype:>10.3} {with_skrifa:>10.3} {:>10.3}",
-            with_freetype - with_skrifa
+            "{file:<22} {size:>5} {with_freetype:>10.3} {with_skrifa:>10.3} {:>+20.3}",
+            with_skrifa - with_freetype
         );
     }
     println!(

@@ -8,18 +8,57 @@
 
   The page that the plan in docs/design/fonts-skrifa.md renders before and after each step. It uses
   only the DejaVu fonts that the repository carries, loaded as web fonts, so that the result does
-  not depend on the fonts of the machine. Render it with preck/fonts-check/render-text-page.sh.
+  not depend on the fonts of the machine. Render it with preck/fonts-check/render-text-page.py.
 -->
 <meta charset="utf-8">
-<title>Text through the font reader</title>
+<title>Text through the font reader: fonts not checked</title>
+<script>
+  // If a web font does not load (a wrong path, or a page opened from file:, which Servo does not
+  // allow to load fonts), the page falls back to the machine's fonts and no longer shows what the
+  // plan says it shows. So the title says whether the four families loaded: "fonts not checked"
+  // until the page has seen all of them load or has given up waiting, then "all 4 font families
+  // loaded" or how many did. render-text-page.py waits for that title and refuses a page that
+  // does not say "all 4 font families loaded". How the page tells: a family that loaded is used
+  // whatever follows it in the list of fonts, so a sample set in it has the same width with
+  // "monospace" and with "sans-serif" behind it; one that did not is set in those two fallbacks,
+  // whose widths differ. It tests the regular face of each family, so a missing bold or oblique
+  // face of "Check Sans" alone is not noticed.
+  window.addEventListener("load", function () {
+    var probes = ["Check Sans", "Check Serif", "Check Mono", "Check Synthetic"];
+    function width(family, fallback) {
+      var span = document.createElement("span");
+      span.style.cssText = "position: absolute; visibility: hidden; white-space: nowrap; " +
+        "font: 40px '" + family + "', " + fallback;
+      span.textContent = "Hamburgefonstiv iiiiWWWW";
+      document.body.appendChild(span);
+      var result = span.getBoundingClientRect().width;
+      document.body.removeChild(span);
+      return result;
+    }
+    // Fonts load while the page is shown, so ask again every 100 ms for up to 5 s: the title is
+    // set at once when all have loaded, and when time is up with how many did.
+    var started = Date.now();
+    var timer = setInterval(function () {
+      var loaded = probes.filter(function (family) {
+        return width(family, "monospace") === width(family, "sans-serif");
+      }).length;
+      if (loaded === probes.length || Date.now() - started > 5000) {
+        clearInterval(timer);
+        document.title = "Text through the font reader: " + (loaded === probes.length ?
+          "all " + probes.length + " font families loaded" :
+          loaded + " of " + probes.length + " font families loaded");
+      }
+    }, 100);
+  });
+</script>
 <style>
-  @font-face { font-family: "Check Sans"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"); font-weight: 400; font-style: normal; }
-  @font-face { font-family: "Check Sans"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Bold.ttf"); font-weight: 700; font-style: normal; }
-  @font-face { font-family: "Check Sans"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Oblique.ttf"); font-weight: 400; font-style: italic; }
-  @font-face { font-family: "Check Serif"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSerif.ttf"); }
-  @font-face { font-family: "Check Mono"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono.ttf"); }
+  @font-face { font-family: "Check Sans"; src: url("../../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"); font-weight: 400; font-style: normal; }
+  @font-face { font-family: "Check Sans"; src: url("../../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Bold.ttf"); font-weight: 700; font-style: normal; }
+  @font-face { font-family: "Check Sans"; src: url("../../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Oblique.ttf"); font-weight: 400; font-style: italic; }
+  @font-face { font-family: "Check Serif"; src: url("../../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSerif.ttf"); }
+  @font-face { font-family: "Check Mono"; src: url("../../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono.ttf"); }
   /* One face only, so that bold and italic below are made by the engine (synthetic). */
-  @font-face { font-family: "Check Synthetic"; src: url("../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSerif.ttf"); font-weight: 400; font-style: normal; }
+  @font-face { font-family: "Check Synthetic"; src: url("../../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSerif.ttf"); font-weight: 400; font-style: normal; }
   html { background: #fff; color: #000; }
   body { margin: 8px; font-family: "Check Sans"; line-height: 1.25; }
   p { margin: 0 0 6px 0; white-space: nowrap; }
