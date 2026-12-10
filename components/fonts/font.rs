@@ -89,7 +89,7 @@ pub trait PlatformFontMethods: Sized {
         template: FontTemplateRef,
         pt_size: Option<Au>,
         data: &Option<FontData>,
-    ) -> Result<PlatformFont, &'static str> {
+    ) -> Result<Self, &'static str> {
         let template = template.borrow();
         let font_identifier = template.identifier.clone();
 
@@ -109,13 +109,13 @@ pub trait PlatformFontMethods: Sized {
     fn new_from_local_font_identifier(
         font_identifier: LocalFontIdentifier,
         pt_size: Option<Au>,
-    ) -> Result<PlatformFont, &'static str>;
+    ) -> Result<Self, &'static str>;
 
     fn new_from_data(
         font_identifier: FontIdentifier,
         data: &FontData,
         pt_size: Option<Au>,
-    ) -> Result<PlatformFont, &'static str>;
+    ) -> Result<Self, &'static str>;
 
     /// Create a [`skrifa::Font`] for this `PlatformFont`. Generally, this should not be
     /// used and you should try to retrieve the cached version of the [`SkrifaFont`] from
