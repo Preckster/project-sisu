@@ -191,6 +191,27 @@ What the tree holds, for the window as it opens (the control types are those of 
 - A check that stays (piece 6, issue #120). The dump below is from a run on a branch, not from a step of the checks.
 - Nobody has listened to a screen reader read this. What the dump shows is what UI Automation offers, not what NVDA or Narrator say ([section 8 of the route](design/accessibility-route.md#8-what-a-person-has-to-try-by-hand)).
 
+### The dump from the Windows runner
+
+The trial of the route has a UI Automation client, `uia-dump`, that reads a window as a screen reader would. This is what it found in the window of `preck-shell` on GitHub's `windows-2022` runner (run [48668227152](https://github.com/Preckster/project-sisu/actions/runs/48668227152), a throwaway branch that is the code of this change plus one step that reads the window; the whole output is [`design/accessibility-route/results/shell-uia.txt`](design/accessibility-route/results/shell-uia.txt)). The system's own title bar is left out; the window opened on `about:blank`, so Back and Forward have nowhere to go. Positions and sizes are cut from the lines.
+
+```text
+Window "Preck" said-as="region" aria-role="region" focusable HAS-KEYBOARD
+  Tab "Tabs" said-as="tab" aria-role="tablist"
+    TabItem "New tab" said-as="tab item" aria-role="tab" patterns=[SelectionItem=true]
+  ToolBar "Navigation" said-as="tool bar" aria-role="toolbar"
+    Button "Back" said-as="button" aria-role="button" disabled
+    Button "Forward" said-as="button" aria-role="button" disabled
+    Button "Reload" said-as="button" aria-role="button" patterns=[Invoke]
+    Edit "Address" said-as="edit" aria-role="textbox" patterns=[Value="about:blank", Text text="about:blank"]
+  Image "Page" said-as="image" aria-role="img"
+  StatusBar "Status" said-as="status" aria-role="status" live=polite
+```
+
+The client then checked nine things, and all passed: a `Tab` named "Tabs", a `TabItem` named "New tab", a `ToolBar` named "Navigation", a `Button` named "Back", "Forward" and "Reload", an `Edit` named "Address", an `Image` named "Page" and a `StatusBar` named "Status". Each is a name and a type as a screen reader pairs them: "Back, button", "Address, edit". It also pressed Reload through the Invoke pattern, and the window logged `an assistive tool pressed "navigation.reload"`, so a request from outside reaches the window's own command. Iced is Iced 0.14.0 from crates.io, as in `Cargo.lock`, with no `[patch]` entry.
+
+Two things in it are not the window's doing. The window itself comes out as a "region", as it did for the trial's probe and for servoshell: AccessKit's Windows adapter gives a window that role. And the page is an image because nothing is joined on yet (piece 5).
+
 ## How the page gets into the window
 
 Servo draws a page with OpenGL (through WebRender and the `surfman` library). Iced draws the window with `wgpu`, which uses Vulkan, Metal or Direct3D, or with `tiny-skia`, on the processor. The page's picture has to get from the one to the other. There are three ways.
@@ -278,6 +299,7 @@ Some small things were done now so that the interface that follows does not have
 | Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request (on every commit of the pull request; the last one before the merge with `dev` of 10 December 2026 was run 48535463032 for Linux and 48535462987 for Windows, and each later commit has its own runs) | All six checks passed. `preck-shell` built on both (without `--use-crown`, see [Building](#linux)), and its unit tests passed on both. |
 | The self-check | The Linux check (in `xvfb-run`) and the Windows check (on the runner's own desktop session, with no virtual display) | Passed on both: the five steps and the screenshot, 1100x800. **So the window opened, loaded pages and went back, forward and reloaded on Windows, with the engine drawing in software.** What the Windows run does not show is a person's mouse and keyboard, and a real graphics card. |
 | The Windows download (issue #122) | A trial run of the Windows check on a branch (run 48628292808), with the upload switched on for that branch | Both programs ran from the collected copy, with a bare `PATH`: `servoshell.exe` exited with code 0 on the self-closing page and `preck-shell.exe --check` passed. The artefact was 223,196,299 bytes, and 699,435,763 bytes unpacked in 123 files. A push to `dev` itself could not be tried before the merge. |
+| The accessibility tree (issue #116): the window's controls as UI Automation sees them | A Windows run (48668227152) of a throwaway branch: the code of this change plus a step that starts `preck-shell.exe` and reads its window with `uia-dump` | Every control was found by name and type, and pressing Reload from outside reached the window ([the dump](#the-dump-from-the-windows-runner)). On Linux, the self-check makes the tree from the live window and finds a node for each control. **Not tested:** what NVDA or Narrator say, and anything that needs the keyboard focus, the address bar's caret or the page (pieces 3 to 5). |
 | **Not tested** | A real screen, a graphics card, Wayland, a HiDPI display, macOS, Windows by hand, and the download on a real Windows machine (SmartScreen, an unpacked folder double-clicked). | |
 
 ## Changes outside `preck/shell`
