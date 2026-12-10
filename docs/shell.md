@@ -4,9 +4,9 @@
 
 This page says how to build and run it, how the engine's picture gets into the window and what that costs, what is in the window and what is not, and where it was tested.
 
-![The window after the self-check: Back, Forward and Reload, the address bar, and the second test page.](images/shell-window.png)
+![The window after the self-check: the tab row, Back, Forward and Reload, the address bar with its text selected and the focus in it, the second test page, and a panel drawn by the window over the page.](images/shell-window.png)
 
-*The window after its self-check (see [The self-check](#the-self-check-and-the-screenshot)), taken in a virtual display on Linux.*
+*The window after its self-check (see [The self-check](#the-self-check-and-the-screenshot)), taken in a virtual display on Linux. The address bar has the focus (a thin dark border and all its text selected, as after Ctrl+L). The grey panel in the bottom left corner is drawn by the window over the page; the check shows it on purpose.*
 
 ## What it is
 
@@ -18,7 +18,8 @@ The window opens, starts the engine with a software rendering context, loads the
 - passes the pointer (moving, pressing, the wheel) over the page area on to the engine;
 - gives the engine the size of the page area, in physical pixels, whenever the window changes size;
 - shows the address, and the title of the page (in the window's title bar), as the engine reports them;
-- sends Back, Forward, Reload, and the address typed in the address bar to the engine.
+- sends Back, Forward, Reload, and the address typed in the address bar to the engine;
+- draws its own panel over the page where it has something to say (see [The interface over the page](#the-interface-over-the-page)).
 
 ## Building and running
 
@@ -31,7 +32,7 @@ Build the engine's own dependencies as in [building.md](building.md) (`./mach bo
 target/debug/preck-shell https://example.org/
 ```
 
-`./mach build -p preck-shell` is a debug build, like `./mach build`. The program is built with the same engine features as servoshell, so if servoshell has been built, Cargo reuses almost all of it. A first build of the engine takes as long as building.md says (about six minutes with 8 jobs). The window's own code, Iced and its dependencies add a few minutes to that the first time.
+`./mach build -p preck-shell` is a debug build, like `./mach build`. It is built without `--use-crown`: the engine's features are not quite servoshell's, so Cargo builds the engine again for it, and crown (Servo's own lints, which the first build in the checks has run) fails on a second build of the engine. A first build of the engine takes as long as building.md says (about six minutes with 8 jobs). The window's own code, Iced and its dependencies add a few minutes to that the first time.
 
 It needs a display (X11 or Wayland, as for any window) and no graphics card: the engine draws in software, and so does Iced.
 
@@ -53,9 +54,26 @@ The automated checks build it on Windows in every pull request and run its unit 
 ## Using it
 
 - **Address bar.** Type and press Enter. A full address with `http:`, `https:`, `file:`, `about:` or `data:` is used as typed. The absolute path of a file becomes a `file:` address. A host name (`example.org`, `localhost:8000`, `127.0.0.1:3000`) gets `https://` in front, or `http://` for `localhost` and numeric addresses. Anything else (`hello`, `ftp://…`, `javascript:…`) is refused with a message under the page, and nothing is loaded. **There is no search yet.** While the page loads, the address bar shows the address the engine reports, which is also what it shows after a link was followed.
-- **Back, Forward, Reload.** Back and Forward are greyed out when there is nowhere to go. Going back or forward may show the earlier page as it was left, without running it again: that is how the engine keeps its history. Reload runs the page again.
+- **Back, Forward, Reload.** Back and Forward are greyed out when there is nowhere to go. Going back or forward may show the earlier page as it was left, without running it again: that is how the engine keeps its history. Reload runs the page again. Each button has a tooltip with its key.
+- **Not encrypted.** If the address begins with `http:`, the words "Not encrypted" are shown next to the address bar.
+- **The tab row.** Above the toolbar is the row where tabs will go. It shows the one tab there is, with the page's title.
 - **The page.** Moving, clicking (left, middle, right, and the side buttons) and the wheel are passed to the page, so links work and pages scroll. **The keyboard is not passed on yet** (see below), so a form on a page cannot be typed into.
-- **The window's title** is the page's title.
+- **The window's title** is the page's title, then the application's name. The window has the system's own title bar.
+
+### Keys
+
+Every button and key sends one of the window's commands (`preck/shell/src/commands.rs`), so they cannot differ. The keys are the ones Firefox and Chrome publish for the same actions. No two commands share a key (a unit test checks that).
+
+| Command | Keys | Notes |
+| --- | --- | --- |
+| Back | Alt+Left | |
+| Forward | Alt+Right | |
+| Reload | F5, Ctrl+R | |
+| Go to the typed address | Enter | In the address bar. |
+| Go to the address | Ctrl+L, Alt+D, F6 | Puts the cursor in the address bar and selects all of it. |
+| Put back the address | Escape | If the address bar was edited, or shows a message, the address of the page comes back. Browsers also stop loading on Escape. **Stopping a load is not there:** Servo's embedding API has no call for it. |
+
+The keys work while the cursor is in the address bar as well as outside it. Alt+Left in the address bar also moves the cursor, which is Iced's text field's own doing.
 
 ### The self-check and the screenshot
 
@@ -63,7 +81,7 @@ The automated checks build it on Windows in every pull request and run its unit 
 target/debug/preck-shell --check --screenshot shell.png
 ```
 
-`--check` opens the window and does what a person would: it waits for the first of two test pages (`preck/shell/tests/pages/`), puts the address of the second in the address bar and submits it, goes back, goes forward and reloads. After each step it compares what the engine reports with what the step should have caused (the address, that Back and Forward are possible, that a reload ran the page again: each test page puts a new random number in its title every time it runs). It prints one line per step, and the exit code is 0 when every step did what it should, 1 otherwise (also after 120 seconds). `--screenshot FILE` saves a PNG of the window when the check has finished, and without `--check` it saves one once the page given has loaded.
+`--check` opens the window and does what a person would: it waits for the first of two test pages (`preck/shell/tests/pages/`), puts the address of the second in the address bar and submits it, goes back, goes forward and reloads, and then does what Ctrl+L does, so that the address bar has the focus. After each step it compares what the engine reports with what the step should have caused (the address, that Back and Forward are possible, that a reload ran the page again: each test page puts a new random number in its title every time it runs). It prints one line per step, and the exit code is 0 when every step did what it should, 1 otherwise (also after 120 seconds). `--screenshot FILE` saves a PNG of the window when the check has finished (with the focus in the address bar, and the panel over the page, because the check asks for both just before), and without `--check` it saves one once the page given has loaded.
 
 On a machine with no screen, use a virtual display:
 
@@ -82,9 +100,15 @@ ok: a screenshot of the window, 1100x800 pixels, is in shell.png
 preck-shell: the check passed
 ```
 
-The check calls the same functions that the address bar's Enter key and the three buttons call. It does not click. A real mouse and keyboard were also tried, once, in the virtual display with `xdotool`: see [Where it was tested](#where-it-was-tested).
+The check sends the same commands that the address bar's Enter key, the three buttons and the keys send. It does not click. A real mouse and keyboard were also tried, once, in the virtual display with `xdotool`: see [Where it was tested](#where-it-was-tested).
 
 The automated checks run it, in the Linux job in a virtual display.
+
+## The interface over the page
+
+The address bar's list of suggestions, the site panel, permission prompts and menus all cover part of the page, so the way the page's picture gets into the window must not put the page above the interface. Here it does not: the page is an image inside Iced's own drawing (see below), so any Iced element can be drawn over it.
+
+The window shows one such element, a panel in the bottom left corner of the page. It says "Loading..." while a page loads, and the message when an address is refused or when the engine could not start. In the self-check's screenshot it is shown on purpose, with a line saying what it is, so that the screenshot is a record that the interface can draw over a live page. The page under it is the second test page, which the engine drew.
 
 ## How the page gets into the window
 
@@ -96,13 +120,14 @@ Servo draws a page with OpenGL (through WebRender and the `surfman` library). Ic
 - It needs Iced's GPU renderer, `wgpu`. That adds `wgpu`, `naga` and the rest of the graphics stack to the build (the lock file already lists them, because Iced's own manifest does), and the build machines can only run it in software. It was left out of the first slice and is a feature that can be turned on later (`iced/wgpu`).
 - Servo's side of the hand-over exists: `RenderingContext::create_texture` gives a `surfman` surface texture. The work is on Iced's side, and has to be done once for each system.
 
-**2. A child surface.** The engine draws straight into a native window (an X11 child window, a Win32 child, an `NSView`, a Wayland subsurface) that is placed over the page area. It costs no copying, but the toolkit cannot draw over it: a menu, a tooltip or a dialog of Iced's that overlaps the page would be hidden behind it (the "airspace" problem), it moves and resizes out of step with the rest of the window, and each system does it differently. A browser's interface is made of things that overlap the page. Rejected.
+**2. A child surface.** The engine draws straight into a native window (an X11 child window, a Win32 child, an `NSView`, a Wayland subsurface) that is placed over the page area. It costs no copying, but the toolkit cannot draw over it: a menu, a tooltip or a dialog of Iced's that overlaps the page would be hidden behind it (the "airspace" problem), it moves and resizes out of step with the rest of the window, and each system does it differently. A browser's interface is made of things that overlap the page. Rejected for that reason first.
 
 **3. A copy.** What this program does. The engine draws into a software rendering context that has no window (`SoftwareRenderingContext`, which the engine's own headless mode uses), the finished picture is read back as RGBA pixels (`RenderingContext::read_to_image`), and the pixels become an Iced image (`Handle::from_rgba`) that the page widget draws. Reasons:
 
 - It uses only things the engine already offers and that already work on Linux and Windows (the headless smoke test of [headless.md](headless.md) runs the same rendering context on both), and nothing in Servo had to change.
 - It needs no graphics card. The checks, the build machines and a virtual display have none.
 - It is the same code on every system, so Windows is covered by the same unit tests.
+- **The interface can draw over the page**, which is what a child surface would have made impossible. A shared texture would keep that, because the texture would be drawn by Iced too.
 - It keeps the engine and the toolkit apart: only `engine.rs` knows the engine, only `page_view.rs` knows how a picture is shown. Replacing the copy by a shared texture later changes those two places.
 
 ### What the copy costs
@@ -137,14 +162,28 @@ On a machine with a graphics card the engine's side of the copy would be a GPU r
 
 | | |
 | --- | --- |
-| **There** | A window with an address bar, Back, Forward and Reload. Loading an address typed in the bar. The page's title in the window's title bar. The address bar follows links and redirects. Pointer movement, clicks and the wheel on the page. The page is resized with the window. The window's scale factor (HiDPI) is passed to the engine. A self-check and a screenshot (`--check`, `--screenshot`), a report of the copy's cost (`--stats`). |
-| **Not there: input** | The keyboard on the page (typing into forms, shortcuts), IME and composition, the clipboard, drag and drop, touch, gamepads (the engine has them; the window does not pass them on). Keyboard shortcuts for the window itself (Ctrl+L, Alt+Left, F5). |
-| **Not there: windows and parts** | Tabs, more than one window, and pages that ask for a new window (`target="_blank"`, `window.open`; they are ignored). Dialogs (`alert`, `confirm`, file pickers, colour pickers, the `<select>` drop-down, context menus, permission prompts, sign-in prompts). Downloads, bookmarks, history list, settings, find in page, zoom, fullscreen. |
-| **Not there: feedback** | A stop button and a loading indicator beyond "Loading..." in the status line. The pointer's shape over links and text. The page's icon. A message for a page that failed to load (the engine's own error page is shown). |
+| **There** | A window with an address bar, Back, Forward and Reload. Loading an address typed in the bar. The page's title in the window's title bar. The address bar follows links and redirects. Pointer movement, clicks and the wheel on the page. The page is resized with the window. The window's scale factor (HiDPI) is passed to the engine. A self-check and a screenshot (`--check`, `--screenshot`), a report of the copy's cost (`--stats`). Commands with the keys of the table above. A list of tabs, one long, with the page, address and title in the tab. A panel drawn over the page. The words "Not encrypted" for an `http:` address. |
+| **Not there: input** | The keyboard on the page (typing into forms, shortcuts), IME and composition, the clipboard, drag and drop, touch, gamepads (the engine has them; the window does not pass them on). Moving the focus with Tab between the buttons, the address bar and the page, and F6 between the interface and the page (F6 puts the cursor in the address bar, and no key moves it into the page); clicking the page does not take the focus out of the address bar. |
+| **Not there: windows and parts** | More than one tab (the list is there, and holds one), more than one window, and pages that ask for a new window (`target="_blank"`, `window.open`; they are ignored). Dialogs (`alert`, `confirm`, file pickers, colour pickers, the `<select>` drop-down, context menus, permission prompts, sign-in prompts). Downloads, bookmarks, history list, settings, find in page, zoom, fullscreen. |
+| **Not there: feedback** | A stop button (the engine has no call for it) and a loading indicator that moves: only the words "Loading..." in the panel. The pointer's shape over links and text. The page's icon. A message for a page that failed to load (the engine's own error page is shown). |
 | **Not there: search** | A word that is not an address is refused. There is no search engine, and choosing one is the owner's decision. |
+| **Not there: looks** | A dark theme (the window uses Iced's light theme) and a high-contrast one; the sizes are in `look.rs`, in logical pixels, and buttons are 32 high, but the window has been looked at only at a scale factor of 1. Tabs in the title bar: the system's title bar is kept. Accessibility: see below. |
 | **Not there: rendering** | The GPU: Iced draws in software and so does the engine, and the picture is copied. See [How the page gets into the window](#how-the-page-gets-into-the-window). |
 | **Not there: systems** | macOS and Android (not built, not tried). Wayland (it is built in; it was not run). A display with a scale factor other than 1 (it is passed on; it was not run). |
 | **Not there: engine settings** | The window starts the engine with its default settings and a temporary storage directory: nothing is kept between runs, and there is no private-window setting yet. Multiprocess mode and the sandbox, which the engine supports, are not turned on. |
+
+## What the window respects, for what comes next
+
+Some small things were done now so that the interface that follows does not have to take this one apart.
+
+- **One name.** The application's name is one constant (`strings::APP_NAME`). Every word the window shows is in `preck/shell/src/strings.rs`, so that it can be translated, and a test checks that none of them contains a codename.
+- **Commands.** The keys above, and the self-check, send commands from one list (`commands.rs`), with a name, a label and keys for each.
+- **Tabs.** The window holds a list of tabs (`tab.rs`), always one long. The page, address, whether the address was edited, and the message about it belong to the tab. The engine shows one page, so a second tab would need a second page in the engine.
+- **Names and roles.** Every control has a name and a role in `strings::CONTROLS` (Back, button; Address, text field; and so on), and the buttons have tooltips. Nothing reads the table yet: **Iced cannot be read by a screen reader today**, so this is where an accessibility tree would start. A trial of that is a follow-up.
+- **Sizes in one place** (`look.rs`).
+- **The interface sends nothing.** The only network requests the program makes are those the engine makes for the page that was asked for: the address typed, the one given on the command line, and what that page loads. The window has no icon service, no suggestions, no search and no check for updates; the package has no HTTP client of its own (its dependencies are Iced, the engine, and image, url, dpi and tempfile). `preck-shell` with no address opens `about:blank`.
+- **The address bar** selects all of its text when it gets the focus from a command, says "Not encrypted" for `http:` and refuses a word that is not an address with a message (no search).
+- **Not done:** the input method (IME) in the address bar was not tried, and Iced's support for it is new; the focus order between the controls and the page; light and dark themes; a custom title bar was left out on purpose.
 
 ## Where it was tested
 

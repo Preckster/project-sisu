@@ -15,6 +15,8 @@ use std::path::Path;
 
 use url::{Host, Url};
 
+use crate::strings;
+
 /// Why a typed address could not be used.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AddressError {
@@ -27,12 +29,16 @@ pub enum AddressError {
 impl fmt::Display for AddressError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AddressError::Empty => f.write_str("Type an address."),
-            AddressError::NotAnAddress => f.write_str(
-                "That is not an address. Type a web address such as example.org, or the path of a file. There is no search yet.",
-            ),
+            AddressError::Empty => f.write_str(strings::NOTHING_TYPED),
+            AddressError::NotAnAddress => f.write_str(strings::NOT_AN_ADDRESS),
         }
     }
+}
+
+/// Whether the address is one that is fetched without encryption, which the window says in
+/// words next to the field.
+pub fn is_unencrypted(address: &str) -> bool {
+    Url::parse(address.trim()).is_ok_and(|url| url.scheme() == "http")
 }
 
 impl std::error::Error for AddressError {}
@@ -56,8 +62,8 @@ pub fn parse_address(typed: &str) -> Result<Url, AddressError> {
         return Err(AddressError::NotAnAddress);
     }
 
-    if let Ok(url) = Url::parse(typed) &&
-        SCHEMES.contains(&url.scheme())
+    if let Ok(url) = Url::parse(typed)
+        && SCHEMES.contains(&url.scheme())
     {
         return Ok(url);
     }

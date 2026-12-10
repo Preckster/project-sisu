@@ -31,6 +31,8 @@ pub enum Action {
     Back,
     Forward,
     Reload,
+    /// Put the focus in the address field, as Ctrl+L does, and show the panel over the page.
+    FocusAddress,
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -228,7 +230,10 @@ impl Script {
                     "reload ran the page again: {}",
                     page.title.as_deref().unwrap_or("(no title)")
                 ));
-                self.settle(redraws)
+                // The screenshot is to show the address field with the focus in it, and a panel
+                // of the window over the page.
+                self.stage = Stage::Settle { redraws };
+                Some(Action::FocusAddress)
             },
             Stage::Settle { redraws: since } => {
                 if frames == 0 || redraws < since + SETTLE_REDRAWS {
@@ -315,6 +320,7 @@ mod tests {
         assert_eq!(script.poll(&forward, 1, 4), Some(Action::Reload));
 
         let reloaded = page(TWO, "Page two 0.5", true, 5, 14);
+        assert_eq!(script.poll(&reloaded, 1, 5), Some(Action::FocusAddress));
         assert_eq!(script.poll(&reloaded, 1, 5), None);
         assert_eq!(script.poll(&reloaded, 1, 14), None);
         assert_eq!(

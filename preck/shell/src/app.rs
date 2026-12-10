@@ -19,26 +19,25 @@ use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
-use iced::widget::{button, column, row, text, text_input};
+use iced::widget::{Stack, button, column, container, operation, row, text, text_input, tooltip};
 use iced::window::{self, Screenshot};
-use iced::{Element, Fill, Size, Subscription, Task, Theme, exit, mouse};
+use iced::{Element, Fill, Size, Subscription, Task, Theme, event, exit, keyboard, mouse};
 use tempfile::TempDir;
 use url::Url;
 
-use crate::address::parse_address;
+use crate::address::{is_unencrypted, parse_address};
 use crate::check::{Action, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
+use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
-use crate::page::PageState;
+use crate::look;
 use crate::page_view::{PageEvent, PageView};
 use crate::stats::Stats;
+use crate::strings;
+use crate::tab::Tabs;
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The height that the address bar and the status line take from the window, used only to guess
-/// the size of the page before the window has reported the real one.
-const CHROME_HEIGHT: u32 = 90;
 
 /// How many redraws of the whole window `--stats` times, after the self-check.
 const BENCH_ROUNDS: u32 = 30;
@@ -59,6 +58,39 @@ fn screenshot_task() -> Task<Message> {
         .map(Message::Screenshot)
 }
 
+/// The id of the address field, so that a command can put the focus in it.
+const ADDRESS_ID: &str = "address";
+
+/// Reads a key press as a shortcut, if it is one the window knows. It is given every key press,
+/// whether a widget used it or not: Ctrl+L must work while the cursor is in the field, and
+/// Escape is what ends editing it.
+fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    let key = match key.as_ref() {
+        keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => Key::Left,
+        keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Key::Right,
+        keyboard::Key::Named(keyboard::key::Named::Enter) => Key::Enter,
+        keyboard::Key::Named(keyboard::key::Named::Escape) => Key::Escape,
+        keyboard::Key::Named(keyboard::key::Named::F5) => Key::F5,
+        keyboard::Key::Named(keyboard::key::Named::F6) => Key::F6,
+        keyboard::Key::Character(text) => {
+            let mut letters = text.chars();
+            match (letters.next(), letters.next()) {
+                (Some(letter), None) => Key::Char(letter.to_ascii_lowercase()),
+                _ => return None,
+            }
+        },
+        _ => return None,
+    };
+    Some(Message::Key(Shortcut {
+        ctrl: modifiers.control(),
+        alt: modifiers.alt(),
+        key,
+    }))
+}
+
 /// The exit code the program should end with, set by the self-check.
 static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 
@@ -75,8 +107,8 @@ static WAKE_RECEIVER: Mutex<Option<UnboundedReceiver<()>>> = Mutex::new(None);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn wake() {
-    if !WAKE_PENDING.swap(true, Ordering::SeqCst) &&
-        let Some(sender) = WAKE_SENDER.get()
+    if !WAKE_PENDING.swap(true, Ordering::SeqCst)
+        && let Some(sender) = WAKE_SENDER.get()
     {
         let _ = sender.unbounded_send(());
     }
@@ -102,10 +134,10 @@ enum Message {
     /// Time passes, while the self-check runs.
     Tick,
     AddressEdited(String),
-    AddressSubmitted,
-    Back,
-    Forward,
-    Reload,
+    /// A button, a key or the self-check asks for a command.
+    Command(Command),
+    /// A key was pressed that may be a shortcut.
+    Key(Shortcut),
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
@@ -117,11 +149,11 @@ struct App {
     engine: Option<Engine>,
     /// Why there is no engine, if there is none.
     problem: Option<String>,
-    /// What is in the address bar.
-    address: String,
-    /// A message for the status line: an address that was refused.
-    notice: Option<String>,
-    page: PageState,
+    /// The tabs of the window: one, for now. The page, its address and the message about the
+    /// address belong to the tab.
+    tabs: Tabs,
+    /// Whether the self-check wants the panel over the page to be shown.
+    demo_panel: bool,
     frame: Option<Handle>,
     /// How many pictures have been shown.
     frames: u64,
@@ -163,9 +195,8 @@ impl App {
         let mut app = App {
             engine: None,
             problem: None,
-            address: String::new(),
-            notice: None,
-            page: PageState::default(),
+            tabs: Tabs::default(),
+            demo_panel: false,
             frame: None,
             frames: 0,
             redraws: 0,
@@ -184,7 +215,11 @@ impl App {
         let start = app.choose_start_page();
         let size = PhysicalSize::new(
             app.options.size.0,
-            app.options.size.1.saturating_sub(CHROME_HEIGHT).max(1),
+            app.options
+                .size
+                .1
+                .saturating_sub(look::CHROME_HEIGHT)
+                .max(1),
         );
         match Engine::new(wake, size, 1.0, start) {
             Ok(engine) => app.engine = Some(engine),
@@ -211,7 +246,7 @@ impl App {
                         self.options.screenshot.clone(),
                     ));
                     self._pages = Some(directory);
-                    self.address = one.to_string();
+                    self.tabs.active_mut().address = one.to_string();
                     return one;
                 },
                 Err(error) => {
@@ -234,7 +269,7 @@ impl App {
         };
         match parse_address(&typed) {
             Ok(url) => {
-                self.address = url.to_string();
+                self.tabs.active_mut().address = url.to_string();
                 if let Some(path) = self.options.screenshot.clone() {
                     self.script = Some(Script::screenshot_only(path));
                 }
@@ -242,18 +277,16 @@ impl App {
             },
             Err(error) => {
                 eprintln!("preck-shell: {typed:?}: {error}");
-                self.address = typed;
-                self.notice = Some(error.to_string());
+                let tab = self.tabs.active_mut();
+                tab.address = typed;
+                tab.notice = Some(error.to_string());
                 blank
             },
         }
     }
 
     fn title(&self) -> String {
-        match self.page.title.as_deref() {
-            Some(title) if !title.is_empty() => format!("{title} - Preck"),
-            _ => "Preck".to_string(),
-        }
+        strings::window_title(self.tabs.active().page.title.as_deref())
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -264,6 +297,7 @@ impl App {
                 _ => None,
             }),
         ];
+        subscriptions.push(event::listen_with(shortcut_of));
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
             // the time-out something to count with.
@@ -284,31 +318,18 @@ impl App {
                 self.pump()
             },
             Message::AddressEdited(typed) => {
-                self.address = typed;
-                self.notice = None;
+                let tab = self.tabs.active_mut();
+                tab.address = typed;
+                tab.address_edited = true;
+                tab.notice = None;
                 Task::none()
             },
-            Message::AddressSubmitted => {
-                self.submit_address();
-                Task::none()
-            },
-            Message::Back => {
-                if let Some(engine) = &self.engine {
-                    engine.go_back();
-                }
-                Task::none()
-            },
-            Message::Forward => {
-                if let Some(engine) = &self.engine {
-                    engine.go_forward();
-                }
-                Task::none()
-            },
-            Message::Reload => {
-                if let Some(engine) = &self.engine {
-                    engine.reload();
-                }
-                Task::none()
+            Message::Command(command) => self.run(command),
+            Message::Key(shortcut) => match Command::for_shortcut(shortcut) {
+                // Enter is the address field's own: it sends the command when the field has the
+                // focus, and does nothing anywhere else.
+                Some(Command::GoToAddress) | None => Task::none(),
+                Some(command) => self.run(command),
             },
             Message::Page(event) => self.page_event(event),
             Message::Scale(scale) => {
@@ -336,39 +357,75 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let tab = self.tabs.active();
         let engine_running = self.engine.is_some();
-        let toolbar = row![
-            button("Back").on_press_maybe(self.page.can_go_back.then_some(Message::Back)),
-            button("Forward").on_press_maybe(self.page.can_go_forward.then_some(Message::Forward)),
-            button("Reload").on_press_maybe(engine_running.then_some(Message::Reload)),
-            text_input("Type an address, then press Enter", &self.address)
-                .on_input(Message::AddressEdited)
-                .on_submit(Message::AddressSubmitted)
-                .padding(6),
-        ]
-        .spacing(6)
-        .align_y(iced::Center);
 
-        let status = if let Some(problem) = &self.problem {
-            problem.clone()
-        } else if let Some(notice) = &self.notice {
-            notice.clone()
-        } else if self.engine.as_ref().is_some_and(Engine::is_loading) {
-            "Loading...".to_string()
+        // The row where tabs will go. It is its own part of the layout, so that moving it into the
+        // title bar later is a change to this one row. It shows the one tab there is.
+        let tab_row = row(self.tabs.iter().map(|tab| -> Element<'_, Message> {
+            container(text(tab.label(strings::NO_TITLE)).size(look::SMALL_TEXT))
+                .padding([4.0, look::GAP * 2.0])
+                .style(container::bordered_box)
+                .into()
+        }))
+        .spacing(look::GAP);
+
+        let toolbar = row![
+            command_button(Command::Back, tab.page.can_go_back),
+            command_button(Command::Forward, tab.page.can_go_forward),
+            command_button(Command::Reload, engine_running),
+            text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                .id(ADDRESS_ID)
+                .on_input(Message::AddressEdited)
+                .on_submit(Message::Command(Command::GoToAddress))
+                .size(look::TEXT)
+                .padding(look::GAP),
+        ]
+        .spacing(look::GAP)
+        .align_y(iced::Center);
+        let toolbar = if is_unencrypted(&tab.address) {
+            toolbar.push(text(strings::NOT_ENCRYPTED).size(look::SMALL_TEXT))
         } else {
-            String::new()
+            toolbar
         };
 
-        column![
-            toolbar,
-            PageView::new(self.frame.as_ref(), Message::Page),
-            text(status).size(13),
-        ]
-        .spacing(6)
-        .padding(6)
-        .width(Fill)
-        .height(Fill)
-        .into()
+        // What the window has to say about the page. It is drawn over the page, in its corner, by
+        // Iced: the page is a picture inside Iced's own drawing, so anything of the interface
+        // can cover it.
+        let status = if self.demo_panel {
+            Some(strings::OVERLAY_DEMO.to_string())
+        } else if let Some(problem) = &self.problem {
+            Some(problem.clone())
+        } else if let Some(notice) = &tab.notice {
+            Some(notice.clone())
+        } else if self.engine.as_ref().is_some_and(Engine::is_loading) {
+            Some(strings::LOADING.to_string())
+        } else {
+            None
+        };
+        let mut page = Stack::new()
+            .push(PageView::new(self.frame.as_ref(), Message::Page))
+            .width(Fill)
+            .height(Fill);
+        if let Some(status) = status {
+            page = page.push(
+                container(
+                    container(text(status).size(look::SMALL_TEXT))
+                        .padding(look::PANEL_PADDING)
+                        .style(container::rounded_box),
+                )
+                .padding(look::GAP)
+                .align_left(Fill)
+                .align_bottom(Fill),
+            );
+        }
+
+        column![tab_row, toolbar, page]
+            .spacing(look::GAP)
+            .padding(look::GAP)
+            .width(Fill)
+            .height(Fill)
+            .into()
     }
 
     /// Lets the engine work, takes the new picture if there is one, and looks at the script.
@@ -387,13 +444,15 @@ impl App {
         }
 
         let page = engine.page();
-        if page.url != self.page.url &&
-            let Some(url) = &page.url
+        let tab = self.tabs.active_mut();
+        if page.url != tab.page.url
+            && let Some(url) = &page.url
         {
-            self.address = url.clone();
-            self.notice = None;
+            tab.address = url.clone();
+            tab.address_edited = false;
+            tab.notice = None;
         }
-        self.page = page;
+        tab.page = page;
 
         if self.script.is_some() && self.started.elapsed() > CHECK_TIMEOUT {
             let waiting_for = self.script.as_ref().map_or("nothing", Script::waiting_for);
@@ -405,7 +464,7 @@ impl App {
         let Some(script) = self.script.as_mut() else {
             return Task::none();
         };
-        match script.poll(&self.page, self.frames, self.redraws) {
+        match script.poll(&self.tabs.active().page, self.frames, self.redraws) {
             Some(action) => self.perform(action),
             None => Task::none(),
         }
@@ -415,27 +474,15 @@ impl App {
     fn perform(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::TypeAddress(typed) => {
-                self.address = typed;
-                self.submit_address();
-                Task::none()
+                self.tabs.active_mut().address = typed;
+                self.run(Command::GoToAddress)
             },
-            Action::Back => {
-                if let Some(engine) = &self.engine {
-                    engine.go_back();
-                }
-                Task::none()
-            },
-            Action::Forward => {
-                if let Some(engine) = &self.engine {
-                    engine.go_forward();
-                }
-                Task::none()
-            },
-            Action::Reload => {
-                if let Some(engine) = &self.engine {
-                    engine.reload();
-                }
-                Task::none()
+            Action::Back => self.run(Command::Back),
+            Action::Forward => self.run(Command::Forward),
+            Action::Reload => self.run(Command::Reload),
+            Action::FocusAddress => {
+                self.demo_panel = true;
+                self.run(Command::FocusAddress)
             },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
@@ -468,8 +515,8 @@ impl App {
     /// One step of the timing of redraws: records the one that just ended (if any) and asks for
     /// the next, or ends the program once there are enough.
     fn bench_round(&mut self, mut bench: Bench, ended: Option<&Screenshot>) -> Task<Message> {
-        if ended.is_some() &&
-            let Some(started) = bench.started.take()
+        if ended.is_some()
+            && let Some(started) = bench.started.take()
         {
             self.stats.record_redraw(started.elapsed());
             bench.rounds += 1;
@@ -483,16 +530,53 @@ impl App {
         screenshot_task()
     }
 
+    /// Does what a command says. Buttons, keys and the self-check all come here.
+    fn run(&mut self, command: Command) -> Task<Message> {
+        match command {
+            Command::Back => {
+                if let Some(engine) = &self.engine {
+                    engine.go_back();
+                }
+            },
+            Command::Forward => {
+                if let Some(engine) = &self.engine {
+                    engine.go_forward();
+                }
+            },
+            Command::Reload => {
+                if let Some(engine) = &self.engine {
+                    engine.reload();
+                }
+            },
+            Command::GoToAddress => self.submit_address(),
+            Command::FocusAddress => {
+                return Task::batch([
+                    operation::focus(ADDRESS_ID),
+                    operation::select_all(ADDRESS_ID),
+                ]);
+            },
+            Command::Cancel => {
+                let tab = self.tabs.active_mut();
+                if tab.address_edited || tab.notice.is_some() {
+                    tab.restore_address();
+                }
+            },
+        }
+        Task::none()
+    }
+
     fn submit_address(&mut self) {
-        match parse_address(&self.address) {
+        let tab = self.tabs.active_mut();
+        match parse_address(&tab.address) {
             Ok(url) => {
-                self.notice = None;
-                self.address = url.to_string();
+                tab.notice = None;
+                tab.address = url.to_string();
+                tab.address_edited = false;
                 if let Some(engine) = &self.engine {
                     engine.load(url);
                 }
             },
-            Err(error) => self.notice = Some(error.to_string()),
+            Err(error) => tab.notice = Some(error.to_string()),
         }
     }
 
@@ -562,6 +646,20 @@ impl App {
             print!("{}", self.stats.report());
         }
     }
+}
+
+/// A button that sends a command, with the command's label and key in its tooltip.
+fn command_button(command: Command, enabled: bool) -> Element<'static, Message> {
+    tooltip(
+        button(text(command.label()).size(look::TEXT))
+            .height(look::TARGET)
+            .on_press_maybe(enabled.then_some(Message::Command(command))),
+        container(text(command.hint()).size(look::SMALL_TEXT))
+            .padding(look::GAP)
+            .style(container::rounded_box),
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 impl Drop for App {

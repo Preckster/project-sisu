@@ -16,7 +16,11 @@
 //! * [`address`] reads what is typed in the address bar.
 //! * [`check`] is the self-check script behind `preck-shell --check`.
 //! * [`cli`] reads the command line.
+//! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
+//! * [`look`] has the sizes.
 //! * [`page`] is what the window knows about the page.
+//! * [`tab`] is a tab, and the list of them (one long, for now).
+//! * [`strings`] has every word the window shows.
 //! * [`stats`] is the report of `--stats`.
 //!
 //! The rest is built with the `window` feature, which is on by default:
@@ -28,8 +32,12 @@
 pub mod address;
 pub mod check;
 pub mod cli;
+pub mod commands;
+pub mod look;
 pub mod page;
 pub mod stats;
+pub mod strings;
+pub mod tab;
 
 #[cfg(feature = "window")]
 pub mod app;
