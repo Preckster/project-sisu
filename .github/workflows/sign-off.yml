@@ -8,7 +8,9 @@
 # Only the pull request's own commits are looked at: commits that are already
 # on the base branch, or on servo-upstream (Servo's own history), are left out.
 # A release pull request (dev into main) is read like a push: merge commits are
-# left out, because GitHub writes them itself. See docs/checks.md.
+# left out, because GitHub writes them itself. Two squash merges on dev that lost
+# their sign-offs are accepted by id, from etc/ci/sign-off-exceptions.txt, and
+# no other commit is. See docs/checks.md.
 
 name: Sign-off
 
@@ -93,11 +95,42 @@ jobs:
           fi
           echo "Commits to check: $(echo "$commits" | wc -l)"
 
+          # The commits that are accepted without a sign-off of their own: the
+          # full ids on etc/ci/sign-off-exceptions.txt. On a pull request the
+          # list is read from dev, not from the branch, so that a pull request
+          # cannot add its own commits to it; a release (into main) reads it
+          # from dev too, because main may not have the file yet. On a push, it
+          # is read from the pushed tip. Where there is no file, the list is
+          # empty. A line that is not an id, a comment, blank or indented stops
+          # the check, so that a short id is not silently ignored.
+          exceptions_path=etc/ci/sign-off-exceptions.txt
+          if [ "$EVENT_NAME" = pull_request ]; then
+            exceptions_ref=refs/remotes/origin/dev
+            exceptions_from=dev
+          else
+            exceptions_ref="$TIP"
+            exceptions_from="the pushed tip"
+          fi
+          exceptions=""
+          if [ -n "$(git ls-tree --name-only "$exceptions_ref" -- "$exceptions_path")" ]; then
+            exceptions_text="$(git show "$exceptions_ref:$exceptions_path")"
+            bad="$(grep -Ev '^([0-9a-f]{40}([[:space:]].*)?|[[:space:]].*|#.*)?$' <<<"$exceptions_text" || true)"
+            if [ -n "$bad" ]; then
+              echo "$exceptions_path has lines that are not a full commit id, a comment or blank:"
+              echo "$bad"
+              exit 1
+            fi
+            exceptions="$(grep -Eo '^[0-9a-f]{40}' <<<"$exceptions_text" || true)"
+            echo "Commits accepted by id in $exceptions_path (read from $exceptions_from): $(grep -c . <<<"$exceptions" || true)"
+          fi
+
           missing=0
           for commit in $commits; do
             if git show -s --format=%B "$commit" \
                 | grep -Eq '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$'; then
               echo "ok       $(git show -s --format='%h  %s' "$commit")"
+            elif grep -qxF -- "$commit" <<<"$exceptions"; then
+              echo "excepted $(git show -s --format='%h  %s' "$commit")  (listed in $exceptions_path)"
             else
               echo "MISSING  $(git show -s --format='%h  %s' "$commit")"
               missing=$((missing + 1))
