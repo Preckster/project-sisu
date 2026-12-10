@@ -40,3 +40,14 @@ jobs:
           Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\*' -Depth 1 | Select-Object -First 30 FullName
           "--- SDK"
           Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10' -Depth 0 -File | Select-Object FullName
+          "--- DLL version info"
+          Get-ChildItem "$($root.FullName)\bin" -Filter *.dll | ForEach-Object { $v = $_.VersionInfo; "{0} | {1} | {2} | {3} | {4}" -f $_.Name, $v.FileVersion, $v.ProductName, $v.CompanyName, $v.LegalCopyright }
+          "--- ffmpeg config"
+          $bytes = [System.IO.File]::ReadAllBytes("$($root.FullName)\bin\avutil-57.dll")
+          $s = [System.Text.Encoding]::ASCII.GetString($bytes)
+          [regex]::Matches($s, '--[a-z]+[a-z0-9=\-_ /\.:]{3,300}') | Select-Object -First 3 | ForEach-Object { $_.Value }
+          [regex]::Matches($s, 'FFmpeg version[ -~]{0,40}|libavutil[ -~]{0,40}') | Select-Object -First 3 | ForEach-Object { $_.Value }
+          "--- plugins"
+          Get-ChildItem "$($root.FullName)\lib\gstreamer-1.0" -Filter gstlibav.dll | ForEach-Object { $_.VersionInfo | Format-List * }
+          "--- licence-ish in whole msi tree"
+          Get-ChildItem $t\root -Recurse -File | Where-Object { $_.Name -match 'licen|copying|notice|copyright|readme' } | Select-Object -First 30 FullName
