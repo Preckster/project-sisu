@@ -178,6 +178,7 @@ impl Drop for Runtime {
         // thread must not be left with live objects (the plan, 4.1: "Leaving a thread in
         // order"). So the table of boxes goes, the context goes, and everything is collected.
         super::object::clear_object_boxes();
+        super::roots::clear();
         // SAFETY: dropped here and nowhere else; `cx` is not used again.
         unsafe { ManuallyDrop::drop(&mut self.state) };
         boa_gc::force_collect();
@@ -219,9 +220,10 @@ pub mod wrappers2 {
     use super::super::context::JSContext;
     use super::super::gc::{HandleObject, HandleValue, MutableHandleValue};
     use super::super::jsapi::{
-        GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption, RealmOptions,
+        GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption, RealmOptions, Value,
     };
     use super::super::object::{ClassData, object_box, object_to_raw};
+    use super::super::roots;
     use super::super::value::{from_jsval, set_pending, to_jsval};
 
     fn property_key(name: *const c_char) -> JsString {
@@ -358,6 +360,28 @@ pub mod wrappers2 {
     pub unsafe fn JS_ClearPendingException(cx: &JSContext) {
         // SAFETY: as above.
         unsafe { (*cx.ptr.as_ptr()).pending_exception = None }
+    }
+
+    /// Makes the location `vp` a root until [`RemoveRawValueRoot`]: the value in it is kept alive
+    /// even if `vp` is in an object that the collector traces. Returns true. `name` is not used.
+    ///
+    /// On Boa the root is a counted handle in a table of the thread, made now; a write to a
+    /// stand-in slot (`Heap::set`) is followed, a write through the pointer is not.
+    ///
+    /// # Safety
+    /// `vp` must point at a live `JSVal` that holds a live value, and must stay valid until the
+    /// root is removed or the runtime ends.
+    pub unsafe fn AddRawValueRoot(_cx: &JSContext, vp: *mut Value, _name: *const c_char) -> bool {
+        // SAFETY: as for the caller.
+        unsafe { roots::add(vp) }
+    }
+
+    /// Ends the root that [`AddRawValueRoot`] made at `vp`. Nothing happens if there is none.
+    ///
+    /// # Safety
+    /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
+    pub unsafe fn RemoveRawValueRoot(_cx: &JSContext, vp: *mut Value) {
+        roots::remove(vp);
     }
 
     /// # Safety

@@ -70,6 +70,12 @@ impl Run {
         transcript
     }
 
+    /// Kills servoshell at once, without asking it to exit, and leaves its content processes
+    /// alone (see [`Shell::kill_engine_only`]). The profile is deleted when `self` is dropped.
+    pub fn kill_engine(mut self) {
+        self.shell.kill_engine_only();
+    }
+
     /// The last part of what servoshell printed, for error messages.
     pub fn log_tail(&self) -> String {
         self.shell.log_tail()

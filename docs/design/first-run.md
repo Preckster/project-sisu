@@ -6,15 +6,16 @@
 
 # Specification: the first-run screen: protection mode, privacy notice and terms
 
-- **Status:** proposed; it becomes the specification when its pull request is merged
+- **Status:** the specification since its pull request (#168) was merged on 10 December 2026; changed once since (see "Changed" below)
 - **Date:** 10 December 2026
 - **Issue:** [#129](https://github.com/Preckster/project-sisu/issues/129)
+- **Changed:** 10 December 2026, after the legal review of this document (#172). Issue [#175](https://github.com/Preckster/project-sisu/issues/175) asks for nine changes. They are listed under [Changed after the legal review](#changed-after-the-legal-review), and each is marked "(changed after the legal review)" where it stands
 - **Builds on:** [the UX direction](ux-direction.md), sections 5.6, 5.9, 5.12 and 5.13 and the owner's decisions 2 to 7 of its section 7; and [the specification of the site button](ux/site-button.md), section 5.4, section 13 and its follow-up 15
-- **Touches:** #78 (the welcome page), #79 (settings), #77 (the broken-site flow), #76 (permission prompts), #75 (the site button), #73 (commands and keys), #72 ([the route for screen readers](accessibility-route.md)), #81 (the usability test), #82 (palette and sizes) and the installer, which has no issue yet
+- **Touches:** #78 (the welcome page), #79 (settings), #77 (the broken-site flow), #76 (permission prompts), #75 (the site button), #73 (commands and keys), #72 ([the route for screen readers](accessibility-route.md)), #81 (the usability test), #82 (palette and sizes) and the installer, which has no issue yet; and, since the legal review, #176 (update checks and the blocker's lists), #178 (the archive of the legal texts), #179 (licences and notices) and [the page about the headless program](../headless.md)
 
 Before a person uses the browser for the first time, they see a short privacy notice, accept the terms of use, and choose one of two protection modes, **User-friendly** or **Privacy first**. The owner decided both on 10 December 2026 (decisions 3 and 6 of the UX direction). This document settles where and when that happens, what the screen looks like and says, what each mode sets, what happens when the mode is switched later, how the screen is used from the keyboard, what quitting does, and how the screen hands over to the welcome page. Each rule has a short name (FR2, FN10, FP1 and so on) so that code, tests and review comments can point at it. The names begin with F so that they cannot be confused with the rules of the address field or of the site button.
 
-**It contains no legal text.** The privacy notice, the terms of use and the sentence that says what accepting means are for a lawyer and the owner to write. Here each is a placeholder that says so in capitals, and the browser must not be released while one is left ([FN9](#52-the-rules)).
+**It contains no legal text.** The privacy notice, the terms of use and the sentence that says what accepting means are for a lawyer and the owner to write. Here each is a placeholder that says so in capitals, and the browser must not be released while one is left ([FN9](#52-the-rules)). The team's legal counsel has since drafted them (#172). The drafts are not approved and are not in this repository, so the placeholders stay.
 
 It is a specification for a browser that has no first-run screen, no settings, no blocker and no installer yet. Nothing in it has been tried with people. Where a number, an order or a wording is a judgement and not a finding, the text says so, and [section 18](#18-assumptions-and-limits) collects those places.
 
@@ -22,23 +23,40 @@ It is a specification for a browser that has no first-run screen, no settings, n
 
 | Question | Answer |
 | --- | --- |
-| Where does the choice happen? | In the Windows installer, when there is one and it is run with its screens. In every other case on the first start of the browser: a zip, a Linux package, a silent install, another account on the same computer. A person sees each step once, in one place or the other ([section 3](#3-where-and-when-the-screen-is-shown)). |
+| Where does the choice happen? | In the Windows installer, when there is one and it is run with its screens. In every other case on the first start of the browser: a zip, a Linux package, a silent install, another account on the same computer. A person is asked each step in one place or the other, and not in both ([section 3](#3-where-and-when-the-screen-is-shown)). |
 | What does the screen look like? | A window of its own, before any browser window, with two steps. Step 1 shows the short privacy notice and the terms, with a button to read each in full, and two buttons drawn alike: "Quit" and "Accept and continue". Step 2 shows the two modes with a short paragraph each, neither chosen, and "Start browsing" ([section 5](#5-step-1-the-privacy-notice-and-the-terms) and [section 6](#6-step-2-the-protection-mode)). |
 | What does each mode set? | Four settings, in the table of [section 7.1](#71-what-each-mode-sets). User-friendly keeps cookies when the browser closes, keeps the cookies of an embedded site apart for each site it is shown in, and opens pages without encryption with the mark "Not secure". Privacy first deletes cookies and site data at every close, gives embedded sites no cookies, and asks before it opens a page without encryption. Both block ads and trackers. |
 | What leaves the computer? | Nothing, in either mode, because of the mode. The mode and the acceptance are kept in the profile and are reported to nobody ([FR9](#31-the-rules), [FP3](#73-the-rules)). |
 | Is a mode chosen in advance? | No. Neither is selected, neither is marked as recommended, and both are drawn alike. "Start browsing" with nothing chosen says what is missing ([FM2, FM8](#62-the-rules)). |
 | What if the person quits? | The program ends. Nothing has been written to the computer and nothing has been sent, at either step: the acceptance of step 1 is not kept if the person quits at step 2. The next start shows the screen again ([FN10](#52-the-rules)). |
+| Is the screen ever shown again? | Step 1 is, once, when an update brings terms or a privacy notice that changed in a way that matters. A correction of wording shows no screen and is listed under About ([FR11](#31-the-rules), [section 5.5](#55-step-1-shown-again); changed after the legal review). |
 | Can the mode be changed later? | Yes, in Settings, under Privacy and protection. Nothing is deleted at the moment of switching. Switching to Privacy first asks first, because cookies and site data will be deleted when the browser is next closed ([section 8](#8-changing-the-mode-later)). |
-| Does it work from the keyboard? | Yes, all of it. The order of focus is written down for every view, and fourteen runs of key presses are worked through ([section 10](#10-keyboard-pointer-and-focus)). |
+| Does it work from the keyboard? | Yes, all of it. The order of focus is written down for every view, and eighteen runs of key presses are worked through ([section 10](#10-keyboard-pointer-and-focus)). |
 | What comes after? | The browser's window, with the welcome page of #78 in its first tab. That page no longer offers a search engine and never mentions donations ([section 9](#9-from-the-screen-to-the-welcome-page)). |
 | Can the engine do what the modes say? | Not today. For none of the four settings can the engine, as it stands, carry out both values ([section 14](#14-what-this-needs-from-the-browsers-engine-and-the-window)). A sentence on the screen must not be shipped before the browser does what it says ([FP4](#73-the-rules)). |
-| What is for the owner? | Seven notes in [section 16](#16-for-the-owner-and-for-the-lawyer), none of which blocks building the screen, and nine questions for the lawyer. |
+| What is for the owner? | Eight notes in [section 16](#16-for-the-owner-and-for-the-lawyer), none of which blocks building the screen. Seven were decided on 10 December 2026. The nine questions for the lawyer have been through the legal review (#172): seven have an answer that the screen can be built against, two are left to a qualified lawyer, and all nine go to one before any release. |
+
+## Changed after the legal review
+
+The team's legal counsel reviewed this document (#172). Its memo and its drafts of the texts are kept privately and are not in this repository. Issue [#175](https://github.com/Preckster/project-sisu/issues/175) lists nine changes that follow from the review. The table says what the specification now says for each, and where. None of it is legal text: the five placeholders of [section 12](#12-every-word-of-the-screen) stay until a lawyer and the owner have approved the drafts.
+
+| # | Issue #175 names | What the specification now says | Where |
+| --- | --- | --- | --- |
+| 1 | FX3 and FT5 | The strings that are legal wording name the company that publishes the browser, and the two full texts give its registered details. No other string holds a name, and no string holds the product's | [FX3](#12-every-word-of-the-screen), [FT5](#135-ft5-the-words), [FL8](#4-the-window) |
+| 2 | FR1 and note 3 of section 16 | Step 1 is shown again, once, at the first start of a version whose terms or privacy notice changed in a way that matters. The rule says what counts as such a change, where the line that says what changed comes from, that a correction of wording shows no screen, that every version is listed under About, and what "Quit" does there | [FR1, FR11](#31-the-rules), [FN13](#52-the-rules), [section 5.5](#55-step-1-shown-again), rows 13 to 20 of [section 3.3](#33-worked-starts), runs 15 to 18 of [section 10.3](#103-the-screen-from-the-keyboard-worked), notes 3 and 8 of [section 16](#16-for-the-owner-and-for-the-lawyer) |
+| 3 | FR9 and FN8 | The record holds one entry for each time step 1 was finished: the terms that were accepted then, if any were, the notice that was shown, the date and who asked. No rule speaks of a notice that is accepted | [FR9](#31-the-rules), [FN8](#52-the-rules), [FI2](#32-the-installer), [section 15](#15-settings-this-specification-needs) |
+| 4 | Section 12 and section 11 | The three short strings take the drafts as they are once these are approved, and are placeholders until then. The description of "Accept and continue" is the string `s1_accept_meaning`. Identifiers have the form `terms-0001` and `privacy-0001` | [FX6](#12-every-word-of-the-screen), [section 11](#11-what-a-screen-reader-is-given), [FN8](#52-the-rules) |
+| 5 | Section 5.1 and FN1 | The short notice takes about eight lines at the width of the drawing, and the drawing leaves that room | [Section 5.1](#51-what-it-looks-like), [FN1](#52-the-rules) |
+| 6 | FI1 and FI5 | The installer's two steps come before it puts anything on the computer, or cancelling removes everything it put there; in either case it fetches nothing before the steps are finished. An installer that cannot keep to that asks nothing | [FI1, FI5](#32-the-installer), [FX5](#12-every-word-of-the-screen) |
+| 7 | FN7 | The two files are `TERMS.txt` and `PRIVACY.txt`. The licences, the notices and the address of the source code are in a third file beside them, and under About | [FN7](#52-the-rules) |
+| 8 | Section 5.4 and FX5 | The row on update checks points to their specification (#176), and the sentence "neither sends anything about you to the makers of this browser" is compared with that specification before it is shipped | [Section 5.4](#54-facts-the-notice-has-to-agree-with), [FX5](#12-every-word-of-the-screen), [section 7.2](#72-the-same-in-both-modes) |
+| 9 | `docs/headless.md` | Two commands print the texts, a line in the help and version output names them, and the two files are in every package | [The page about the headless program](../headless.md#the-terms-of-use-and-the-privacy-notice), [FR10](#31-the-rules), note 5 of [section 16](#16-for-the-owner-and-for-the-lawyer) |
 
 ## 1. What issue #129 asks for, and where it is
 
 | Issue #129 and its ticket ask for | Where |
 | --- | --- |
-| Where the choice happens: the installer when there is one, otherwise the first start; seen once | [Section 3](#3-where-and-when-the-screen-is-shown): rules FR1 to FR10 and FI1 to FI6, and twelve worked starts in 3.3 |
+| Where the choice happens: the installer when there is one, otherwise the first start; seen once | [Section 3](#3-where-and-when-the-screen-is-shown): rules FR1 to FR11 and FI1 to FI6, and twenty-one worked starts in 3.3 |
 | What each mode sets: a table of every setting, its value in each mode, and what leaves the computer in each | [Section 7.1](#71-what-each-mode-sets), and what is the same in both in [7.2](#72-the-same-in-both-modes) |
 | Reasons and sources for the values, and for any claim about another browser | [Section 7.4](#74-why-these-values) and [7.5](#75-beside-the-other-browsers) |
 | Neither mode chosen in advance, unless a reason is given | [FM2](#62-the-rules): none is given, and none is chosen |
@@ -47,7 +65,7 @@ It is a specification for a browser that has no first-run screen, no settings, n
 | Changing it later, and what happens to existing cookies | [Section 8](#8-changing-the-mode-later): rules FC1 to FC11, five worked switches and five worked closes |
 | The privacy notice and the terms: layout, buttons, keyboard use, full texts readable and linkable | [Section 5](#5-step-1-the-privacy-notice-and-the-terms); keyboard in [section 10](#10-keyboard-pointer-and-focus) |
 | The legal wording is a placeholder | [FN9](#52-the-rules), and every placeholder in [section 12](#12-every-word-of-the-screen) |
-| What happens if they quit | [FN10](#52-the-rules), and runs 3 to 7 and 13 of [section 10.3](#103-the-screen-from-the-keyboard-worked) |
+| What happens if they quit | [FN10](#52-the-rules), and runs 3 to 7 and 13 of [section 10.3](#103-the-screen-from-the-keyboard-worked); at step 1 shown again, [FR11](#31-the-rules) and runs 16 and 18 |
 | How the screen and the welcome page of #78 fit together | [Section 9](#9-from-the-screen-to-the-welcome-page) |
 | English only, with all text in one place | [Section 12](#12-every-word-of-the-screen) |
 | The screen works by keyboard alone; focus order is written down | [Section 10.2](#102-focus-order) |
@@ -71,15 +89,17 @@ The specification of the site button handed four questions to this document ([it
 | Step 1, step 2 | The privacy notice and the terms; the protection mode. |
 | Mode | One of the two protection modes. The names are the owner's: User-friendly, Privacy first. |
 | Profile | The folder in which the browser keeps one person's settings and data, for one account on the computer. |
-| The record | What the screen writes into the profile when it is finished ([FR9](#31-the-rules)). |
+| The record | What the screen writes into the profile when it is finished ([FR9](#31-the-rules)). One entry is added to it each time step 1 shown again is finished (FR11). |
 | Site name | As in [the address field's specification](ux/address-field.md#2-words-used-here): the public suffix and the one label before it. |
 | A site shown inside another site | What a developer calls a third party: a page from one site name that is loaded inside a page from another, such as a video player, a map or a "like" button. The screen uses these words because "third party" explains nothing to most people (a judgement). In this document it is also called an embedded site. |
 | Site data | What a site has stored on the computer through the browser: its cookies, the storage its pages can write to, and the cached copies of its files, as in [rule SD2 of the site button](ux/site-button.md#57-the-sites-data). |
 | Closing the browser | The end of the program: the last window is closed, or the person quits ([FC9](#81-the-rules)). |
-| The makers | Whoever builds and publishes the browser. The screen says "the makers of this browser". |
+| The makers | Whoever builds and publishes the browser. The screen says "the makers of this browser". Only the legal texts name the company ([FX3](#12-every-word-of-the-screen)). |
 | The installer | A program that puts the browser on a Windows computer and may show screens of its own. It does not exist yet. |
 | Hand-over | What the installer leaves for the browser's first start: the answers it was given ([FI2](#32-the-installer)). |
 | Placeholder | Text that stands where legal wording will be, and says so. |
+| A change that matters | A change to the terms or to the privacy notice that changes what the text says, and not only how it says it ([FR11](#31-the-rules)). |
+| The list of versions | Every version of the two texts that the browser knows, each with its identifier, its date and the line that says what changed ([FN13](#52-the-rules)). |
 
 Names such as `example.org`, `example.net` and `tracker.example` are reserved for documents and tests and belong to nobody.[25]
 
@@ -87,7 +107,7 @@ Names such as `example.org`, `example.net` and `tracker.example` are reserved fo
 
 ### 3.1 The rules
 
-**FR1. Once for each profile.** The screen is shown when the browser starts with a profile that has no record. A profile that has a record never shows it again: not after an update, and not when the texts change ([section 16](#16-for-the-owner-and-for-the-lawyer), note 3, says what is left open there). A person who deletes the profile has a new profile, and sees the screen again.
+**FR1. Once for each profile, and step 1 once more for each change that matters.** The screen is shown when the browser starts with a profile that has no record. A profile that has a record does not show the two steps again: not after an update, and not when the wording of a text is corrected. One thing brings step 1 back, once for each such change: a version of the browser whose terms or privacy notice changed in a way that matters (FR11). (Changed after the legal review: this rule used to say that a profile with a record never shows the screen again, and left the changed texts to note 3 of [section 16](#16-for-the-owner-and-for-the-lawyer).) A person who deletes the profile has a new profile, and sees the screen again.
 
 **FR2. Before anything else.** Until the screen is finished there is no browser window, no tab and no page; the engine is not started; no request leaves the program, for a page, for an update, for the blocker's lists or for anything else; and nothing is written to the computer, the profile folder included. [Test FT2](#132-ft2-nothing-written-nothing-sent) checks it from outside the program.
 
@@ -95,7 +115,7 @@ Names such as `example.org`, `example.net` and `tracker.example` are reserved fo
 
 **FR4. A step that the installer has asked is not asked again** (FI2). When the installer asked both, the screen is not shown at all.
 
-**FR5. One write, at the end.** Nothing is recorded step by step. When the last step is finished, the record is written once, and the mode's settings with it. Quitting at any point before that leaves the computer as if the browser had never been started: a person who pressed "Accept and continue" and then quit at step 2 has accepted nothing as far as the browser knows, and is asked again.
+**FR5. One write, at the end.** Nothing is recorded step by step. When the last step is finished, the record is written once, and the mode's settings with it. Quitting at any point before that leaves the computer as if the browser had never been started: a person who pressed "Accept and continue" and then quit at step 2 has accepted nothing as far as the browser knows, and is asked again. Step 1 shown again keeps to this: its one entry is added to the record in one write, when that step is finished (FR11).
 
 **FR6. No time limit, nothing that moves, no sound.** The screen waits for as long as the person likes.
 
@@ -103,23 +123,36 @@ Names such as `example.org`, `example.net` and `tracker.example` are reserved fo
 
 **FR8. An address given at the start waits.** If the browser was started with an address, from the command line or because another program opened a link with it, the address is held and not loaded. It is loaded when the screen is finished ([FH3](#9-from-the-screen-to-the-welcome-page)) and dropped if the person quits.
 
-**FR9. The answers stay on the computer.** The record holds: that the screen was finished; the mode; the identifiers of the two texts that were shown ([FN8](#52-the-rules)); the date; and whether the installer or the browser asked. It is kept in the profile with the other settings. It is not sent to the makers or to anyone else, at the time or later, and no count of how many people chose which mode exists anywhere.
+**FR9. The answers stay on the computer.** The record holds: that the screen was finished; the mode; and one entry for each time step 1 was finished, in the browser or in the installer. An entry holds the identifier of the terms that were accepted then, the identifier of the privacy notice that was shown ([FN8](#52-the-rules)), the date, and whether the installer or the browser asked. An entry made when step 1 was shown again for a changed notice alone names no terms, since none were accepted then (FR11); the terms a person is held to have accepted are those of the last entry that names any. An entry is added each time, and none is overwritten. The notice is information that is shown to the person; nothing in the record says that it was accepted. (Changed after the legal review: the record used to hold "the identifiers of the two texts that were shown", once.) The record is kept in the profile with the other settings. It is not sent to the makers or to anyone else, at the time or later, and no count of how many people chose which mode exists anywhere.
 
-**FR10. The window's self-check is not use by a person.** The self-check of the minimal window (`--check`, in [docs/shell.md](../shell.md#the-self-check-and-the-screenshot)) loads two test pages from the repository in a throwaway profile, and automated tests do the like. They must not stop at this screen. They start with a record that the test supplies for that one throwaway profile. How a test supplies it, and that no person can use the same way to skip the screen in a profile they keep, is for whoever builds the screen ([follow-up 9](#17-proposed-follow-ups)). The headless program for scripts and agents has no window at all; how the terms reach the people who run it is a question for the owner and the lawyer ([section 16](#16-for-the-owner-and-for-the-lawyer), note 5).
+**FR10. The window's self-check is not use by a person.** The self-check of the minimal window (`--check`, in [docs/shell.md](../shell.md#the-self-check-and-the-screenshot)) loads two test pages from the repository in a throwaway profile, and automated tests do the like. They must not stop at this screen. They start with a record that the test supplies for that one throwaway profile. How a test supplies it, and that no person can use the same way to skip the screen in a profile they keep, is for whoever builds the screen ([follow-up 9](#17-proposed-follow-ups)). The headless program for scripts and agents has no window at all, so it cannot show the screen, and it does not stop to ask. The two texts reach the people who run a published build of it by notice: two commands that print them, a line in its help and version output, and the two files of [FN7](#52-the-rules) in every package. [Its own page](../headless.md#the-terms-of-use-and-the-privacy-notice) says how. (Changed after the legal review: this used to be an open question. A qualified lawyer has still to confirm that notice is enough; [section 16](#16-for-the-owner-and-for-the-lawyer), note 5.)
+
+**FR11. Step 1 again, once, after a change that matters.** (Changed after the legal review: a new rule. It settles note 3 of [section 16](#16-for-the-owner-and-for-the-lawyer).)
+
+- **What counts.** A change matters when it changes what a text says, and not only how it says it. For the privacy notice that is a change in what the browser sends, to whom or why; in who is responsible; or in how a person uses their rights. For the terms it is a change in what a person may or must do; in what the company owes or answers for; in who the parties are; or in which law and which courts apply. A corrected spelling, a changed layout, a clearer sentence that states the same thing, or a new postal address is not such a change. Whether a new version is a change that matters is decided by those who write it, a lawyer and the owner, and never by the program: each version carries that mark in the list of versions ([FN13](#52-the-rules)). These criteria follow the legal review (#172), and a qualified lawyer has still to confirm them.
+- **When.** At a start with a profile that has a record, the browser compares what the record says (FR9) with the list of versions it carries: the terms the person last accepted, and the notice they were last shown. If a version of the terms later than the one the person accepted, or a version of the notice later than the one they were shown, is marked as a change that matters, step 1 is shown before anything else, under the conditions of FR2: no browser window, the engine not started, no request, and nothing written until the step is finished. An identifier in the record that the browser does not know counts as such a change. Step 2 is not shown; the mode stays what it is.
+- **What it shows.** Step 1 as in [section 5](#5-step-1-the-privacy-notice-and-the-terms), with the differences of [section 5.5](#55-step-1-shown-again). The heading, which is also the window's title, says which text changed. Under it, below the words "What has changed", stands one line for each version that matters, each after the name of its text: the lines of the terms first, and within a text the oldest first (the order is a judgement). Such a line comes with its version in the list of versions; it is legal wording, written with the version (FN9). For an identifier that the browser does not know there is no line to show, and the words "What has changed" are left out with it; the heading still names the text. The line "Step 1 of 2" is left out.
+- **Changed terms are accepted; a changed notice is shown.** When the terms changed, the buttons are "Quit" and "Accept and continue", as at the first run, and nothing counts as accepted until the button is pressed (FR5). When only the notice changed there is nothing to accept: the right-hand button reads "Continue", and the sentence that says what accepting means is left out. That the button changes is a judgement. It follows from FR9, in which a notice is shown and not accepted.
+- **Once.** When the step is finished, one entry is added to the record and nothing else in it changes. The browser then starts as on any other day, with its windows and tabs and no welcome page ([FH2](#9-from-the-screen-to-the-welcome-page)), and an address it was started with is opened (FR8). The same versions never bring the step back.
+- **"Quit" there** ends the program, as in [FN10](#52-the-rules), and changes nothing: the record stays as it was, nothing in the profile is written or deleted, nothing is sent, and an address the browser was started with is dropped (FR8). A deletion that is still owed after a crash ([FC9](#81-the-rules)) waits until the step is finished. The next start shows the step again. The sentence above the buttons is "If you quit, nothing on this computer changes and nothing is sent. Your bookmarks, history and settings stay as they are." Until the step is finished, this version of the browser cannot be used with that profile; note 8 of section 16 says what that costs.
+- **A correction of wording shows no screen.** The version gets a new identifier (FN8) and a line in the list of versions under About (FN13), and the record keeps the entry it has.
+- **A changed notice never turns a sending on by itself.** Whatever the browser is to send that it did not send before is asked about where it happens, as a crash report is ([section 5.12 of the UX direction](ux-direction.md#512-updates-and-attention)). Describing it in a new notice is not asking.
+- **Changes that matter should be rare,** since each one makes every person stop and read before they can go on. That is for the writers of the texts to know.
+- **An installer that updates the browser does not ask this step.** The browser asks it at its first start afterwards. Whether an installer may ask it is for the installer's design ([follow-up 7](#17-proposed-follow-ups)).
 
 ### 3.2 The installer
 
 The installer is out of scope here, and nobody has designed it. These rules say what its two steps owe to this document, so that a person meets the same thing in either place.
 
-**FI1. The same steps, the same words, the same rules.** An installer that is run with its screens shows step 1 and step 2 with the words of [section 12](#12-every-word-of-the-screen), taken from the same source as the browser's, in the same order, with nothing chosen in advance, with buttons drawn alike, and usable from the keyboard. If the installer's toolkit cannot do that, the installer asks nothing and the browser asks at first start.
+**FI1. The same steps, the same words, the same rules.** An installer that is run with its screens shows step 1 and step 2 with the words of [section 12](#12-every-word-of-the-screen), taken from the same source as the browser's, in the same order, with nothing chosen in advance, with buttons drawn alike, and usable from the keyboard. If the installer's toolkit cannot do that, the installer asks nothing and the browser asks at first start. The two steps come before the installer puts anything on the computer: before a file is copied or a setting of the system is changed (changed after the legal review). FI5 says what is owed where they cannot come first. In either case the installer fetches nothing before the two steps are finished, because the sentence about quitting also says that nothing is sent.
 
-**FI2. The answers are handed over to the account that gave them.** The installer leaves, where only the browser of the same account on the computer reads it: the mode, the identifiers of the two texts it showed, and the date. On its first start in that account, the browser writes the record from the hand-over and goes on to the welcome page ([FH1](#9-from-the-screen-to-the-welcome-page)). The hand-over is used once and then removed.
+**FI2. The answers are handed over to the account that gave them.** The installer leaves, where only the browser of the same account on the computer reads it: the mode, the identifier of the terms that were accepted, the identifier of the privacy notice that was shown, and the date (changed after the legal review: the two are told apart, as in FR9). On its first start in that account, the browser writes the record from the hand-over and goes on to the welcome page ([FH1](#9-from-the-screen-to-the-welcome-page)). The hand-over is used once and then removed.
 
 **FI3. Everything else is asked at the first start.** That is: no installer (a zip, a Linux package); an installer run without its screens, which Windows' own package manager can do with an option that "suppresses all UI";[23] any other account on the same computer; and a start for which no hand-over is found.
 
-**FI4. A hand-over is taken answer by answer.** Step 1 counts as asked only if the two identifiers handed over are those of the texts that the installed browser carries. Step 2 counts as asked only if a mode was handed over. A step that does not count is shown at first start; one that does is not. A hand-over that cannot be read counts for nothing.
+**FI4. A hand-over is taken answer by answer.** Step 1 counts as asked only if the two identifiers handed over are those of the texts that the installed browser carries, or of earlier versions that differ from them only by corrections of wording (FR11; changed after the legal review, since a correction now gets an identifier of its own). Step 2 counts as asked only if a mode was handed over. A step that does not count is shown at first start; one that does is not. A hand-over that cannot be read counts for nothing.
 
-**FI5. Quitting a step of the installer cancels the installation.** What "cancelled" leaves on the computer is the installer's to specify; the browser's part is that no hand-over exists.
+**FI5. Quitting a step of the installer cancels the installation, and leaves the computer as it was.** (Changed after the legal review: this rule used to leave what a cancelled installation leaves behind to the installer.) Either the two steps come before anything is installed (FI1), or cancelling removes everything the installer has put on the computer. Removing does not undo a request, so in both cases nothing is fetched before the steps are finished. Only then is the sentence "If you quit, nothing is saved on this computer and nothing is sent." true in the installer, and FI1 asks for the same words there as in the browser. An installer that cannot keep to this, for instance one that has to download the browser before it can show anything, does not show the two steps: it asks nothing, and the browser asks at first start (FI3). In every case no hand-over exists after a cancelled installation.
 
 **FI6. The installer sends nothing** on account of these two steps, and does not start the browser to ask them.
 
@@ -133,7 +166,7 @@ The table was produced by a small model of the rules, run on 10 December 2026 wi
 | 2 | The Windows installer, run with its screens; the same account starts the browser | nothing | yes | The installer asked, and this account answered (FI2) |
 | 3 | The Windows installer, run without its screens (a silent install) | step 1 and step 2 | yes | Nothing was handed over (FI3) |
 | 4 | The installer asked Ana; Ben, who has another account on the computer, starts the browser | step 1 and step 2 | yes | The installer's answers belong to another account (FI2) |
-| 5 | The installer asked, and the browser was replaced by a newer one, with newer texts, before its first start | step 1 | yes | The texts handed over are not the texts this browser carries (FI4) |
+| 5 | The installer asked, and the browser was replaced by a newer one before its first start, with newer terms that are a change that matters | step 1 | yes | The texts handed over differ from this browser's in a way that matters (FI4) |
 | 6 | The installer's hand-over holds the texts and no mode | step 2 | yes | No mode was handed over (FI4) |
 | 7 | The installer's hand-over cannot be read | step 1 and step 2 | yes | The hand-over holds neither answer (FI4) |
 | 8 | The person quit at step 1 last time | step 1 and step 2 | yes | Quitting wrote nothing (FR5) |
@@ -141,12 +174,23 @@ The table was produced by a small model of the rules, run on 10 December 2026 wi
 | 10 | The screen was finished on an earlier start | nothing | no | The record is there (FR1) |
 | 11 | The person deleted the profile folder | step 1 and step 2 | yes | The record went with the folder (FR1) |
 | 12 | The window's self-check (`--check`), in its throwaway profile | nothing | no | The window's self-check is not use by a person (FR10) |
+| 13 | The screen was finished; an update brought new terms, marked as a change that matters | step 1 again, with "Accept and continue" | no | The terms changed in a way that matters (FR11) |
+| 14 | The screen was finished; an update brought a new privacy notice, marked as a change that matters; the terms are the same | step 1 again, with "Continue" | no | The privacy notice changed in a way that matters (FR11) |
+| 15 | The screen was finished; an update brought new versions of both texts in which only the wording was corrected | nothing | no | Only the wording changed: a line under About, and no screen (FR11) |
+| 16 | The screen was finished; two updates were installed before the next start, the first with a change to the terms that matters, the second with a correction of their wording | step 1 again, with "Accept and continue" | no | The terms changed in a way that matters (FR11) |
+| 17 | The person quit at step 1 shown again last time | step 1 again, with "Accept and continue" | no | Quitting wrote nothing: the record is as it was (FR11) |
+| 18 | Step 1 shown again was finished on an earlier start | nothing | no | The record names the texts this browser carries (FR11) |
+| 19 | An older browser was put back over a newer one: the record names terms that it does not know | step 1 again, with "Accept and continue" | no | The record names a text that this browser does not know (FR11) |
+| 20 | The screen was finished; an update brought new terms and a new privacy notice, both marked as changes that matter | step 1 again, with "Accept and continue" | no | Both texts changed in a way that matters (FR11) |
+| 21 | The installer asked, and the browser was replaced by a newer one before its first start, with texts in which only the wording was corrected | nothing | yes | The texts handed over differ from this browser's only in wording (FI4) |
 
-Rows 8 and 9 are FR5. Row 5 shows why the identifiers are handed over and not a plain "yes": the texts a person accepted in the installer must be the texts the browser carries. Row 5 keeps the mode from the hand-over, which is why only step 1 is shown.
+Rows 8 and 9 are FR5. Row 5 shows why the identifiers are handed over and not a plain "yes": the terms a person accepted in the installer, and the notice they were shown there, must be those that the browser carries. Row 5 keeps the mode from the hand-over, which is why only step 1 is shown.
+
+Rows 13 to 21 were added after the legal review, and rows 13 to 20 are FR11. The later versions in them, `terms-0002`, `terms-0003` and `privacy-0002`, are made up. Row 14 is the start at which nothing is accepted, because only the notice changed. Row 15 shows no screen. In row 16 the newest version is only a correction, and the step is shown all the same, because of the version before it, which the person has not seen. Row 19 is the rule for an identifier that the browser does not know. Row 20 is the start with the third heading of section 5.5. Row 21 is FI4 beside row 5: a hand-over that is behind only by a correction of wording counts, and one that is behind by a change that matters does not.
 
 ## 4. The window
 
-**FL1. A window of its own.** The screen is not a tab and not a page. It is drawn by the interface, like the toolbar, and it is the only window the program has until the screen is finished (FR2). It has the system's own title bar, and its title is "Before you start" followed by the application's name, which comes from the one constant that holds it ([item 1 of section 8 of the UX direction](ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)).
+**FL1. A window of its own.** The screen is not a tab and not a page. It is drawn by the interface, like the toolbar, and it is the only window the program has until the screen is finished (FR2). It has the system's own title bar, and its title is "Before you start" followed by the application's name, which comes from the one constant that holds it ([item 1 of section 8 of the UX direction](ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)). When step 1 is shown again ([FR11](#31-the-rules)), the title is the heading of that step, followed by the application's name.
 
 **FL2. One column that scrolls, with the buttons always in view.** The content is one column, 640 logical pixels wide at the ordinary text size and no wider than the window; the width is a judgement. When the content is taller than the window, because the window is small or the text is large, the part above the buttons scrolls and the row of buttons stays where it is. Text wraps; nothing is cut off. The screen is correct with text at 200%,[1] at 100%, 150% and 200% scaling, and in a window as small as the system allows.
 
@@ -160,7 +204,7 @@ Rows 8 and 9 are FR5. Row 5 shows why the identifiers are handed over and not a 
 
 **FL7. Sizes and colours come from the one palette** of #82: text at a contrast of at least 4.5 to 1, every control at least 24 by 24 logical pixels and preferably 32, a visible ring on whatever has focus, and light, dark and high-contrast variants.[1] Nothing on the screen is said by colour alone:[1] a chosen mode is a filled circle, and the message of FM8 is words.
 
-**FL8. No name, no logo, no picture.** The name of the product is undecided, and the screen needs none: it says "this browser". When there is a name and a logo they come from one place, and whether this screen shows them is the owner's choice. No illustration is specified.
+**FL8. No name, no logo, no picture.** The name of the product is undecided, and the screen needs none: it says "this browser". When there is a name and a logo they come from one place, and whether this screen shows them is the owner's choice. No illustration is specified. The only name inside the window is the company's, in the legal texts ([FX3](#12-every-word-of-the-screen); changed after the legal review). The application's name stands in the title bar (FL1).
 
 ## 5. Step 1: the privacy notice and the terms
 
@@ -171,17 +215,24 @@ Rows 8 and 9 are FR5. Row 5 shows why the identifiers are handed over and not a 
 | Before you start                                               Step 1 of 2 |
 |                                                                            |
 | Privacy notice                                                             |
-|   [PLACEHOLDER: the short privacy notice, in a few plain sentences. To be  |
-|   written by a lawyer and the owner.]                                      |
+|   [PLACEHOLDER: the short privacy notice, about eight lines of plain       |
+|   sentences. To be written by a lawyer and the owner.]                     |
+|   .                                                                        |
+|   .                                                                        |
+|   .                                                                        |
+|   .                                  (room for about eight lines in all)   |
+|   .                                                                        |
+|   .                                                                        |
 |   [ Read the full privacy notice ]                                         |
 |                                                                            |
 | Terms of use                                                               |
-|   [PLACEHOLDER: one or two sentences that say what the terms of use are.   |
-|   To be written by a lawyer and the owner.]                                |
+|   [PLACEHOLDER: a few lines that say what the terms of use are. To be      |
+|   written by a lawyer and the owner.]                                      |
 |   [ Read the full terms of use ]                                           |
 |                                                                            |
 | [PLACEHOLDER: the sentence that says what choosing "Accept and continue"   |
-| means. To be written by a lawyer and the owner.]                           |
+| means: that the person agrees to the terms of use, and that the privacy    |
+| notice is information. To be written by a lawyer and the owner.]           |
 |                                                                            |
 | If you quit, nothing is saved on this computer and nothing is sent.        |
 |                                                                            |
@@ -191,15 +242,17 @@ Rows 8 and 9 are FR5. Row 5 shows why the identifiers are handed over and not a 
 
 The drawing is made by the model from the strings of [section 12](#12-every-word-of-the-screen), so the words here are the words there. The three texts in square brackets are placeholders, and are drawn in the browser exactly so until the real texts exist (FN9).
 
+The six lines of dots are not on the screen. They mark the room that the short notice takes: about eight lines at this width (changed after the legal review; the first drawing gave it two). The step as drawn is 25 lines tall, where the first drawing had 18.
+
 ### 5.2 The rules
 
-**FN1. The short notice is on the screen itself,** not behind a link. The owner's decision is that the person sees the privacy notice; a notice that has to be opened first is easily not seen. It is short enough that step 1 needs no scrolling in a window of ordinary size at the ordinary text size, which is something for the writers of the notice to know. If it is longer, FL2 applies.
+**FN1. The short notice is on the screen itself,** not behind a link. The owner's decision is that the person sees the privacy notice; a notice that has to be opened first is easily not seen. It takes about eight lines at the width of the drawing, and the lines about the terms take a few more. (Changed after the legal review: this rule used to count on about two lines, and on a step that needs no scrolling.) Whether step 1 then fits a window of ordinary size without scrolling depends on the sizes of #82 and has not been tried. Where it does not fit, FL2 applies: the part above the buttons scrolls, and the buttons stay in view. The length is something for the writers of the notice to keep to, since every further line pushes the terms and the sentence about quitting further down.
 
 **FN2. Each full text is one press away, and comes with the browser.** "Read the full privacy notice" and "Read the full terms of use" open the view of [section 5.3](#53-a-full-text). The texts are files inside the browser, so reading them sends nothing and needs no network (FR2, FR7).
 
 **FN3. Two buttons, and no default.** "Quit" at the left, "Accept and continue" at the right, drawn alike (FL3). The order is that of the question in [rule SD3 of the site button](ux/site-button.md#57-the-sites-data), where the answer that changes nothing stands first. Focus starts on the heading and on neither button (FK2), so that neither answer is one key press away when the screen opens.
 
-**FN4. "Accept and continue" goes on to step 2.** If the installer has asked for the mode (FI4), it finishes the screen instead. Its label is the same in both cases.
+**FN4. "Accept and continue" goes on to step 2.** If the installer has asked for the mode (FI4), it finishes the screen instead. Its label is the same in both cases. At step 1 shown again there is no step 2: the button finishes that step, and it reads "Continue" when only the notice changed ([FR11](#31-the-rules)).
 
 **FN5. No tick box, nothing ticked in advance, and no gate.** Accepting is pressing the button. The person is not made to scroll to the end of a text, to open the full texts, or to wait. Whether the law asks for more than a button is the lawyer's question ([section 16](#16-for-the-owner-and-for-the-lawyer)). If it does, the layout has room: a tick box goes above the buttons, not ticked, and "Accept and continue" pressed without it says what is missing, in the way of [FM8](#62-the-rules). Accepting terms is a legal commitment, the kind of action for which the W3C asks that it can be reversed, checked or confirmed;[1] here the person can go back from step 2, and nothing counts until the end (FR5).
 
@@ -210,28 +263,41 @@ The drawing is made by the model from the strings of [section 12](#12-every-word
 | Way | What it is | When |
 | --- | --- | --- |
 | On the screen | The view of section 5.3 | Before accepting |
-| As files beside the program | Two plain-text files in the folder the browser is installed in, or in the zip | Before starting, and on a computer without the browser |
+| As files beside the program | Two plain-text files, `TERMS.txt` and `PRIVACY.txt`, in the folder the browser is installed in, or at the top of the zip. The first line of each is its identifier (FN8) | Before starting, and on a computer without the browser |
 | Inside the browser | Two pages of the browser's own, `about:terms` and `about:privacy`, reached from Settings, under About (#79) | At any time after the first run |
 | On the web | One public address for each text and each of its versions, on the project's website, with an anchor for each heading so that one section can be linked to | At any time; it needs a website, which does not exist yet ([section 16](#16-for-the-owner-and-for-the-lawyer), note 6) |
 
 On the screen the public address is shown as text, with a button that copies it. It cannot be opened from the screen (FL6): a person who wants to read the text on the web before accepting can do so in another browser or on another device.
 
-**FN8. Each text has an identifier,** which is part of the text and is shown at its top. The record keeps the identifiers of the texts that were shown (FR9), so that it can always be said which text a person accepted. The form of the identifier is for the writers of the texts; `terms-0001` in the examples is made up.
+The names of the two files are new (changed after the legal review: the files had none). They are a judgement: capitals so that the files stand out beside the program, as `LICENSE` does in the repository, and `.txt` so that a double click opens them on Windows. Below its first line each file holds the same text as the view of section 5.3, and a test compares them ([FT5](#135-ft5-the-words)). The headless program comes with the same two files ([its own page](../headless.md#the-terms-of-use-and-the-privacy-notice)).
 
-**FN9. Legal wording is a visible placeholder, and a release with a placeholder in it must fail.** Five strings are legal wording: the short notice, the lines about the terms, the sentence that says what accepting means, and the two full texts. Each is the word PLACEHOLDER in capitals, what belongs there, and who writes it. They are drawn as they are, in the ordinary text colour, so that nobody takes a development build for the finished thing. The release build has a check that fails while any string contains the word ([FT5](#135-ft5-the-words)). Nobody on this project writes these texts but a lawyer and the owner.
+**Where the licences, the notices and the address of the source code are found.** (Changed after the legal review: a new part of this rule.) The browser is open-source software, built from many parts that each come with a licence, and some with a notice. A build that is published says where its source code is, and carries those texts, in two places:
 
-**FN10. Quitting ends the program, and leaves nothing.** "Quit", the window's own close button and the system's key for closing a window all do the same: the program ends at once, with no question, because there is nothing to lose. Nothing has been written to the computer (FR5), nothing has been sent (FR2), and an address the browser was started with is dropped (FR8). The next start shows the screen again from step 1. A way out that is clearly marked and costs nothing is one of the oldest usability rules.[5]
+| Place | What it is | When |
+| --- | --- | --- |
+| Beside the program | A third file, next to `TERMS.txt` and `PRIVACY.txt`. It begins with the address of the source code, and holds the licence and the notices of every part of the build | Before starting, and on a computer without the browser |
+| Inside the browser | A page of the browser's own with the same content, reached from Settings, under About (#79), where `about:terms` and `about:privacy` are | At any time after the first run |
 
-**FN11. The screen says what quitting does,** in a sentence above the buttons, on both steps: "If you quit, nothing is saved on this computer and nothing is sent." It is not a tooltip. A person who is unsure about the terms should know that leaving is safe before they decide.
+The list is made from the build and not kept by hand. That, the name of the file and the address of the page are #179's. The first-run screen does not show the list and gains no control for it (FN12): the file is there before the first start.
+
+**FN8. Each text has an identifier,** which is part of the text and is shown at its top. Identifiers have the form `terms-0001` and `privacy-0001`: the name of the text, a hyphen and four digits, counted up by one for each published version and never used twice. The short text on step 1 and the full text behind it are one text under one identifier, and are changed only together. The record keeps the identifier of the terms a person accepted and of the notice they were shown, each time (FR9), so that it can always be said which. Every published version is kept in an archive (#178). (Changed after the legal review: the form of the identifier used to be left to the writers of the texts, and this rule spoke of the text "a person accepted" for both.) The numbers in the examples of this document are made up; no text has been published.
+
+**FN9. Legal wording is a visible placeholder, and a release with a placeholder in it must fail.** Five strings are legal wording: the short notice, the lines about the terms, the sentence that says what accepting means, and the two full texts. Each is the word PLACEHOLDER in capitals, what belongs there, and who writes it. They are drawn as they are, in the ordinary text colour, so that nobody takes a development build for the finished thing. The release build has a check that fails while any string contains the word ([FT5](#135-ft5-the-words)). Legal wording outside these five strings is held to the same rule: the line that says what changed, in each entry of the list of versions (FN13), the two files of FN7, and the line in the help of the headless program. Nobody on this project writes these texts but a lawyer and the owner. The five have been drafted in the legal review (#172). Until a lawyer and the owner have approved the drafts they are not in the repository, and the placeholders stay ([FX6](#12-every-word-of-the-screen)).
+
+**FN10. Quitting ends the program, and leaves nothing.** "Quit", the window's own close button and the system's key for closing a window all do the same: the program ends at once, with no question, because there is nothing to lose. Nothing has been written to the computer (FR5), nothing has been sent (FR2), and an address the browser was started with is dropped (FR8). The next start shows the screen again from step 1. A way out that is clearly marked and costs nothing is one of the oldest usability rules.[5] At step 1 shown again there is a profile, and quitting leaves it exactly as it was ([FR11](#31-the-rules)).
+
+**FN11. The screen says what quitting does,** in a sentence above the buttons, on both steps: "If you quit, nothing is saved on this computer and nothing is sent." It is not a tooltip. A person who is unsure about the terms should know that leaving is safe before they decide. Step 1 shown again has a sentence of its own, since there the profile exists and the person will want to know what becomes of it (FR11).
 
 **FN12. Step 1 asks nothing else.** No switch for sharing data, because there is no data sharing to switch; no request to be the default browser, no import, no account, no newsletter, and no mention of donations (decision 4). The first-run flows of Firefox, Brave and Vivaldi each put several such questions there (seen); the welcome page of #78 holds the two that this browser asks at all.
+
+**FN13. Every version of the two texts is listed under About.** (Changed after the legal review: a new rule.) The browser carries a list of the versions of each text, the oldest first. For each version the list holds its identifier (FN8); the date from which it applies; whether it is a change that matters ([FR11](#31-the-rules)); and, from the second version on, one line that says what changed. That line is legal wording and is written with the version (FN9). Settings, under About (#79), shows the list where `about:terms` and `about:privacy` are, and marks in it, from the record, the terms the person accepted and the notice they were shown, with the dates. For a correction of wording this list is the only place that tells of it. How the list is laid out, and its words, are #79's. Whether the browser also carries the full text of earlier versions, or only this list beside the archive of #178, is open ([follow-up 1](#17-proposed-follow-ups)).
 
 ### 5.3 A full text
 
 ```text
 +----------------------------------------------------------------------------+
 | Terms of use                                                               |
-| Version: terms-0000                                                        |
+| Version: terms-0001                                                        |
 |                                                                            |
 |   [PLACEHOLDER: the full terms of use. To be written by a lawyer and the   |
 |   owner.]                                                                  |
@@ -239,7 +305,7 @@ On the screen the public address is shown as text, with a button that copies it.
 |   .                                              (the text scrolls here)   |
 |   .                                                                        |
 |                                                                            |
-| This text is also at https://example.org/terms/terms-0000                  |
+| This text is also at https://example.org/terms/terms-0001                  |
 |                                                                            |
 | [ Back ]                                                  [ Copy address ] |
 +----------------------------------------------------------------------------+
@@ -259,12 +325,51 @@ This is not wording. It is a list of what the product does, taken from [the road
 
 | Fact | Where it is stated |
 | --- | --- |
-| The browser sends no telemetry. A crash report is sent only if the person says yes to that report | The roadmap; [section 5.12 of the UX direction](ux-direction.md#512-updates-and-attention) |
+| The browser sends no telemetry. A crash report is sent only if the person says yes to that report | The roadmap; [section 5.12 of the UX direction](ux-direction.md#512-updates-and-attention); #177, which is to specify the report |
 | The interface itself sends nothing: opening a window, a tab, the settings or the address field causes no request | [Principle 4 of the UX direction](ux-direction.md#51-principles) |
 | A search sends the text to Qwant when the person presses Enter. Suggestions while typing are off until the person turns them on, and then each change of the text is sent to Qwant | [The address field](ux/address-field.md#55-what-a-search-sends), sections 5.5 and 6 |
 | Every site a person visits sees their IP address and the browser's honest name and version | The roadmap |
-| The mode, the acceptance and its date are kept on the computer and sent to nobody | FR9 |
-| How the browser checks for updates, and how the blocker's lists are brought up to date, is not specified yet. The roadmap commits to update checks that carry no identifier | The roadmap's compliance table; [follow-up 3 of the site button](ux/site-button.md#15-proposed-follow-ups) |
+| The mode, and the record of which terms were accepted and which notice was shown, with the dates, are kept on the computer and sent to nobody | FR9 |
+| How the browser checks for updates, and how the blocker's lists are brought up to date, is to be specified in a document of its own (#176). The roadmap commits to update checks that carry no identifier. The notice, and the sentence "neither sends anything about you to the makers of this browser", are compared with that specification line by line before release ([FX5](#12-every-word-of-the-screen)). (Changed after the legal review: this row used to say only that neither was specified) | #176; the roadmap's compliance table; [follow-up 3 of the site button](ux/site-button.md#15-proposed-follow-ups) |
+
+### 5.5 Step 1, shown again
+
+(Changed after the legal review: a new section. The rule is [FR11](#31-the-rules).)
+
+```text
++----------------------------------------------------------------------------+
+| The terms of use have changed                                              |
+|                                                                            |
+| What has changed                                                           |
+|   Terms of use: [the line that says what changed, which comes with         |
+|   terms-0002 in the list of versions]                                      |
+|                                                                            |
+| Privacy notice                                                             |
+|   ... the short notice and its button, as in section 5.1 ...               |
+|                                                                            |
+| Terms of use                                                               |
+|   ... the lines about the terms and their button, as in section 5.1 ...    |
+|                                                                            |
+| [PLACEHOLDER: the sentence that says what choosing "Accept and continue"   |
+| means: that the person agrees to the terms of use, and that the privacy    |
+| notice is information. To be written by a lawyer and the owner.]           |
+|                                                                            |
+| If you quit, nothing on this computer changes and nothing is sent. Your    |
+| bookmarks, history and settings stay as they are.                          |
+|                                                                            |
+| [ Quit ]                                           [ Accept and continue ] |
++----------------------------------------------------------------------------+
+```
+
+The drawing shows the step after an update that brought new terms. The identifier is made up. The line in square brackets stands for the line that comes with that version in the list of versions ([FN13](#52-the-rules)). The two parts in the middle are those of section 5.1, cut short here.
+
+| What changed | Heading, and title of the window | Under "What has changed" | The sentence on what accepting means | Buttons |
+| --- | --- | --- | --- | --- |
+| The terms | "The terms of use have changed" | One line for each version of the terms that matters | shown | "Quit", "Accept and continue" |
+| Only the privacy notice | "The privacy notice has changed" | One line for each version of the notice that matters | left out | "Quit", "Continue" |
+| Both | "The terms of use and the privacy notice have changed" | The lines of both, those of the terms first | shown | "Quit", "Accept and continue" |
+
+The two buttons that open the full texts work as always, and keys and focus are those of step 1 ([section 10.2](#102-focus-order)). The table was produced by the model, like the drawing. The three headings, "What has changed", "Continue" and the sentence about quitting are proposals in plain words, like every string that is not legal wording. A person will lean on them when deciding whether to accept, so they go to the lawyer for a reading with the texts ([follow-up 8](#17-proposed-follow-ups)).
 
 ## 6. Step 2: the protection mode
 
@@ -387,7 +492,7 @@ So that it can be seen what the choice does not touch. These are the commitments
 | What a private window forgets | the same in both modes; the four settings of the mode apply in private windows too (FP5) | Nothing because of the mode | [The UX direction](ux-direction.md#58-private-windows), section 5.8 |
 | The name the browser gives to sites | its own, honest name | The same name in both modes | The roadmap's privacy commitments |
 
-Two things are not specified anywhere yet, and must be the same in both modes when they are: how the browser checks for updates, and how the blocker's lists are brought up to date.
+Two things are still to be specified, in a document of their own (#176), and must be the same in both modes: how the browser checks for updates, and how the blocker's lists are brought up to date. (Changed after the legal review: the sentence now says where.)
 
 ### 7.3 The rules
 
@@ -464,7 +569,7 @@ The switch itself deletes nothing, but it sets a deletion going that the person 
 
 **FC8. A list of sites to keep.** The setting `site_data.keep_for_sites` is a list of site names, empty at first. While `site_data.clear_on_close` is on, the cookies and site data of a site on the list are not deleted at close. The list keeps a site's own data, not that of the sites shown inside it. It is edited in Settings, under the four settings; the proposal for the panel is a switch in its section about the site's data, shown in Privacy first only, as LibreWolf has in its address bar[15] (follow-up 3). The list is kept when the person switches to User-friendly, where it does nothing, so that it is there if they switch back.
 
-**FC9. "When the browser closes" means when the program ends,** however it ends. The deletion is done as the last window closes. If the program ended without doing it (a crash, a power cut, the process killed), it is done at the next start, before any page is loaded and before any request is made. Tabs that the browser brings back after a crash therefore come back signed out. Private windows are not affected: what they store goes when the last private window closes, in both modes.
+**FC9. "When the browser closes" means when the program ends,** however it ends. The deletion is done as the last window closes. If the program ended without doing it (a crash, a power cut, the process killed), it is done at the next start, before any page is loaded and before any request is made. Tabs that the browser brings back after a crash therefore come back signed out. One start waits longer (changed after the legal review): while step 1 is shown again nothing in the profile is changed ([FR11](#31-the-rules)), so a deletion that is owed is done when that step is finished, still before any page is loaded and before any request is made. If the person quits at that step, the deletion stays owed. Private windows are not affected: what they store goes when the last private window closes, in both modes.
 
 **FC10. What is deleted and what is not.** Deleted, for every site not on the list: its cookies, the storage its pages can write to, the cached copies of its files, and a user name and password that the browser remembers for it from a sign-in box that the browser itself draws. Not deleted: history, bookmarks, the list of downloads, the answers to permission questions, the list of sites where blocking is off, and the list of sites to keep. These are the person's records, not the site's, by the same line that [rule SD2 of the site button](ux/site-button.md#57-the-sites-data) draws.
 
@@ -525,7 +630,7 @@ The welcome page is #78's. [Section 5.13 of the UX direction](ux-direction.md#51
 
 **FH1. The welcome page comes after the screen, in the browser's first window.** When the screen is finished (FM10), or when the installer asked both steps (FI2), the browser's ordinary window opens with the welcome page in its first tab. It never opens before the screen, beside it or inside it.
 
-**FH2. Once.** The welcome page opens on the start that finished the screen, or that took the installer's hand-over, and on no later start (row 10 of section 3.3). What happens if the person closes it at once is #78's; this document asks only that it does not come back.
+**FH2. Once.** The welcome page opens on the start that finished the screen, or that took the installer's hand-over, and on no later start (row 10 of section 3.3), not after step 1 shown again either ([FR11](#31-the-rules)). What happens if the person closes it at once is #78's; this document asks only that it does not come back.
 
 **FH3. An address the browser was started with opens in a second tab, in front.** The person asked for that page, so it is the one they see; the welcome page is the first tab, behind it. This is a judgement, and #78 may put it the other way round (run 12 of section 10.3).
 
@@ -572,8 +677,10 @@ The keys on a mode are those of the W3C's pattern for a group of which one is ch
 | The full terms | the heading | the text, "Copy address", "Back" | the text again | back to step 1, with focus on "Read the full terms of use" |
 | Step 2 | the heading | the two modes, "Compare the two modes", "Quit", "Back", "Start browsing" | the two modes again | does nothing |
 | The comparison | the heading | the table, "Back" | the table again | back to step 2, with focus on "Compare the two modes" |
+| Step 1, shown again because the terms changed | the heading | "Read the full privacy notice", "Read the full terms of use", "Quit", "Accept and continue" | "Read the full privacy notice" again | does nothing |
+| Step 1, shown again because only the privacy notice changed | the heading | "Read the full privacy notice", "Read the full terms of use", "Quit", "Continue" | "Read the full privacy notice" again | does nothing |
 
-"The two modes" are one stop for Tab, as the pattern has it: focus goes to the chosen mode, or to the first if none is chosen,[2] and the arrow keys move between the two. When the installer asked step 1, step 2 has no "Back" and the order is otherwise the same.
+"The two modes" are one stop for Tab, as the pattern has it: focus goes to the chosen mode, or to the first if none is chosen,[2] and the arrow keys move between the two. When the installer asked step 1, step 2 has no "Back" and the order is otherwise the same. The last two rows are step 1 shown again (FR11): the same four stops, with "Continue" in the place of "Accept and continue" when only the notice changed.
 
 **FK4. "Back" returns focus to where the person came from:** from a full text to the button that opened it, and from the comparison to "Compare the two modes".[3] Going from one step to the other is a new view, and focus is on its heading.
 
@@ -589,7 +696,7 @@ The keys on a mode are those of the W3C's pattern for a group of which one is ch
 
 ### 10.3 The screen from the keyboard, worked
 
-Each row starts from a new profile and the screen just opened, with focus on the heading of step 1, and gives the keys in the order pressed. "Close" stands for the system's key for closing the window. The date and the identifiers are made up. Produced by the model, which fails if a run ends somewhere else than was meant, if a run that did not reach the end wrote anything, or if any run sent anything.
+Rows 1 to 14 start from a new profile and the screen just opened, with focus on the heading of step 1. Rows 15 to 18, added after the legal review, start from a profile whose record is that of row 9, in a later version of the browser that shows step 1 again ([FR11](#31-the-rules)). Each row gives the keys in the order pressed. "Close" stands for the system's key for closing the window. The dates and the identifiers are made up. Produced by the model, which fails if a run ends somewhere else than was meant, if a run that did not reach the end wrote anything, if any run sent anything, or if a run of step 1 shown again changed anything in the record but its new, last entry.
 
 | # | The person | Keys | Ends | Written to the profile | Sent | Opened |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -601,14 +708,18 @@ Each row starts from a new profile and the screen just opened, with focus on the
 | 6 | Accepts, then quits at step 2 | Tab, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
 | 7 | Accepts, chooses Privacy first, then closes the window | Tab, Tab, Tab, Tab, Enter, Tab, Down, Close | The program has ended | nothing | nothing | nothing |
 | 8 | Accepts, and presses "Start browsing" with nothing chosen | Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | Still on step 2; the message "Choose User-friendly or Privacy first to continue."; focus on the two modes | nothing | nothing | nothing |
-| 9 | Accepts, chooses User-friendly with Space, starts | Tab, Tab, Tab, Tab, Enter, Tab, Space, Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode user-friendly, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
-| 10 | Accepts, chooses Privacy first with the Down key, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
-| 11 | Accepts, chooses Privacy first, goes back to step 1, accepts again, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
-| 12 | Was started with an address, and finishes | Tab, Tab, Tab, Tab, Enter, Tab, Space, Shift+Tab, Enter | The browser's window is open | the record: mode user-friendly, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page, then `https://example.org/guide/start` |
+| 9 | Accepts, chooses User-friendly with Space, starts | Tab, Tab, Tab, Tab, Enter, Tab, Space, Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode user-friendly; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 10 | Accepts, chooses Privacy first with the Down key, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 11 | Accepts, chooses Privacy first, goes back to step 1, accepts again, starts | Tab, Tab, Tab, Tab, Enter, Tab, Down, Tab, Tab, Tab, Enter, Tab, Tab, Tab, Tab, Enter, Shift+Tab, Enter | The browser's window is open | the record: mode privacy-first; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 12 | Was started with an address, and finishes | Tab, Tab, Tab, Tab, Enter, Tab, Space, Shift+Tab, Enter | The browser's window is open | the record: mode user-friendly; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page, then `https://example.org/guide/start` |
 | 13 | Was started with an address, and quits | Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
-| 14 | The installer asked for the mode only; accepts | Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode privacy-first, texts terms-0001 and privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 14 | The installer asked for the mode only; accepts | Tab, Tab, Tab, Tab, Enter | The browser's window is open | the record: mode privacy-first; accepted terms-0001, shown privacy-0001, 2026-12-10 | nothing | the welcome page |
+| 15 | Step 1 is shown again because the terms changed; accepts | Tab, Tab, Tab, Tab, Enter | The browser's window is open | one more entry in the record: accepted terms-0002, shown privacy-0001, 2027-03-01 | nothing | what an ordinary start opens |
+| 16 | Step 1 is shown again because the terms changed; quits | Tab, Tab, Tab, Enter | The program has ended | nothing | nothing | nothing |
+| 17 | Step 1 is shown again because only the privacy notice changed; continues | Tab, Tab, Tab, Tab, Enter | The browser's window is open | one more entry in the record: shown privacy-0002, 2027-03-01 | nothing | what an ordinary start opens |
+| 18 | Step 1 is shown again, and the browser was started with an address; closes the window | Close | The program has ended | nothing | nothing | nothing |
 
-Rows 1 and 2 are FL3 and the Escape row of section 10.1: neither key does anything when the screen opens. Rows 6 and 7 are FR5: accepting and then quitting writes nothing. Row 8 is FM8. Row 11 is FM9. Row 14 is a start in which the installer handed over a mode and step 1 still had to be asked (row 5 of section 3.3).
+Rows 1 and 2 are FL3 and the Escape row of section 10.1: neither key does anything when the screen opens. Rows 6 and 7 are FR5: accepting and then quitting writes nothing. Row 8 is FM8. Row 11 is FM9. Row 14 is a start in which the installer handed over a mode and step 1 still had to be asked (row 5 of section 3.3). Rows 15 to 18 are FR11: finishing the step adds one entry and changes nothing else, and quitting or closing the window leaves the record as it was. In row 17 nothing is accepted, and the entry says only which notice was shown.
 
 ## 11. What a screen reader is given
 
@@ -616,10 +727,11 @@ Screen-reader support does not gate the first release (decision 5), and the rout
 
 | Part | Type | Name | Description |
 | --- | --- | --- | --- |
-| The window | `Window` | "Before you start" and the application's name | |
-| The heading of a view | `Heading` | Its text | On a step: "Step 1 of 2", or "Step 2 of 2" |
-| "Quit" | `Button` | Quit | "If you quit, nothing is saved on this computer and nothing is sent." |
-| "Accept and continue" | `Button` | Accept and continue | The sentence that says what accepting means (a placeholder today) |
+| The window | `Window` | "Before you start" and the application's name; at step 1 shown again, the heading of that step and the application's name | |
+| The heading of a view | `Heading` | Its text | On a step: "Step 1 of 2", or "Step 2 of 2". At step 1 shown again: the lines under "What has changed" |
+| "Quit" | `Button` | Quit | "If you quit, nothing is saved on this computer and nothing is sent." At step 1 shown again, the sentence of FR11 in its place |
+| "Accept and continue" | `Button` | Accept and continue | The string `s1_accept_meaning`, whatever its approved text is: the sentence that says that the person agrees to the terms of use, and that the privacy notice is information. A placeholder today (changed after the legal review) |
+| "Continue", at step 1 shown again when only the notice changed | `Button` | Continue | The lines under "What has changed" |
 | "Read the full privacy notice", "Read the full terms of use", "Compare the two modes", "Back", "Copy address", "Start browsing" | `Button` | The words that are drawn | |
 | The two modes | `RadioGroup` | Protection mode | The two lines above the choices |
 | Each mode | `RadioButton`, with whether it is chosen | User-friendly; Privacy first | Its paragraph, the warning included |
@@ -640,7 +752,7 @@ None of this has been heard through a screen reader, and whether one reads a des
 
 **FX2. English only** (decision 7). No other language is planned for the first release, and there is no language setting. Keeping the text in one module keeps a translation possible later; the legal texts would then need more than a translation, which is the lawyer's matter.
 
-**FX3. No name.** No string holds the name of a product, a project or a company; the screen says "this browser" and "the makers of this browser". The application's name appears once, in the window's title, from its one constant.
+**FX3. No name, except the company's in the legal texts.** (Changed after the legal review: this rule used to forbid every name in every string.) No string holds the name of a product or of a project; the screen says "this browser" and "the makers of this browser". The strings that are legal wording (FN9) are the exception, for one name: they name the company that publishes the browser, wherever their writers need it, and the two full texts also give its registered details and an address to write to. Which details those are is for the writers of the texts, and the owner supplies them. No other string holds the company's name. The application's name appears once, in the window's title, from its one constant.
 
 **FX4. No mention of donations** in any string, description or message (decision 4).
 
@@ -648,27 +760,30 @@ None of this has been heard through a screen reader, and whether one reads a des
 
 | The screen says | True because | Checked by |
 | --- | --- | --- |
-| "If you quit, nothing is saved on this computer and nothing is sent." | FR2, FR5 | FT2 |
+| "If you quit, nothing is saved on this computer and nothing is sent." | FR2, FR5. In the installer: FI1 and FI5 (changed after the legal review) | FT2; in the installer, a test of its own when there is an installer |
+| "If you quit, nothing on this computer changes and nothing is sent. Your bookmarks, history and settings stay as they are." | FR11 | FT2 and FT11 |
 | "Both modes block ads and trackers" | `blocking.enabled` is on in both (section 7.2). It needs the blocker, which the roadmap builds in phase 2 | [Test ST3 of the site button](ux/site-button.md#113-st3-the-count-the-switch-and-the-reload-in-the-window), run once in each mode |
-| "neither sends anything about you to the makers of this browser" | No telemetry; a crash report only on a yes. It has to be looked at again when update checks are specified | The owner and the lawyer, before release |
+| "neither sends anything about you to the makers of this browser" | No telemetry; a crash report only on a yes. Update checks and the updating of the blocker's lists must leave it true as well, and they are not specified yet (#176). The sentence is not shipped before that specification exists and the two have been compared. (Changed after the legal review: this row used to say only that the sentence has to be looked at again) | Against the specification of #176, line by line, by the owner and the lawyer before release; and by that specification's own test that a check carries no identifier |
 | "You can change the mode later in Settings, under Privacy and protection." | FC1 | FT7 |
 | The six sentences of the two descriptions | Section 6.3 | FT6 |
 | "Some sites will not work properly, and some logins will not be kept." | Embedded sites get no cookies; cookies are deleted at close | FT6 |
+
+**FX6. The three short strings take the approved drafts.** (Changed after the legal review: a new rule.) `s1_privacy_short`, `s1_terms_short` and `s1_accept_meaning` have been drafted (#172). When a lawyer and the owner have approved the drafts, the three strings take those texts as they are, with nothing shortened or reworded on the way, and together with the two full texts: `s1_privacy_short` under the identifier of the notice, and `s1_terms_short` and `s1_accept_meaning` under that of the terms (FN8). That the sentence about accepting is counted with the terms is a judgement. Until then the placeholders below stay, and each says what belongs in its place.
 
 The table of every string, printed by the model from the list it uses for the drawings:
 
 | Name | Text | Where |
 | --- | --- | --- |
 | `window_title` | Before you start | The title of the window, followed by the application's name, which comes from the one constant that holds it |
-| `step` | Step {n} of {total} | Top right of both steps; when the installer has answered one step, the line is left out |
+| `step` | Step {n} of {total} | Top right of both steps; left out when the installer has answered one step, and at step 1 shown again |
 | `s1_heading` | Before you start | Step 1, heading |
 | `s1_privacy_heading` | Privacy notice | Step 1, heading of the first part |
-| `s1_privacy_short` | [PLACEHOLDER: the short privacy notice, in a few plain sentences. To be written by a lawyer and the owner.] | Step 1, the short notice |
+| `s1_privacy_short` | [PLACEHOLDER: the short privacy notice, about eight lines of plain sentences. To be written by a lawyer and the owner.] | Step 1, the short notice |
 | `s1_read_privacy` | Read the full privacy notice | Step 1, button |
 | `s1_terms_heading` | Terms of use | Step 1, heading of the second part |
-| `s1_terms_short` | [PLACEHOLDER: one or two sentences that say what the terms of use are. To be written by a lawyer and the owner.] | Step 1, under that heading |
+| `s1_terms_short` | [PLACEHOLDER: a few lines that say what the terms of use are. To be written by a lawyer and the owner.] | Step 1, under that heading |
 | `s1_read_terms` | Read the full terms of use | Step 1, button |
-| `s1_accept_meaning` | [PLACEHOLDER: the sentence that says what choosing "Accept and continue" means. To be written by a lawyer and the owner.] | Step 1, above the buttons |
+| `s1_accept_meaning` | [PLACEHOLDER: the sentence that says what choosing "Accept and continue" means: that the person agrees to the terms of use, and that the privacy notice is information. To be written by a lawyer and the owner.] | Step 1, above the buttons |
 | `quit_note` | If you quit, nothing is saved on this computer and nothing is sent. | Both steps, above the buttons |
 | `quit` | Quit | Both steps, button |
 | `accept` | Accept and continue | Step 1, button |
@@ -681,6 +796,12 @@ The table of every string, printed by the model from the list it uses for the dr
 | `full_address` | This text is also at {address} | Both full texts, under the text |
 | `copy_address` | Copy address | Both full texts, button |
 | `address_copied` | Address copied. | Both full texts, said after the button is pressed |
+| `again_heading_terms` | The terms of use have changed | Step 1 shown again (FR11), heading and title of the window, when the terms changed |
+| `again_heading_privacy` | The privacy notice has changed | Step 1 shown again, heading and title of the window, when only the privacy notice changed |
+| `again_heading_both` | The terms of use and the privacy notice have changed | Step 1 shown again, heading and title of the window, when both changed |
+| `again_what` | What has changed | Step 1 shown again, above the lines that say what changed |
+| `quit_note_again` | If you quit, nothing on this computer changes and nothing is sent. Your bookmarks, history and settings stay as they are. | Step 1 shown again, above the buttons, in the place of `quit_note` |
+| `continue` | Continue | Step 1 shown again, button, in the place of `accept` when only the privacy notice changed |
 | `s2_heading` | Choose a protection mode | Step 2, heading |
 | `s2_intro` | Both modes block ads and trackers, and neither sends anything about you to the makers of this browser. You can change the mode later in Settings, under Privacy and protection. | Step 2, under the heading |
 | `mode_group` | Protection mode | Step 2, the name of the group of two choices |
@@ -712,7 +833,7 @@ The table of every string, printed by the model from the list it uses for the dr
 | `cmp_makers` | Sent to the makers of this browser | The comparison, row 5 |
 | `cmp_makers_both` | Nothing | The comparison, row 5, both modes |
 
-The braces mark a place for a value. Fifty-two strings, five of them placeholders. The model fails if a string mentions donations, holds a name, or is legal wording without the mark.
+The braces mark a place for a value. Fifty-eight strings, five of them placeholders. Six were added after the legal review, for step 1 shown again: the four whose names begin with `again_`, `quit_note_again` and `continue`. The three short placeholders now say more exactly what belongs in their place. The model fails if a string mentions donations, if a string holds the name of the product or of the project, if a string that is not legal wording holds the company's name, or if legal wording is without the mark.
 
 ## 13. Tests
 
@@ -722,7 +843,7 @@ Every row of [section 3.3](#33-worked-starts) is a test of the function that dec
 
 ### 13.2 FT2: nothing written, nothing sent
 
-The method of [test T1 of the address field](ux/address-field.md#91-t1-typing-with-default-settings-causes-no-network-request): the program is watched from outside. It is started with a profile folder that does not exist, on a machine with a network. A script goes to step 2, opens both full texts and the comparison, copies an address, goes back to step 1, and quits. Afterwards the profile folder must not exist, no other file may have been made or changed by the program, and the log must show no network connection. The control is a second run that finishes the screen: the profile folder exists and holds the record. The same run, watched, shows what the browser sends when it then opens its window on the welcome page, which should be nothing ([principle 4 of the UX direction](ux-direction.md#51-principles)).
+The method of [test T1 of the address field](ux/address-field.md#91-t1-typing-with-default-settings-causes-no-network-request): the program is watched from outside. It is started with a profile folder that does not exist, on a machine with a network. A script goes to step 2, opens both full texts and the comparison, copies an address, goes back to step 1, and quits. Afterwards the profile folder must not exist, no other file may have been made or changed by the program, and the log must show no network connection. The control is a second run that finishes the screen: the profile folder exists and holds the record. The same run, watched, shows what the browser sends when it then opens its window on the welcome page, which should be nothing ([principle 4 of the UX direction](ux-direction.md#51-principles)). The same is done for step 1 shown again (FR11): the program is started with a finished profile and a list of versions that brings the step back, and is quit there. Afterwards every file of the profile must be as it was, byte for byte, and the log must show no network connection.
 
 ### 13.3 FT3: the keyboard, in the window
 
@@ -734,7 +855,7 @@ When step 2 opens, the state of both choices is read and neither is chosen. The 
 
 ### 13.5 FT5: the words
 
-Of the text module: no string of the screen contains "donat", in any capitals (FX4); none contains the application's name or the project's (FX3); the strings of the installer's steps are the same strings (FI1). Of a release build only: no string contains "PLACEHOLDER" (FN9). While the legal texts are missing, this last check fails, and that is its purpose: the screen cannot be released with a placeholder on it.
+Of the text module: no string of the screen contains "donat", in any capitals (FX4); none contains the application's name or the project's, and none but the strings that are legal wording contains the company's (FX3; changed after the legal review); the strings of the installer's steps are the same strings (FI1). Of a release build only: no string contains "PLACEHOLDER" (FN9), and neither does the list of versions, `TERMS.txt`, `PRIVACY.txt` or the help of the headless program. While the legal texts are missing, this last check fails, and that is its purpose: the screen cannot be released with a placeholder on it. Also of a release build: `TERMS.txt` and `PRIVACY.txt` hold the same texts as the two views of section 5.3, the first line of each is its identifier, and the two identifiers have the form of FN8 and are the last of the list of versions (FN7, FN13).
 
 ### 13.6 FT6: what the modes do
 
@@ -756,7 +877,7 @@ In the window, the rows of section 8.3: after each switch, the four settings, wh
 
 ### 13.8 FT8: the hand-over
 
-Rows 2 and 4 to 7 of section 3.3, with a hand-over written by the test in the place the installer will use. Row 2 must open the browser's window without showing the screen, and the hand-over must be gone afterwards (FI2).
+Rows 2, 4 to 7 and 21 of section 3.3, with a hand-over written by the test in the place the installer will use. Row 2 must open the browser's window without showing the screen, and the hand-over must be gone afterwards (FI2).
 
 ### 13.9 FT9: sizes
 
@@ -765,6 +886,10 @@ Both steps, a full text and the comparison, at 100%, 150% and 200% scaling, with
 ### 13.10 FT10: names and types
 
 Once the window builds the tree of [the route for screen readers](accessibility-route.md): a test that reads the tree and compares it with the table of section 11.
+
+### 13.11 FT11: step 1 shown again
+
+(Changed after the legal review: a new test.) Rows 13 to 20 of section 3.3 as tests of the function that decides what a start shows, each with a record and a list of versions that the test supplies. Then, in the window, runs 15 to 18 of section 10.3. After run 15 the record has one entry more and is otherwise the same. After runs 16 and 18 it is the same, byte for byte. After run 17 the new entry names a notice and no terms. In every run no browser window was opened, and nothing was sent, before the step was finished (FR11).
 
 ## 14. What this needs from the browser's engine and the window
 
@@ -790,7 +915,7 @@ The code was read on `dev` at commit `bb29cb4217`, on 10 December 2026. It was r
 | `connections.https_only` | `off`, `on` | the mode's value | The same |
 | `fingerprinting.protection` | `standard`, `strict` | the mode's value; neither does anything yet (FP6) | Not shown until there is a protection |
 | `site_data.keep_for_sites` | a list of site names | empty | Settings, Privacy and protection (FC8); the panel of the site button, if follow-up 3 is taken up |
-| The record (FR9) | finished or not; the two identifiers; the date; who asked | none | Nowhere. It is written once |
+| The record (FR9) | finished or not; the mode; and for each time step 1 was finished: the terms accepted then, if any were, the notice shown, the date, and who asked | none | Nowhere. It is written when the screen is finished, and gains one entry when step 1 shown again is finished (FR11). About shows what it holds (FN13) |
 
 The names are proposals for #79, which owns how settings are named and stored. `protection.mode` is the setting that [section 13 of the site button](ux/site-button.md#13-settings-this-specification-needs) left to this document to name.
 
@@ -798,58 +923,69 @@ There is no setting for showing the screen again, for skipping it, or for hiding
 
 ## 16. For the owner, and for the lawyer
 
-**No decision is needed to build the screen.** It cannot be released until the legal texts exist (FN9), and what the two modes say cannot be released before the engine can do it (FP4). Seven things are the owner's to know or to weigh.
+**No decision is needed to build the screen.** It cannot be released until the legal texts are approved (FN9), and what the two modes say cannot be released before the engine can do it (FP4). Eight things are the owner's to know or to weigh. The orchestrator decided the first seven on 10 December 2026, the owner having asked the team to go by its own recommendations ([the comment on #129](https://github.com/Preckster/project-sisu/issues/129#issuecomment-7597078053)); each decision stands under its note. Note 8 is new.
 
-1. **The words are proposals.** Every sentence of the screen is in section 12. The tone of voice is the owner's; a change of words must not change what a sentence states, and the two descriptions must stay equal in weight (FM3, FM4).
-2. **History is kept in Privacy first.** The issue's working decision names cookies and site data. This document does not add history, on the judgement that the private window is the tool for forgetting where one has been (section 7.4). If Privacy first should also forget history at close, that is one more row in section 7.1 and one more sentence in the description.
-3. **Whether changed terms are shown again.** By FR1, a person who has finished the screen never sees it again. If the terms or the notice change in an update, the browser could show step 1 once more; the record holds what is needed to know (FN8). That would add a row to the list of times the browser speaks first ([section 5.12 of the UX direction](ux-direction.md#512-updates-and-attention)), so it is the owner's decision, on the lawyer's advice. Nothing here builds it.
-4. **Whether User-friendly should also ask before a public page without encryption.** Google announced that Chrome would do so by default from October 2026, and reported fewer than one warning a week for the median person in its trial.[17] Whether that default has arrived was not checked in a running Chrome; Chrome's help page still described the setting as one to turn on.[18] This document keeps the issue's working decision: the question is asked in Privacy first only.
-5. **The headless program.** It has no window, so it cannot show this screen (FR10). Whether its users accept terms, and how, is not answered here.
-6. **The public addresses of the two texts need a website.** The roadmap lists the domain as an open question. Until there is one, the line "This text is also at ..." and its button are left out of the view of section 5.3, and FN7 has three ways, not four.
-7. **Cookies of embedded sites in User-friendly need the larger piece of engine work.** Keeping them apart is harder to build than refusing them (section 14). If only refusing is ready for the first release, the two modes would not differ in that setting, and by FP4 its sentence leaves both descriptions. The alternative, refusing them in both modes until partitioning exists, is what WebKit's makers described for Safari in 2020[9] and would be honest too; it breaks more sites in the mode that is named for not doing so.
+1. **The words are proposals.** Every sentence of the screen is in section 12. The tone of voice is the owner's; a change of words must not change what a sentence states, and the two descriptions must stay equal in weight (FM3, FM4). **Decided:** the proposed sentences stand.
+2. **History is kept in Privacy first.** The issue's working decision names cookies and site data. This document does not add history, on the judgement that the private window is the tool for forgetting where one has been (section 7.4). If Privacy first should also forget history at close, that is one more row in section 7.1 and one more sentence in the description. **Decided:** kept, as written.
+3. **Whether changed terms are shown again.** **Decided, and now specified** (changed after the legal review): step 1 is shown again, once, when the terms or the notice change in a way that matters ([FR11](#31-the-rules)). It adds a row to the list of times the browser speaks first ([section 5.12 of the UX direction](ux-direction.md#512-updates-and-attention)); that document is not changed here ([follow-up 14](#17-proposed-follow-ups)).
+4. **Whether User-friendly should also ask before a public page without encryption.** Google announced that Chrome would do so by default from October 2026, and reported fewer than one warning a week for the median person in its trial.[17] Whether that default has arrived was not checked in a running Chrome; Chrome's help page still described the setting as one to turn on.[18] This document keeps the issue's working decision: the question is asked in Privacy first only. **Decided:** as written.
+5. **The headless program.** It has no window, so it cannot show this screen (FR10). **Decided:** it goes with question 9 below. Since the legal review, the two texts reach the people who run a published build of it by notice: two commands, a line in its help and version output, and the files in every package ([its own page](../headless.md#the-terms-of-use-and-the-privacy-notice); changed after the legal review). Whether notice is enough is one of the two questions below that are left to a qualified lawyer.
+6. **The public addresses of the two texts need a website.** The roadmap lists the domain as an open question. Until there is one, the line "This text is also at ..." and its button are left out of the view of section 5.3, and FN7 has three ways, not four. **Decided:** left out until there is a domain.
+7. **Cookies of embedded sites in User-friendly need the larger piece of engine work.** Keeping them apart is harder to build than refusing them (section 14). If only refusing is ready for the first release, the two modes would not differ in that setting, and by FP4 its sentence leaves both descriptions. The alternative, refusing them in both modes until partitioning exists, is what WebKit's makers described for Safari in 2020[9] and would be honest too; it breaks more sites in the mode that is named for not doing so. **Decided:** refused in both modes until partitioning exists; the modes differ in this setting once it is built. Sections 6 and 7 describe the screen with partitioning built, and are not changed by the decision: until then FP4 keeps the setting and its two sentences off the screen.
+8. **A person who does not accept changed terms cannot use that version.** (Changed after the legal review: a new note.) Step 1 shown again has no way past it but its right-hand button (FR11). Two things follow, and both are for the owner to weigh before the first change that matters is published. First, such a person keeps their profile on the computer but cannot open it with this version, so they cannot reach their bookmarks to take them elsewhere. This document recommends a way to save the bookmarks as a file from that step, without accepting ([follow-up 15](#17-proposed-follow-ups)); it is not specified here. Second, a version that carries changed terms also carries its security fixes, and those reach nobody who declines. So changes that matter should be rare, and where it can be done they should not come in a release that exists to fix a flaw.
 
-**Questions for the lawyer.** They are questions, not answers, and nothing in this document depends on which way they fall, except where a rule says so.
+**The questions for the lawyer.** The team's legal counsel has been through all nine (#172). Its memo is kept privately; [its comment on #172](https://github.com/Preckster/project-sisu/issues/172#issuecomment-7597923234) gives the state of each question, which the table repeats, with what this document says as a result. "Answered" means that the review gives an answer the screen can be built against. "For a lawyer" means that it gives a provisional answer, which a qualified lawyer has to settle. All nine answers, and both texts, go to a qualified lawyer before any release.
 
-1. Is pressing "Accept and continue" enough to accept the terms, or is a tick box, or reading to the end, needed (FN5)?
-2. Does the project need to be able to show that a person accepted? The record stays on the person's computer (FR9), and telling the makers would break the commitment that nothing is sent.
-3. Does acceptance in the installer count for the browser, and only for the account that gave it (FI2)? What of an installation made by an administrator for other people (FI3)?
-4. Is the short notice on step 1 the notice itself or a summary of it, and which holds if they differ?
-5. What has to happen when the texts change (note 3 above)?
-6. Is there an age below which a person cannot accept, and does the screen have to ask?
-7. Are English-only texts enough in each place where the browser is offered (decision 7)?
-8. Does quitting need to do more than end the program: for instance, must the installer then remove what it installed (FI5)?
-9. Do the terms apply to the headless program, and how are they brought to its users (note 5 above)?
+| # | Question | State | In this document |
+| --- | --- | --- | --- |
+| 1 | Is pressing "Accept and continue" enough to accept the terms, or is a tick box, or reading to the end, needed (FN5)? | Answered | FN5 stands: a button, no tick box, no gate |
+| 2 | Does the project need to be able to show that a person accepted? | Answered | The record stays on the person's computer and is sent to nobody. It now says which terms were accepted and which notice was shown, each time (FR9), and every published version of the texts is kept (#178) |
+| 3 | Does acceptance in the installer count for the browser, and only for the account that gave it (FI2)? What of an installation made by an administrator for other people (FI3)? | Answered | FI2 to FI4 stand: the hand-over counts for the account that gave it, and every other account is asked at its first start |
+| 4 | Is the short notice on step 1 the notice itself or a summary of it, and which holds if they differ? | Answered | The short text and the full text are one text under one identifier, and are changed only together (FN8) |
+| 5 | What has to happen when the texts change? | Answered | FR11, FN13 and section 5.5 |
+| 6 | Is there an age below which a person cannot accept, and does the screen have to ask? | Answered | The screen asks no age (FN12) |
+| 7 | Are English-only texts enough in each place where the browser is offered (decision 7)? | For a lawyer | FX2 stands: English only |
+| 8 | Does quitting need to do more than end the program: for instance, must the installer then remove what it installed (FI5)? | Answered | FN10 stands for the browser. In the installer the two steps come first, or cancelling removes everything (FI1, FI5) |
+| 9 | Do the terms apply to the headless program, and how are they brought to its users? | For a lawyer | By notice, as [its own page](../headless.md#the-terms-of-use-and-the-privacy-notice) says (FR10) |
 
 ## 17. Proposed follow-ups
 
-None has been filed.
+When this document was merged none had been filed. Since the legal review the orchestrator has filed four issues: #176 (update checks and the blocker's lists), #178 (the archive of the legal texts) and #179 (licences and notices), which items below point to, and #177 (crash reports), which section 5.4 points to. Items 14 to 19 were added after the legal review and have not been filed.
 
-1. **For #79, settings:** the control that switches the mode, with the words of the screen (FC1, FM11); the question before a switch (FC4, FC6); the four settings under it, with "Changed by you" and "Put back" (FC6); the list of sites to keep (FC8); the line about open pages, and whether to offer a button that reloads them (FC5); `about:terms` and `about:privacy` under About (FN7); the names of the settings of section 15.
+1. **For #79, settings:** the control that switches the mode, with the words of the screen (FC1, FM11); the question before a switch (FC4, FC6); the four settings under it, with "Changed by you" and "Put back" (FC6); the list of sites to keep (FC8); the line about open pages, and whether to offer a button that reloads them (FC5); `about:terms` and `about:privacy` under About (FN7); the names of the settings of section 15. Since the legal review: the list of versions of the two texts, with what the person accepted and was shown (FN13), and whether earlier versions can be read in full there; and the page of licences and notices (FN7, #179).
 2. **For #78, the welcome page:** FH1 to FH6. In particular whether the page names the mode that is on, which tab is in front when the browser was started with an address (FH3), and what the page says to a person whose installer asked the questions.
 3. **For #75, the site button:** in Privacy first, the sentence "What sites store is deleted when you close the browser." in the panel's section about the site's data, which that specification already worded; a switch there to keep this one site (FC8); the words ", with your changes" on the line that names the mode (FC7); and what the panel shows for a site that was opened without encryption after the person agreed.
 4. **For #77, the broken-site flow:** the page that asks before a page is opened without encryption in Privacy first; how long an answer holds; which addresses are never asked about, the computer's own at least; and that it is the same page as the one shown when `https:` does not answer.
 5. **For #76, permission prompts:** whether an embedded site may ask the person for its own cookies, as the Storage Access API allows in Safari "with mandatory user control",[9] in which mode, and with what words.
 6. **The engine:** the gaps of section 14, each as its own piece of work: cookies and storage keyed by the site in the address field; refusing them to embedded sites; clearing every kind of storage, by site and for all sites but a list, at exit and after a crash; trying `https:` first; a profile folder made only when the screen is finished; and a survey of what a page can read about the computer, before any fingerprinting protection is promised.
-7. **The installer,** when it is designed: its two steps from the same strings (FI1); where the hand-over is kept so that only the same account reads it (FI2); what a cancelled installation leaves (FI5); silent installs (FI3).
-8. **The legal texts:** written by a lawyer and the owner; their identifiers (FN8); their public addresses (note 6 of section 16); the check on release builds (FT5). The questions of section 16 go with them.
+7. **The installer,** when it is designed: its two steps from the same strings (FI1); where the hand-over is kept so that only the same account reads it (FI2); that the two steps come before anything is installed, or that cancelling removes everything (FI1, FI5; changed after the legal review); silent installs (FI3); whether an installer that updates may ask step 1 again (FR11).
+8. **The legal texts:** drafted in the legal review (#172) and not approved. Still owed: their approval by a lawyer and the owner, with the company's details (FX3); their identifiers (FN8) and the archive of every version (#178); their public addresses (note 6 of section 16); the check on release builds (FT5). The two questions of section 16 that are left to a lawyer go with them, and so do the six strings of step 1 shown again, for a reading (section 5.5).
 9. **Tests and the self-check:** how a test supplies the record for its throwaway profile, so that no person can use the same way to skip the screen (FR10); FT2 on Windows, which has the same open point as [follow-up 3 of the address field](ux/address-field.md#12-proposed-follow-ups).
 10. **For #81, the usability test:** whether people can say, after reading step 2, what will be different tomorrow in each mode; whether the mode that stands first is chosen more often for that reason (FM3); whether "a site shown inside another site" is understood; whether people believe the sentence about quitting; whether they find the mode again in Settings.
 11. **Fingerprinting:** when the browser gains its first protection, the sentence, the row and the test that FP6 asks for.
 12. **Delete the model** in `docs/design/first-run/model/` when the unit tests of section 13.1 exist.
 13. **The mode can be seen from outside.** Decide whether anything should be done about a site being able to tell which mode is on (FP3), or whether saying so is enough.
+14. **For the UX direction:** one more row in its list of the times the browser speaks first (its section 5.12): step 1 shown again after a change that matters (FR11).
+15. **A way out for a person who does not accept changed terms** (note 8 of section 16): saving the bookmarks as a file from step 1 shown again, without accepting. #83 is the issue for bookmarks as a file.
+16. **The headless program:** the two commands, the line in the help and version output, `--version` itself, and the files in every package ([its own page](../headless.md#the-terms-of-use-and-the-privacy-notice)).
+17. **Update checks and the blocker's lists** (#176): when they are specified, the comparison that FX5 asks for, and the row of section 5.4.
+18. **The list of versions as a file** that the build, the browser, the headless program and the archive of #178 all read, and who sets the mark "a change that matters" in it (FR11, FN13).
+19. **The Windows test build** that the checks keep for download since #122 ([docs/shell.md](../shell.md#download-a-windows-build)): whether a build for testers needs the two texts, the two files or a notice of its own. It is a question for the team's legal counsel, and it is not weighed here ([section 18](#18-assumptions-and-limits)).
 
 ## 18. Assumptions and limits
 
-- **Nothing here has been built, and nobody has used it.** The tables of sections 3.3, 6.3, 6.4, 7.1, 7.2, 8.3, 8.4, 10.2, 10.3 and 12 and the three drawings of the screen come from a model in another language than the browser's. Section 13.1 exists to catch the differences.
-- **This document is not legal advice and contains no legal text.** The questions of section 16 are the author's guesses at what a lawyer will want to settle. There may be others.
-- **Judgements, not findings:** the order of the two steps beyond what the UX direction says (FR3); that nothing is recorded until the end (FR5); 640 pixels (FL2); "Quit" at the left and no default button (FN3); the word "Quit", and that Escape does not quit (section 10.1); User-friendly first (FM3); three sentences and 25 words (FM4); "a site shown inside another site" for "third party" (section 2); the same blocking in both modes, and history kept in both (section 7.4); that nothing is deleted at a switch, and that no page is reloaded (FC3, FC5); that a switch puts back what was changed by hand (FC6); that the list of sites to keep does not cover embedded sites (FC8); the address in a second tab, in front (FH3).
+- **Nothing here has been built, and nobody has used it.** The tables of sections 3.3, 6.3, 6.4, 7.1, 7.2, 8.3, 8.4, 10.2, 10.3 and 12 and the four drawings of the screen come from a model in another language than the browser's. Section 13.1 exists to catch the differences.
+- **This document is not legal advice and contains no legal text.** The questions of section 16 are the author's guesses at what a lawyer will want to settle. There may be others. The legal review (#172) was made by the team's legal counsel and not by a qualified lawyer; #172 records that both texts and all nine answers go to one before any release. What changed here after that review is a set of rules about the screen. None of it is legal wording, and the reasons of law behind it are not in this document.
+- **Judgements, not findings:** the order of the two steps beyond what the UX direction says (FR3); that nothing is recorded until the end (FR5); 640 pixels (FL2); "Quit" at the left and no default button (FN3); the word "Quit", and that Escape does not quit (section 10.1); User-friendly first (FM3); three sentences and 25 words (FM4); "a site shown inside another site" for "third party" (section 2); the same blocking in both modes, and history kept in both (section 7.4); that nothing is deleted at a switch, and that no page is reloaded (FC3, FC5); that a switch puts back what was changed by hand (FC6); that the list of sites to keep does not cover embedded sites (FC8); the address in a second tab, in front (FH3). Since the legal review: that step 1 shown again cannot be passed without an answer, that its right-hand button reads "Continue" when only the notice changed, that an identifier the browser does not know brings the step back, the order of the lines under "What has changed", and that a deletion owed after a crash waits for the step (FR11, FC9); that the sentence about accepting is counted with the terms (FX6); the words of the six strings for that step (section 5.5); the names `TERMS.txt` and `PRIVACY.txt` (FN7).
 - **A site can tell which mode is on** by what happens to its cookies (FP3). The mode is one more thing that sets one browser apart from another. Nothing in this document hides it.
+- **"A build that is published" means a release.** Since #122 the checks keep a Windows test build of the window for download for 30 days: a debug build for testers, with no first-run screen and none of the texts. The rules here about files beside the program (FN7) and about placeholders (FN9) were written for releases. Whether a test build owes anything of the kind was not looked at ([follow-up 19](#17-proposed-follow-ups)).
+- **Nothing about step 1 shown again has been tried,** and no other browser was looked at for it. Section 7.5 says how Firefox asks for its terms at first run, and nothing about what any browser does when its terms change.
 - **The engine's code was read, not run** (section 14), and only the files named.
 - **The installer does not exist,** and nothing is known about the toolkit it will use. FI1 may turn out to be more than it can do; the rule says what happens then.
 - **What other browsers do** is taken from their makers' pages, read on 10 December 2026, and from the record of what was seen that day ([ux/observations.md](ux/observations.md)). No installer of another browser was run, so nothing here says what their installers ask. A statement about another browser is a statement about that day. Four of the sources are makers' statements from earlier years (March 2020, February 2025, April 2025 and October 2025 are the dates of [9], [22], [12] and [17]) and say what was announced or decided then.
 - **Google's figure of fewer than one warning a week** is from its own trial, in Chrome 141, of its own design, which does not warn again and again about a site that a person visits regularly.[17] It is not a forecast for this browser.
 - **No user of a keyboard alone, of a screen reader, of a high-contrast theme or of large text has been asked.** The sentences in quotation marks in section 11 are what a screen reader is expected to be given. None was heard.
-- **The made-up values** are the identifiers `terms-0000`, `terms-0001` and `privacy-0001`, the address `https://example.org/terms/terms-0000`, the date in section 10.3, the two people of section 3.3 and the three sites of section 8.4.
+- **The made-up values** are the identifiers `terms-0001`, `terms-0002`, `terms-0003`, `privacy-0001` and `privacy-0002` (only their form is fixed, by FN8; no text has been published), the address `https://example.org/terms/terms-0001`, the dates in section 10.3, the two people of section 3.3 and the three sites of section 8.4.
 
 ## Sources
 

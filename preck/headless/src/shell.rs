@@ -279,6 +279,17 @@ impl Shell {
         }
     }
 
+    /// Kills servoshell at once, as a crash or `kill -9` would, and does nothing about its content
+    /// processes. They are for the caller to look for: the engine is meant to take them with it
+    /// (docs/design/process-split.md, gap G10). Unlike [`Shell::stop`], this does not end them
+    /// afterwards.
+    pub fn kill_engine_only(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     fn kill(&mut self) {
         if let Some(mut child) = self.child.take() {
             // A servoshell that is killed leaves its content processes running
@@ -424,6 +435,14 @@ fn running_among(_pids: &[u32]) -> Result<Vec<u32>> {
     ))
 }
 
+/// Ends the content processes among `pids` that are still running, at once. For a test that has
+/// found some left behind: it must not leave them running on the machine.
+pub fn end_content_processes(pids: &[u32]) {
+    for &pid in pids {
+        end_process(pid);
+    }
+}
+
 /// Ends a process at once. Only called for content processes found by [`content_processes_of`].
 #[cfg(unix)]
 fn end_process(pid: u32) {
@@ -433,7 +452,23 @@ fn end_process(pid: u32) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn end_process(pid: u32) {
+    // Stop-Process -Force ends the process at once, as `kill -9` does.
+    let _ = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(unix, windows)))]
 fn end_process(_pid: u32) {}
 
 /// The addresses on which something listens on TCP port `port`, from the kernel's table

@@ -230,8 +230,9 @@ ok    layout.html
 ok    text.html
 ok    a page that cannot be loaded is reported as an error
 ok    multi-process: the page runs in a content process, and none is left behind
+ok    multi-process: killing the engine leaves no content process behind
 ok    isolation: a second run shares no cookies, storage or cache
-smoke: 7 passed, 0 failed
+smoke: 8 passed, 0 failed
 $ target/debug/preck-headless smoke --single-process
 ok    fetch.html
 ok    hello.html
@@ -244,6 +245,8 @@ smoke: 6 passed, 0 failed
 
 The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look. With `--single-process` the check does not run.
 
+A second check does the same for an engine that is **killed** instead of asked to stop (`kill -9` on Linux, `TerminateProcess` on Windows, which is also what a crash or the task manager does). It loads a page, lists the content processes, kills servoshell without ending anything else, and requires that none of the listed processes is running within 5 seconds. It passes because the engine ties each content process to itself: on Linux with the parent-death signal, on Windows with a job object that kills its processes when servoshell's handle to it closes (`components/constellation/process_lifetime.rs`, issue #87, `docs/design/process-split.md` gap G10). Without that, the content processes stay running with no parent, and the check fails and ends them itself. On Windows this run is the only test of it.
+
 **It fails without content processes.** With the line that passes `--multiprocess` to servoshell taken out of `preck/headless/src/shell.rs`, the default run gave:
 
 ```console
@@ -254,13 +257,38 @@ smoke: 6 passed, 1 failed
 
 Two things to know about this mode:
 
-- **A servoshell that is killed leaves its content processes running** (measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it also ends the content processes, on Linux only. A `preck-headless` that is itself killed with SIGKILL leaves them behind on every system.
+- **A servoshell that is killed takes its content processes with it** (issue #87; before it, they stayed running, as measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it still ends the content processes it finds, on Linux only, as a second safeguard. A `preck-headless` that is itself killed with SIGKILL ends servoshell on Linux (the parent-death signal), and servoshell then ends its content processes; on Windows it leaves servoshell running.
 - **Isolation is unchanged.** Cookies, storage and the HTTP cache stay in the servoshell process, not in the content processes, and the isolation check passes in both modes.
+
+## The terms of use and the privacy notice
+
+**None of this is built yet.** It is what a build of `preck-headless` owes before it is published for anyone to download. (Changed after the legal review of the first-run screen, #172: this section is new, and issue #175 asked for it.) A build that a developer makes from this repository, which is the only kind there is today, has none of it.
+
+The browser shows its privacy notice and its terms of use on a screen before first use ([design/first-run.md](design/first-run.md)). `preck-headless` has no window and is started by scripts, so it cannot show that screen, and it does not stop to ask anything: a program that waited for an answer would break every script that runs it, the project's own tests among them. The two texts reach the people who run a published build by notice instead, in three ways.
+
+| What | How | Today |
+| --- | --- | --- |
+| Two commands that print the texts | `preck-headless terms` prints the terms of use, and `preck-headless privacy` prints the privacy notice, on standard output, with exit code 0 | Not built |
+| A line in the help and in the version output | `--help`, the usage text that is printed when no command is given, and `--version` each end with one line. It points to the terms of use and the privacy notice, and names the two commands. What else it says is for a lawyer and the owner | Not built. There is no `--version` yet |
+| The files in every package | `TERMS.txt` and `PRIVACY.txt` beside the program, in every package that is published, of whatever kind. They are the same two files, under the same names, as beside the browser ([rule FN7 of the first-run screen](design/first-run.md#52-the-rules)) | Not built. No package is made yet |
+
+What each of them owes:
+
+- **The two commands need nothing but the program.** The texts are inside it. The commands start no engine, look for no servoshell, make no profile, open no connection and write no file, so they work on a machine with no network and before anything else has been run. `terms` prints what `TERMS.txt` holds and `privacy` what `PRIVACY.txt` holds, with the identifier of the text (of the form `terms-0001` or `privacy-0001`) as the first line, and nothing else.
+- **`terms` and `privacy` are commands, like `load` and `smoke`,** and not options, so that the usage text lists them with the others. The two names are a proposal.
+- **The line is the same in the help, in the usage text and in the version output, and it is the last line,** so that it is still on the screen when the output has scrolled past. It is legal wording. Until a lawyer and the owner have approved it, it is a placeholder that says so in capitals, like the texts themselves.
+- **The texts are placeholders today.** Their drafts are not approved and are not in this repository. A build with the word PLACEHOLDER in either text, in either file or in the line must not be published: the release check of the first-run screen ([its rule FN9](design/first-run.md#52-the-rules) and [its test FT5](design/first-run.md#135-ft5-the-words)) covers this program too.
+- **The files and the commands give the same text.** A test compares what `terms` prints with `TERMS.txt`, and what `privacy` prints with `PRIVACY.txt`.
+- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well. That is #179.
+- **The program keeps no record** that anyone read or accepted anything. Each run has a throw-away profile ([Isolation](#isolation)), and nothing is sent.
+
+Whether notice of this kind is enough for this program is one of the two questions of the legal review that are left to a qualified lawyer (#172). If the answer asks for more, this section changes.
 
 ## What is not there yet
 
 Each of these is a later issue.
 
+- **The terms of use and the privacy notice:** the two commands that print them, the line in the help and version output, `--version` itself, and the two files in every package ([above](#the-terms-of-use-and-the-privacy-notice)). They are owed before a build is published.
 - The Chrome DevTools Protocol server and the Model Context Protocol server.
 - Markdown and accessibility-tree output of a page.
 - PDF output.

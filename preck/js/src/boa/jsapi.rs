@@ -101,6 +101,26 @@ pub unsafe fn GCTraceKindToAscii(kind: TraceKind) -> *const c_char {
     name.as_ptr()
 }
 
+/// Makes the location `vp` a root until [`RemoveRawValueRoot`], as the function of the same name
+/// in `mozjs`'s `js::jsapi`, which takes the raw context. See `js::rust::wrappers2` for the one
+/// that takes `&JSContext`; this does the same.
+///
+/// # Safety
+/// `vp` must point at a live `JSVal` that holds a live value, and must stay valid until the root
+/// is removed or the runtime ends.
+pub unsafe fn AddRawValueRoot(_cx: *mut JSContext, vp: *mut Value, _name: *const c_char) -> bool {
+    // SAFETY: as for the caller.
+    unsafe { super::roots::add(vp) }
+}
+
+/// Ends the root that [`AddRawValueRoot`] made at `vp`. Nothing happens if there is none.
+///
+/// # Safety
+/// None needed beyond a live context; `unsafe` as on SpiderMonkey, where it is a foreign function.
+pub unsafe fn RemoveRawValueRoot(_cx: *mut JSContext, vp: *mut Value) {
+    super::roots::remove(vp);
+}
+
 /// Principals of a realm. Not used by this slice.
 #[repr(C)]
 pub struct JSPrincipals {
