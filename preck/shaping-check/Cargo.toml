@@ -23,6 +23,11 @@ name = "preck-shaping-compare"
 path = "src/bin/compare.rs"
 required-features = ["harfbuzz"]
 
+[[bin]]
+name = "preck-shaping-bench"
+path = "src/bin/bench.rs"
+required-features = ["harfbuzz"]
+
 [features]
 # Off by default, so that the checks on a pull request do not compile HarfBuzz.
 # Turns on the HarfBuzz side: the recording of the golden file and the checks

@@ -1,0 +1,13 @@
+diff --git a/components/fonts/shapers/compare.rs b/components/fonts/shapers/compare.rs
+index 1b56d104766..ea9fe786afb 100644
+--- a/components/fonts/shapers/compare.rs
++++ b/components/fonts/shapers/compare.rs
+@@ -52,6 +52,8 @@ impl Shaper {
+         // the first shaper pays a significant penalty.
+         self.buzz
+             .shaped_glyph_data(font, text, options, font_features);
++        self.rust
++            .shaped_glyph_data(font, text, options, font_features);
+ 
+         let (buzz, ns) = with_time(move || {
+             self.buzz

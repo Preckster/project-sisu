@@ -27,7 +27,8 @@ Writes, below OUT_DIR:
                                       SHA-256 of the PNG, last line of the error
 
 The page text is not kept (it goes to /dev/null). Run it from the root of a
-checkout with preck-headless in target/debug. The servoshell is the one named
+checkout, with preck-headless in target/debug (or named by the environment
+variable PRECK_HEADLESS). The servoshell is the one named
 by the environment variable SERVOSHELL, or target/debug/servoshell. It has to
 be built with `--features harfbuzz`. A shared build tree may be rebuilt without
 the feature by another job, so keep a copy (see keep_binary.sh).
@@ -121,7 +122,7 @@ def main() -> None:
         sys.exit(__doc__)
     out, sites_csv, first, last = args[0], args[1], int(args[2]), int(args[3])
     out = os.path.abspath(out)
-    headless = os.path.abspath("target/debug/preck-headless")
+    headless = os.path.abspath(os.environ.get("PRECK_HEADLESS", "target/debug/preck-headless"))
     servoshell = os.path.abspath(os.environ.get("SERVOSHELL", "target/debug/servoshell"))
     for sub in ("shots", "stdout"):
         os.makedirs(f"{out}/{sub}", exist_ok=True)
