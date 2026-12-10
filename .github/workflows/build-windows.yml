@@ -145,6 +145,16 @@ jobs:
           target\debug\preck-headless.exe smoke
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke failed' }
 
+      # The same test with page content in content processes (issue #54,
+      # docs/design/process-split.md). It also checks that a page really ran
+      # in a content process and that none is left behind. This run is the
+      # only place where the multi-process mode is tried on Windows.
+      - name: Headless smoke test, multi-process (preck-headless smoke --multiprocess)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          target\debug\preck-headless.exe smoke --multiprocess
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --multiprocess failed' }
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:

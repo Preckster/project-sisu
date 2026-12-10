@@ -203,7 +203,38 @@ $ echo $?
 
 Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--skip-isolation` leaves the isolation check out.
 
-Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke` on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
+Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke`, and then `smoke --multiprocess` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
+
+### In several processes
+
+By default the engine is one process: servoshell, with every page in a thread of it. `--multiprocess`, which every command takes, passes servoshell its own `--multiprocess`: each page then runs in a content process, a second copy of servoshell that the first one starts. What that mode does today, and what it lacks, is in [design/process-split.md](design/process-split.md).
+
+```console
+$ target/debug/preck-headless smoke --multiprocess
+ok    fetch.html
+ok    hello.html
+ok    layout.html
+ok    text.html
+ok    a page that cannot be loaded is reported as an error
+ok    multi-process: the page runs in a content process, and none is left behind
+ok    isolation: a second run shares no cookies, storage or cache
+smoke: 7 passed, 0 failed
+```
+
+The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look.
+
+**It fails without content processes.** With the line that passes `--multiprocess` to servoshell taken out of `preck/headless/src/shell.rs`, the same command gave:
+
+```console
+FAIL  multi-process: the page runs in a content process, and none is left behind
+        servoshell was started with --multiprocess, but it has no content process: the page ran in the servoshell process itself
+smoke: 6 passed, 1 failed
+```
+
+Two things to know about this mode:
+
+- **A servoshell that is killed leaves its content processes running** (measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it also ends the content processes, on Linux only. A `preck-headless` that is itself killed with SIGKILL leaves them behind on every system.
+- **Isolation is unchanged.** Cookies, storage and the HTTP cache stay in the servoshell process, not in the content processes, and the isolation check passes in both modes.
 
 ## What is not there yet
 

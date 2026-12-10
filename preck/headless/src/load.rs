@@ -73,6 +73,11 @@ impl Run {
     pub fn log_tail(&self) -> String {
         self.shell.log_tail()
     }
+
+    /// The process ids of the engine's content processes; see [`Shell::content_processes`].
+    pub fn content_processes(&self) -> Result<Vec<u32>> {
+        self.shell.content_processes()
+    }
 }
 
 /// Loads `url` in a new, isolated engine process and returns the page's screenshot and text.

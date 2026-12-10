@@ -14,17 +14,22 @@
 //!   script behind. A second run must find none of them, and must fetch the script again without
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
 //!   that "found nothing" means something.
+//!
+//! With `--multiprocess` a third kind runs: the page must be in a content process, and stopping
+//! the engine must leave no content process behind.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
 use crate::load::{LoadOptions, Run, collect_page, load_page};
 use crate::server::Server;
-use crate::shell::find_servoshell;
+use crate::shell::{find_servoshell, running_content_processes};
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
@@ -72,6 +77,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    if options.load.shell.multiprocess {
+        report(check_multiprocess(&server, &pages[0], &options.load));
+    }
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
@@ -173,6 +181,67 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
         Err(error) => result
             .problems
             .push(format!("expected \"could not be loaded\", got: {error}")),
+    }
+    result
+}
+
+/// With `--multiprocess`, a page must really run in a content process: servoshell also starts
+/// when it cannot do that, and the pages would pass all the same. And when the engine is
+/// stopped, its content processes must go with it.
+fn check_multiprocess(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "multi-process: the page runs in a content process, and none is left behind"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| run.content_processes());
+    run.finish();
+    let content = match found {
+        Ok(content) => content,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not look for content processes: {error}"));
+            return result;
+        },
+    };
+    if content.is_empty() {
+        result.problems.push(
+            "servoshell was started with --multiprocess, but it has no content process: the \
+             page ran in the servoshell process itself"
+                .to_owned(),
+        );
+        return result;
+    }
+    // The engine has been asked to stop, and has. Give its content processes a moment.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match running_content_processes(&content) {
+            Ok(left) if left.is_empty() => break,
+            Ok(left) if Instant::now() >= deadline => {
+                result.problems.push(format!(
+                    "content process(es) {left:?} were still running 5 s after the engine stopped"
+                ));
+                break;
+            },
+            Ok(_) => sleep(Duration::from_millis(100)),
+            Err(error) => {
+                result.problems.push(format!(
+                    "could not look for content processes left behind: {error}"
+                ));
+                break;
+            },
+        }
     }
     result
 }

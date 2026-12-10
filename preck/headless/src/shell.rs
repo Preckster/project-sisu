@@ -55,6 +55,9 @@ pub struct ShellOptions {
     pub listen: IpAddr,
     /// How long to wait for the WebDriver server to come up.
     pub start_timeout: Duration,
+    /// Run page content in content processes of its own (servoshell's `--multiprocess`),
+    /// not in threads of the one servoshell process.
+    pub multiprocess: bool,
 }
 
 impl Default for ShellOptions {
@@ -66,6 +69,7 @@ impl Default for ShellOptions {
             port: None,
             listen: IpAddr::V4(Ipv4Addr::LOCALHOST),
             start_timeout: Duration::from_secs(60),
+            multiprocess: false,
         }
     }
 }
@@ -75,6 +79,7 @@ pub struct Shell {
     child: Option<Child>,
     port: u16,
     listen: IpAddr,
+    multiprocess: bool,
     log_path: PathBuf,
     _scratch: TempDir,
 }
@@ -128,6 +133,9 @@ impl Shell {
         if options.profile_dir.is_none() {
             command.arg("--temporary-storage");
         }
+        if options.multiprocess {
+            command.arg("--multiprocess");
+        }
         command
             .arg("about:blank")
             .env("HOME", dir_of("home"))
@@ -150,6 +158,7 @@ impl Shell {
             child: Some(child),
             port,
             listen: options.listen,
+            multiprocess: options.multiprocess,
             log_path,
             _scratch: scratch,
         };
@@ -193,6 +202,18 @@ impl Shell {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The process ids of the engine's content processes: the children of servoshell that it
+    /// started with `--content-process`. There are none when the engine runs in one process.
+    ///
+    /// Linux reads `/proc` and Windows asks PowerShell. On other systems this is an error, so
+    /// that a check cannot pass without having looked.
+    pub fn content_processes(&self) -> Result<Vec<u32>> {
+        match &self.child {
+            Some(child) => content_processes_of(child.id()),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// What servoshell has written to its output so far (the last 4000 characters).
@@ -259,8 +280,19 @@ impl Shell {
 
     fn kill(&mut self) {
         if let Some(mut child) = self.child.take() {
+            // A servoshell that is killed leaves its content processes running
+            // (docs/design/process-split.md), so they are looked up first and ended after it.
+            // Only where they can be listed and ended without another program: Linux.
+            let content = if self.multiprocess && cfg!(target_os = "linux") {
+                content_processes_of(child.id()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let _ = child.kill();
             let _ = child.wait();
+            for pid in content {
+                end_process(pid);
+            }
         }
     }
 }
@@ -270,6 +302,138 @@ impl Drop for Shell {
         self.kill();
     }
 }
+
+/// Those of `pids` that are running content processes of an engine now. Used after an engine
+/// was stopped, to see whether it left any behind.
+pub fn running_content_processes(pids: &[u32]) -> Result<Vec<u32>> {
+    if pids.is_empty() {
+        return Ok(Vec::new());
+    }
+    running_among(pids)
+}
+
+#[cfg(target_os = "linux")]
+fn content_processes_of(parent: u32) -> Result<Vec<u32>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc").context("cannot read /proc")? {
+        let pid = entry
+            .ok()
+            .and_then(|entry| entry.file_name().to_str()?.parse::<u32>().ok());
+        if let Some(pid) = pid &&
+            running_content_process(pid) == Some(parent)
+        {
+            found.push(pid);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+#[cfg(target_os = "linux")]
+fn running_among(pids: &[u32]) -> Result<Vec<u32>> {
+    Ok(pids
+        .iter()
+        .copied()
+        .filter(|&pid| running_content_process(pid).is_some())
+        .collect())
+}
+
+/// The parent of process `pid`, if `pid` is a content process that is running (a process that
+/// has ended and waits to be collected by its parent does not count).
+#[cfg(target_os = "linux")]
+fn running_content_process(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (state, parent) = parse_stat(&stat)?;
+    let command_line = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let is_content = command_line
+        .split(|&byte| byte == 0)
+        .any(|argument| argument == b"--content-process");
+    (state != 'Z' && state != 'X' && is_content).then_some(parent)
+}
+
+/// The state letter and the parent's process id from the text of `/proc/<pid>/stat`, which looks
+/// like `1234 (name of the program) S 1200 …`. The name may itself hold brackets and spaces.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat(stat: &str) -> Option<(char, u32)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let parent = fields.next()?.parse().ok()?;
+    Some((state, parent))
+}
+
+#[cfg(windows)]
+fn content_processes_of(parent: u32) -> Result<Vec<u32>> {
+    list_content_processes(&format!("ParentProcessId = {parent}"))
+}
+
+#[cfg(windows)]
+fn running_among(pids: &[u32]) -> Result<Vec<u32>> {
+    let filter: Vec<String> = pids
+        .iter()
+        .map(|pid| format!("ProcessId = {pid}"))
+        .collect();
+    list_content_processes(&filter.join(" OR "))
+}
+
+/// Asks PowerShell for the processes that match `filter` (in the query language of Windows'
+/// management interface) and returns the content processes among them.
+#[cfg(windows)]
+fn list_content_processes(filter: &str) -> Result<Vec<u32>> {
+    // One line for each process: its id, a tab, its command line.
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter '{filter}' | \
+         ForEach-Object {{ [string]$_.ProcessId + [char]9 + $_.CommandLine }}"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .output()
+        .context("cannot run powershell to list the engine's processes")?;
+    if !output.status.success() {
+        return Err(Error::new(format!(
+            "powershell could not list the engine's processes: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(parse_process_list(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The ids of the content processes in lines of the form `<id><tab><command line>`.
+#[cfg(any(windows, test))]
+fn parse_process_list(lines: &str) -> Vec<u32> {
+    lines
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, command_line)| command_line.contains("--content-process"))
+        .filter_map(|(pid, _)| pid.trim().parse().ok())
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn content_processes_of(_parent: u32) -> Result<Vec<u32>> {
+    Err(Error::new(
+        "listing the engine's processes is not implemented on this system",
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn running_among(_pids: &[u32]) -> Result<Vec<u32>> {
+    Err(Error::new(
+        "listing the engine's processes is not implemented on this system",
+    ))
+}
+
+/// Ends a process at once. Only called for content processes found by [`content_processes_of`].
+#[cfg(unix)]
+fn end_process(pid: u32) {
+    // SAFETY: `kill` only sends a signal; it touches no memory of this program.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn end_process(_pid: u32) {}
 
 /// The addresses on which something listens on TCP port `port`, from the kernel's table
 /// (`/proc/net/tcp` and `/proc/net/tcp6`). Empty where that table does not exist.
@@ -424,5 +588,32 @@ mod tests {
     fn an_empty_or_odd_table_gives_nothing() {
         assert!(parse_listening("", 4444).is_empty());
         assert!(parse_listening("header\nnonsense\n", 4444).is_empty());
+    }
+
+    #[test]
+    fn the_state_and_the_parent_are_read_from_a_stat_line() {
+        assert_eq!(
+            parse_stat("4321 (servoshell) S 4300 4321 4321 0 -1"),
+            Some(('S', 4300))
+        );
+        // The name of the program may hold spaces and brackets.
+        assert_eq!(parse_stat("4321 (a (odd) name) Z 1 4321"), Some(('Z', 1)));
+        assert_eq!(parse_stat(""), None);
+        assert_eq!(parse_stat("4321 (servoshell)"), None);
+    }
+
+    #[test]
+    fn content_processes_are_picked_from_a_process_list() {
+        let list = "812\tC:\\x\\servoshell.exe --content-process 0b5e\r\n\
+                    900\tC:\\x\\gst-plugin-scanner.exe -l\r\n\
+                    901\t\r\n\
+                    1044\t\"C:\\x y\\servoshell.exe\" --content-process 77aa\r\n";
+        assert_eq!(parse_process_list(list), [812, 1044]);
+        assert!(parse_process_list("").is_empty());
+    }
+
+    #[test]
+    fn nothing_runs_among_no_processes() {
+        assert!(running_content_processes(&[]).expect("no error").is_empty());
     }
 }
