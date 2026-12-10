@@ -15,4 +15,5 @@
 //! The list of fonts on the machine (Fontconfig) is the FreeType backend's `font_list`, which
 //! this backend shares.
 
+mod bitmap;
 pub mod font;

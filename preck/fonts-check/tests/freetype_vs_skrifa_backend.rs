@@ -17,6 +17,12 @@
 //! design coordinates on its face, the Skrifa backend builds an instance of its font), so they
 //! could disagree about where a weight or a width puts a glyph; the test shows they do not.
 //!
+//! The last three tests set the same limits for the fonts of bitmaps in
+//! `components/fonts/tests/support/bitmap-strikes` (step 2 of the plan, issue #104): colour
+//! emoji, whose size FreeType does not scale but picks from the strikes of the font. Some of
+//! them have several strikes whose numbers differ, so that a backend that picks another strike
+//! than FreeType returns other advances.
+//!
 //! Only on Linux, where both backends exist. `cargo test -p preck-fonts-check -- --nocapture`
 //! prints the table of the largest differences.
 
@@ -73,6 +79,33 @@ const FONTS: &[&str] = &[
 
 /// Sizes in pixels. All are whole multiples of 1/60 of a pixel, which is what `Au` can hold.
 const SIZES: &[f64] = &[10.0, 12.5, 16.0, 24.0, 48.0, 100.0];
+
+const BITMAP_FONT_DIRECTORY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../components/fonts/tests/support/bitmap-strikes"
+);
+
+/// The fonts of bitmaps, and the characters looked up in each: the characters that the font
+/// has, a space (which no strike has an image for), one that the font has no glyph for.
+const BITMAP_FONTS: &[(&str, &[char])] = &[
+    // A subset of Noto Color Emoji: `CBDT`, one strike of 109 pixels.
+    (
+        "NotoColorEmoji-subset.ttf",
+        &[' ', '\u{2764}', '\u{1F44D}', '\u{1F600}', '\u{1F4A9}'],
+    ),
+    // `CBDT`, four strikes: 16, 24, 40 and 96 pixels. C is in the range of a strike's index
+    // and has no image.
+    ("preck-bitmap-cbdt.ttf", &[' ', 'A', 'B', 'C', 'D', 'Z']),
+    // `sbix` with outlines, four strikes in the order 64, 20, 128, 32 pixels.
+    ("preck-bitmap-sbix.ttf", &[' ', 'A', 'B', 'C', 'D', 'Z']),
+];
+
+/// Sizes for the fonts of bitmaps: below, at and between the strikes, and above the largest.
+/// All are whole multiples of 1/60 of a pixel.
+const BITMAP_SIZES: &[f64] = &[
+    8.0, 10.0, 12.5, 16.0, 20.0, 24.0, 25.0, 30.0, 32.0, 40.0, 50.0, 64.0, 70.0, 96.0, 100.0,
+    109.0, 128.0, 200.0,
+];
 
 /// The characters looked up: printable ASCII, Latin-1, Greek, Cyrillic, one that DejaVu has not
 /// (a CJK ideograph), and a private use character that no font has.
@@ -165,12 +198,18 @@ fn load<Backend: PlatformFontMethods>(
     }
 }
 
-fn compare(file: &str, size: f64) -> Row {
-    let bytes = std::fs::read(format!("{FONT_DIRECTORY}/{file}")).expect("a test font");
-    compare_bytes(file, &bytes, size, &[])
+fn compare(directory: &str, file: &str, characters: &[char], size: f64) -> Row {
+    let bytes = std::fs::read(format!("{directory}/{file}")).expect("a test font");
+    compare_bytes(file, &bytes, characters, size, &[])
 }
 
-fn compare_bytes(file: &str, bytes: &[u8], size: f64, variations: &[Variation]) -> Row {
+fn compare_bytes(
+    file: &str,
+    bytes: &[u8],
+    characters: &[char],
+    size: f64,
+    variations: &[Variation],
+) -> Row {
     let (freetype, skrifa) = (
         load::<FreeType>(bytes, size, variations),
         load::<Skrifa>(bytes, size, variations),
@@ -185,7 +224,7 @@ fn compare_bytes(file: &str, bytes: &[u8], size: f64, variations: &[Variation]) 
     );
 
     let mut row = Row::default();
-    for character in characters() {
+    for &character in characters {
         let (from_freetype, from_skrifa) = (
             freetype.glyph_index(character),
             skrifa.glyph_index(character),
@@ -306,8 +345,11 @@ fn compare_bytes(file: &str, bytes: &[u8], size: f64, variations: &[Variation]) 
     row
 }
 
-#[test]
-fn freetype_and_the_skrifa_backend_agree_on_the_test_fonts() {
+/// Sets the two backends beside each other for each font at each size, prints the table, and
+/// fails if any figure is further apart than its limit. Returns the number of glyphs compared
+/// (so that a test of a font that found none can say so).
+fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64]) -> usize {
+    let mut compared = 0;
     let mut worst_advance = Worst::default();
     let mut worst_advance_bold = Worst::default();
     let mut worst_bounds = Worst::default();
@@ -317,9 +359,10 @@ fn freetype_and_the_skrifa_backend_agree_on_the_test_fonts() {
         "{:<22} {:>5} {:>6} {:>9} {:>9} {:>9} {:>9}",
         "font", "px", "glyphs", "advance", "bold", "bounds", "metrics"
     );
-    for file in FONTS {
-        for &size in SIZES {
-            let row = compare(file, size);
+    for (file, characters) in fonts {
+        for &size in sizes {
+            let row = compare(directory, file, characters, size);
+            compared += row.glyphs;
             println!(
                 "{file:<22} {size:>5} {:>6} {:>9.4} {:>9.4} {:>9.4} {:>9.4}",
                 row.glyphs,
@@ -378,6 +421,13 @@ fn freetype_and_the_skrifa_backend_agree_on_the_test_fonts() {
         worst_metrics.value,
         worst_metrics.at
     );
+    compared
+}
+
+#[test]
+fn freetype_and_the_skrifa_backend_agree_on_the_test_fonts() {
+    let fonts: Vec<_> = FONTS.iter().map(|file| (*file, characters())).collect();
+    check(FONT_DIRECTORY, &fonts, SIZES);
 }
 
 fn variations(wght: Option<f32>, wdth: Option<f32>) -> Vec<Variation> {
@@ -419,7 +469,7 @@ fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings(
     for &(name, wght, wdth) in SETTINGS {
         let variations = variations(wght, wdth);
         for &size in VARIABLE_SIZES {
-            let row = compare_bytes(name, &bytes, size, &variations);
+            let row = compare_bytes(name, &bytes, &characters(), size, &variations);
             let (freetype, skrifa) = (
                 text_width(&load::<FreeType>(&bytes, size, &variations), TEXT),
                 text_width(&load::<Skrifa>(&bytes, size, &variations), TEXT),
@@ -518,4 +568,105 @@ fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings(
         default,
         "the default of wdth is its maximum"
     );
+}
+
+/// Step 2 of the plan: fonts of bitmaps, which FreeType does not scale. Both backends must
+/// pick the same strike for each size, scale the same way, and measure the same, for a font of
+/// `CBDT` with one strike (the real Noto Color Emoji), a font of `CBDT` with four, and a font
+/// of `sbix`.
+#[test]
+fn freetype_and_the_skrifa_backend_agree_on_fonts_of_bitmaps() {
+    let fonts: Vec<_> = BITMAP_FONTS
+        .iter()
+        .map(|(file, characters)| (*file, characters.to_vec()))
+        .collect();
+    let compared = check(BITMAP_FONT_DIRECTORY, &fonts, BITMAP_SIZES);
+    // Without this, two backends that both found nothing would agree.
+    assert!(
+        compared >= 3 * BITMAP_SIZES.len() * 3,
+        "only {compared} glyphs compared"
+    );
+}
+
+/// The advance of a character of a font at a size, in one backend.
+fn advance_of<Backend: PlatformFontMethods>(file: &str, size: f64, character: char) -> f64 {
+    let bytes = std::fs::read(format!("{BITMAP_FONT_DIRECTORY}/{file}")).expect("a test font");
+    let font = load::<Backend>(&bytes, size, &[]);
+    let glyph = font
+        .glyph_index(character)
+        .expect("a glyph for the character");
+    font.glyph_h_advance(glyph).expect("an advance")
+}
+
+/// Which strike each backend picks, written down from the fonts' own tables rather than from
+/// FreeType's answer: each row says what a glyph's advance is in the strike that the size
+/// should pick (a whole number of pixels of that strike), and the size of that strike. The
+/// advance returned has to be that one scaled by the size asked for over the size of the
+/// strike. So a backend that picks another strike, or does not scale, fails here, and does not
+/// only differ from FreeType.
+///
+/// The advances of `preck-bitmap-cbdt.ttf` in its strikes of 16, 24, 40 and 96 pixels are,
+/// for B, 14, 23, 36 and 87; for A, 10, 15, 24 and 59. Those of `preck-bitmap-sbix.ttf` in
+/// its strikes of 64, 20, 128 and 32 are, for A, 38, 12, 76 and 19; for B, 57, 18, 115 and 28.
+/// The strikes of the second are not in ascending order, and FreeType's choice depends on the
+/// order: for 70 pixels it picks 32 and not 128, the next larger strike. It meets 64 first,
+/// which is smaller, then 20 (no better), then 128, which replaces 64 as the next larger, and
+/// then 32, which is nearer to 70 (38 away) than 128 is (58 away), and replaces it.
+#[test]
+fn both_backends_pick_the_strike_that_freetype_picks() {
+    // (font, size asked for, character, advance in the strike, size of the strike)
+    const PICKS: &[(&str, f64, char, f64, f64)] = &[
+        // Below the smallest strike, and at it.
+        ("preck-bitmap-cbdt.ttf", 8.0, 'B', 14.0, 16.0),
+        ("preck-bitmap-cbdt.ttf", 16.0, 'B', 14.0, 16.0),
+        // Between two strikes: the larger one.
+        ("preck-bitmap-cbdt.ttf", 20.0, 'B', 23.0, 24.0),
+        ("preck-bitmap-cbdt.ttf", 30.0, 'B', 36.0, 40.0),
+        ("preck-bitmap-cbdt.ttf", 50.0, 'B', 87.0, 96.0),
+        // At a strike.
+        ("preck-bitmap-cbdt.ttf", 24.0, 'A', 15.0, 24.0),
+        // Above the largest strike: the largest, scaled up.
+        ("preck-bitmap-cbdt.ttf", 128.0, 'B', 87.0, 96.0),
+        // Strikes that are not in order.
+        ("preck-bitmap-sbix.ttf", 20.0, 'A', 12.0, 20.0),
+        ("preck-bitmap-sbix.ttf", 25.0, 'B', 28.0, 32.0),
+        ("preck-bitmap-sbix.ttf", 70.0, 'B', 28.0, 32.0),
+        ("preck-bitmap-sbix.ttf", 100.0, 'A', 76.0, 128.0),
+        ("preck-bitmap-sbix.ttf", 150.0, 'B', 115.0, 128.0),
+    ];
+    for &(file, size, character, advance, strike) in PICKS {
+        let expected = advance * (size / strike);
+        assert_eq!(
+            advance_of::<FreeType>(file, size, character),
+            expected,
+            "FreeType: {file}, {character:?} at {size} px, in the strike of {strike} px"
+        );
+        assert_eq!(
+            advance_of::<Skrifa>(file, size, character),
+            expected,
+            "Skrifa: {file}, {character:?} at {size} px, in the strike of {strike} px"
+        );
+    }
+}
+
+/// A colour font of bitmaps is treated as scalable for its measurements: the em is the size
+/// asked for, not the size of the strike, in both backends.
+#[test]
+fn the_em_of_a_font_of_bitmaps_is_the_size_asked_for() {
+    for (file, _) in BITMAP_FONTS {
+        let bytes = std::fs::read(format!("{BITMAP_FONT_DIRECTORY}/{file}")).expect("a test font");
+        for size in [10.0, 20.0, 50.0, 200.0] {
+            let expected = Au::from_f64_px(size);
+            assert_eq!(
+                load::<FreeType>(&bytes, size, &[]).metrics().em_size,
+                expected,
+                "FreeType: {file} at {size} px"
+            );
+            assert_eq!(
+                load::<Skrifa>(&bytes, size, &[]).metrics().em_size,
+                expected,
+                "Skrifa: {file} at {size} px"
+            );
+        }
+    }
 }
