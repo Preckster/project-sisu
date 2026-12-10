@@ -220,6 +220,12 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
 
+      - name: Unit tests of preck-uuid-demo (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-uuid-demo
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true

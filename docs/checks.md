@@ -212,6 +212,7 @@ $env:RUSTFLAGS = '-D warnings'
 | `cargo test -p preck-js-check` | Linux | JavaScript engine tests, issue #39, with SpiderMonkey: the same test source as the row for `cargo test -p preck-js -p preck-js-check --no-default-features --features boa`. Both builds must pass. `./mach test-unit` covers neither. They run on Linux only for now; the Windows job does not build Boa. |
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
 | `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. |
+| `cargo test -p preck-uuid-demo` | Linux | Throwaway proof, not a real crate. |
 
 ## What runs on every pull request, and what does not
 
