@@ -40,7 +40,7 @@ What sets it apart from Chromium-based browsers:
 - **Memory safety:** a Rust core, which removes a whole class of security bugs from the engine's own code.
 - **A new-engine story:** something no Chromium reskin can claim.
 
-The [roadmap](ROADMAP.md) commits it to no commercial pressure and to no telemetry by default ([principles](#principles)). Windows is the first platform; Linux, macOS and Android follow ([roadmap, Platforms](ROADMAP.md#platforms)).
+The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no telemetry by default ([principles](#principles)). Windows is the first platform; Linux, macOS and Android follow ([roadmap, Platforms](ROADMAP.md#platforms)).
 
 ## Status
 
@@ -142,18 +142,20 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 | Extensions, and protected video | Phase 4 ([roadmap, Features](ROADMAP.md#features)) |
 | Calls and screen sharing | Phase 5, proposed ([roadmap, Features](ROADMAP.md#calls-and-screen-sharing-phase-5-proposed)) |
 | The headless version for AI agents: the Chrome DevTools Protocol, a Model Context Protocol server, page text as Markdown | Later slices of the headless program ([docs/headless.md, What is not there yet](docs/headless.md#what-is-not-there-yet)) |
-| Screen reader support on Windows. A route has been tried by a program, not yet by a person | Not yet placed in a phase ([docs/design/accessibility-route.md](docs/design/accessibility-route.md)) |
+| Screen reader support on Windows. A route has been tried by a program, not yet by a person. It does not gate the first public release | Not yet placed in a phase ([docs/design/accessibility-route.md](docs/design/accessibility-route.md)) |
 
 ## Principles
 
-**What the roadmap commits the project to** ([Privacy commitments](ROADMAP.md#privacy-commitments)):
+**What the roadmap commits the project to** ([Privacy commitments](ROADMAP.md#privacy-commitments)). These describe the browser that is being built, so most of them cannot be tried yet:
 
 - **Honest identification.** The browser names itself to websites and never poses as Chrome or Firefox.
 - **No telemetry by default.** Crash reports are sent only if the person opts in.
-- **No commercial pressure.**
+- **No commercial pressure.** No advertising and no paid features. The default search engine will be Qwant, and a search arrangement with it is not ruled out.
+- **Two protection modes,** User-friendly or Privacy first, chosen at installation.
 - **Protected video is off until the person agrees,** and calls hide the person's IP addresses by default, once those features exist.
+- **The first release** is in English only, and shows its terms and a privacy notice before first use. Screen-reader support does not gate it.
 
-**How the interface should behave.** This is the direction proposed in [docs/design/ux-direction.md](docs/design/ux-direction.md#51-principles); almost none of the interface is built yet.
+**How the interface should behave.** These are the principles of [docs/design/ux-direction.md](docs/design/ux-direction.md#51-principles), the direction the owner decided on 10 December 2026 ([the seven decisions](docs/design/ux-direction.md#7-decisions-for-the-owner)); almost none of the interface is built yet.
 
 - **Nothing to learn.** Where the large browsers agree, it does the same.
 - **It serves the person in front of it and nobody else.** No part of the interface exists to earn, to keep, or to count.
@@ -211,14 +213,14 @@ flowchart TB
 - **Interface.** Ours is written from scratch in Iced, a native Rust toolkit that needs no browser engine. Until its first window is merged, the engine is reached through servoshell, Servo's test shell.
 - **Engine.** Servo: layout and styling, page objects, networking, rendering. The interface drives it through Servo's embedding API.
 - **Processes.** Page code runs in content processes, apart from the first process, which keeps the window, the network, storage, fonts and painting. `preck-headless` runs pages this way by default; servoshell started by hand does so only when asked. The split is there, the confinement is not: what Servo's mode does today and what a sandbox still needs is in [docs/design/process-split.md](docs/design/process-split.md).
-- **The JavaScript swap.** Servo's scripting code reaches the JavaScript engine through one crate of ours, `preck-js`. Built one way it passes SpiderMonkey through unchanged; built the other way it offers the same names on top of Boa. Both stay buildable until Boa passes the gate of the last milestone, and only then is SpiderMonkey removed. The plan has ten milestones; the work on `dev` belongs to the first ([docs/design/boa-swap.md](docs/design/boa-swap.md)).
+- **The JavaScript swap.** Servo's scripting code reaches the JavaScript engine through one crate of ours, `preck-js`. Built one way it passes SpiderMonkey through unchanged; built the other way it offers the same names on top of Boa. Both stay buildable until Boa passes the gate of the last milestone, and only then is SpiderMonkey removed. The plan has ten milestones; the code on `dev` belongs to the first, and the second is broken into issues ([docs/design/boa-swap.md](docs/design/boa-swap.md), [milestone 2](docs/design/boa-swap/milestone-2.md)).
 
 ### The move to Rust
 
 | Part | Today | Replacement | State on `dev` |
 | --- | --- | --- | --- |
 | JavaScript and WebAssembly | SpiderMonkey (C++) | Boa and Wasmtime | Under way: the seam, Boa and Wasmtime behind a build feature, and a first slice with one test suite for both engines. Pages still run on SpiderMonkey ([plan](docs/design/boa-swap.md), [first slice](docs/design/boa-swap/stand-in-slice-1.md)) |
-| Text shaping | HarfBuzz (C++) | HarfRust | The default build already shapes with HarfRust, a change made by Servo. HarfBuzz is still in the tree as an opt-in build ([plan](docs/design/shaping-harfrust.md)) |
+| Text shaping | HarfBuzz (C++) | HarfRust | The default build already shapes with HarfRust, a change made by Servo. HarfBuzz is still in the tree as an opt-in build, and the two have been compared on the web platform tests and the target sites ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
 | Fonts | FreeType (C), on Linux | Skrifa | Planned. A test that compares the two runs in the checks ([plan](docs/design/fonts-skrifa.md)) |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Not started |
 | Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Not started |
@@ -230,7 +232,7 @@ The full table, with how realistic each swap is, is in the [roadmap](ROADMAP.md#
 - [docs/design/boa-swap.md](docs/design/boa-swap.md): the plan for replacing SpiderMonkey with Boa.
 - [docs/design/process-split.md](docs/design/process-split.md): the state of the process split, and what the sandbox needs.
 - [docs/design/shaping-harfrust.md](docs/design/shaping-harfrust.md) and [docs/design/fonts-skrifa.md](docs/design/fonts-skrifa.md): text shaping and fonts in Rust.
-- [docs/design/ux-direction.md](docs/design/ux-direction.md): how the major browsers work, and a direction for our interface.
+- [docs/design/ux-direction.md](docs/design/ux-direction.md): how the major browsers work, the direction for our interface, and the owner's decisions on it.
 - [docs/design/ux/address-field.md](docs/design/ux/address-field.md) and [docs/design/ux/site-button.md](docs/design/ux/site-button.md): the specifications of the address field, and of the site button and its panel.
 - [docs/design/accessibility-route.md](docs/design/accessibility-route.md): how a screen reader reaches the interface and the page on Windows.
 - [docs/decisions/](docs/decisions): the decision records, among them how the fork is laid out and how `dev` and `main` are used.
