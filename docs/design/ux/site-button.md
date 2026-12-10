@@ -8,11 +8,12 @@
 
 - **Status:** proposed; it becomes the specification when its pull request is merged
 - **Date:** 10 December 2026
+- **Revised:** 10 December 2026, by issue [#132](https://github.com/Preckster/project-sisu/issues/132), to the owner's decisions 3 and 4 of the UX direction. Each changed statement carries the mark "(changed by decision 3 of the UX direction)" or "(changed by decision 4 of the UX direction)"; what was taken out is listed in [section 14](#14-for-the-owner)
 - **Issue:** [#75](https://github.com/Preckster/project-sisu/issues/75)
 - **Builds on:** [the UX direction](../ux-direction.md), sections 5.6, 5.7 and 8, and [the specification of the address field](address-field.md), rules D2, D4, D7, D11 and D15 and item 4 of its section 12
 - **Touches:** #76 (permission prompts), #77 (the broken-site flow), #78 (the new tab page), #79 (settings), #73 (commands and keys), #82 (palette and sizes), #72 ([the route for screen readers](../accessibility-route.md)), #81 (the usability test) and #55 (the minimal window)
 
-The site button stands at the left end of the address field. It says, in one small shape, what the browser knows about the page in front of the person, and it opens the one panel where everything about this site is found: whether the connection is encrypted, whether ads and trackers are blocked and what was blocked, what the site has been allowed to do, what to try when the site does not work, and a way to clear what the site has stored. This document settles the button's states, the panel's contents and exact words, what the number counts, what the switch for this site does and what it reloads, the list behind "Show", and how all of it works from the keyboard and with a screen reader. Each rule has a short name (SB2, SN1, SW3 and so on) so that code, tests and review comments can point at it. The names begin with S so that they cannot be confused with the rules of the address field.
+The site button stands at the left end of the address field. It says, in one small shape, what the browser knows about the page in front of the person, and it opens the one panel where everything about this site is found: whether the connection is encrypted, whether ads and trackers are blocked and what was blocked, which of the two protection modes is on (changed by decision 3 of the UX direction), what the site has been allowed to do, what to try when the site does not work, and a way to clear what the site has stored. This document settles the button's states, the panel's contents and exact words, what the number counts, what the switch for this site does and what it reloads, the list behind "Show", and how all of it works from the keyboard and with a screen reader. Each rule has a short name (SB2, SN1, SW3 and so on) so that code, tests and review comments can point at it. The names begin with S so that they cannot be confused with the rules of the address field.
 
 It is a specification for a browser that has neither this button nor a blocker yet. Nothing in it has been tried with people. Where a number, an order or a wording is a judgement and not a finding, the text says so, and [section 16](#16-assumptions-and-limits) collects those places.
 
@@ -22,13 +23,13 @@ It is a specification for a browser that has neither this button nor a blocker y
 | --- | --- |
 | What does the button look like? | For a page from a site it has one of three shapes: a shield when blocking is on; the same shield with a bar struck through it when blocking is off for this site; a warning triangle, with the words "Not secure" beside it, when the connection is not encrypted or cannot be trusted. A page that is not from a site (a file, a page of the browser's own) gets a fourth, plain shape. There is no padlock and no tick. |
 | How are the states told apart without colour? | The four shapes differ in outline, so they differ when drawn in one colour. The third also has words beside it. Every state is spelled out in the button's description for assistive tools and in its tooltip. A test draws the shapes in black and white and compares them ([section 11.2](#112-st2-the-shapes-without-colour)). |
-| What is in the panel? | In this order: the site's name; the connection, in two sentences; the switch for blocking on this site, and how many requests were blocked on this page, with "Show"; what the site has been allowed to do; "Site not working?", in two steps; "Clear this site's cookies and data"; and a link to the settings for all sites. [Section 5](#5-the-panel) gives every word. |
+| What is in the panel? | In this order: the site's name; the connection, in two sentences; the switch for blocking on this site, and how many requests were blocked on this page, with "Show"; one line that names the protection mode, User-friendly or Privacy first, with a button that leads to the settings where it is switched (changed by decision 3 of the UX direction); what the site has been allowed to do; "Site not working?", in two steps; "Clear this site's cookies and data"; and a link to the settings for all sites. Nothing in the panel mentions donations (changed by decision 4 of the UX direction). [Section 5](#5-the-panel) gives every word. |
 | What does the number count? | Requests that the page on screen tried to make and the blocker stopped before anything was sent, since that page was loaded in this tab. One request, one count. It does not count parts of a page that were only hidden, cookies, or requests stopped for another reason ([section 6](#6-what-the-count-counts)). |
 | What does the switch do, and what does it reload? | It turns blocking off, or on again, for the site named in the address field, in every tab, until the person changes it back. It reloads the tab it was turned in, at once, and no other tab. It does not reload a page that is the answer to a form the person sent ([section 7](#7-the-switch-for-this-site)). |
 | What is behind "Show"? | A list, inside the same panel, of the sites the stopped requests were going to, with a count each, and under each site the addresses. They are text, not links. The list lives in memory with the page and is never written to disk ([section 8](#8-the-list-behind-show)). |
 | Does any of this depend on the blocking library? | No. The interface asks the blocker one question for each request and understands four answers ([section 6.2](#62-what-the-interface-needs-from-the-blocker)). The switch is carried out by not asking, so the blocker needs no notion of an exception. The section lists what is assumed. |
 | Keyboard and screen reader? | The panel opens with Enter or Space, keeps Tab inside it, and closes with Escape, which puts focus back on the button. Every control has a name and a role; nothing a person needs is in unfocusable text alone ([section 9](#9-keyboard-pointer-and-focus) and [section 10](#10-what-a-screen-reader-announces)). |
-| What is new for the owner? | No decision is needed to build this. [Section 14](#14-for-the-owner) has three notes, one of them a question that belongs with #77: whether a person may go on past a certificate warning at all. |
+| What is new for the owner? | No decision is needed to build this. Decision 3 is answered: there are two protection modes, chosen at installation, and the panel shows which is on and links to where it is switched (changed by decision 3 of the UX direction). [Section 14](#14-for-the-owner) has three notes, one of them a question that belongs with #77: whether a person may go on past a certificate warning at all. |
 
 ## 1. What issue #75 asks for, and where it is
 
@@ -249,6 +250,7 @@ Other browsers' words for the same two main cases, for comparison. Firefox, for 
   | Block ads and trackers on this site               [ On ]   |
   | Changing this reloads the page.                            |
   | 11 requests blocked on this page                  Show  >  |
+  | Protection mode: Privacy first          [ Change mode ]    |
   |------------------------------------------------------------|
   | What this site may do                                      |
   |   Use your location   until you close the tab   [ Remove ] |
@@ -262,7 +264,7 @@ Other browsers' words for the same two main cases, for comparison. Firefox, for 
   +------------------------------------------------------------+
 ```
 
-The count and the permission in this drawing are made up to show the layout.
+The count and the permission in this drawing are made up to show the layout. The line "Protection mode" is new (changed by decision 3 of the UX direction); section 5.4 says what it is and where its button leads.
 
 It is the panel of [section 5.6 of the UX direction](../ux-direction.md#56-how-protection-is-shown), with four changes, each for a reason given below: the label of the switch no longer changes with its state (SP5); the switch says beforehand that it reloads (SW3); the connection has a second sentence (SC4); and a last line leads to the settings.
 
@@ -274,7 +276,7 @@ It is the panel of [section 5.6 of the UX direction](../ux-direction.md#56-how-p
 
 **SP3. It never describes a page that is no longer on screen.** If the document in the tab is replaced while the panel is open, the panel's contents are replaced in the same frame. If the new page is of another site, the panel closes, focus returns to the button, and a screen reader is told why (SA6). A button that clears data or changes a switch must not change its meaning under the person's hand. A reload that the panel itself caused (SW3, SD5) is the same site, so the panel stays.
 
-**SP4. The sections, in a fixed order:** who (the heading), the connection, blocking, what the site may do, "Site not working?", the site's data, and the link to settings. A section that does not apply to the page is left out, not greyed: [section 5.8](#58-pages-that-are-not-from-a-site-and-private-windows) says which.
+**SP4. The sections, in a fixed order:** who (the heading), the connection, blocking (which holds the line that names the protection mode, section 5.4; changed by decision 3 of the UX direction), what the site may do, "Site not working?", the site's data, and the link to settings. A section that does not apply to the page is left out, not greyed: [section 5.8](#58-pages-that-are-not-from-a-site-and-private-windows) says which.
 
 **SP5. Labels do not change; states are words.** The switch's label is "Block ads and trackers on this site", whatever its state, and the state is shown as the word "On" or "Off" in the switch, not by colour or position alone.[1] The W3C's guide to such controls calls it "critical" that a switch's label does not change with its state.[14] The UX direction's drawing had "Blocking ads and trackers on this site", which reads as a statement of fact even when the switch beside it is off.
 
@@ -287,6 +289,8 @@ It is the panel of [section 5.6 of the UX direction](../ux-direction.md#56-how-p
 **SP9. One thing hangs from the button at a time.** While a permission prompt of #76 is open, pressing the button gives focus to the prompt and does not open the panel. The prompt has to be answered or dismissed first.
 
 **SP10. Every word is in the text module** that [item 14 of section 8 of the UX direction](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect) asks for. Sentences with a number in them need a form for one and a form for many in English, and more forms in other languages.
+
+**SP11. The panel never mentions donations.** Not in any section, in any state, for any kind of page, and not in a sentence, a button, a tooltip, a description for assistive tools or a message that the panel announces (changed by decision 4 of the UX direction). The owner's decision is that the browser does not mention donations anywhere. The panel's one invitation, "Tell us about it" in step 2 of "Site not working?", asks for a report of a broken site and for nothing else. Section 11.1 has the check.
 
 ### 5.3 The heading
 
@@ -307,6 +311,7 @@ For a page that is not from a site, the heading is one of: "File on this compute
  Block ads and trackers on this site                 [ On ]
  Changing this reloads the page.
  11 requests blocked on this page                    Show  >
+ Protection mode: Privacy first              [ Change mode ]
 ```
 
 **The switch** is specified in [section 7](#7-the-switch-for-this-site). Its label and the sentence under it never change.
@@ -324,6 +329,19 @@ For a page that is not from a site, the heading is one of: "File on this compute
 | not working |  | Blocking is not working: its lists could not be loaded. | no |
 
 Numbers are written as the language of the interface writes them (in English, 1,204). "Show" is a button; it opens the list of [section 8](#8-the-list-behind-show).
+
+**The protection mode** (changed by decision 3 of the UX direction). There are two modes, User-friendly and Privacy first, and the person chose one at installation, or at first start where there is no installer. The panel shows which is on, in one line under the row above, and links to where it is switched. It does not switch it.
+
+| The mode is | The line reads |
+| --- | --- |
+| User-friendly | Protection mode: User-friendly |
+| Privacy first | Protection mode: Privacy first |
+
+- **Why the panel shows it.** What a mode sets applies to every site and every window, and a stricter mode may break a site. The person who opens this panel because a site does not work is helped by seeing which mode is on, and that the switch for this site is only one of the two places that matter. This is a proposal; nobody has tried it with people ([follow-up 10](#15-proposed-follow-ups)).
+- **The button, "Change mode",** closes the panel and opens the settings at "Privacy and protection" (#79), where the mode is switched; it is the same place as "Settings for all sites" (SD8), and it carries out no change by itself. Nothing in the panel asks "are you sure", because nothing is changed there. What happens to cookies and data when the mode is switched is for #129 to say, in the settings and not here.
+- **What each mode sets is #129's,** and is not repeated or summarised in the panel. The panel names the mode and nothing more; the two names are fixed by the owner's decision.
+- **There is always a mode,** so the line has no "not chosen" state. The line is part of the blocking section: it is shown on every page from a site, whatever the state of the switch, and on no other page ([section 5.8](#58-pages-that-are-not-from-a-site-and-private-windows)). It is the same in a private window.
+- **The line is a sentence and a button, nothing else:** no switch, no icon, and no colour that carries the mode; the words say it, as SB6 asks of the button.
 
 **When blocking is off for all sites, or is not working,** there is no switch for this site, because turning it would do nothing. The row is followed by a button, "Open settings", which opens the settings for blocking (#79).
 
@@ -402,13 +420,15 @@ Deleting stored data is the kind of action for which the W3C asks for a step to 
 
 Whether the blocker acts on what a file or a `data:` page loads from the network is not settled here ([follow-up 3](#15-proposed-follow-ups)).
 
+The line that names the protection mode is part of the blocking section and so is shown for pages from a site only (changed by decision 3 of the UX direction).
+
 In a private window the panel is the same, with the two added sentences of 5.4 and 5.7.
 
 ### 5.9 Left out on purpose
 
 | Left out | Why | Revisit |
 | --- | --- | --- |
-| Levels of blocking in the panel | [The UX direction](../ux-direction.md#56-how-protection-is-shown) has one protection, the same in every window; a stricter mode, if there is one, lives in settings. | With #79 |
+| Switching the protection mode in the panel (changed by decision 3 of the UX direction) | There are two modes, chosen at installation and applying to every site and every window. The panel names the mode and links to the settings where it is switched (section 5.4); a change that reaches every site is not made from a panel about one site. This replaces "[the UX direction](../ux-direction.md#56-how-protection-is-shown) has one protection, the same in every window; a stricter mode, if there is one, lives in settings", which is withdrawn. | With #79 |
 | Allowing or blocking one request from the list | It needs a rule editor, and a way to explain rules. One switch is what a person with a broken site needs. | When someone asks |
 | Turning blocking off for this page only, or for an hour | Two more things to explain and to test. uBlock Origin has the first behind a modifier key.[8] | After #81 |
 | A list of the site's cookies | "Clear" is the action people need; a list is a tool for developers. | With developer tools |
@@ -530,7 +550,7 @@ In example 8, the request of the service worker is stopped and added to the tota
 
 **SW9. The list of sites where blocking is off is shown in settings** (#79), where a site can be taken off it.
 
-**SW10. The switch has two positions and nothing else.** No levels, no timer, no "this page only" (section 5.9).
+**SW10. The switch has two positions and nothing else.** No levels of blocking, no timer, no "this page only" (section 5.9). The protection mode is not a level of this switch: it is chosen for all sites and not in the panel (section 5.4), and it does not change what the switch does (changed by decision 3 of the UX direction).
 
 ### 7.2 Why it reloads at once, and what that risks
 
@@ -729,7 +749,7 @@ The last column of the table in [section 3.4](#34-worked-examples) is this descr
 
 **SA3. The number and the words "Not secure" are not separate elements.** They are part of the button, and what they say is in its description.
 
-**SA4. The panel** has the type `Dialog` and the name **Site information**. Its description is the first line about the connection and the sentence about blocking, so that the two most important facts are heard when it opens: "The connection is encrypted. Blocking is on. 11 requests blocked on this page." Focus is on the heading (SK1), whose text is the site name, of the type `Heading`. Each section is a `Group` with a name: "Connection", "Blocking", "What this site may do", "Site not working?", "Site data".
+**SA4. The panel** has the type `Dialog` and the name **Site information**. Its description is the first line about the connection and the sentence about blocking, so that the two most important facts are heard when it opens: "The connection is encrypted. Blocking is on. 11 requests blocked on this page." Focus is on the heading (SK1), whose text is the site name, of the type `Heading`. Each section is a `Group` with a name: "Connection", "Blocking", "What this site may do", "Site not working?", "Site data". The line that names the protection mode and its button are in the group "Blocking" (changed by decision 3 of the UX direction).
 
 **SA5. Nothing a person needs is in unfocusable text alone.** In an application, text that is not a control is passed over by the Tab key, and a person moving with Tab would never hear it. So each such sentence is also the description of the panel or of the control beside it:
 
@@ -739,6 +759,7 @@ The last column of the table in [section 3.4](#34-worked-examples) is this descr
 | "Changing this reloads the page.", and the sentence for private windows | The switch |
 | "11 requests blocked on this page" | The "Show" button, whose name is "Show what was blocked" |
 | The line about a page loaded under the other setting | The "Reload" button beside it |
+| "Protection mode: Privacy first" (or "User-friendly") (changed by decision 3 of the UX direction) | The "Change mode" button beside it; the button's name is "Change mode", which is the word that is drawn |
 | What a permission is and how long it holds | Its "Remove" button, whose name is "Remove: Use your location" |
 | The explanation in the question of SD3 | That view, which is read when it opens |
 
@@ -772,7 +793,7 @@ None of this has been heard through a screen reader. The design leans on descrip
 
 ### 11.1 ST1: the tables of this document as unit tests
 
-Every row of the table in [section 3.4](#34-worked-examples) is a test of the function that turns a page, a count and the settings into the button's shape, number, words and description. The table of [section 4.2](#42-the-words-about-the-connection) and the table of rows in [section 5.4](#54-blocking) are tests of the text module. Every row of [section 6.3](#63-worked-examples) is a test of the counter, fed with the events its row describes. The five cases of [section 7.3](#73-worked-examples) are tests of the switch, with tabs that record whether they were reloaded. The tables are the test data; a row that the real code decides differently is a finding, and either the rule or the table is corrected in this document in the same pull request as the code.
+Every row of the table in [section 3.4](#34-worked-examples) is a test of the function that turns a page, a count and the settings into the button's shape, number, words and description. The table of [section 4.2](#42-the-words-about-the-connection) and the table of rows in [section 5.4](#54-blocking) are tests of the text module. Every row of [section 6.3](#63-worked-examples) is a test of the counter, fed with the events its row describes. The five cases of [section 7.3](#73-worked-examples) are tests of the switch, with tabs that record whether they were reloaded. The two rows of the mode table in section 5.4 are tests of the text module too (changed by decision 3 of the UX direction). A further check of the text module (changed by decision 4 of the UX direction): no string that the panel can show, announce or describe contains the word "donat", in any capitals (SP11). The tables are the test data; a row that the real code decides differently is a finding, and either the rule or the table is corrected in this document in the same pull request as the code.
 
 ### 11.2 ST2: the shapes without colour
 
@@ -834,7 +855,8 @@ The code of the engine was read on `dev` at commit `8f37086f70`, on 10 December 
 
 | Setting | Values | Default | Where a person changes it |
 | --- | --- | --- | --- |
-| `blocking.enabled` | on, off | on, which is the recommendation of [decision 3 of the UX direction](../ux-direction.md#7-decisions-for-the-owner); the decision is the owner's | Settings, Privacy and protection |
+| `blocking.enabled` | on, off | on, in both protection modes (changed by decision 3 of the UX direction; the working decision of [#129](https://github.com/Preckster/project-sisu/issues/129) is that both modes block ads and trackers, and #129 settles what each mode sets) | Settings, Privacy and protection |
+| The protection mode | User-friendly, Privacy first (the setting's name and storage are #129's; the panel only reads it) | none: the person chooses at installation, or at first start where there is no installer (changed by decision 3 of the UX direction) | Settings, Privacy and protection, which the panel's "Change mode" opens |
 | `blocking.off_for_sites` | a list of site names | empty | The switch in the panel; a list in Settings, Privacy and protection, from which a site can be removed |
 
 There is no setting for hiding the number on the button, for the order of the panel's sections, or for the size of the list. Each would be a thing to test and to explain; they can be added when someone needs them.
@@ -844,13 +866,17 @@ There is no setting for hiding the number on the button, for the order of the pa
 **No decision is needed for this to be built.** Three things are worth knowing.
 
 1. **The words are proposals.** Every sentence the panel shows is in sections 4.2 and 5. The tone of voice is the owner's by the UX direction; a change of words must not change what they state. In particular they must go on not calling any site "safe" (SC4).
-2. **Decision 3 of the UX direction, how strict the browser is out of the box, is still open, and the panel works under each of its options.**
+2. **Decision 3 of the UX direction, how strict the browser is out of the box, is answered: there are two protection modes, User-friendly and Privacy first, chosen at installation** (changed by decision 3 of the UX direction). This note used to say the decision was open and what each of its three options (a), (b) and (c) would change here. That is withdrawn, together with the statement that the panel works under each option. What the answer changed in this document:
 
-   | Option of decision 3 | What changes here |
+   | Before | Now |
    | --- | --- |
-   | (a) Blocking on, cookies kept | Nothing. This is what the sections above describe. |
-   | (b) Also clear everything at every close | The site's data section adds a sentence: "What sites store is deleted when you close the browser." |
-   | (c) Ask at first run | A person who answered "no" sees "Blocking is turned off for all sites." and the "Open settings" button of section 5.4 on every site. |
+   | One protection, the same in every window, with no level to choose; a stricter mode "if there is one" in settings (section 5.9) | Two modes, chosen at installation and applying to every site and window; the panel does not switch them (5.4, 5.9) |
+   | The panel said nothing about a mode | One line names the mode, with a button "Change mode" that opens the settings where it is switched (5.1, 5.4) |
+   | `blocking.enabled` was "on, which is the recommendation"; the decision was the owner's | On in both modes; the setting for the mode itself is #129's (13) |
+   | Option (b), clearing everything at every close, would add a sentence to the site's data section | Not added by this document. If #129 makes Privacy first clear site data when the browser closes, the sentence "What sites store is deleted when you close the browser." belongs in section 5.7 for that mode only, and #129 and #79 say so (follow-up 15) |
+   | Option (c), asking at first run, gave a person who answered "no" the line "Blocking is turned off for all sites." | Withdrawn: the first-run question is the choice of mode (#129), not a yes or no to blocking. The line "Blocking is turned off for all sites." stays for a person who has turned blocking off in the settings |
+
+   One thing in the panel is proposed here and is not the owner's answer: that it shows the mode at all, and where. It is one line, and it can be dropped without touching anything else.
 
 3. **Whether a person may go on past a certificate warning at all** is a decision about security that belongs with #77, which specifies that warning. This document works either way: the kind of connection called "unverified" (SC2, SC8) exists only if the answer is yes. The safer answer is no; its cost is that a device at home with a certificate of its own making could then be reached only without encryption.
 
@@ -864,19 +890,21 @@ None has been filed.
 4. **For #76, permission prompts:** the vocabulary of the rows of section 5.5 and what "Remove" forgets; the mark for a camera, microphone or location in use, within SB13; that a prompt takes the button before the panel does (SP9).
 5. **For #77, the broken-site flow:** step 2 of "Site not working?"; whether the list of section 8 goes into a report; the certificate warning, and whether going on is offered at all (section 14, note 3); what a person sees if the tab's own document is ever blocked.
 6. **For #78, the new tab page:** the total of SN7, in the same unit; what has to be kept to say "on 37 sites", and how that is cleared with the history.
-7. **For #79, settings:** `blocking.enabled`, the list of sites where blocking is off, and the place that "Settings for all sites" and "Open settings" lead to.
+7. **For #79, settings:** `blocking.enabled`, the list of sites where blocking is off, and the place that "Settings for all sites", "Open settings" and "Change mode" lead to; the control that switches the protection mode (changed by decision 3 of the UX direction).
 8. **For #73, commands and keys:** the rows of section 9.1 and the three commands named there.
 9. **A view of the certificate,** and a sentence in the panel when the certificate was issued by an authority that was added on this computer and did not come with the browser.
-10. **For #81, the usability test:** whether the shield is read as "the browser is blocking" or as "this site is safe" (SB7); whether the three shapes are told apart in grey; whether people expect the reload and lose work to it (section 7.2); whether "Show" is found; whether step 2 is understood as something that sends nothing by itself; SA1 and SA4 with people who use a screen reader.
+10. **For #81, the usability test:** whether the line "Protection mode" in the panel is noticed and understood, and whether it helps a person with a site that does not work (changed by decision 3 of the UX direction); whether the shield is read as "the browser is blocking" or as "this site is safe" (SB7); whether the three shapes are told apart in grey; whether people expect the reload and lose work to it (section 7.2); whether "Show" is found; whether step 2 is understood as something that sends nothing by itself; SA1 and SA4 with people who use a screen reader.
 11. **For #82, palette and sizes:** the four shapes and the number in the script that checks contrast; the icons themselves.
 12. **Pages from this computer.** Whether `http:` pages from `localhost` and `127.0.0.1` should carry "Not secure" (section 3.5). Dropping it would change example 23 of the address field's specification.
 13. **Delete the model** in `docs/design/ux/site-button/model/` when the unit tests of section 11.1 exist.
 14. **For the accessibility layer** ([section 5.3 of the route for screen readers](../accessibility-route.md#53-the-work-and-its-size)): the elements of a pop-up panel, with the types of section 10, which its trial did not cover; keyboard focus on a heading (SK1, SK8); and one more step in its test by hand, on whether a screen reader says the button's description when focus arrives.
+15. **For #129, the first-run screen (changed by decision 3 of the UX direction):** the names of the two modes as the panel shows them ("User-friendly", "Privacy first"); what each mode sets; whether the panel's line should say something when the person has changed individual settings away from the mode's values; and whether Privacy first, if it clears site data at close, adds a sentence to section 5.7 (note 2 of section 14).
 
 ## 16. Assumptions and limits
 
 - **Nothing here has been built, and nobody has used it.** The tables of sections 3.4, 4.2, 5.4, 6.3, 7.3 and 8.2 come from a model in another language than the browser's. Section 11.1 exists to catch the differences.
 - **Judgements, not findings:** the four shapes themselves (SB2, SB5) and that a tick would mislead (SB7); `99+` and once a second (SB4, SB9); that "Not secure" wins over "Blocking off" (SB3); 360 pixels (SP6); counting every attempt (SN5); that the switch does not run out (SW6); 200 addresses (SL6); that a click outside the panel is not passed on (section 9.3); a fifth of the pixels (ST2); the order of the panel's sections.
+- **The mode line is a proposal, not a finding** (changed by decision 3 of the UX direction): that the panel should show the mode, in one line, and link to where it is switched, is the author's judgement about what helps a person with a broken site. The owner's decision is only that there are two modes. Nobody has been asked.
 - **The reload on turning the switch follows Firefox,** on the strength of its maker's description, not of a test. Section 7.2 names what it risks.
 - **The blocker does not exist yet.** Section 6.2 lists what is assumed of it. The fit with the library the roadmap names was read from its documentation, version 0.13.6, and not tried.
 - **The engine's code was read, not run** (section 12).
