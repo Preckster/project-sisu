@@ -166,6 +166,12 @@ jobs:
       # etc/ci/check_checks_doc.py (in the Style job) fails if the two disagree. `./mach test-unit`
       # does not cover the crates under preck/.
 
+      - name: Unit tests of preck-demo-alpha (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-demo-alpha
+
       # Sets what FreeType says about a font beside what Skrifa says
       # (docs/design/fonts-skrifa.md). `./mach test-unit` does not cover preck/.
       - name: Unit tests of preck-fonts-check (cargo test)
