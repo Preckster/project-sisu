@@ -6,26 +6,26 @@
 
 # UX direction: how the major browsers work, and a direction for ours
 
-- **Status:** proposed; it becomes the direction when its pull request is merged and the owner has answered [section 7](#7-decisions-for-the-owner)
+- **Status:** the owner answered the seven decisions of [section 7](#7-decisions-for-the-owner) on 10 December 2026. The sections that follow were written as recommendations; where an answer changed one, it says "(changed by decision N)" and, where it helps, quotes the earlier recommendation as such
 - **Date:** 10 December 2026
 - **Issue:** [#63](https://github.com/Preckster/project-sisu/issues/63)
 - **Builds on:** the roadmap's [Architecture](../../ROADMAP.md#architecture), [Features](../../ROADMAP.md#features), [Platforms](../../ROADMAP.md#platforms) and [Privacy commitments](../../ROADMAP.md#privacy-commitments), and issue [#55](https://github.com/Preckster/project-sisu/issues/55) (the minimal window)
 
-The roadmap has the interface written from scratch in Iced, and phase 2 adds tabs, bookmarks, settings and downloads. Almost none of it exists yet. This document looks at how nine browsers handle the things a person does every day, sorts what they do into what serves the person and what serves the maker's business, and recommends a direction for ours, with two alternatives. It ends with the decisions that only the owner can take, what the minimal window of #55 should already respect, and the follow-up issues this work suggests.
+The roadmap has the interface written from scratch in Iced, and phase 2 adds tabs, bookmarks, settings and downloads. Almost none of it exists yet. This document looks at how nine browsers handle the things a person does every day, sorts what they do into what serves the person and what serves the maker's business, and recommends a direction for ours, with two alternatives. It ends with the decisions that only the owner could take, and their answers, what the minimal window of #55 should already respect, and the follow-up issues this work suggests.
 
-It is a study of other products and a proposal. It is not a specification, and nothing in it has been tested with users of this browser, because there are none yet.
+It is a study of other products and a proposal, adjusted to the owner's answers. It is not a specification, and nothing in it has been tested with users of this browser, because there are none yet.
 
 ## In brief
 
 | Question | Answer |
 | --- | --- |
 | What should it feel like? | A familiar browser that is quiet. Tabs along the top, one toolbar, one address field, one menu. A person who has used Firefox, Chrome, Brave or Edge should be able to use it without being taught anything. |
-| Why not something bolder, like Arc or Zen? | The engine is already the new thing, and early versions will not open every site. The Browser Company wrote that Arc was "simply too different, with too many new things to learn, for too little reward" for most people, and Arc is being switched off on 22 December 2026.[53][54] Firefox, Chrome and Brave now offer vertical tabs, each as a choice with tabs along the top as the default,[1][16][26] and so does Edge.[44] We should do the same: build the tab list so that it can be shown either way, ship it along the top first. |
+| Why not something bolder, like Arc or Zen? | The engine is already the new thing, and early versions will not open every site. The Browser Company wrote that Arc was "simply too different, with too many new things to learn, for too little reward" for most people, and Arc is being switched off on 22 December 2026.[53][54] Firefox, Chrome and Brave now offer vertical tabs, each as a choice with tabs along the top as the default,[1][16][26] and so does Edge.[44] We will not: sidebars are ruled out and vertical tabs are no longer planned (changed by decision 1). Tabs stay along the top. |
 | What do we leave out that the others have? | Everything that is there for a business we do not have: an account button, sponsored tiles and suggestions, a news feed, a rewards programme, an assistant button, a VPN button, a first-run request to become the default browser, and choices that are ticked in the maker's favour. Section 4.1 lists where each was seen. |
 | How is privacy shown? | In one place. One button at the left of the address field opens one panel for this site: whether the connection is encrypted, whether blocking is on and what was blocked, what the site has been allowed to do, and what to try if the site is broken. |
 | When does the browser speak first? | Only when the person has to decide something: a site asks for a permission after the person has clicked, a download looks dangerous, a certificate is wrong, an update is waiting. It never asks to be the default, to sign in, to rate it, or to donate. |
-| What is the largest risk found? | Accessibility. Iced has no support for screen readers; its issue for it has been open since October 2020.[68] The roadmap lists WCAG 2.2 and EN 301 549 as standards the project follows, and leaves accessibility unplaced. The route has to be found before much interface is written ([section 9](#9-findings-about-the-plan), finding 1). |
-| What does the owner have to decide? | Seven things, in [section 7](#7-decisions-for-the-owner): the direction itself, the search engine, how strict the defaults are, whether the browser ever mentions donations, whether screen-reader support gates the first public release, whether a person has to accept terms, and the languages of the first release. |
+| What is the largest risk found? | Accessibility. Iced has no support for screen readers; its issue for it has been open since October 2020.[68] The roadmap lists WCAG 2.2 and EN 301 549 as standards the project follows, and leaves accessibility unplaced. The route has to be found before much interface is written ([section 9](#9-findings-about-the-plan), finding 1). Screen-reader support on Windows does not gate the first public release (changed by decision 5). |
+| What did the owner decide? | Seven things, answered on 10 December 2026 in [section 7](#7-decisions-for-the-owner): familiar and quiet, with no sidebars and no vertical tabs; Qwant as the default search engine; two protection modes, User-friendly and Privacy first, chosen at installation; no mention of donations anywhere in the browser; screen-reader support on Windows does not gate the first public release; a privacy notice and terms before first use; English only for the first release. |
 
 ## 1. What issue #63 asks for, and where it is
 
@@ -230,7 +230,7 @@ What this tells us: the quiet update, downloaded in the background and applied a
 
 ## 4. What fits this project
 
-The roadmap commits the browser to telling sites honestly what it is, to no telemetry by default, to crash reports only if the person opts in, and to donations as the only income.[^roadmap] It builds in ad and tracker blocking from phase 2. It says early versions will "handle a narrower set of sites". Those sentences decide most of what follows.
+The roadmap commits the browser to telling sites honestly what it is, to no telemetry by default, to crash reports only if the person opts in, and to no advertising and no paid features (the roadmap said "donations are the only income" when this study was written; changed by decisions 2 and 4).[^roadmap] It builds in ad and tracker blocking from phase 2. It says early versions will "handle a narrower set of sites". Those sentences decide most of what follows.
 
 [^roadmap]: [ROADMAP.md](../../ROADMAP.md), "Privacy commitments", "Built-in ad blocking", and the opening section.
 
@@ -241,7 +241,7 @@ The roadmap commits the browser to telling sites honestly what it is, to no tele
 | Sponsored tiles on the new tab page | Firefox;[4] preset shopping tiles in Vivaldi and Edge (seen); Vivaldi earns from bookmark partners[52] | The maker's income | Never. Nothing is on the page that the person did not put there. |
 | Sponsored suggestions in the address field | Firefox[3] | The maker's income | Never. |
 | A news feed, with advertising | Edge (seen) | The maker's advertising business | Never. |
-| A search engine chosen by contract | Vivaldi says so;[52] others not checked | The maker's income | The roadmap says donations are the only income. The engine is chosen on merit ([decision 2](#7-decisions-for-the-owner)). |
+| A search engine chosen by contract | Vivaldi says so;[52] others not checked | The maker's income | Qwant is the default engine ([decision 2](#7-decisions-for-the-owner)). A search arrangement with it is not ruled out (changed by decision 2), but it buys nothing in the browser: no sponsored suggestions, nothing on the new tab page, and suggestions stay off until asked for. |
 | Account and sign-in requests | Firefox, Edge, Vivaldi (seen); Chrome's page needs sign-in to customise[20] | Keeping the person, and their data, with the maker | No account exists. If sync is ever built, it is found in settings and never advertised. |
 | Buttons for the maker's other products | VPN in Firefox; Rewards, Wallet and assistant in Brave; "Chat" in Edge (seen) | Selling the other product | None. The toolbar holds only things for the page in front of the person. |
 | Asking to be the default browser, already ticked, or again in settings | Firefox, Brave, Vivaldi (seen) | Market share | Asked once, on the welcome page, not ticked, never again. It stays available in settings. |
@@ -263,7 +263,7 @@ The roadmap commits the browser to telling sites honestly what it is, to no tele
 | A plain warning that a stronger setting breaks sites | Vivaldi (seen)[49] | The person can make an informed trade. |
 | No first-run flow, or a very short one with no ticked boxes | Mullvad Browser, Debian's Chromium, Zen's default-browser step (seen) | Respect for attention. |
 | A count of what was blocked on the new tab page | Brave, Vivaldi (seen); Safari[35] | It is the one honest thing a new tab page can say about the browser. |
-| Vertical tabs as a choice | Firefox, Chrome, Brave, Edge[1][16][26][44] | People with many tabs ask for it; it costs little if the tab list is built for it. |
+| Vertical tabs as a choice | Firefox, Chrome, Brave, Edge[1][16][26][44] | Not taken (changed by decision 1: sidebars are ruled out and vertical tabs are no longer planned). The earlier recommendation was: people with many tabs ask for it, and it costs little if the tab list is built for it. |
 | Settings as a tab, with search | Five of six seen | Nobody has to learn where a setting lives.[63] |
 | Shortcuts that can be changed, and a box that runs any command by name | Firefox,[9] Vivaldi[50][51] | Keyboard users, and people whose assistive tools clash with a shortcut. |
 | A downloads button that is there only when needed | Safari,[42] Chrome,[22] Firefox[10] | A quieter toolbar. |
@@ -323,7 +323,7 @@ Assumption: nobody has been interviewed. These four sketches are working guesses
  =         the menu
 ```
 
-- **One row of tabs, one toolbar, the page.** No status bar, no sidebar, no second toolbar by default. The bookmarks bar is shown on the new tab page only, unless the person asks for it always; Firefox and Brave both showed theirs that way on a new profile (seen).
+- **One row of tabs, one toolbar, the page.** No status bar, no sidebar, no side panel, no second toolbar (changed by decision 1: sidebars and side panels are ruled out, not only absent by default). The bookmarks bar is shown on the new tab page only, unless the person asks for it always; Firefox and Brave both showed theirs that way on a new profile (seen).
 - **The toolbar holds seven things at most,** all about the page: back, forward, reload, the site button, the address field with the bookmark star inside it, downloads when there are any, the menu.
 - **One menu,** at the right, short: new tab, new window, new private window; bookmarks, history, downloads; zoom, find, print; settings; about. Both menus seen put the same things in nearly the same order (seen).
 - **On Windows the tabs sit in the title bar,** as in every browser seen that draws its own window frame. Windows lets an application draw in the title bar while the system keeps the minimise, maximise and close buttons,[65] and warns that a customised title bar can stop the snap layouts menu from appearing.[66] This needs trying on Windows 11 ([follow-up 9](#10-proposed-follow-up-issues)); until then, an ordinary title bar with the tabs below it is correct and safe.
@@ -331,7 +331,7 @@ Assumption: nobody has been interviewed. These four sketches are working guesses
 ### 5.3 The tab model
 
 - **A window holds an ordered list of tabs; a tab may be pinned.** That is all in phase 2.
-- **The list is built so that it can be drawn along the top or down the side.** Vertical tabs follow as a setting, soon after tabs exist, because four large browsers have made them ordinary (section 3.2). No part of the code should assume a tab has a width.
+- **The list is drawn along the top, and only there** (changed by decision 1). The earlier recommendation, to build the list so that it could also be drawn down the side and to offer vertical tabs as a setting soon after tabs exist, is withdrawn: vertical tabs are no longer planned. Nothing in the code needs to assume that a tab has a width; that costs nothing. People with very many tabs are served by searching open tabs (below) and, later, by groups.
 - **Each tab can carry a group later.** Groups with a name and a colour are what Firefox and Chrome both have,[2][15] and Firefox makes one by dragging a tab onto another.[2] They can wait; the room for them in the data should not.
 - **Finding and recovering:** a way to search open tabs, and "reopen closed tab", from the start. Both are cheap and both rescue people.[63]
 - **No workspaces or spaces.** Arc's own figure, 5.52% of daily users using more than one Space, argues against building them early.[54]
@@ -344,7 +344,7 @@ Assumption: nobody has been interviewed. These four sketches are working guesses
 - **What it suggests by default:** only what is already on the machine: history, bookmarks, open tabs. Nothing is sent anywhere while the person types.
 - **Suggestions from the search engine are off, and offered once in plain words:** "Show suggestions from your search engine as you type. Each letter you type is sent to it." Mullvad Browser leaves them off for exactly this reason.[61]
 - **Never sponsored, and no row that sends the text to an assistant.**
-- **Which engine** is the owner's to decide ([decision 2](#7-decisions-for-the-owner)).
+- **Qwant is the default engine** (changed by decision 2; [decision 2](#7-decisions-for-the-owner)). The person can change it in settings (section 5.9). A search arrangement with Qwant is not ruled out, and it changes nothing in this list: suggestions from the engine stay off until asked for, and nothing in the field is sponsored.
 
 ### 5.5 The new tab page
 
@@ -394,7 +394,7 @@ One button, at the left of the address field, where Firefox puts its shield.[5] 
 
 - **Everything about this site is here,** so the person has one place to look instead of a shield, a padlock and a permissions icon.
 - **"Site not working?" has two steps on purpose.** The first is the familiar one, used by Firefox and Brave in almost the same words (seen). The second is ours: if the site still fails with blocking off, the cause is probably the engine, and the report feeds the public list of sites the roadmap promises.
-- **Protection is the same in every window.** There are no levels to choose at first run. A stricter mode can exist in settings, with Vivaldi's plain warning that sites will break.[49]
+- **There are two protection modes, User-friendly and Privacy first** (changed by decision 3). The person chooses one at installation, or at first start where there is no installer, and can switch in "Privacy and protection" (section 5.9). The mode applies in every window. A mode that may break sites says so in plain words, as Vivaldi does.[49] What each mode does, and how the choice is worded and shown, is specified in [#129](https://github.com/Preckster/project-sisu/issues/129), not here. The earlier recommendation, one protection with no level to choose at first run and a stricter mode only in settings, is withdrawn.
 
 ### 5.7 Permission prompts
 
@@ -425,15 +425,15 @@ One button, at the left of the address field, where Firefox puts its shield.[5] 
 
 A tab, with a search field that finds any setting by its words. Seven categories, in the order of how often they are likely to matter to the people in [section 4.4](#44-who-it-is-for) (assumption):
 
-1. **General:** start-up, default browser, language, downloads folder.
-2. **Privacy and protection:** blocking, cookies and site data, permissions by kind, what to clear and when.
-3. **Search:** the engine, and suggestions.
-4. **Appearance:** light, dark or the system's; text size; where the tabs are.
+1. **General:** start-up, default browser, downloads folder. (The first release is English only, so there is no language setting yet; changed by decision 7.)
+2. **Privacy and protection:** the protection mode, User-friendly or Privacy first, which the person can switch later (changed by decision 3); blocking, cookies and site data, permissions by kind, what to clear and when.
+3. **Search:** the engine, which is Qwant until the person changes it (changed by decision 2), and suggestions.
+4. **Appearance:** light, dark or the system's; text size. (No setting for where the tabs are; changed by decision 1.)
 5. **Keyboard:** every command and its keys.
 6. **Accessibility:** motion, focus, contrast, zoom.
-7. **About:** version, updates, licences, how to help, how to report a problem.
+7. **About:** version, updates, licences, how to report a problem. ("How to help" is gone; changed by decision 4.)
 
-Rules for every setting: it says in one sentence what it does; if turning it on makes anything leave the computer, that sentence says what and to whom; it can be put back to its default. There is no account category, and nothing in settings advertises.
+Rules for every setting: it says in one sentence what it does; if turning it on makes anything leave the computer, that sentence says what and to whom; it can be put back to its default. There is no account category, and nothing in settings advertises or mentions donations (decision 4).
 
 ### 5.10 Downloads, bookmarks, history
 
@@ -448,7 +448,7 @@ Rules for every setting: it says in one sentence what it does; if turning it on 
 - **F6 moves between the toolbar and the page,** and focus never gets stuck in either. Passing focus between an interface and an embedded page is a likely place for an embedded browser to go wrong (assumption: no source was looked for, and it has not been tried here).
 - **Focus is always visible and never covered** by a panel of ours.[62]
 - **Colour is never the only signal,** and all colours come from one palette that is checked by a script for contrast, with a variant for Windows' high-contrast themes.
-- **Screen readers:** see [finding 1](#9-findings-about-the-plan). On Windows, assistive tools read applications through UI Automation.[67] Servo can now hand an embedder the accessibility tree of each page;[71][73] the missing half is our own interface, which Iced does not expose.[68] Servo's pages gained movement with the Tab key in March 2026.[72]
+- **Screen readers:** see [finding 1](#9-findings-about-the-plan). Screen-reader support on Windows does not gate the first public release (changed by decision 5); the work goes on, and the trial of follow-up 1 is still wanted. The earlier recommendation, that it gate the release, is withdrawn. On Windows, assistive tools read applications through UI Automation.[67] Servo can now hand an embedder the accessibility tree of each page;[71][73] the missing half is our own interface, which Iced does not expose.[68] Servo's pages gained movement with the Tab key in March 2026.[72]
 - **Text entry in every script:** Iced gained input-method support in its release of December 2025,[69] which the address field and the page both depend on. It needs testing with a real input method.
 
 ### 5.12 Updates and attention
@@ -467,18 +467,22 @@ The complete list of times the browser speaks first:
 | A download looks dangerous, or a certificate is wrong | A warning in the panel or the page, with the safe choice first |
 | An update is waiting | A dot on the menu button |
 | The browser crashed | On the next start: tabs restored, and one question, "Send a report of this crash?", with what the report contains |
-| First start | One welcome page (section 5.13) |
+| First start | The privacy notice and terms, the choice of protection mode, then one welcome page (section 5.13; changed by decisions 3 and 6) |
 
-It never asks to be the default browser a second time, never asks for an account, a rating or a survey, never shows a tour, and never asks for money by interrupting ([decision 4](#7-decisions-for-the-owner)).
+It never asks to be the default browser a second time, never asks for an account, a rating or a survey, never shows a tour, and never mentions donations, anywhere ([decision 4](#7-decisions-for-the-owner)). (Changed by decision 4: this replaces "never asks for money by interrupting", which left room for a quiet line about donations.)
 
 ### 5.13 First run
 
-The browser opens ready to use, with a welcome page in a tab that can simply be closed. The page has:
+(Changed by decisions 2, 3, 4 and 6; the first-run screen is specified in [#129](https://github.com/Preckster/project-sisu/issues/129).)
 
-- Four sentences on what the browser does without being asked: it blocks ads and trackers; it sends nothing about the person to its makers; it tells sites honestly what it is; some sites will not work yet, and here is how to report one.
-- Three optional things, none chosen in advance: bring bookmarks from a file; choose a search engine; make this the default browser.
+The first start has two parts, then a welcome page.
 
-No account, no theme chooser, no tour. Whether a person must accept any terms first is for the owner and a lawyer ([decision 6](#7-decisions-for-the-owner)).
+1. **Before first use:** the person sees the privacy notice and accepts the terms (decision 6). The wording of both is for a lawyer and the owner; this document leaves only the place for it. The person also chooses the protection mode, User-friendly or Privacy first (decision 3); that choice is made at installation, or here where there is no installer.
+2. **A welcome page in a tab that can simply be closed.** The page has:
+   - Four sentences on what the browser does without being asked: it blocks ads and trackers; it sends nothing about the person to its makers; it tells sites honestly what it is; some sites will not work yet, and here is how to report one.
+   - Two optional things, none chosen in advance: bring bookmarks from a file; make this the default browser.
+
+No account, no theme chooser, no tour. **The page has no donation line** (decision 4) **and no choice of search engine** (decision 2): Qwant is the default, and the person can change it in settings. The earlier recommendation, a choice of engine on the welcome page with none chosen in advance and a line about donations, is withdrawn.
 
 ### 5.14 Saying what it cannot do
 
@@ -490,6 +494,8 @@ No account, no theme chooser, no tour. Whether a person must accept any terms fi
 ## 6. Two alternatives
 
 ### A. Sidebar first
+
+**Rejected (changed by decision 1).** The owner has ruled out sidebars: no sidebar-first layout, no side panels, and vertical tabs are no longer planned. The description below is kept as the study of what was set aside.
 
 ```text
 +----------------+-------------------------------------------------------------+
@@ -510,6 +516,8 @@ Everything lives in a panel on the left, as in Zen (seen) and Arc.[53] Tab title
 
 ### B. Workbench
 
+**Not chosen (decision 1).** The owner took the recommended direction. Workbench was not ruled out by name, but its panels down the side conflict with the ruling on side panels, so it is not planned.
+
 ```text
 +------------------------------------------------------------------------------+
 | [ Tab ][ Tab ][ Tab ][ + ]                                        _   []   X |
@@ -528,30 +536,30 @@ Everything can be moved and everything is on screen: panels for bookmarks, histo
 
 ### Compared
 
-| | Recommended: familiar and quiet | A: sidebar first | B: workbench |
+| | Recommended and decided: familiar and quiet | A: sidebar first (rejected) | B: workbench (not chosen) |
 | --- | --- | --- | --- |
 | What a newcomer must learn | Nothing | Where tabs and the address are | A good deal |
 | Work to build for phase 2 | Least | More: the sidebar is the whole interface | Most |
 | Work to make accessible | Least | More | Most |
 | Looks different from other browsers | No | Yes | Somewhat |
-| Serves people with very many tabs | Later, with vertical tabs | From the start | From the start |
-| Can become the other later | Yes: vertical tabs and panels can be added | Hard to go back | Can be simplified |
+| Serves people with very many tabs | Searching open tabs, and groups later (changed by decision 1; the earlier answer was vertical tabs) | From the start | From the start |
+| Can become the other later | Not planned: sidebars, side panels and vertical tabs are ruled out (changed by decision 1; the earlier answer was that vertical tabs and panels could be added) | Hard to go back | Can be simplified |
 
-The recommended direction keeps both alternatives open: vertical tabs are A's main gain, and a command list and changeable keys are B's.
+Alternative A is rejected, and with it vertical tabs, which were A's main gain (changed by decision 1). From B, the recommended direction keeps a command list and changeable keys ([section 5.11](#511-keyboard-and-accessibility)), which need no side panel.
 
 ## 7. Decisions for the owner
 
-These are choices about what the product is and what it may say, which no amount of research settles. Each has a recommendation.
+These are choices about what the product is and what it may say, which no amount of research settles. Each had a recommendation. The owner answered all seven on 10 December 2026; the answers are in the Decided column. The Recommendation column is kept as it was written, as the earlier recommendation, and where an answer differs from it the sections above say "changed by decision N".
 
-| # | Decision | Options | Recommendation |
-| --- | --- | --- | --- |
-| 1 | **The direction itself** | Familiar and quiet; A, sidebar first; B, workbench | Familiar and quiet, for the reasons in sections 5 and 6. |
-| 2 | **The search engine,** and whether money may ever come from one | (a) one fixed engine chosen on merit; (b) a choice on the welcome page, with none chosen in advance; (c) a choice with one engine put first. And separately: confirm that a paid search deal is ruled out by "donations are the only income". | (b), with a short honest line under each engine, and no paid deal. If one must be put first, it is one that keeps no record of searches. Which engines are on the list needs its own look. |
-| 3 | **How strict the browser is out of the box** | (a) blocking on, cookies kept, like Brave; (b) also clear everything at every close, like Mullvad Browser; (c) ask at first run, like Vivaldi | (a). Strictness that logs people out every day conflicts with "general use". (b) is offered as one switch in settings. |
-| 4 | **Whether the browser itself ever mentions donations,** and where | (a) never, only on the website; (b) one line in "About" and on the welcome page; (c) a reminder now and then | (b). Vivaldi keeps a "Donate!" label in settings (seen); anything that interrupts breaks principle 3. |
-| 5 | **Whether screen-reader support on Windows gates the first public release** | (a) yes; (b) no, it follows later | (a). The roadmap already names WCAG 2.2 and EN 301 549, and asks a lawyer about the European Accessibility Act. Leaving it for later is the expensive order. The cost is not known until the spike in follow-up 1 is done. |
-| 6 | **Whether a person must accept terms or be shown a privacy notice before first use** | (a) nothing to accept, a link to the privacy policy; (b) a notice to acknowledge; (c) terms to accept, as Firefox now has (seen) | (a), subject to the lawyer the roadmap already plans to consult. |
-| 7 | **The languages of the first release** | English only; or a named set | A decision is needed early, not a particular answer: text in other languages is longer, and some run right to left, which the layout has to allow for from the start. |
+| # | Decision | Options | Recommendation (earlier) | Decided (10 December 2026) |
+| --- | --- | --- | --- | --- |
+| 1 | **The direction itself** | Familiar and quiet; A, sidebar first; B, workbench | Familiar and quiet, for the reasons in sections 5 and 6. | **Familiar and quiet.** Sidebars are ruled out: no sidebar-first layout, no side panels, and vertical tabs are no longer planned. Workbench was not ruled out by name, but the recommended direction is taken. |
+| 2 | **The search engine,** and whether money may ever come from one | (a) one fixed engine chosen on merit; (b) a choice on the welcome page, with none chosen in advance; (c) a choice with one engine put first. And separately: confirm that a paid search deal is ruled out by "donations are the only income". | (b), with a short honest line under each engine, and no paid deal. If one must be put first, it is one that keeps no record of searches. Which engines are on the list needs its own look. | **Qwant is the default search engine.** A paid search arrangement is not ruled out. |
+| 3 | **How strict the browser is out of the box** | (a) blocking on, cookies kept, like Brave; (b) also clear everything at every close, like Mullvad Browser; (c) ask at first run, like Vivaldi | (a). Strictness that logs people out every day conflicts with "general use". (b) is offered as one switch in settings. | **Two modes, User-friendly and Privacy first,** chosen by the person at installation (or at first start where there is no installer). The detail is in [#129](https://github.com/Preckster/project-sisu/issues/129). |
+| 4 | **Whether the browser itself ever mentions donations,** and where | (a) never, only on the website; (b) one line in "About" and on the welcome page; (c) a reminder now and then | (b). Vivaldi keeps a "Donate!" label in settings (seen); anything that interrupts breaks principle 3. | **Never.** The browser does not mention donations anywhere: not in About, not on the welcome page, not in settings. |
+| 5 | **Whether screen-reader support on Windows gates the first public release** | (a) yes; (b) no, it follows later | (a). The roadmap already names WCAG 2.2 and EN 301 549, and asks a lawyer about the European Accessibility Act. Leaving it for later is the expensive order. The cost is not known until the spike in follow-up 1 is done. | **No.** It does not gate the first public release. The accessibility work continues; it is not a release gate. |
+| 6 | **Whether a person must accept terms or be shown a privacy notice before first use** | (a) nothing to accept, a link to the privacy policy; (b) a notice to acknowledge; (c) terms to accept, as Firefox now has (seen) | (a), subject to the lawyer the roadmap already plans to consult. | **Yes.** A person sees the privacy notice and accepts the terms before first use. The wording of both is for a lawyer and the owner; this document only leaves the place for it. |
+| 7 | **The languages of the first release** | English only; or a named set | A decision is needed early, not a particular answer: text in other languages is longer, and some run right to left, which the layout has to allow for from the start. | **English only.** Text still lives in one module ([section 8](#8-what-the-minimal-window-of-55-should-already-respect), item 14), so translation stays possible later. |
 
 The name, the logo, the colours and the tone of voice are also the owner's. Nothing here proposes them. The interface should take them from one place so that they can be set late.
 
@@ -572,18 +580,18 @@ Issue #55 builds a window with an address field, back, forward and reload. None 
 11. **The system's title bar, for now.** Do not draw a custom one yet. Keep the row where tabs will go as its own part of the layout, so that moving it into the title bar on Windows later is one contained change.[65][66]
 12. **Text entry is tested with an input method** in the address field, since Iced's support for it is one release old.[69]
 13. **The interface sends nothing.** No request leaves the program except for the page the person asked for: no icon service, no suggestions, no check for updates. Say so in `docs/shell.md`.
-14. **Text in one module,** not scattered through the widgets, so that translation is possible later.
+14. **Text in one module,** not scattered through the widgets, so that translation is possible later (the first release is English only; decision 7).
 15. **The screenshot the issue asks for shows a focused control,** so that the focus ring is on record.
 
 ## 9. Findings about the plan
 
 | # | Problem | Where | Who is affected | Severity | Recommendation |
 | --- | --- | --- | --- | --- | --- |
-| 1 | **The chosen toolkit cannot be read by a screen reader.** Iced's issue "Implement accessibility support" is open, opened in October 2020,[68] and its main manifest names no accessibility library.[74] The page half exists: Servo gives each page's accessibility tree to the embedder, through AccessKit,[71][73] and AccessKit is made for toolkits that draw their own interface.[70] Nobody has joined the two inside Iced for us. | Roadmap, Architecture; and "Not yet placed in a phase: … accessibility" | People who use screen readers and other assistive tools; and the project, if the European Accessibility Act applies | **Critical** | A short trial in phase 1 (follow-up 1): the toolbar and one page read aloud by a Windows screen reader. Decide the route, or reconsider the toolkit, before phase 2 builds on it. |
+| 1 | **The chosen toolkit cannot be read by a screen reader.** Iced's issue "Implement accessibility support" is open, opened in October 2020,[68] and its main manifest names no accessibility library.[74] The page half exists: Servo gives each page's accessibility tree to the embedder, through AccessKit,[71][73] and AccessKit is made for toolkits that draw their own interface.[70] Nobody has joined the two inside Iced for us. | Roadmap, Architecture; and "Not yet placed in a phase: … accessibility" | People who use screen readers and other assistive tools; and the project, if the European Accessibility Act applies | **Critical** | A short trial in phase 1 (follow-up 1): the toolbar and one page read aloud by a Windows screen reader. Decide the route, or reconsider the toolkit, before phase 2 builds on it. Screen-reader support does not gate the first public release (changed by decision 5), so the trial is about choosing the route early, not about a release date. |
 | 2 | **Panels over the page depend on a choice #55 is about to make.** | Issue #55, scope item 2 | Everyone: no suggestions list, prompts or menus over the page | **Major** | Section 8, item 5. |
 | 3 | **Nothing in the plan says what a person sees when a site does not work,** though the roadmap expects it often. | Roadmap, opening section; Compatibility target | Every early user | **Major** | Sections 5.6 and 5.14; follow-up 6. |
 | 4 | **Import and automatic updates are unplaced.** Without import a person cannot arrive; without updates a browser sold on security is not safe to keep. | Roadmap, "Not yet placed in a phase" | Every user at first public release | **Major** | Bookmarks import and export as HTML with bookmarks in phase 2. Updates before any public release of the full browser. |
-| 5 | **The search engine is not mentioned anywhere,** yet it is the browser's most-used feature and, elsewhere, its main income. | Roadmap | Every user; the project's promise of no commercial pressure | **Major** | Decision 2. |
+| 5 | **The search engine is not mentioned anywhere,** yet it is the browser's most-used feature and, elsewhere, its main income. | Roadmap | Every user; the project's promise of no commercial pressure | **Major** | Answered by decision 2 (changed by decision 2): Qwant is the default search engine, and the roadmap now says so. |
 | 6 | **No user research exists or is planned.** | The whole plan | The direction itself | **Minor** now, major by phase 2 | Follow-up 10. |
 
 ## 10. Proposed follow-up issues
@@ -616,7 +624,7 @@ For the maintainers to file. Each can be taken as it stands.
 
 7. **The new tab page and the welcome page.**
    *Goal:* both as in sections 5.5 and 5.13.
-   *Acceptance:* a test that opening either causes no network request; nothing preset; nothing chosen in advance on the welcome page; both usable by keyboard alone. Depends on decisions 2, 4 and 6.
+   *Acceptance:* a test that opening either causes no network request; nothing preset; nothing chosen in advance on the welcome page; no donation line and no choice of search engine on it (decisions 2 and 4); both usable by keyboard alone. The privacy notice, the terms and the choice of protection mode before first use are specified in [#129](https://github.com/Preckster/project-sisu/issues/129) (decisions 3 and 6).
 
 8. **Settings: structure, search and wording.**
    *Goal:* the seven categories of section 5.9.

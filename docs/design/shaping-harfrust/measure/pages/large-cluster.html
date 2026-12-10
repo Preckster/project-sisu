@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev. MPL 2.0. The text of the Web Platform Test css/css-fonts/crash-large-grapheme-cluster.html,
+     a letter with 35,000 combining marks, as a plain page for probe_page.py. -->
+<meta charset="utf-8">
+<div id="target"></div>
+<script>
+target.textContent = 'e' + '\u0301'.repeat(35000) + 'X';
+target.offsetWidth;
+</script>
