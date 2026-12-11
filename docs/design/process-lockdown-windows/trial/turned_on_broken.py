@@ -120,7 +120,11 @@ BROKEN = [
     ("T system-fonts: the name is taken out of the list", [without("system-fonts")], "system-fonts"),
     ("T no-child: the name is taken out of the list", [without("no-child")], "no-child"),
     ("T strict-handles: the name is taken out of the list", [without("strict-handles")], "strict-handles"),
-    ("T job: the name is taken out, and `job-ui` is left, which means nothing without it", [without("job")], NOT_STARTED),
+    (
+        "T job: the name is taken out, and `job-ui` is left, which means nothing without it",
+        [without("job")],
+        NOT_STARTED,
+    ),
     ("T job and job-ui: both names are taken out of the list", [without("job", "job-ui")], "job"),
     ("T the list is not used: `--sandbox` is the test token of #91 again", [THE_TEST_TOKEN_AGAIN], NOT_STARTED),
     ("L low: the token is not lowered, and the lockdown asks", [NOT_LOW], NOT_STARTED),

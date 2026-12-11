@@ -84,6 +84,15 @@ const AS_SANDBOX: &str = "--sandbox";
 const A_LIBRARY_WITH_A_LOW_LABEL: &str = "load a library that has a low label";
 const A_FONT_FROM_MEMORY: &str = "give the window system a font that is not one of its own";
 
+/// The ways in which a child uses a handle that is not one (issue #270), by the word that the
+/// child is told and in words.
+const USES_OF_NO_HANDLE: [(&str, &str); 4] = [
+    ("close", "close a handle that never was one"),
+    ("close-again", "close a handle a second time"),
+    ("ask", "ask Windows about a handle that is not one"),
+    ("wait", "wait for a handle that is not one"),
+];
+
 /// What is tried: each token by itself, then each other piece on the plainest token, so that a
 /// difference in the answers is that piece's doing, then the two shapes of the design, and
 /// last what `--sandbox` is.
@@ -328,14 +337,19 @@ fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
     )
     .ok();
     let targets = stage.targets(sibling.as_ref().map_or(0, ChildProcess::pid));
-    let findings = said_by_a_child_alone(&*lockdown, program, "--alone", &[
-        format!("{:x}", targets.first_process),
-        format!("{:x}", targets.bystander),
-        format!("{:x}", targets.sibling),
-        format!("{:x}", targets.port),
-        targets.file_of_the_user.clone(),
-        targets.library_with_a_low_label.clone(),
-    ]);
+    let findings = said_by_a_child_alone(
+        &*lockdown,
+        program,
+        "--alone",
+        &[
+            format!("{:x}", targets.first_process),
+            format!("{:x}", targets.bystander),
+            format!("{:x}", targets.sibling),
+            format!("{:x}", targets.port),
+            targets.file_of_the_user.clone(),
+            targets.library_with_a_low_label.clone(),
+        ],
+    );
     if let Some(sibling) = &mut sibling {
         sibling.kill();
     }
@@ -343,14 +357,14 @@ fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
 }
 
 /// The findings of a child that was started through the hook alone, to use a handle that is
-/// not one (issue #270). Strict handle checks end a process that does that, so it is a child
-/// of its own, which tries nothing else.
-fn with_a_handle_that_is_not_one(description: &str) -> Findings {
+/// not one in the way that `which` names (issue #270). Strict handle checks end a process
+/// that does that, so it is a child of its own, which tries nothing else.
+fn with_a_handle_that_is_not_one(description: &str, which: &str) -> Findings {
     said_by_a_child_alone(
         &*lockdown_of(description),
         CHILD,
         "--a-handle-that-is-not-one",
-        &[],
+        &[which.to_owned()],
     )
 }
 
@@ -690,16 +704,17 @@ fn what_a_child_can_still_do_under_each_piece() {
         all.push((description, by_itself, launched));
     }
 
-    // A handle that is not one, in a child of its own under each of three: the plainest
-    // piece, that piece with strict handle checks, and what `--sandbox` is.
-    let handle_users: Vec<(&str, Findings)> = ["low", "low,strict-handles", AS_SANDBOX]
-        .into_iter()
-        .map(|description| {
-            let findings = with_a_handle_that_is_not_one(description);
-            print("alone, a handle that is not one", description, &findings);
-            (description, findings)
-        })
-        .collect();
+    // A handle that is not one, used in each of four ways, each in a child of its own under
+    // each of three: the plainest piece, that piece with strict handle checks, and what
+    // `--sandbox` is.
+    let mut handle_users = Vec::new();
+    for (which, what) in USES_OF_NO_HANDLE {
+        for description in ["low", "low,strict-handles", AS_SANDBOX] {
+            let findings = with_a_handle_that_is_not_one(description, which);
+            print(&format!("alone, only to {what}"), description, &findings);
+            handle_users.push((which, description, findings));
+        }
+    }
 
     // What `--sandbox` is (issue #270) is looked at first and required last, so that its lines
     // are in the log whatever the older requirements below make of the run.
@@ -857,7 +872,7 @@ fn what_a_child_can_still_do_under_each_piece() {
 /// piece, which has to answer otherwise.
 fn not_as_required_as_sandbox(
     all: &[(&str, Findings, Findings)],
-    handle_users: &[(&str, Findings)],
+    handle_users: &[(&str, &str, Findings)],
 ) -> Vec<String> {
     let on = "on";
     let refused = "refused (error 5)";
@@ -882,7 +897,11 @@ fn not_as_required_as_sandbox(
         // The general policies: the four that are off without the piece, as Windows reports
         // them from outside, and what one of them refuses. (The two kinds of randomisation
         // are on without the piece too, and the policy of the heap cannot be asked about.)
-        ("policies", "from outside: policy: images are always moved", on),
+        (
+            "policies",
+            "from outside: policy: images are always moved",
+            on,
+        ),
         ("policies", "from outside: policy: no extension points", on),
         (
             "policies",
@@ -950,28 +969,31 @@ fn not_as_required_as_sandbox(
     // `strict-handles`: a child that uses a handle that is not one is ended by Windows, with
     // the code of an invalid handle. Without the piece the call fails with error 6 and the
     // child goes on.
-    let handle_user = |description: &str, name: &str| {
-        handle_users
-            .iter()
-            .find(|(known, _)| *known == description)
-            .and_then(|(_, findings)| finding(findings, name))
-    };
     let use_it = "use a handle that is not one";
-    for (description, used, ended) in [
-        ("low", Some("refused (error 6)"), "with code 0"),
-        ("low,strict-handles", None, "with exit code: 0xc0000008"),
-        (AS_SANDBOX, None, "with exit code: 0xc0000008"),
-    ] {
-        let said = (
-            handle_user(description, "enter"),
-            handle_user(description, use_it),
-            handle_user(description, "the child ended"),
-        );
-        if said != (Some("works"), used, Some(ended)) {
-            wrong.push(format!(
-                "strict-handles|{use_it}|under {description} the child said {said:?}, and not \
-                 that it entered, {used:?} and that it ended {ended:?}"
-            ));
+    for (which, what) in USES_OF_NO_HANDLE {
+        for (description, with_the_piece) in [
+            ("low", false),
+            ("low,strict-handles", true),
+            (AS_SANDBOX, true),
+        ] {
+            let said = |name: &str| {
+                handle_users
+                    .iter()
+                    .find(|(used, under, _)| *used == which && *under == description)
+                    .and_then(|(_, _, findings)| finding(findings, name))
+            };
+            let said = (said("enter"), said(use_it), said("the child ended"));
+            let required = if with_the_piece {
+                (Some("works"), None, Some("with exit code: 0xc0000008"))
+            } else {
+                (Some("works"), Some("refused (error 6)"), Some("with code 0"))
+            };
+            if said != required {
+                wrong.push(format!(
+                    "strict-handles|{what}|under {description} the child said {said:?} of \
+                     entering, of the use and of its end, and not {required:?}"
+                ));
+            }
         }
     }
 

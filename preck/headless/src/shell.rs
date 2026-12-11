@@ -892,25 +892,26 @@ mod tests {
     /// pieces: those that are turned on, or the ones that the environment names.
     #[test]
     fn the_level_and_the_policies_follow_the_pieces() {
+        assert_eq!(windows_level_under(WINDOWS_PIECES_TURNED_ON), LOW_INTEGRITY);
         assert_eq!(
-            windows_level_under(WINDOWS_PIECES_TURNED_ON),
-            LOW_INTEGRITY
+            windows_policies_under(WINDOWS_PIECES_TURNED_ON),
+            [
+                "images are always moved",
+                "no extension points",
+                "no images from other machines",
+                "no images with a low label",
+                "system fonts only",
+                "no child processes",
+                "strict handle checks",
+            ]
         );
-        assert_eq!(windows_policies_under(WINDOWS_PIECES_TURNED_ON), [
-            "images are always moved",
-            "no extension points",
-            "no images from other machines",
-            "no images with a low label",
-            "system fonts only",
-            "no child processes",
-            "strict handle checks",
-        ]);
         // A piece that is not named asks for nothing, and `job-ui` is not `job`.
         assert_eq!(windows_level_under("low"), LOW_INTEGRITY);
         assert!(windows_policies_under("low,job,job-ui").is_empty());
-        assert_eq!(windows_policies_under("low, no-new-code"), [
-            "no new machine code"
-        ]);
+        assert_eq!(
+            windows_policies_under("low, no-new-code"),
+            ["no new machine code"]
+        );
         assert_eq!(
             windows_level_under("lockdown,untrusted,job"),
             UNTRUSTED_INTEGRITY

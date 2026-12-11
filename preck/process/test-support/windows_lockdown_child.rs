@@ -52,7 +52,8 @@ mod windows {
         lockdown_for_this_system,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, INVALID_HANDLE_VALUE, SetLastError,
+        CloseHandle, GetHandleInformation, GetLastError, INVALID_HANDLE_VALUE, SetLastError,
+        WAIT_FAILED,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
@@ -72,6 +73,7 @@ mod windows {
     use windows_sys::Win32::System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_DUP_HANDLE,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+        WaitForSingleObject,
     };
 
     use crate::windows_lockdown_probe::{
@@ -86,9 +88,10 @@ mod windows {
                 started_by_the_launcher(arguments[1].clone())
             },
             Some("--alone") if arguments.len() == 8 => alone(&arguments[1..]),
-            // A child that uses a handle that is not one, and tries nothing else (issue #270).
-            Some("--a-handle-that-is-not-one") if arguments.len() == 2 => {
-                with_a_handle_that_is_not_one(&arguments[1])
+            // A child that uses a handle that is not one, in one way, and tries nothing else
+            // (issue #270).
+            Some("--a-handle-that-is-not-one") if arguments.len() == 3 => {
+                with_a_handle_that_is_not_one(&arguments[1], &arguments[2])
             },
             // Another child under the same pieces, for a probe to try to open.
             Some("--sleep-under-the-lockdown") => {
@@ -117,7 +120,7 @@ mod windows {
                 eprintln!(
                     "usage: preck-process-windows-lockdown-child {CONTENT_PROCESS_ARGUMENT} \
                      <token> | --alone <handle> <first process> <bystander> <sibling> <port> \
-                     <file> <library> | --a-handle-that-is-not-one <handle>"
+                     <file> <library> | --a-handle-that-is-not-one <handle> <use>"
                 );
                 exit(2);
             },
@@ -182,11 +185,12 @@ mod windows {
         }
     }
 
-    /// Through the hook alone: enter, then use a handle that is not one, and write what came
-    /// of it to the pipe whose number is the argument. Under strict handle checks Windows ends
-    /// a process that does this, so nothing is written after `enter`, and how the process
-    /// ended is the finding; without them the call fails and the process goes on.
-    fn with_a_handle_that_is_not_one(pipe: &str) {
+    /// Through the hook alone: enter, then use a handle that is not one, in the way that
+    /// `which` names, and write what came of it to the pipe whose number is the first argument.
+    /// Under strict handle checks Windows ends a process that does this, so nothing is written
+    /// after `enter`, and how the process ended is the finding; without them the call fails
+    /// and the process goes on.
+    fn with_a_handle_that_is_not_one(pipe: &str, which: &str) {
         let mut pipe = inherited_pipe(pipe);
         let mut write = |name: &str, outcome: String| {
             let _ = writeln!(pipe, "{name}\t{outcome}");
@@ -196,7 +200,10 @@ mod windows {
             Ok(()) => {
                 write("enter", "works".to_owned());
                 no_dialogue_when_this_process_is_ended();
-                write("use a handle that is not one", outcome(close_what_is_no_handle()));
+                write(
+                    "use a handle that is not one",
+                    outcome(use_what_is_no_handle(which)),
+                );
             },
             Err(error) => write("enter", format!("failed: {error}")),
         }
@@ -204,16 +211,48 @@ mod windows {
         let _ = pipe.flush();
     }
 
-    /// Close a handle that this process never had. The number is one that Windows gives no
-    /// handle of a small program: handles are small multiples of four.
-    fn close_what_is_no_handle() -> io::Result<()> {
+    /// Use a handle that is not one, in one of four ways: close a number that never was a
+    /// handle of this process, close a handle a second time, ask Windows about the number, or
+    /// wait for it. The number is one that Windows gives no handle of a small program: handles
+    /// are small multiples of four.
+    fn use_what_is_no_handle(which: &str) -> io::Result<()> {
         const NO_HANDLE: usize = 0x0BAD_F00C;
-        // SAFETY: a plain call. The number is no handle of this process, which is the point:
-        // the call fails, or Windows ends the process.
+        let no_handle = NO_HANDLE as RawHandle;
+        // SAFETY: plain calls. The number is no handle of this process, and the event's handle
+        // is none any more after it was closed, which is the point: each call fails, or
+        // Windows ends the process.
         #[allow(unsafe_code)]
-        let closed = unsafe { CloseHandle(NO_HANDLE as RawHandle) };
-        if closed == 0 {
-            return last_error();
+        unsafe {
+            match which {
+                "close" => {
+                    if CloseHandle(no_handle) == 0 {
+                        return last_error();
+                    }
+                },
+                "close-again" => {
+                    let event = CreateEventW(ptr::null(), 1, 0, ptr::null());
+                    if event.is_null() || CloseHandle(event) == 0 {
+                        return Err(io::Error::other(
+                            "an event could not be made and closed once",
+                        ));
+                    }
+                    if CloseHandle(event) == 0 {
+                        return last_error();
+                    }
+                },
+                "ask" => {
+                    let mut flags = 0;
+                    if GetHandleInformation(no_handle, &mut flags) == 0 {
+                        return last_error();
+                    }
+                },
+                "wait" => {
+                    if WaitForSingleObject(no_handle, 0) == WAIT_FAILED {
+                        return last_error();
+                    }
+                },
+                _ => return Err(io::Error::other("there is no such use")),
+            }
         }
         Ok(())
     }
