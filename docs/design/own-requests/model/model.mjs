@@ -479,11 +479,14 @@ export function nextCheck(state, event, now, draw) {
   } else {
     const after = { "screen-finished": "the first-run screen is finished", start: "the start", wake: "the computer wakes", "switched-on": "the switch is turned on" }[event];
     if (after === undefined) throw new Error(`no such event: ${event}`);
-    // UW4: a copy that has never checked is long overdue, except in the run of the first-run screen.
+    // UW4: a copy that has never checked is long overdue when the computer wakes or a switch is
+    // turned on, except in the run of the first-run screen. After a start, whichever start it is,
+    // and after the first-run screen, its check waits as in UW3.
     const firstRun = event === "screen-finished" || state.firstRun === true;
-    const overdue = last === null ? !firstRun : now - last > TIMING.overdueAfter;
+    const overdue = last === null ? (event === "wake" || event === "switched-on") && !firstRun : now - last > TIMING.overdueAfter;
     planned = now + between(overdue ? TIMING.overdueDelay : TIMING.startDelay, draw);
-    if (!overdue) why = `A check is due: 10 to 70 minutes after ${after}, never at that moment itself (UW3)`;
+    if (!overdue && last === null && event === "start") why = "No check has ever worked: after a start the check still waits 10 to 70 minutes (UW3, UW4)";
+    else if (!overdue) why = `A check is due: 10 to 70 minutes after ${after}, never at that moment itself (UW3)`;
     else if (last === null) why = `No check has ever worked: 1 to 5 minutes after ${after} (UW4)`;
     else why = `No check for more than 72 hours: 1 to 5 minutes after ${after} (UW4)`;
     // UW2: not within 24 hours of a check that worked. UW3 still holds: never in the 10 minutes after a start.

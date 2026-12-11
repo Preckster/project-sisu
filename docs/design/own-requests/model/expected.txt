@@ -110,7 +110,7 @@ Connection: close
 | 11 | The computer wakes on Thursday at 07:00 with the browser open; the last check was on Tuesday | Tue 15:00 | 0.9 | Thu 08:04 | A check is due: 10 to 70 minutes after the computer wakes, never at that moment itself (UW3) |
 | 12 | Both switches were off, and no check has ever worked; in a later run than that of the first-run screen the person turns one on, on Saturday at 10:00 | never | 0 | Sat 10:01 | No check has ever worked: 1 to 5 minutes after the switch is turned on (UW4) |
 | 13 | The same four tries have failed, and the browser is closed and started again on Wednesday at 16:00 | Mon 09:40 | 0.5 | Thu 08:46 | The oldest of the last four tries is not yet a day old: the next waits until it is, plus up to an hour (UW5) |
-| 14 | The screen was finished on Monday at 09:00 and the browser closed five minutes later; it is started again at 14:00, and has never checked | never | 0.5 | Mon 14:03 | No check has ever worked: 1 to 5 minutes after the start (UW4) |
+| 14 | The screen was finished on Monday at 09:00 and the browser closed five minutes later; it is started again at 14:00, and has never checked | never | 0.5 | Mon 14:40 | No check has ever worked: after a start the check still waits 10 to 70 minutes (UW3, UW4) |
 | 15 | The check of Wednesday 08:16 has failed, and the browser is closed and started again at 08:30 | Mon 09:40 | 0.5 | Wed 09:46 | The last try failed: the next is 1 to 2 hours after it, whether or not the browser was started again (UW5) |
 | 16 | The last check worked on Tuesday at 11:10; "Check now" is pressed at 15:00 with no network, and fails | Tue 11:10 | 0.25 | Wed 12:40 | Less than 24 hours since the last check that worked: the next is 24 hours after it, plus up to 6 hours (UW2) |
 | 17 | The computer's clock has been put back: it shows Monday 12:00, and the kept time of the last check is the Thursday after | Thu 10:00 | 0.5 | Tue 15:00 | The kept time of the last check lies later than the clock, and is taken as the present moment: the next is 24 hours later, plus up to 6 hours (UW8) |
@@ -219,8 +219,8 @@ Connection: close
 == Check ==
 own requests: 3; header fields in each: 4; host: updates.example.org; user agent: {application}
 things that are never in a request: 19; found by the checker when put in on purpose: 19
-answers and files worked: 10; worked days: 18; cases of a start and a draw tried: 198
-cases of a browser started again after failed tries: 158400; runs of three days with the host out of reach: 60, with 597 unasked tries in all
+answers and files worked: 10; worked days: 18; cases of a start and a draw tried: 198; of a waking or a switch in a copy that has never checked: 132
+cases of a browser started again after failed tries: 237600; runs of three days with the host out of reach: 60, with 597 unasked tries in all
 switches: 56 combinations of mode, switches and situation, the same in both modes
 strings: 14; facts for the notice: 14; copies compared: 4
 all checks passed

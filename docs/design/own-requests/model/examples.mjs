@@ -150,7 +150,7 @@ const days = [
   ["The computer wakes on Thursday at 07:00 with the browser open; the last check was on Tuesday", { ...base, lastSuccess: at("Tue", 15) }, "wake", at("Thu", 7), 0.9, at("Thu", 8, 4)],
   ["Both switches were off, and no check has ever worked; in a later run than that of the first-run screen the person turns one on, on Saturday at 10:00", base, "switched-on", at("Sat", 10), 0, at("Sat", 10, 1)],
   ["The same four tries have failed, and the browser is closed and started again on Wednesday at 16:00", { ...monday, tries: WEDNESDAY }, "start", at("Wed", 16), 0.5, at("Thu", 8, 46)],
-  ["The screen was finished on Monday at 09:00 and the browser closed five minutes later; it is started again at 14:00, and has never checked", base, "start", at("Mon", 14), 0.5, at("Mon", 14, 3)],
+  ["The screen was finished on Monday at 09:00 and the browser closed five minutes later; it is started again at 14:00, and has never checked", base, "start", at("Mon", 14), 0.5, at("Mon", 14, 40)],
   ["The check of Wednesday 08:16 has failed, and the browser is closed and started again at 08:30", { ...monday, tries: WEDNESDAY.slice(0, 1) }, "start", at("Wed", 8, 30), 0.5, at("Wed", 9, 46)],
   [
     "The last check worked on Tuesday at 11:10; \"Check now\" is pressed at 15:00 with no network, and fails",
@@ -171,6 +171,7 @@ days.forEach(([what, state, event, now, draw, expected], i) => {
 
 // What must hold for every draw (UW2 to UW4).
 let draws = 0;
+const MOMENTS = [at("Mon", 10), at("Tue", 8), at("Tue", 9, 39), at("Wed", 8), at("Fri", 18), at("Sun", 23, 59)];
 const starts = [
   { state: base, event: "screen-finished" }, // never checked, in the run of the first-run screen
   { state: base, event: "start" }, // never checked, in a later run
@@ -180,14 +181,16 @@ for (let d = 0; d <= 10; d += 1) {
   const draw = d / 10;
   for (const { state, event } of starts) {
     const last = state.lastSuccess;
-    for (const now of [at("Mon", 10), at("Tue", 8), at("Tue", 9, 39), at("Wed", 8), at("Fri", 18), at("Sun", 23, 59)]) {
+    for (const now of MOMENTS) {
       draws += 1;
       const result = nextCheck(state, event, now, draw);
       check(result.at - now >= 1, "a check at the very moment of a start");
-      const overdue = last === null ? event !== "screen-finished" : now - last > TIMING.overdueAfter;
-      if (!overdue) check(result.at - now >= 10, "a check sooner than 10 minutes after a start, though not overdue");
-      if (!overdue && last === null) check(result.at - now <= 70, "the first check of all comes later than 70 minutes after the first-run screen");
-      if (overdue) check(result.at - now <= 5, "a check that is long overdue, or was never made, waits longer than 5 minutes after a start");
+      // A start never makes a copy long overdue that has not checked yet (UW4).
+      const overdue = last !== null && now - last > TIMING.overdueAfter;
+      if (last === null) check(result.at - now >= 10, "a copy that has never checked makes a check sooner than 10 minutes after a start");
+      else if (!overdue) check(result.at - now >= 10, "a check sooner than 10 minutes after a start, though not overdue");
+      if (last === null) check(result.at - now <= 70, "the first check of all comes later than 70 minutes after a start or after the first-run screen");
+      if (overdue) check(result.at - now <= 5, "a check that is long overdue waits longer than 5 minutes after a start");
       if (last !== null) check(result.at - last >= TIMING.period, "two automatic checks within 24 hours");
       const next = nextCheck(state, "success", now, draw);
       check(next.at - now >= TIMING.period && next.at - now <= TIMING.period + 6 * HOUR, "the check after one that worked is not 24 to 30 hours later");
@@ -198,14 +201,26 @@ for (let d = 0; d <= 10; d += 1) {
 for (const event of ["wake", "switched-on", "start"]) {
   check(nextCheck({ ...base, firstRun: true }, event, at("Mon", 9, 5), 0).at - at("Mon", 9, 5) >= 10, "a check within 10 minutes, in the run of the first-run screen");
 }
+// In a later run they do (UW4): the check is 1 to 5 minutes later, and never at that moment.
+let neverChecked = 0;
+for (let d = 0; d <= 10; d += 1) {
+  for (const now of MOMENTS) {
+    for (const [event, named] of [["wake", "the computer wakes"], ["switched-on", "a switch is turned on"]]) {
+      neverChecked += 1;
+      const wait = nextCheck(base, event, now, d / 10).at - now;
+      check(wait >= 1 && wait <= 5, `a copy that has never checked does not check 1 to 5 minutes after ${named}`);
+    }
+  }
+}
 
 // Closing the browser and starting it again ends no wait early (UW5, UW8). One to four tries have
 // failed; the browser is started again, the computer wakes or a switch is turned on, at every
 // minute of the 30 hours after the last of them. Once the last check that worked is two days old,
-// and once it was made an hour before the first failed try, which the person then asked for.
+// once it was made an hour before the first failed try, which the person then asked for, and once
+// no check has ever worked.
 let restarts = 0;
 const sameDay = { ...base, lastSuccess: at("Wed", 7) };
-for (const [family, earlier] of [[monday, []], [sameDay, [at("Wed", 7)]]]) {
+for (const [family, earlier] of [[monday, []], [sameDay, [at("Wed", 7)]], [base, []]]) {
   for (let failed = 1; failed <= WEDNESDAY.length; failed += 1) {
     const state = { ...family, tries: [...earlier, ...WEDNESDAY.slice(0, failed)] };
     const lastTry = WEDNESDAY[failed - 1];
@@ -228,8 +243,19 @@ for (const [family, earlier] of [[monday, []], [sameDay, [at("Wed", 7)]]]) {
           // With any draw: never within an hour of the failed try, never before the oldest of four tries is a day old.
           check(again.at - lastTry >= TIMING.retryDelay[0], `a ${event} brings a try into the hour after one that failed`);
           if (countEnd !== null) check(again.at - keptTries[0] >= TIMING.window, `a ${event} brings a fifth try into 24 hours`);
-          if (family === monday) {
-            // No check worked in the day before, so nothing but the two waits is in play: the next try as a whole is no sooner.
+          if (family === base) {
+            // A copy that has never checked (UW4): after a start it waits as in UW3, after a waking or a
+            // switch it is long overdue. The try comes when that wait and the two waits of UW5 have ended.
+            const [low, high] = event === "start" ? TIMING.startDelay : TIMING.overdueDelay;
+            const wait = now + Math.round(low + draw * (high - low));
+            check(again.at === Math.max(wait, pauseEnd, countEnd ?? 0), `a copy that has never checked, with ${failed} failed tries kept: the wait after a ${event} is not the one UW4 names`);
+            // In the run of the first-run screen each of the three is followed by the wait of UW3.
+            const first = nextCheck({ ...state, firstRun: true }, event, now, draw);
+            const firstWait = now + Math.round(TIMING.startDelay[0] + draw * (TIMING.startDelay[1] - TIMING.startDelay[0]));
+            check(first.at === Math.max(firstWait, pauseEnd, countEnd ?? 0), `a copy that has never checked, with ${failed} failed tries kept, in the run of the first-run screen: the wait after a ${event} is not that of UW3`);
+          }
+          if (family !== sameDay) {
+            // No check worked in the day before, or none ever, so nothing but the two waits is in play: the next try as a whole is no sooner.
             check(again.at >= stayed.at, `after ${failed} failed tries, a ${event} ${later} minutes later brings the next try forward`);
             if (failed === WEDNESDAY.length && now + TIMING.startDelay[1] <= stayed.at) {
               check(again.at === stayed.at, "after four failed tries, the wait differs between a browser left open and one started again");
@@ -509,7 +535,7 @@ check(door("index").bytes === first && findMarks(door("index")).length === 0, "t
 section("Check");
 console.log(`own requests: ${KINDS.length}; header fields in each: ${HEADERS.length}; host: ${HOST}; user agent: ${APPLICATION}`);
 console.log(`things that are never in a request: ${NEVER.length}; found by the checker when put in on purpose: ${caught}`);
-console.log(`answers and files worked: ${answers.length + files.length}; worked days: ${days.length}; cases of a start and a draw tried: ${draws}`);
+console.log(`answers and files worked: ${answers.length + files.length}; worked days: ${days.length}; cases of a start and a draw tried: ${draws}; of a waking or a switch in a copy that has never checked: ${neverChecked}`);
 console.log(`cases of a browser started again after failed tries: ${restarts}; runs of three days with the host out of reach: ${downRuns}, with ${downTries} unasked tries in all`);
 console.log(`switches: ${combinations} combinations of mode, switches and situation, the same in both modes`);
 console.log(`strings: ${STRINGS.length}; facts for the notice: ${FACTS.length}; copies compared: ${copies.length}`);
