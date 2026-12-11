@@ -274,6 +274,13 @@ FAIL  fetch.html
 
 The failures of this run, grouped by the issue that will fix them, are the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94). The check does not run in the automated checks: it fails until those issues are done.
 
+**On Windows `--sandbox` is the test token** of issue #91 ([decisions/0004-windows-transport.md](decisions/0004-windows-transport.md)): each content process runs at low integrity, where Windows refuses it every right with which it could act on servoshell, the right to copy handles into and out of it among them. It refuses much less than the Linux lockdown, and it is not a security boundary either. It is there to show that every channel and every piece of shared memory reaches a content process through servoshell, so here the pages are expected to pass, and `smoke --sandbox` is a step of the Windows check. That run has one check more: it reads the integrity level of servoshell and of each content process from outside, prints them, and fails unless the content processes are at low integrity and below servoshell.
+
+```console
+> target\debug\preck-headless.exe smoke --sandbox
+ok    lockdown: the content processes run at low integrity, below servoshell
+```
+
 ## The terms of use and the privacy notice
 
 **None of this is built yet.** It is what a build of `preck-headless` owes before it is published for anyone to download. (Changed after the legal review of the first-run screen, #172: this section is new, and issue #175 asked for it.) A build that a developer makes from this repository, which is the only kind there is today, has none of it.
