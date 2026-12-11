@@ -1236,6 +1236,11 @@ mod test {
             referrer_url: None,
             is_for_main_frame: false,
             is_redirect: false,
+            is_reading_ahead: false,
+            is_background_refresh: false,
+            keeps_connection_open: false,
+            redirect_url: None,
+            is_already_refused: false,
         };
         let web_resource_response = || {
             WebResourceResponse::new(

@@ -55,6 +55,22 @@ pub enum Initiator {
     Link,
 }
 
+/// Servo internal: why the engine made a request. The embedder is told of this in
+/// `WebResourceRequest`, so that it can tell a page's own request from one that the
+/// engine made on its own.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
+pub enum RequestPurpose {
+    /// The page, or the engine on the page's behalf, asked for this at this moment.
+    #[default]
+    Normal,
+    /// The engine is reading ahead in the page's text and fetching what the page will
+    /// need. The page has not asked for it yet.
+    ReadingAhead,
+    /// The engine used a kept copy of a file and is fetching a fresh one in the
+    /// background (stale-while-revalidate). The page asked once, and was answered.
+    BackgroundRefresh,
+}
+
 /// A request [destination](https://fetch.spec.whatwg.org/#concept-request-destination)
 pub use csp::Destination;
 
@@ -570,6 +586,10 @@ pub struct RequestBuilder {
 
     /// Servo internal: Whether the response body is potentially throttled
     pub backpressure_mode: BackpressureMode,
+
+    /// Servo internal: why the engine made this request (reading ahead, a background refresh,
+    /// or neither).
+    pub purpose: RequestPurpose,
 }
 
 impl RequestBuilder {
@@ -615,7 +635,14 @@ impl RequestBuilder {
             is_internal_request: Default::default(),
             crash: None,
             backpressure_mode: BackpressureMode::Disabled,
+            purpose: RequestPurpose::Normal,
         }
+    }
+
+    /// Servo internal: why the engine makes this request.
+    pub fn purpose(mut self, purpose: RequestPurpose) -> RequestBuilder {
+        self.purpose = purpose;
+        self
     }
 
     pub fn preload_id(mut self, preload_id: PreloadId) -> RequestBuilder {
@@ -836,6 +863,7 @@ impl RequestBuilder {
         request.policy_container = self.policy_container;
         request.is_internal_request = self.is_internal_request;
         request.backpressure_mode = self.backpressure_mode;
+        request.purpose = self.purpose;
         request
     }
 
@@ -928,6 +956,9 @@ pub struct Request {
     pub is_internal_request: InternalRequest,
     /// Servo internal: Whether the response body is potentially throttled
     pub backpressure_mode: BackpressureMode,
+    /// Servo internal: why the engine made this request (reading ahead, a background refresh,
+    /// or neither). The embedder is told in `WebResourceRequest`.
+    pub purpose: RequestPurpose,
 }
 
 impl Request {
@@ -978,6 +1009,7 @@ impl Request {
             is_internal_request: Default::default(),
             crash: None,
             backpressure_mode: BackpressureMode::Disabled,
+            purpose: RequestPurpose::Normal,
         }
     }
 
