@@ -155,7 +155,7 @@ function Drag([int]$x, [int]$y, [int]$dx, [int]$dy)
     Up
     Start-Sleep -Milliseconds 300
 }
-function MenuOpen() { return ([W]::FindWindow('#32768', $null) -ne [IntPtr]::Zero) }
+function MenuOpen() { return ([W]::FindWindow("#32768", [NullString]::Value) -ne [IntPtr]::Zero) }
 function TabPresses()
 {
     if (-not (Test-Path $log)) { return 0 }
@@ -174,7 +174,7 @@ for ($i = 0; $i -lt 120 -and $script:hwnd -eq [IntPtr]::Zero; $i++) {
     Start-Sleep -Milliseconds 500
     $process.Refresh()
     if ($process.HasExited) { Say "the probe ended early with $($process.ExitCode)"; Get-Content $err | ForEach-Object { Say $_ }; exit 1 }
-    $script:hwnd = [W]::FindWindow($null, "Title bar probe ($Mode)")
+    $script:hwnd = [W]::FindWindow([NullString]::Value, "Title bar probe ($Mode)")
 }
 if ($script:hwnd -eq [IntPtr]::Zero) { Say 'no window'; Stop-Process -Id $process.Id -Force; exit 1 }
 Start-Sleep -Seconds 3
