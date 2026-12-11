@@ -237,7 +237,7 @@ fn make_list(shape: &Shape, random: &mut Random) -> String {
     // Make the lines as long as the real ones were on average: the path of a rule has letters
     // added until the list is the size of the real list.
     let average = shape.bytes / shape.lines;
-    let extra = |random: &mut Random| (average / 2 + random.below(average + 1)).saturating_sub(18);
+    let extra = |random: &mut Random| (average / 2 + random.below(average + 1)).saturating_sub(27);
     for _ in 0..shape.stop {
         let e = extra(random);
         lines.push(network_rule(random, e));
