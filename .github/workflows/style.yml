@@ -73,6 +73,14 @@ jobs:
           python3 etc/ci/check_palette.py --self-test
           python3 etc/ci/check_palette.py
 
+      # Reads the project's own documents: the claims they make about screen readers, and the
+      # honest statement of what works in the places that describe the project. The first
+      # command tries the check on made-up input.
+      - name: Claims about screen readers (etc/ci/check_accessibility_claims.py)
+        run: |
+          python3 etc/ci/check_accessibility_claims.py --self-test
+          python3 etc/ci/check_accessibility_claims.py
+
       - name: Install uv, taplo and cargo-deny
         run: |
           set -euo pipefail
