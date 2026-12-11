@@ -1,0 +1,6 @@
+! Title: The makers' own list
+! Licence: https://mozilla.org/MPL/2.0/
+! The name below is one of the two on which the examples of the lists file are tried (BF5).
+||stopped.lists-check.invalid^
+! #9999 (a made-up issue): the player of shop.example needs this file
+@@||ads.example/needed.js
