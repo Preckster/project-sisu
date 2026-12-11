@@ -224,9 +224,14 @@ function Layout([bool]$print = $false)
         }
         $mid = { param($code) if ($ranges.ContainsKey($code)) { [int](($ranges[$code][0] + $ranges[$code][1]) / 2) } else { $null } }
         $pts.blank = @((& $mid 2), $y)
-        $pts.min = @((& $mid 8), $y)
-        $pts.max = @((& $mid 9), $y)
-        $pts.close = @((& $mid 20), $y)
+        # The three buttons are where Windows draws them, 46 wide at 96 dpi, from the right edge of
+        # the visible frame (UI Automation says the same). The scan above is what the window itself
+        # answers when it is asked by a message, and that uses the older, narrower sizes of the
+        # buttons, so a press is aimed by the drawing, not by the scan.
+        $edge = (Visible).Right
+        $pts.min = @([int]($edge - 115 * $scale), $y)
+        $pts.max = @([int]($edge - 69 * $scale), $y)
+        $pts.close = @([int]($edge - 23 * $scale), $y)
         $pts.sysmenu = @((& $mid 3), $y)
         $pts.tab = @($null, $null)
     } else {
