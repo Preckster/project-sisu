@@ -7964,6 +7964,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-uia-check"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
