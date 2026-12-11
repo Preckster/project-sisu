@@ -10,6 +10,7 @@
 // measured.json, which examples.mjs reads.
 //
 //   node measure.mjs > measured.json
+//   node measure.mjs licence          (the licence text alone; added after the legal review)
 //
 // It asks each publisher once. It is a count by regular expressions, made
 // to give sizes for ../../blocker-lists.md; it is not a blocking library
@@ -36,6 +37,17 @@ export const FETCHED = [
   { id: "easylist-cookie", first: false, url: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt" },
   { id: "adguard-base", first: false, url: "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt" },
 ];
+
+// The one licence text that the notices of a lists file end with (rule BJ8 of the
+// document). Its length and SHA-256 are what the job and the release check expect.
+export const LICENCE_URL = "https://www.gnu.org/licenses/gpl-3.0.txt";
+
+async function measureLicence() {
+  const answer = await fetch(LICENCE_URL, { headers: { "User-Agent": "blocker-lists-measure (a count for a design document)" } });
+  if (!answer.ok) throw new Error(`the licence text: ${answer.status}`);
+  const bytes = Buffer.from(await answer.arrayBuffer());
+  return { url: LICENCE_URL, bytes: bytes.length, gzip: gzipSync(bytes, { level: 9 }).length, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
 
 const COSMETIC = /#@?[?$%]?#/;
 const OPTIONS = /\$([^$/]*)$/;
@@ -144,6 +156,10 @@ function covered(host, hosts) {
 }
 
 async function main() {
+  if (process.argv[2] === "licence") {
+    process.stdout.write(`${JSON.stringify({ licenceText: await measureLicence() }, null, 2)}\n`);
+    return;
+  }
   const lists = [];
   const texts = new Map();
   for (const entry of FETCHED) {
@@ -184,6 +200,7 @@ async function main() {
       hosts: lowe.length,
       alreadyStopped: lowe.filter((host) => covered(host, firstHosts)).length,
     },
+    licenceText: await measureLicence(),
   };
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
