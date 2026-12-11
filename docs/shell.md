@@ -105,7 +105,7 @@ You do not need to build anything to try the window, or to test servoshell with 
   - *D15 (unsubmitted text is not drawn as an address):* the bar shows what was typed, and Escape puts the page's address back, but the text looks the same whether or not it was submitted.
   - *Section 4 (suggestions):* none. The window offers nothing while the person types, and sends nothing.
   - *Section 5 (search):* none. Text that is not an address is refused with a message. The reader also takes some text that S7 and S8 would search for (a bare number such as `2026`, a word ending `.html`, an e-mail address); the specification's section 5.2 says so.
-  - *Section 7 (keyboard and focus):* the keys of the table below and select-all on focus are there; nothing else of that section was built.
+  - *Section 7 (keyboard and focus):* the keys of [the commands table](design/ux/commands.md) and select-all on focus are there; nothing else of that section was built.
 
   Bringing the address bar up to the specification is follow-up 8 below. It was not done here.
 - **The tab row.** Above the toolbar is the row where tabs will go. It shows the one tab there is, with the page's title.
@@ -114,20 +114,7 @@ You do not need to build anything to try the window, or to test servoshell with 
 
 ### Keys
 
-Every button and key sends one of the window's commands (`preck/shell/src/commands.rs`), so they cannot differ. The keys are the ones Firefox and Chrome publish for the same actions. No two commands share a key (a unit test checks that).
-
-| Command | Keys | Notes |
-| --- | --- | --- |
-| Back | Alt+Left | |
-| Forward | Alt+Right | |
-| Reload | F5, Ctrl+R | |
-| Go to the typed address | Enter | In the address bar. |
-| Go to the address | Ctrl+L, Alt+D | Puts the cursor in the address bar and selects all of it. |
-| Put back the address | Escape | If the address bar was edited, or shows a message, the address of the page comes back. Browsers also stop loading on Escape. **Stopping a load is not there:** Servo's embedding API has no call for it. |
-| Go to the next control | Tab | See [Keyboard focus](#keyboard-focus). |
-| Go to the previous control | Shift+Tab | |
-| Switch between the interface and the page | F6 | From the interface to the page; from the page to the address bar, with all of it selected. |
-| Press the button that has the keyboard | Space, Enter | Only when a button has the keyboard. In the address bar, Enter goes to the typed address, as above, and Space is a space. |
+Every button and key sends one of the window's commands (`preck/shell/src/commands.rs`), so they cannot differ. The commands, their keys on Windows and on Linux, and the keys that Firefox and Chrome publish for the same actions are in one table, [`design/ux/commands.md`](design/ux/commands.md) (issue #73), which has the notes and the description of F6 and the order of Tab. A unit test reads that page and fails if it differs from the code, and no two commands share a key (the same test file checks that, for the code and for the page). In short: Back is Alt+Left and Forward is Alt+Right; Reload is F5 or Ctrl+R; Ctrl+L or Alt+D goes to the address bar and selects all of it; Enter goes to the typed address; Escape puts back the address of the page (**stopping a load is not there:** Servo's embedding API has no call for it); Tab and Shift+Tab and F6 move the keyboard ([Keyboard focus](#keyboard-focus)); Space, or Enter, presses the button that has the keyboard (in the address bar, Enter goes to the typed address and Space is a space).
 
 The keys work while the cursor is in the address bar as well as outside it. Alt+Left in the address bar also moves the cursor, which is Iced's text field's own doing. A key is taken only with the modifiers it is listed with: Ctrl+Shift+L is not Ctrl+L.
 
@@ -366,7 +353,7 @@ On a machine with a graphics card the engine's side of the copy would be a GPU r
 
 | | |
 | --- | --- |
-| **There** | A window with an address bar, Back, Forward and Reload. Loading an address typed in the bar. The page's title in the window's title bar. The address bar follows links and redirects. Pointer movement, clicks and the wheel on the page. The page is resized with the window. The window's scale factor (HiDPI) is passed to the engine. A self-check and a screenshot (`--check`, `--screenshot`), a report of the copy's cost (`--stats`). Commands with the keys of the table above. A list of tabs, one long, with the page, address and title in the tab. A panel drawn over the page. The words "Not secure" for an `http:` address. |
+| **There** | A window with an address bar, Back, Forward and Reload. Loading an address typed in the bar. The page's title in the window's title bar. The address bar follows links and redirects. Pointer movement, clicks and the wheel on the page. The page is resized with the window. The window's scale factor (HiDPI) is passed to the engine. A self-check and a screenshot (`--check`, `--screenshot`), a report of the copy's cost (`--stats`). Commands with the keys of [the commands table](design/ux/commands.md). A list of tabs, one long, with the page, address and title in the tab. A panel drawn over the page. The words "Not secure" for an `http:` address. |
 | **Not there: input** | The keyboard on the page (typing into forms, shortcuts), IME and composition, the clipboard, drag and drop, touch, gamepads (the engine has them; the window does not pass them on). Tab and F6 move the keyboard between the controls of the window and the page (see [Keyboard focus](#keyboard-focus)), but no key reaches the page itself. |
 | **Not there: windows and parts** | More than one tab (the list is there, and holds one), more than one window, and pages that ask for a new window (`target="_blank"`, `window.open`; they are ignored). Dialogs (`alert`, `confirm`, file pickers, colour pickers, the `<select>` drop-down, context menus, permission prompts, sign-in prompts). Downloads, bookmarks, history list, settings, find in page, zoom, fullscreen. |
 | **Not there: feedback** | A stop button (the engine has no call for it) and a loading indicator that moves: only the words "Loading..." in the panel. The pointer's shape over links and text. The page's icon. A message for a page that failed to load (the engine's own error page is shown). |
