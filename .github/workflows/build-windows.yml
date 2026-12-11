@@ -181,6 +181,17 @@ jobs:
           target\debug\preck-headless.exe smoke --single-process
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --single-process failed' }
 
+      # The same test with the content processes under the test token of issue #91
+      # (docs/decisions/0004-windows-transport.md): at low integrity, where a process
+      # cannot open servoshell with a right that acts on it. Every handle that a page needs
+      # then reaches its content process through servoshell, and the test reads the integrity
+      # levels from outside.
+      - name: Headless smoke test, test token (preck-headless smoke --sandbox)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          target\debug\preck-headless.exe smoke --sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox failed' }
+
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
       # fails on that second build, so it is built without crown.
@@ -279,15 +290,35 @@ jobs:
       # etc/ci/check_checks_doc.py (in the Style job) fails if the two disagree. `mach test-unit`
       # does not cover the crates under preck/.
 
+      # The tests of our fork of ipc-channel (docs/decisions/0004-windows-transport.md), in a
+      # checkout of the commit that Cargo.toml pins. The fork's repository runs no checks of its
+      # own, and its Windows back end, which passes every handle between the engine's processes,
+      # can be tested on Windows only. The checkout is beside this one and not inside it, because
+      # Cargo takes a crate inside a workspace's directory for a member of the workspace.
+      - name: Tests of the ipc-channel fork (cargo test, in a checkout of the pinned commit)
+        if: ${{ !cancelled() }}
+        run: |
+          $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
+          if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
+          git init --quiet ../ipc-channel-fork
+          git -C ../ipc-channel-fork fetch --quiet --depth 1 $pin.Groups[1].Value $pin.Groups[2].Value
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned commit of the ipc-channel fork could not be fetched' }
+          git -C ../ipc-channel-fork checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned commit of the ipc-channel fork could not be checked out' }
+          "ipc-channel fork at $(git -C ../ipc-channel-fork rev-parse HEAD)"
+          cargo test --locked --manifest-path ../ipc-channel-fork/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test of the ipc-channel fork failed' }
+
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child, so this is also a test of
-      # the transport that starts content processes on Windows.
+      # the transport that starts content processes on Windows. Among them are the tests of the
+      # test token (issue #91): a child that cannot open the process that started it.
       - name: Unit tests of preck-process (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
-          cargo test --locked -p preck-process
+          cargo test --locked -p preck-process -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
