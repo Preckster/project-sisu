@@ -14,9 +14,13 @@ preck-shell: a minimal browser window, with an address bar, back, forward and re
 Usage:
   preck-shell [OPTIONS] [ADDRESS]
 
-ADDRESS is a web address, or the path of a file. With none, the window opens on a blank page.
+ADDRESS is a web address, or the path of a file. With none, the window opens on the new tab page.
 
 Options:
+  --welcome            Open the welcome page in the first tab, as the first-run screen will when
+                       it is finished. That screen is not built yet, so this option stands in for
+                       its hand-over. It cannot be combined with an address or with --check: the
+                       window has one tab, and the welcome page is the first of two.
   --check              Run the self-check: load two test pages, type the address of the second,
                        go back, go forward and reload, and compare what the engine reports with
                        what each step should cause. Prints one line per step. Exit code 0: every
@@ -38,6 +42,8 @@ pub struct Options {
     /// The page to open, as typed.
     pub address: Option<String>,
     pub check: bool,
+    /// Open the welcome page in the first tab.
+    pub welcome: bool,
     pub screenshot: Option<PathBuf>,
     pub stats: bool,
     /// The size of the window, in logical pixels.
@@ -49,6 +55,7 @@ impl Default for Options {
         Options {
             address: None,
             check: false,
+            welcome: false,
             screenshot: None,
             stats: false,
             size: (1100, 800),
@@ -72,6 +79,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             "--check" => options.check = true,
+            "--welcome" => options.welcome = true,
             "--stats" => options.stats = true,
             "--screenshot" => {
                 let path = args.next().ok_or("--screenshot needs a file name")?;
@@ -92,6 +100,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
     if options.check && options.address.is_some() {
         return Err("--check uses its own pages; leave the address out".to_string());
+    }
+    if options.welcome && (options.address.is_some() || options.check) {
+        return Err(
+            "--welcome opens the first of two tabs, and the window has one: leave the address \
+             and --check out"
+                .to_string(),
+        );
     }
     Ok(Command::Run(options))
 }
@@ -149,6 +164,17 @@ mod tests {
         assert!(parse_all(&["--size", "10x10"]).is_err());
         assert!(parse_all(&["a.org", "b.org"]).is_err());
         assert!(parse_all(&["--check", "a.org"]).is_err());
+    }
+
+    #[test]
+    fn the_welcome_page_is_asked_for_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--welcome", "--size", "800x600"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.welcome);
+        assert!(!Options::default().welcome);
+        assert!(parse_all(&["--welcome", "a.org"]).is_err());
+        assert!(parse_all(&["--welcome", "--check"]).is_err());
     }
 
     #[test]

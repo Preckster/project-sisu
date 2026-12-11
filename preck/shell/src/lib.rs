@@ -20,6 +20,7 @@
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
 //! * [`look`] has the sizes.
 //! * [`page`] is what the window knows about the page.
+//! * [`start_page`] is the new tab page and the welcome page, as data and rules.
 //! * [`tab`] is a tab, and the list of them (one long, for now).
 //! * [`strings`] has every word the window shows.
 //! * [`stats`] is the report of `--stats`.
@@ -39,6 +40,7 @@ pub mod cli;
 pub mod commands;
 pub mod look;
 pub mod page;
+pub mod start_page;
 pub mod stats;
 pub mod strings;
 pub mod tab;
@@ -51,3 +53,5 @@ pub mod bridge;
 pub mod engine;
 #[cfg(feature = "window")]
 pub mod page_view;
+#[cfg(feature = "window")]
+pub mod start_view;

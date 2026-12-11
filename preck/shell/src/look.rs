@@ -24,3 +24,15 @@ pub const SMALL_TEXT: f32 = 13.0;
 /// The height that the tab row, the toolbar and the padding take from the window, used only to
 /// guess the size of the page before the window has reported the real one.
 pub const CHROME_HEIGHT: u32 = 100;
+
+/// The pages of the window itself (`start_view.rs`): the width of their text column, the space
+/// round it, and the size of a heading.
+pub const PAGE_COLUMN: f32 = 640.0;
+pub const PAGE_PADDING: f32 = 32.0;
+pub const HEADING: f32 = 26.0;
+
+/// The ring that shows which stop of such a page has the keyboard: its width, the space between
+/// it and what it rings, and the roundness of its corners.
+pub const RING: f32 = 2.0;
+pub const RING_GAP: f32 = 4.0;
+pub const RING_RADIUS: f32 = 6.0;

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use accesskit::{Action as AccessAction, ActionRequest, Rect, TreeId};
 use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
+use iced::advanced::widget::operation::focusable::unfocus;
 use iced::advanced::widget::operation::{Outcome, TextInput};
 use iced::advanced::widget::{self, Operation};
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -39,9 +40,10 @@ use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
 use crate::page_view::{PageEvent, PageView};
+use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
-use crate::tab::Tabs;
-use crate::{look, strings};
+use crate::tab::{Content, Tabs};
+use crate::{look, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -172,9 +174,31 @@ struct Access {
 /// whether a widget used it or not: Ctrl+L must work while the cursor is in the field, and
 /// Escape is what ends editing it.
 fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    // A press of the pointer takes the keyboard back from the pages of the window itself, so
+    // that a click in the address field and Enter in it are not also a press on a page.
+    if let iced::Event::Mouse(mouse::Event::ButtonPressed(_)) = event {
+        return Some(Message::Pointer);
+    }
     let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return None;
     };
+    // Tab and Space are the keys of the pages of the window itself (`start_page.rs`). Ctrl+Tab
+    // and Alt+Tab are other commands' (tabs, and the system's).
+    if !modifiers.control() && !modifiers.alt() {
+        match key.as_ref() {
+            keyboard::Key::Named(keyboard::key::Named::Tab) => {
+                return Some(Message::PageKey(if modifiers.shift() {
+                    PageKey::Previous
+                } else {
+                    PageKey::Next
+                }));
+            },
+            keyboard::Key::Named(keyboard::key::Named::Space) => {
+                return Some(Message::PageKey(PageKey::Space));
+            },
+            _ => {},
+        }
+    }
     let key = match key.as_ref() {
         keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => Key::Left,
         keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Key::Right,
@@ -234,6 +258,16 @@ fn wake_messages() -> impl Stream<Item = Message> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PageKey {
+    /// Tab: to the next stop of the page, and from the last to the address field.
+    Next,
+    /// Shift+Tab.
+    Previous,
+    /// Space: ticks, clears or presses the stop that has the keyboard.
+    Space,
+}
+
 #[derive(Clone, Debug)]
 enum Message {
     /// The engine has something for the window to do.
@@ -245,6 +279,16 @@ enum Message {
     Command(Command),
     /// A key was pressed that may be a shortcut.
     Key(Shortcut),
+    /// A key of the window's own pages.
+    PageKey(PageKey),
+    /// The pointer was pressed somewhere in the window.
+    Pointer,
+    /// A choice of the welcome page was ticked or cleared.
+    Choose(Choice),
+    /// "Continue" on the welcome page.
+    Proceed,
+    /// A pinned site of the new tab page was opened.
+    OpenSite(usize),
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
@@ -268,6 +312,13 @@ struct App {
     /// The tabs of the window: one, for now. The page, its address and the message about the
     /// address belong to the tab.
     tabs: Tabs,
+    /// The sites on the new tab page. None are made by the browser.
+    pinned: Vec<PinnedSite>,
+    /// What is chosen on the welcome page. Neither is, in advance.
+    choices: Choices,
+    /// Which stop of the window's own page has the keyboard, counted as `start_page::stops`
+    /// counts them. `None`: the address field (or nothing) has it.
+    focus: Option<usize>,
     /// Whether the self-check wants the panel over the page to be shown.
     demo_panel: bool,
     frame: Option<Handle>,
@@ -320,6 +371,9 @@ impl App {
             engine: None,
             problem: None,
             tabs: Tabs::default(),
+            pinned: start_page::default_sites(),
+            choices: Choices::default(),
+            focus: None,
             demo_panel: false,
             frame: None,
             frames: 0,
@@ -357,7 +411,13 @@ impl App {
                 }
             },
         }
-        (app, Task::none())
+        // The new tab page opens with the cursor in the address field (section 5.5). The welcome
+        // page does not take the keyboard: the first Tab goes to its first choice.
+        let focus = match app.tabs.active().content {
+            Content::Start(StartPage::NewTab) => operation::focus(ADDRESS_ID),
+            _ => Task::none(),
+        };
+        (app, focus)
     }
 
     /// Decides which page to open, and sets up the script if there is one.
@@ -371,7 +431,9 @@ impl App {
                         self.options.screenshot.clone(),
                     ));
                     self._pages = Some(directory);
-                    self.tabs.active_mut().address = one.to_string();
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Web;
+                    tab.address = one.to_string();
                     return one;
                 },
                 Err(error) => {
@@ -385,16 +447,29 @@ impl App {
             }
         }
 
+        // The engine always has a page, and its own blank one stands behind the window's pages.
+        // The window's pages ask it for nothing (`start_page::open`).
         let blank = Url::parse("about:blank").expect("a fixed address");
         let Some(typed) = self.options.address.clone() else {
+            let page = if self.options.welcome {
+                StartPage::Welcome
+            } else {
+                StartPage::NewTab
+            };
+            let opened = start_page::open(page);
+            let tab = self.tabs.active_mut();
+            tab.content = Content::Start(page);
+            tab.address = opened.address;
             if let Some(path) = self.options.screenshot.clone() {
                 self.script = Some(Script::screenshot_only(path));
             }
-            return blank;
+            return opened.load.unwrap_or(blank);
         };
         match parse_address(&typed) {
             Ok(url) => {
-                self.tabs.active_mut().address = url.to_string();
+                let tab = self.tabs.active_mut();
+                tab.content = Content::Web;
+                tab.address = url.to_string();
                 if let Some(path) = self.options.screenshot.clone() {
                     self.script = Some(Script::screenshot_only(path));
                 }
@@ -411,7 +486,11 @@ impl App {
     }
 
     fn title(&self) -> String {
-        strings::window_title(self.tabs.active().page.title.as_deref())
+        let tab = self.tabs.active();
+        match tab.content {
+            Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
+            Content::Web => strings::window_title(tab.page.title.as_deref()),
+        }
     }
 
     /// What the panel over the page says, if it is shown.
@@ -423,7 +502,9 @@ impl App {
             Some(problem.clone())
         } else if let Some(notice) = &tab.notice {
             Some(notice.clone())
-        } else if self.engine.as_ref().is_some_and(Engine::is_loading) {
+        } else if tab.content == Content::Web &&
+            self.engine.as_ref().is_some_and(Engine::is_loading)
+        {
             Some(strings::LOADING.to_string())
         } else {
             None
@@ -444,7 +525,7 @@ impl App {
             active_tab: self.tabs.active_index(),
             can_go_back: tab.page.can_go_back,
             can_go_forward: tab.page.can_go_forward,
-            can_reload: self.engine.is_some(),
+            can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
             not_secure: is_unencrypted(&tab.address),
             status: self.status_text(),
@@ -561,10 +642,28 @@ impl App {
             Message::Command(command) => self.run(command),
             Message::Key(shortcut) => match Command::for_shortcut(shortcut) {
                 // Enter is the address field's own: it sends the command when the field has the
-                // focus, and does nothing anywhere else.
-                Some(Command::GoToAddress) | None => Task::none(),
+                // focus. When a stop of the window's own page has the keyboard, it presses that.
+                Some(Command::GoToAddress) => {
+                    if self.focus.is_some() {
+                        self.activate()
+                    } else {
+                        Task::none()
+                    }
+                },
+                None => Task::none(),
                 Some(command) => self.run(command),
             },
+            Message::PageKey(key) => self.page_key(key),
+            Message::Pointer => {
+                self.focus = None;
+                Task::none()
+            },
+            Message::Choose(choice) => {
+                self.choices.toggle(choice);
+                Task::none()
+            },
+            Message::Proceed => self.proceed(),
+            Message::OpenSite(index) => self.open_site(index),
             Message::Page(event) => {
                 let resized = matches!(event, PageEvent::Resized(_));
                 let task = self.page_event(event);
@@ -691,10 +790,18 @@ impl App {
         // What the window has to say about the page. It is drawn over the page, in its corner, by
         // Iced: the page is a picture inside Iced's own drawing, so anything of the interface
         // can cover it.
-        let mut page = Stack::new()
-            .push(PageView::new(self.frame.as_ref(), Message::Page))
-            .width(Fill)
-            .height(Fill);
+        // What fills the page area: the engine's picture, or one of the window's own pages, which
+        // are drawn here by Iced and ask the engine for nothing.
+        let content: Element<'_, Message> = match tab.content {
+            Content::Web => PageView::new(self.frame.as_ref(), Message::Page).into(),
+            Content::Start(StartPage::NewTab) => {
+                start_view::new_tab(&self.pinned, self.focus, Message::OpenSite)
+            },
+            Content::Start(StartPage::Welcome) => {
+                start_view::welcome(self.choices, self.focus, Message::Choose, Message::Proceed)
+            },
+        };
+        let mut page = Stack::new().push(content).width(Fill).height(Fill);
         if let Some(status) = state.status {
             page = page.push(
                 container(
@@ -741,9 +848,27 @@ impl App {
         if page.url != tab.page.url &&
             let Some(url) = &page.url
         {
-            tab.address = url.clone();
-            tab.address_edited = false;
-            tab.notice = None;
+            let blank = url == "about:blank";
+            if !blank {
+                // A page of the web is on screen, whoever asked for it (the address field, a
+                // link, Forward).
+                tab.content = Content::Web;
+                tab.address = url.clone();
+                tab.address_edited = false;
+                tab.notice = None;
+            } else if tab.content == Content::Web &&
+                tab.page
+                    .url
+                    .as_deref()
+                    .is_some_and(|before| before != "about:blank")
+            {
+                // Back went to the engine's blank page, which is where the window's own new tab
+                // page stands.
+                tab.content = Content::Start(StartPage::NewTab);
+                tab.address.clear();
+                tab.address_edited = false;
+                tab.notice = None;
+            }
         }
         tab.page = page;
 
@@ -863,6 +988,8 @@ impl App {
             },
             Command::GoToAddress => self.submit_address(),
             Command::FocusAddress => {
+                // The address field takes the keyboard back from the page.
+                self.focus = None;
                 return Task::batch([
                     operation::focus(ADDRESS_ID),
                     operation::select_all(ADDRESS_ID),
@@ -885,12 +1012,96 @@ impl App {
                 tab.notice = None;
                 tab.address = url.to_string();
                 tab.address_edited = false;
+                tab.content = Content::Web;
+                self.focus = None;
                 if let Some(engine) = &self.engine {
                     engine.load(url);
                 }
             },
             Err(error) => tab.notice = Some(error.to_string()),
         }
+    }
+
+    /// The stops of the page the window is showing itself, if it is.
+    fn page_stops(&self) -> Vec<Stop> {
+        match self.tabs.active().content {
+            Content::Start(page) => start_page::stops(page, self.pinned.len()),
+            Content::Web => Vec::new(),
+        }
+    }
+
+    /// Tab, Shift+Tab and Space on the window's own pages. Tab goes round: the address field,
+    /// each stop, the address field. On a page of the web the keys are the page's, and are not
+    /// passed on yet (`docs/shell.md`).
+    fn page_key(&mut self, key: PageKey) -> Task<Message> {
+        let count = self.page_stops().len();
+        match key {
+            PageKey::Space => {
+                if self.focus.is_some() {
+                    self.activate()
+                } else {
+                    Task::none()
+                }
+            },
+            PageKey::Next | PageKey::Previous => {
+                if count == 0 {
+                    return Task::none();
+                }
+                let from = self.focus;
+                self.focus = if key == PageKey::Next {
+                    start_page::focus_next(from, count)
+                } else {
+                    start_page::focus_previous(from, count)
+                };
+                match (from, self.focus) {
+                    // Back to the address field.
+                    (_, None) => operation::focus(ADDRESS_ID),
+                    // Out of the address field, into the page: the field lets go.
+                    (None, Some(_)) => widget::operate(unfocus::<()>()).discard(),
+                    (Some(_), Some(_)) => Task::none(),
+                }
+            },
+        }
+    }
+
+    /// Presses the stop that has the keyboard.
+    fn activate(&mut self) -> Task<Message> {
+        let Some(index) = self.focus else {
+            return Task::none();
+        };
+        match self.page_stops().get(index) {
+            Some(Stop::Site(site)) => self.open_site(*site),
+            Some(Stop::Choice(choice)) => {
+                self.choices.toggle(*choice);
+                Task::none()
+            },
+            Some(Stop::Continue) => self.proceed(),
+            None => Task::none(),
+        }
+    }
+
+    /// "Continue" on the welcome page: the tab becomes a new tab page. What was chosen cannot be
+    /// done yet, and the window says so. Nothing is loaded.
+    fn proceed(&mut self) -> Task<Message> {
+        let notice = self.choices.cannot_yet();
+        let opened = start_page::open(StartPage::NewTab);
+        let tab = self.tabs.active_mut();
+        tab.content = Content::Start(StartPage::NewTab);
+        tab.address = opened.address;
+        tab.address_edited = false;
+        tab.notice = notice;
+        self.choices = Choices::default();
+        self.focus = None;
+        operation::focus(ADDRESS_ID)
+    }
+
+    /// Opens a pinned site of the new tab page, as if its address had been typed.
+    fn open_site(&mut self, index: usize) -> Task<Message> {
+        if let Some(site) = self.pinned.get(index) {
+            self.tabs.active_mut().address = site.address.clone();
+            self.submit_address();
+        }
+        Task::none()
     }
 
     fn page_event(&mut self, event: PageEvent) -> Task<Message> {

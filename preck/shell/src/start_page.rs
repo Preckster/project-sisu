@@ -1,0 +1,289 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The two pages of the window itself: the new tab page and the welcome page.
+//!
+//! Sections 5.5 and 5.13 of `docs/design/ux-direction.md` say what is on them, and section 9 of
+//! `docs/design/first-run.md` says how the welcome page is reached. Both are drawn by the window
+//! (`start_view.rs`), not by the engine, which is what makes the first rule of section 5.1 true of
+//! them: *opening them sends nothing*. No address is loaded, no icon is fetched, and there is no
+//! image or font to download. [`open`] is the one place that says so, and its tests are the test
+//! that opening either page causes no network request.
+//!
+//! This file is plain data and rules, with no window in it, so its tests need neither Iced nor the
+//! engine. Every word is in `strings.rs`.
+
+use url::Url;
+
+use crate::strings;
+
+/// One of the two pages.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum StartPage {
+    /// The page of a tab that has no address yet.
+    #[default]
+    NewTab,
+    /// The page of the first tab, after the first-run screen.
+    Welcome,
+}
+
+impl StartPage {
+    /// The text on the tab. The new tab has no title of its own, so the caller's name for a tab
+    /// with none is used.
+    pub fn tab_label(self, no_title: &str) -> String {
+        match self {
+            StartPage::NewTab => no_title.to_string(),
+            StartPage::Welcome => strings::WELCOME_TAB.to_string(),
+        }
+    }
+}
+
+/// What opening a page causes: the text in the address field, and the address the engine is told
+/// to load. There never is one: that is the point of the page being drawn by the window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Opened {
+    /// What the address field shows. Empty: the page has no address, and the field is ready for
+    /// one.
+    pub address: String,
+    /// What the engine is asked to load. `None`, so that nothing is requested from anywhere.
+    pub load: Option<Url>,
+}
+
+/// What opening `page` does. The window calls this for every opening of either page, and does
+/// nothing to the engine but what it says.
+pub fn open(page: StartPage) -> Opened {
+    match page {
+        StartPage::NewTab | StartPage::Welcome => Opened {
+            address: String::new(),
+            load: None,
+        },
+    }
+}
+
+/// A site the person pinned to the new tab page. Nothing here is ever made by the browser.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PinnedSite {
+    pub title: String,
+    pub address: String,
+}
+
+/// The sites on the new tab page when a window opens: none. Pinning needs a profile, which does
+/// not exist yet, and nothing is preset in its place (section 5.5).
+pub fn default_sites() -> Vec<PinnedSite> {
+    Vec::new()
+}
+
+/// One of the two optional things of the welcome page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Choice {
+    Bookmarks,
+    DefaultBrowser,
+}
+
+/// What the person has chosen on the welcome page. Neither is, in advance: that is the default.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Choices {
+    pub bookmarks: bool,
+    pub default_browser: bool,
+}
+
+impl Choices {
+    pub fn is_chosen(self, choice: Choice) -> bool {
+        match choice {
+            Choice::Bookmarks => self.bookmarks,
+            Choice::DefaultBrowser => self.default_browser,
+        }
+    }
+
+    pub fn toggle(&mut self, choice: Choice) {
+        match choice {
+            Choice::Bookmarks => self.bookmarks = !self.bookmarks,
+            Choice::DefaultBrowser => self.default_browser = !self.default_browser,
+        }
+    }
+
+    /// What the window says when the person goes on with something chosen. Neither can be done
+    /// yet (bookmarks as a file are #83; the system's setting for the default browser has no
+    /// code), and a browser that cannot do a thing says so in a plain sentence (section 5.14).
+    /// `None` when nothing was chosen.
+    pub fn cannot_yet(self) -> Option<String> {
+        let mut sentences = Vec::new();
+        if self.bookmarks {
+            sentences.push(strings::BOOKMARKS_NOT_YET);
+        }
+        if self.default_browser {
+            sentences.push(strings::DEFAULT_NOT_YET);
+        }
+        if sentences.is_empty() {
+            None
+        } else {
+            Some(sentences.join(" "))
+        }
+    }
+}
+
+/// Something on a page that the keyboard can stop at, in the order Tab visits them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stop {
+    /// The pinned site with this number.
+    Site(usize),
+    Choice(Choice),
+    /// The button that leaves the welcome page.
+    Continue,
+}
+
+/// The stops of `page`, in order. The address field comes before the first and after the last, so
+/// Tab goes round and the focus is never stuck. The new tab page has a stop for each pinned site,
+/// and so none when there is none.
+pub fn stops(page: StartPage, sites: usize) -> Vec<Stop> {
+    match page {
+        StartPage::NewTab => (0..sites).map(Stop::Site).collect(),
+        StartPage::Welcome => vec![
+            Stop::Choice(Choice::Bookmarks),
+            Stop::Choice(Choice::DefaultBrowser),
+            Stop::Continue,
+        ],
+    }
+}
+
+/// Where Tab goes. `None` is the address field; `Some(n)` is the nth stop of the page, of `count`.
+pub fn focus_next(current: Option<usize>, count: usize) -> Option<usize> {
+    match current {
+        None if count > 0 => Some(0),
+        Some(index) if index + 1 < count => Some(index + 1),
+        _ => None,
+    }
+}
+
+/// Where Shift+Tab goes.
+pub fn focus_previous(current: Option<usize>, count: usize) -> Option<usize> {
+    match current {
+        None if count > 0 => Some(count - 1),
+        Some(index) if index > 0 && index < count => Some(index - 1),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BOTH: [StartPage; 2] = [StartPage::NewTab, StartPage::Welcome];
+
+    /// The test that opening either page causes no network request: it asks the engine to load
+    /// nothing, so nothing in the window can send a request. The window draws both pages itself.
+    #[test]
+    fn opening_either_page_loads_nothing() {
+        for page in BOTH {
+            let opened = open(page);
+            assert_eq!(opened.load, None, "{page:?} asked the engine to load");
+            assert_eq!(opened.address, "");
+        }
+    }
+
+    /// Nothing on either page is an address, an image or a font that the window would have to
+    /// fetch: every word is plain text from the text module, and none of it names a place.
+    #[test]
+    fn no_word_of_either_page_is_an_address() {
+        for text in strings::START_PAGE_TEXT {
+            assert!(!text.contains("://"), "{text:?}");
+            assert!(!text.contains("www."), "{text:?}");
+            assert!(!text.is_empty());
+        }
+    }
+
+    #[test]
+    fn nothing_is_preset_on_the_new_tab_page() {
+        assert!(default_sites().is_empty());
+        assert!(stops(StartPage::NewTab, default_sites().len()).is_empty());
+    }
+
+    #[test]
+    fn neither_choice_is_made_in_advance() {
+        let choices = Choices::default();
+        assert!(!choices.is_chosen(Choice::Bookmarks));
+        assert!(!choices.is_chosen(Choice::DefaultBrowser));
+        assert_eq!(choices.cannot_yet(), None);
+    }
+
+    #[test]
+    fn a_choice_can_be_made_and_taken_back() {
+        let mut choices = Choices::default();
+        choices.toggle(Choice::Bookmarks);
+        assert!(choices.is_chosen(Choice::Bookmarks));
+        assert!(!choices.is_chosen(Choice::DefaultBrowser));
+        assert_eq!(
+            choices.cannot_yet().as_deref(),
+            Some(strings::BOOKMARKS_NOT_YET)
+        );
+        choices.toggle(Choice::Bookmarks);
+        assert_eq!(choices, Choices::default());
+        choices.toggle(Choice::Bookmarks);
+        choices.toggle(Choice::DefaultBrowser);
+        let said = choices.cannot_yet().unwrap();
+        assert!(said.contains(strings::BOOKMARKS_NOT_YET));
+        assert!(said.contains(strings::DEFAULT_NOT_YET));
+    }
+
+    #[test]
+    fn the_welcome_page_has_the_two_choices_then_a_way_on() {
+        assert_eq!(
+            stops(StartPage::Welcome, 0),
+            vec![
+                Stop::Choice(Choice::Bookmarks),
+                Stop::Choice(Choice::DefaultBrowser),
+                Stop::Continue
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pinned_site_is_a_stop_each() {
+        assert_eq!(
+            stops(StartPage::NewTab, 2),
+            vec![Stop::Site(0), Stop::Site(1)]
+        );
+    }
+
+    #[test]
+    fn tab_goes_round_and_comes_back_to_the_address_field() {
+        let count = 3;
+        let mut at = None;
+        let mut seen = Vec::new();
+        for _ in 0..count + 1 {
+            at = focus_next(at, count);
+            seen.push(at);
+        }
+        assert_eq!(seen, vec![Some(0), Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn shift_tab_goes_round_the_other_way() {
+        let count = 3;
+        let mut at = None;
+        let mut seen = Vec::new();
+        for _ in 0..count + 1 {
+            at = focus_previous(at, count);
+            seen.push(at);
+        }
+        assert_eq!(seen, vec![Some(2), Some(1), Some(0), None]);
+    }
+
+    #[test]
+    fn with_no_stop_tab_stays_in_the_address_field() {
+        assert_eq!(focus_next(None, 0), None);
+        assert_eq!(focus_previous(None, 0), None);
+    }
+
+    #[test]
+    fn the_tab_of_each_page_has_a_label() {
+        assert_eq!(StartPage::NewTab.tab_label("New tab"), "New tab");
+        assert_eq!(
+            StartPage::Welcome.tab_label("New tab"),
+            strings::WELCOME_TAB
+        );
+    }
+}

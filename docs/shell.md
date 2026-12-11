@@ -37,7 +37,8 @@ target/debug/preck-shell https://example.org/
 It needs a display (X11 or Wayland, as for any window) and no graphics card: the engine draws in software, and so does Iced.
 
 ```sh
-target/debug/preck-shell                    # a blank page
+target/debug/preck-shell                    # the new tab page
+target/debug/preck-shell --welcome          # the welcome page
 target/debug/preck-shell example.org        # an address, or the path of a file
 target/debug/preck-shell --help
 ```
@@ -74,7 +75,7 @@ You do not need to build anything to try the window, or to test servoshell with 
 **How to run them.** Double-click, or in PowerShell, from the folder you extracted:
 
 ```powershell
-.\preck-shell.exe https://example.org/        # the browser window; no address gives a blank page
+.\preck-shell.exe https://example.org/        # the browser window; no address gives the new tab page
 .\preck-shell.exe --help
 .\servoshell.exe https://example.org/         # the engine's own shell
 .\servoshell.exe --help
@@ -123,6 +124,29 @@ Every button and key sends one of the window's commands (`preck/shell/src/comman
 | Put back the address | Escape | If the address bar was edited, or shows a message, the address of the page comes back. Browsers also stop loading on Escape. **Stopping a load is not there:** Servo's embedding API has no call for it. |
 
 The keys work while the cursor is in the address bar as well as outside it. Alt+Left in the address bar also moves the cursor, which is Iced's text field's own doing.
+
+### The new tab page and the welcome page
+
+Two pages are drawn by the window itself, in Iced, and not by the engine (issue #78; sections 5.5 and 5.13 of [the UX direction](design/ux-direction.md) and section 9 of [the first-run specification](design/first-run.md)). **Opening either one causes no network request**, because nothing is asked of the engine: no address is loaded, and the pages have no pictures, icons or fonts of their own to fetch. The engine's own blank page stands behind them, as it always did. The test is `opening_either_page_loads_nothing` in `preck/shell/src/start_page.rs`; it fails if the opening of a page ever names an address to load. All the words are in `preck/shell/src/strings.rs`.
+
+![The new tab page: the heading "Your sites" and the line "Nothing is here until you pin a site.", with the cursor in the address field.](images/shell-new-tab.png)
+
+*The new tab page, in a virtual display on Linux.*
+
+- **The new tab page** is what a tab with no address shows, so it is what `preck-shell` with no address shows, and what Back returns to from the first page. The cursor is in the address field when it opens. It shows the person's pinned sites and nothing else: **none are preset**, and pinning does not exist yet, so the list is empty and the page says so. There is no search box in the page (the address field is that) and no sidebar. The line that counts what was blocked is **not there**, because there is no blocker to count; a line that said "0" would claim a protection that does not exist.
+- **The welcome page** is `preck-shell --welcome`. The first-run screen of #129 is not built, so this option stands in for its hand-over (rules FH1 and FH2 of the specification): when the screen exists, it opens the window with this page in the first tab, once. The screen is not part of this change and nothing of it is stubbed beyond that option. The window has one tab, so FH3 (an address the browser was started with opens in a second tab, in front) cannot be done, and `--welcome` with an address is refused.
+
+  ![The welcome page: four sentences, two choices that are not ticked, and a Continue button.](images/shell-welcome.png)
+
+  *The welcome page, in a virtual display on Linux.*
+
+  ![The welcome page after Tab, Space, Tab and Tab from the keyboard: the first choice ticked, and a ring round Continue.](images/shell-welcome-keyboard.png)
+
+  *The same page after Tab, Space, Tab and Tab. Nothing was clicked.*
+
+  It has the four sentences of section 5.13, two choices, **neither ticked in advance** (bring in bookmarks from a file; make this the default browser), and "Continue". It has no choice of search engine (Qwant is the default) and does not mention donations. **Neither choice can be carried out yet:** bookmarks as a file are #83, and nothing sets the system's default browser. "Continue" with a choice ticked says so in the panel over the page ("… is not possible yet."), and the window goes on to the new tab page. The first sentence (the browser blocks ads and trackers) and the last (the button at the left of the address says how to report a site that does not work) describe what #76/#75/#77 and the blocker will build; they are the specification's words and are not true of this window yet.
+- **From the keyboard alone.** Tab goes from the address field to the first stop of the page, on to the next, and from the last back to the address field; Shift+Tab goes the other way. The new tab page has a stop for each pinned site (none, until there are some), and the welcome page for each of its two choices and for "Continue". Space or Enter ticks or clears a choice and presses a button. The stop that has the keyboard has a ring round it, two pixels wide in the text colour, so that colour is not the only sign. The keys of the table above work as before, and Ctrl+L or F6 gives the keyboard back to the address field. Iced's buttons and boxes cannot take the focus themselves (see [What is there and what is not](#what-is-there-and-what-is-not)), so the window keeps it for these two pages; **the toolbar's buttons are still not reached by Tab**, which is follow-up 8.
+- **Not done:** the two pages are not described to a screen reader (the tree still says "Page", see [What a screen reader is given](#what-a-screen-reader-is-given)), and the welcome page does not name the protection mode that is on (FH4 allows it; the modes do not exist yet).
 
 ### The self-check and the screenshot
 
@@ -285,7 +309,7 @@ Some small things were done now so that the interface that follows does not have
 - **Tabs.** The window holds a list of tabs (`tab.rs`), always one long. The page, address, whether the address was edited, and the message about it belong to the tab. The engine shows one page, so a second tab would need a second page in the engine.
 - **Names and roles.** Every control has a name and a role in `strings::CONTROLS` (Back, button; Address, text field; and so on), and the buttons have tooltips. The window's accessibility tree is made from that table and from the commands' labels: see [What a screen reader is given](#what-a-screen-reader-is-given).
 - **Sizes in one place** (`look.rs`).
-- **The interface sends nothing.** The only network requests the program makes are those the engine makes for the page that was asked for: the address typed, the one given on the command line, and what that page loads. The window has no icon service, no suggestions, no search and no check for updates; the package has no HTTP client of its own (its dependencies are Iced, the engine, and image, url, dpi and tempfile). `preck-shell` with no address opens `about:blank`.
+- **The interface sends nothing.** The only network requests the program makes are those the engine makes for the page that was asked for: the address typed, the one given on the command line, and what that page loads. The window has no icon service, no suggestions, no search and no check for updates; the package has no HTTP client of its own (its dependencies are Iced, the engine, and image, url, dpi and tempfile). `preck-shell` with no address shows the new tab page, which the window draws itself and which asks the engine for nothing (see [The new tab page and the welcome page](#the-new-tab-page-and-the-welcome-page)).
 - **The address bar** selects all of its text when it gets the focus from a command, says "Not secure" for `http:` and refuses a word that is not an address with a message (no search).
 - **Not done:** the input method (IME) in the address bar was not tried, and Iced's support for it is new; the focus order between the controls and the page; light and dark themes; a custom title bar was left out on purpose.
 
@@ -299,6 +323,8 @@ Some small things were done now so that the interface that follows does not have
 | A real mouse and keyboard (`xdotool`): click the address bar, type the path of the second page, Enter, click Back, Forward and Reload, click a link on the page | The same Debian 13 machine, in a virtual display | Each step did what it should: the window's title (read with `xdotool getwindowname`) was the second page after typing, the first after Back, the second after Forward, a new number in the second page's title after Reload, and the first page again after the link. This was run before the commands were added, with the same buttons. |
 | The keys, with `xdotool`: Ctrl+L then the path of the second page then Enter; Alt+Left; Alt+Right; F5; Ctrl+R; Alt+D then text then Escape; F6 then a word then Enter then Escape | The same Debian 13 machine, in a virtual display | The title was the second page, the first, the second, a new number, a new number. Escape put the page's address back in the bar. The word was refused with the panel over the page ("That is not an address…"), the page stayed, and Escape put the address back and closed the panel. Not run: the keys on Windows, and Ctrl+L with an input method. |
 | Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request (on every commit of the pull request; the last one before the merge with `dev` of 10 December 2026 was run 48535463032 for Linux and 48535462987 for Windows, and each later commit has its own runs) | All six checks passed. `preck-shell` built on both (without `--use-crown`, see [Building](#linux)), and its unit tests passed on both. |
+| The new tab page and the welcome page (issue #78): no network request | The same Debian 13 machine, in a virtual display, with `strace -f -e trace=network` round the program, each page opened and a screenshot taken | **Neither page made any network call that names an internet address**: 0 lines with `AF_INET` or `AF_INET6` for each, and the only sockets were seven `AF_UNIX` ones (the display and the engine's own processes). As a control, the same trace of a page loaded from `127.0.0.1` shows its `connect`. The unit test `opening_either_page_loads_nothing` says the same in code; the trace is what shows that nothing else in the window reaches out. |
+| The same two pages from the keyboard alone (`xdotool`, in a virtual display) | The same Debian 13 machine | On the welcome page, Tab put the ring on the first choice, Space ticked it, Tab Tab moved to Continue, and Enter went on to the new tab page with the panel "Bringing in bookmarks from a file is not possible yet." and the cursor in the address field; Tab then Shift+Tab on the new tab page (no stops) left it there. Nothing was clicked. |
 | The self-check | The Linux check (in `xvfb-run`) and the Windows check (on the runner's own desktop session, with no virtual display) | Passed on both: the five steps and the screenshot, 1100x800. **So the window opened, loaded pages and went back, forward and reloaded on Windows, with the engine drawing in software.** What the Windows run does not show is a person's mouse and keyboard, and a real graphics card. |
 | The Windows download (issue #122) | Two trial runs of the Windows check on a branch (run 48628292808, and run 48647563265 for the licence files), with the upload switched on for that branch | Both programs ran from the collected copy, with a bare `PATH`: `servoshell.exe` exited with code 0 on the self-closing page and `preck-shell.exe --check` passed. The first artefact was 223,196,299 bytes (123 files); the one with the licence files is 223,353,720 bytes, and 699,941,136 bytes unpacked in 147 files. A push to `dev` itself could not be tried before the merge. |
 | The accessibility tree (issue #116): the window's controls as UI Automation sees them | A Windows run (48668227152) of a throwaway branch: the code of this change plus a step that starts `preck-shell.exe` and reads its window with `uia-dump` | Every control was found by name and type, and pressing Reload from outside reached the window ([the dump](#the-dump-from-the-windows-runner)). On Linux, the self-check makes the tree from the live window and finds a node for each control. **Not tested:** what NVDA or Narrator say, and anything that needs the keyboard focus, the address bar's caret or the page (pieces 3 to 5). |
