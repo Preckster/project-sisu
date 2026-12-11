@@ -53,6 +53,12 @@ Options for every command:
                        that a page really ran in a content process and that none is left behind.
   --multiprocess       The default, kept so that older scripts still work. It cannot be combined
                        with --single-process.
+  --sandbox            Start the content processes with the test lockdown (servoshell's
+                       --sandbox, issue #92): on Linux they cannot open files, make sockets or
+                       start programs, and servoshell's log says what each one asked for. A test
+                       tool, not a security boundary. Pages that need what it refuses fail; that
+                       is the point (docs/design/process-lockdown-linux.md). It cannot be
+                       combined with --single-process.
 
 Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
@@ -221,6 +227,12 @@ fn load_options(args: &mut Args) -> Result<LoadOptions> {
         ));
     }
     options.shell.multiprocess = !single_process;
+    options.shell.sandbox = args.flag("--sandbox");
+    if options.shell.sandbox && single_process {
+        return Err(usage(
+            "--sandbox locks down content processes, and --single-process has none",
+        ));
+    }
     if let Some(size) = args.value("--window-size")? {
         options.shell.window_size = parse_size(&size)?;
     }
@@ -372,6 +384,14 @@ mod tests {
     #[test]
     fn the_two_options_cannot_be_combined() {
         let error = options_for(&["--multiprocess", "--single-process"]).unwrap_err();
+        assert!(error.to_string().starts_with("usage:"), "{error}");
+    }
+
+    #[test]
+    fn sandbox_is_off_unless_asked_for_and_needs_content_processes() {
+        assert!(!options_for(&[]).unwrap().shell.sandbox);
+        assert!(options_for(&["--sandbox"]).unwrap().shell.sandbox);
+        let error = options_for(&["--sandbox", "--single-process"]).unwrap_err();
         assert!(error.to_string().starts_with("usage:"), "{error}");
     }
 
