@@ -81,24 +81,37 @@
 //! holds a handle to the DOM object and the realm it was made in; the DOM object holds its
 //! wrappers. The design is in `docs/design/boa-swap/dom-wrappers.md`.
 //!
+//! # The cells (issue 11)
+//!
+//! The cells that DOM objects keep their handles in are `MutDom`, `MutNullableDom` and
+//! `DomOnceCell` (`mutable.rs`, with `UnrootedDom`) and `DomRefCell` (`cell.rs`). They have the
+//! methods and the names of `script_bindings/dom.rs` and `cell.rs`. A cell reports what it holds
+//! to the collector, and a `DomRefCell` that is borrowed mutably while a collection runs is left
+//! out of the tracing, so that what it holds is kept alive as roots until the borrow ends. Both
+//! files say why, and `preck/js/tests/dom_cells.rs` tests it. The design is in
+//! `docs/design/boa-swap/dom-cells.md`.
+//!
 //! # What is not here yet
 //!
-//! The cells that DOM objects keep handles in (`MutNullableDom`, `DomRefCell`) and `UnrootedDom`
-//! are issue 11, weak references issue 12, `Trusted` issue 13. (`#[dom_struct]` and
-//! `JSTraceable` on Boa's `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
+//! Weak references are issue 12, `Trusted` issue 13. (`#[dom_struct]` and `JSTraceable` on
+//! Boa's `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
 
+mod cell;
 mod handle;
 mod inherit;
 mod live;
 mod macros;
+mod mutable;
 mod reflector;
 mod slice;
 mod world;
 mod wrap;
 
+pub use self::cell::{DomRefCell, Ref, RefCell, RefMut};
 pub use self::handle::{Dom, DomRoot, MAX_ALIGN};
 pub use self::inherit::{DomStruct, Inherits};
 pub use self::live::{live_objects, live_wrappers};
+pub use self::mutable::{DomOnceCell, MutDom, MutNullableDom, UnrootedDom};
 pub use self::reflector::{
     AssociatedMemory, AssociatedMemorySize, DomObject, HasPrototype, PAGE_WORLD,
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
