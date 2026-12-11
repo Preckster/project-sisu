@@ -353,6 +353,8 @@ What this does not settle: the licence texts were taken from the upstream projec
 
 **What it is (issue #234).** Every published release carries a compiled build that a person can download and run, and not only the source. For now that is one zip of the browser window for Windows, with a SHA-256 file beside it. The workflow is `.github/workflows/release-build.yml`; it is not one of the six checks above and no branch rule waits for it. An installer, code signing and automatic updates are not part of it (the owner decided on 11 December 2026 that a zip is enough for now; the installer is a later issue).
 
+**What the workflow does not check (issue #192).** The workflow makes the zip and checks that it starts and that every DLL in it has its licence text. What else a release that publishes a build has to carry and to say is a list for a person, in [releasing.md](releasing.md): the tag and the source, the licence page, the terms of use and the privacy notice, the blocker's lists once there are any, and what the release note may say. Each step there names the command or the file that shows it is done.
+
 **When.** On `release: published`, and by hand (`workflow_dispatch`) with the tag as the one input. A draft release starts nothing until it is published. For a release event GitHub reads the workflow file from the tagged commit, so a release gets its build only if its tag already holds this file; a run by hand uses the file of the branch it is started from (`dev`) and builds whatever tag it is given.
 
 **What it does**, in this order, and it attaches nothing unless every step before the last has passed:

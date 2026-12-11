@@ -372,6 +372,7 @@ Servo's bots and services do not follow us: the WPT sync bot, the Dependabot aut
 | `Cargo.toml` | The `"preck/*"` line; later, the dependency swaps | With the first crate |
 | `servo-tidy.toml` | The `disallowed-coauthors` list is Servo's contribution policy.[42] Ours is `CONTRIBUTING.md`, which has no such rule, so the list is emptied. The check reads the whole commit history.[28] | #4 |
 | `deny.toml` | Servo's list of accepted licences is the starting point for our licence check; entries are added as our own dependencies need them.[43] | #4 and later |
+| `etc/about.hbs` | The template of the licence page. Its opening paragraph is ours: it says who makes a build available and where its source is. The rest of the file, with the FreeType entry and the list of licences, stays Servo's and takes Servo's changes. Step 7 of [A later upstream merge](#a-later-upstream-merge) checks that a merge has kept the paragraph | #188 |
 
 ### What our checks are built from (for #4)
 
@@ -527,6 +528,12 @@ git ls-tree -r -z --name-only HEAD -- $OURS | xargs -0 -r git checkout HEAD --
 #    update the file with CENSUS_UPDATE=1; do not regenerate it unread.
 git status
 git diff --name-only --diff-filter=U    # must print nothing before the commit
+#    The template of the licence page, etc/about.hbs, is Servo's file with one paragraph of ours:
+#    its opening one, which says who makes a build available and where its source is (issue #188).
+#    Take what Servo changed in the rest of the file, and keep our paragraph whatever Servo did
+#    to its own. The first command must print 1, and the second must print nothing:
+grep -c 'made available by Preck.Dev' etc/about.hbs
+grep -n 'Servo Project</a>' etc/about.hbs
 
 # 8. Commit and check.
 git commit -s -m "Merge Servo at $(git rev-parse --short=7 "$NEW") (Servo $NAME)" \
