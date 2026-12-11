@@ -285,7 +285,9 @@ The failures of this run, grouped by the issue that will fix them, are the work 
 ```console
 > target\debug\preck-headless.exe smoke --sandbox
         pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles
-        integrity levels: servoshell 0x3000, content processes [0x1000]
+        integrity levels: servoshell 0x3000, content processes [0x1000, 0x1000]
+        policies that are on for content process 2384: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+        policies that are on for content process 6540: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
 ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
 ```
 
