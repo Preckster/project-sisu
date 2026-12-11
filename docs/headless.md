@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Headless mode
 
 `preck-headless` runs the engine with no window, driven by scripts. It loads a page, writes a screenshot and the page's text, and can be controlled over WebDriver. It is the test harness for phase 1: every change to the engine can be tried through it from a script, on a machine with no display.

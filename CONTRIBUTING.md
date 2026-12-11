@@ -14,7 +14,7 @@ Do not open a public issue. Follow [SECURITY.md](SECURITY.md).
 2. **Fork** the repository and create a branch for your change.
 3. **Keep the change focused.** One pull request should do one thing.
 4. **Sign off every commit** (see below).
-5. **Add the licence header** to every new file (see below).
+5. **Add the licence header** to every new file (see below). The `Style` check fails on a new file of ours without it.
 6. **Open a pull request** against `dev` of `Preckster/project-sisu`, following the rule in the next section, and explain what it changes and why. Link the issue it relates to.
 
 Nothing lands on `dev` or `main` without a pull request. Every change is reviewed, and a pull request may be asked to change before it is merged.
