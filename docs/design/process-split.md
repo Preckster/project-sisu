@@ -396,7 +396,7 @@ The slices of `docs/design/boa-swap/baseline/`, with `--binary-arg=--multiproces
 - [ ] `servoshell --headless --multiprocess --sandbox --exit <address>` ends within 30 seconds with an exit code that is not 0 and a message that names the content process. Today it runs until it is killed.
 - [ ] The same when the program named for the content process does not exist.
 
-**6. Put the starting of processes behind a crate of ours.**
+**6. Put the starting of processes behind a crate of ours.** (Done in issue #90: [process-launch.md](process-launch.md).)
 A crate under `preck/` owns: starting a child of a given kind (content, worker, later media), its first channel, its lifetime, and the hook where a lockdown is applied before any page data reaches it. Servo's `spawn_multiprocess` and `run_content_process` call it. `gaol` goes. A design note in the pull request settles the name and the interface.
 - [ ] `gaol` is no longer in `Cargo.lock`; `--sandbox` either goes or is routed to the new crate, and says clearly when it does nothing.
 - [ ] The embedder can name the program that serves as content process (G14); servoshell passes itself.

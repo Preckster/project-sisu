@@ -1,0 +1,43 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-process"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "The one crate through which the engine starts its child processes, and where a lockdown is applied to them."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_process"
+path = "src/lib.rs"
+
+# The child that the tests start. It stands in for servoshell: a program that the embedder names
+# (gap G14 of docs/design/process-split.md) and that calls `preck_process::enter_with` at once.
+[[bin]]
+name = "preck-process-test-child"
+path = "test-support/child.rs"
+test = false
+
+[dependencies]
+ipc-channel = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

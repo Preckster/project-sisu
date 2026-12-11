@@ -13,20 +13,6 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 pub use embedder_traits::*;
 use env_logger::Builder as EnvLoggerBuilder;
 use fonts::{SystemFontService, SystemFontServiceProxy};
-#[cfg(all(
-    feature = "multiprocess",
-    not(target_os = "windows"),
-    not(target_os = "ios"),
-    not(target_os = "android"),
-    not(target_arch = "arm"),
-    not(target_arch = "aarch64"),
-    not(target_arch = "riscv32"),
-    not(target_arch = "riscv64"),
-    not(target_env = "ohos"),
-))]
-use gaol::sandbox::{ChildSandbox, ChildSandboxMethods};
-#[cfg(feature = "multiprocess")]
-use ipc_channel::ipc::{self, IpcSender};
 use layout::LayoutFactoryImpl;
 #[cfg(feature = "multiprocess")]
 use layout_api::ScriptThreadFactory;
@@ -66,23 +52,11 @@ use servo_bluetooth_traits::BluetoothRequest;
 use servo_config::opts::{DiagnosticsLoggingOption, Opts};
 use servo_config::prefs::{PrefValue, Preferences};
 use servo_config::{opts, pref, prefs};
-#[cfg(all(
-    feature = "multiprocess",
-    not(target_os = "windows"),
-    not(target_os = "ios"),
-    not(target_os = "android"),
-    not(target_arch = "arm"),
-    not(target_arch = "aarch64"),
-    not(target_arch = "riscv32"),
-    not(target_arch = "riscv64"),
-    not(target_env = "ohos"),
-))]
-use servo_constellation::content_process_sandbox_profile;
+#[cfg(feature = "multiprocess")]
+use servo_constellation::UnprivilegedContent;
 use servo_constellation::{
     Constellation, ConstellationToEmbedderMsg, FromEmbedderLogger, InitialConstellationState,
 };
-#[cfg(feature = "multiprocess")]
-use servo_constellation::{ContentProcessMessage, UnprivilegedContent};
 #[cfg(feature = "multiprocess")]
 use servo_constellation::{FromScriptLogger, NewScriptEventLoopProcessInfo};
 use servo_constellation_traits::EmbedderToConstellationMessage;
@@ -1457,32 +1431,23 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 }
 
 /// Content process entry point.
+///
+/// The first thing it does is [`preck_process::enter`], which connects to the process that started
+/// this one, enters the lockdown if there is one, and only then receives the options, the
+/// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String) {
-    let (unprivileged_content_sender, unprivileged_content_receiver) =
-        ipc::channel::<UnprivilegedContent>().unwrap();
-    let connection_bootstrap: IpcSender<ContentProcessMessage> = IpcSender::connect(token).unwrap();
-    connection_bootstrap
-        .send(ContentProcessMessage::Connected(
-            unprivileged_content_sender,
-        ))
-        .unwrap();
-
-    let unprivileged_content = unprivileged_content_receiver.recv().unwrap();
-    opts::initialize_options(unprivileged_content.opts());
-    prefs::set(unprivileged_content.prefs().clone());
-
-    // Enter the sandbox if necessary.
-    if opts::get().sandbox {
-        create_sandbox();
-    }
+    let bootstrap = preck_process::enter::<UnprivilegedContent>(token)
+        .expect("Failed to start this process as a content process.");
+    opts::initialize_options(bootstrap.payload().opts());
+    prefs::set(bootstrap.payload().prefs().clone());
 
     let _js_engine_setup = script::init();
 
     // Tell the constellation that this process is up. If the process does not get this far it
     // ends, and the constellation sees that the channel is closed.
-    connection_bootstrap
-        .send(ContentProcessMessage::Started)
+    let unprivileged_content = bootstrap
+        .started()
         .expect("Failed to tell the constellation that this content process has started.");
 
     match unprivileged_content {
@@ -1541,37 +1506,6 @@ pub fn run_content_process(token: String) {
             FetchThread::exit();
         },
     }
-}
-
-#[cfg(all(
-    feature = "multiprocess",
-    not(target_os = "windows"),
-    not(target_os = "ios"),
-    not(target_os = "android"),
-    not(target_arch = "arm"),
-    not(target_arch = "aarch64"),
-    not(target_arch = "riscv32"),
-    not(target_arch = "riscv64"),
-    not(target_env = "ohos"),
-))]
-fn create_sandbox() {
-    ChildSandbox::new(content_process_sandbox_profile())
-        .activate()
-        .expect("Failed to activate sandbox!");
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "arm",
-    target_arch = "aarch64",
-    target_arch = "riscv32",
-    target_arch = "riscv64",
-    target_env = "ohos",
-))]
-fn create_sandbox() {
-    panic!("Sandboxing is not supported on Windows, iOS, ARM, RISC-V targets and android.");
 }
 
 struct DefaultEventLoopWaker;

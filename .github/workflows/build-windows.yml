@@ -214,6 +214,17 @@ jobs:
       # etc/ci/check_checks_doc.py (in the Style job) fails if the two disagree. `mach test-unit`
       # does not cover the crates under preck/.
 
+      # The crate through which every child process is started (issue #90,
+      # docs/design/process-launch.md). Its tests start a real child, so this is also a test of
+      # the transport that starts content processes on Windows.
+      - name: Unit tests of preck-process (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-process
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
+
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only: the feature that builds HarfBuzz is off.
       - name: Shaping check of preck-shaping-check (cargo test)

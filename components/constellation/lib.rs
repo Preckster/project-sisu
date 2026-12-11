@@ -18,8 +18,6 @@ mod event_loop;
 mod logging;
 mod pipeline;
 #[cfg(feature = "multiprocess")]
-mod process_lifetime;
-#[cfg(feature = "multiprocess")]
 mod process_manager;
 #[cfg(feature = "multiprocess")]
 mod sandboxing;
@@ -35,6 +33,4 @@ pub use crate::event_loop::EventLoop;
 pub use crate::event_loop::NewScriptEventLoopProcessInfo;
 pub use crate::logging::{FromEmbedderLogger, FromScriptLogger};
 #[cfg(feature = "multiprocess")]
-pub use crate::sandboxing::{
-    ContentProcessMessage, UnprivilegedContent, content_process_sandbox_profile,
-};
+pub use crate::sandboxing::UnprivilegedContent;
