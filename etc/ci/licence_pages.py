@@ -48,6 +48,33 @@ PLACEHOLDER = "PLACEHOLDER: the tag or commit of this build"
 CHECKED_IN_REF = "named in the release that holds this build"
 LEAD = "at the tag or commit "
 
+# The packages of Iced that are built into preck-shell. Each has an entry in about.toml.
+ICED_PACKAGES = [
+    "iced_core",
+    "iced_debug",
+    "iced_futures",
+    "iced_graphics",
+    "iced_program",
+    "iced_renderer",
+    "iced_runtime",
+    "iced_tiny_skia",
+    "iced_widget",
+    "iced_winit",
+]
+
+# The packages of our fork of Boa. Each has an entry in about.toml, with the commit that Cargo.toml pins.
+BOA_PACKAGES = [
+    "boa_ast",
+    "boa_engine",
+    "boa_gc",
+    "boa_interner",
+    "boa_macros",
+    "boa_parser",
+    "boa_string",
+    "small_btree",
+    "tag_ptr",
+]
+
 
 @dataclass
 class Page:
@@ -60,6 +87,8 @@ class Page:
     # Strings that the page has to hold, and strings that it must not hold.
     holds: list = field(default_factory=list)
     lacks: list = field(default_factory=list)
+    # (package, notice): a part of the page that lists the package must also hold the notice.
+    notices: list = field(default_factory=list)
 
 
 @dataclass
@@ -71,6 +100,8 @@ class Variant:
     features: str = ""
     holds: list = field(default_factory=list)
     lacks: list = field(default_factory=list)
+    # (package, notice): a part of the page that lists the package must also hold the notice.
+    notices: list = field(default_factory=list)
 
 
 # The programs that are published. A program that is added gets a row here.
@@ -85,7 +116,11 @@ PAGES = [
         "preck-shell",
         "preck/shell/Cargo.toml",
         "preck/shell/LICENCES.html",
-        holds=["servo", "iced", "iced_core", "Héctor Ramón"],
+        holds=["servo", "iced"],
+        notices=[
+            (name, "Copyright 2019 Héctor Ramón, Iced contributors")
+            for name in ICED_PACKAGES
+        ],
     ),
     Page(
         "preck-headless",
@@ -104,10 +139,10 @@ VARIANTS = [
         features="boa",
         holds=[
             "boa_engine",
-            "Copyright (c) 2019 Jason Williams",
             "wasmtime",
             "LLVM Exceptions to the Apache 2.0 License",
         ],
+        notices=[(name, "Copyright (c) 2019 Jason Williams") for name in BOA_PACKAGES],
     ),
     Variant(
         "preck-js without the boa feature",
@@ -119,20 +154,6 @@ VARIANTS = [
 
 class Failure(Exception):
     pass
-
-
-# The packages of our fork of Boa. Each has an entry in about.toml, with the commit that Cargo.toml pins.
-BOA_PACKAGES = [
-    "boa_ast",
-    "boa_engine",
-    "boa_gc",
-    "boa_interner",
-    "boa_macros",
-    "boa_parser",
-    "boa_string",
-    "small_btree",
-    "tag_ptr",
-]
 
 
 def run_cargo_about(manifest: str, features: str) -> str:
@@ -191,7 +212,7 @@ def generate(manifest: str, features: str, ref: str = CHECKED_IN_REF) -> str:
     return with_ref(run_cargo_about(manifest, features), ref)
 
 
-def mistakes_in(name: str, text: str, holds: list, lacks: list) -> list:
+def mistakes_in(name: str, text: str, holds: list, lacks: list, notices: tuple | list = ()) -> list:
     problems = []
     for needle in holds:
         if needle not in text:
@@ -199,7 +220,19 @@ def mistakes_in(name: str, text: str, holds: list, lacks: list) -> list:
     for needle in lacks:
         if needle in text:
             problems.append(f"{name}: the page holds '{needle}', and must not")
+    for package, notice in notices:
+        if not has_notice(text, package, notice):
+            problems.append(f"{name}: no part of the page lists {package} with the notice '{notice}'")
     return problems
+
+
+def has_notice(text: str, package: str, notice: str) -> bool:
+    """Whether a licence of the page lists `package` (any version) and its text holds `notice`."""
+    for part in text.split('<li class="license">')[1:]:
+        used_by, _, licence_text = part.partition('<pre class="license-text">')
+        if f">{package} " in used_by and notice in licence_text:
+            return True
+    return False
 
 
 def check_pins() -> list:
@@ -226,7 +259,7 @@ def check() -> int:
     for page in PAGES:
         print(f"{page.program}: generating the page for {page.manifest}")
         fresh = generate(page.manifest, page.features)
-        problems += mistakes_in(page.program, fresh, page.holds, page.lacks)
+        problems += mistakes_in(page.program, fresh, page.holds, page.lacks, page.notices)
         path = ROOT / page.path
         have = path.read_text(encoding="utf-8") if path.exists() else ""
         if have != fresh:
@@ -250,7 +283,7 @@ def check() -> int:
     for variant in VARIANTS:
         print(f"{variant.name}: generating the page")
         fresh = generate(variant.manifest, variant.features)
-        problems += mistakes_in(variant.name, fresh, variant.holds, variant.lacks)
+        problems += mistakes_in(variant.name, fresh, variant.holds, variant.lacks, variant.notices)
     if problems:
         print("\nlicence pages: FAILED", file=sys.stderr)
         for problem in problems:
@@ -268,7 +301,7 @@ def write() -> int:
     check_version()
     for page in PAGES:
         text = generate(page.manifest, page.features)
-        problems = mistakes_in(page.program, text, page.holds, page.lacks)
+        problems = mistakes_in(page.program, text, page.holds, page.lacks, page.notices)
         if problems:
             print("\n".join(problems), file=sys.stderr)
             return 1
@@ -312,6 +345,9 @@ def self_test() -> int:
         "p: the page holds 'b', and must not",
     ]
     assert len({page.path for page in PAGES}) == len(PAGES)
+    part = '<li class="license"><a href="x">pkg 1.0</a><pre class="license-text">Copyright (c) 2019 A</pre></li>'
+    assert has_notice(part, "pkg", "Copyright (c) 2019 A") and not has_notice(part, "other", "Copyright")
+    assert not has_notice(part, "pkg", "Copyright (c) <year>")
     assert LEAD + CHECKED_IN_REF + "." not in sample
     assert check_pins() == [], check_pins()
     print("licence_pages.py self-test: ok")
