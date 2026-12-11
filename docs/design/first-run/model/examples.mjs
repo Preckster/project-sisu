@@ -40,7 +40,10 @@ const check = (ok, what) => {
 // ---------- Drawings ----------
 
 const WIDTH = 74;
-const NOTICE_WORD = "eight";
+// The room that the short notice takes (FN1), as a number and as the word the screen's placeholder uses.
+const NOTICE_LINES = 9;
+const NOTICE_WORD = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][NOTICE_LINES];
+check(STRINGS.s1_privacy_short.includes(`about ${NOTICE_WORD} lines`), "the placeholder of the short notice does not name the room that the drawing of section 5.1 leaves");
 
 function wrap(text, width) {
   const lines = [];
@@ -65,9 +68,8 @@ const button = (id) => `[ ${STRINGS[id]} ]`;
 const step = (n) => STRINGS.step.replace("{n}", n).replace("{total}", 2);
 const box = (lines) => [edge, ...lines.flat(), edge].join("\n");
 
-// Section 5.1: the short notice takes about eight lines at this width. The
+// Section 5.1: the short notice takes about nine lines at this width (eight before issue #233). The
 // placeholder is shorter, so the drawing leaves the room and says so.
-const NOTICE_LINES = 8;
 function withRoom(lines, total, note) {
   const out = [...lines];
   const middle = lines.length + Math.floor((total - lines.length) / 2);
