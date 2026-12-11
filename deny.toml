@@ -254,4 +254,8 @@ github = [
 [sources]
 unused-allowed-org = "allow"
 # Our fork of Boa. See docs/decisions/0003-boa-and-wasmtime.md.
-allow-git = ["https://github.com/Preckster/boa"]
+# Our fork of ipc-channel. See docs/decisions/0004-windows-transport.md.
+allow-git = [
+    "https://github.com/Preckster/boa",
+    "https://github.com/Preckster/ipc-channel",
+]
