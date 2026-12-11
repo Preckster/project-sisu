@@ -16,18 +16,20 @@ is printed on a line that begins `probe-requirement|`, with the piece's name aft
 or more replacements of text in preck/process/src/windows_lockdown.rs, of three kinds:
 
 * T: a piece's name is taken out of the list, and nothing else is changed. This is what "the piece is removed" means
-  for a reader of the list.
+  for a reader of the list. For `low` it removes nothing: it is the token that a description has when it names none,
+  so the list without the name is the same lockdown, and the probe has to pass on it. What shows `low` is the kinds
+  L and I.
 * L: the piece stays in the list, and the code that puts it on a child is taken out. The lockdown asks Windows about
   each piece before the child runs and in the child, so here it is the lockdown that stops the start, and the probe
   sees a child that the launcher did not start.
 * I: as L, and the lockdown's own question about the piece is taken out as well, so that only the probe is left to
   notice.
 
-The probe (`cargo test -p preck-process --test windows_lockdown`) is run on each. It has to fail on every one but the
-first, which is the code as it is, and among its `probe-requirement|` lines has to be one of the piece that was
-broken (for the kind L, and for a list that means nothing, the line that says that the launcher did not start the
-child). If a replacement no longer matches the code exactly once, the script stops and says so: the list has to follow
-the code.
+The probe (`cargo test -p preck-process --test windows_lockdown`) is run on each. It has to pass on the code as it is
+and on the list without `low`, and to fail on every other one, and among its `probe-requirement|` lines has to be one
+of the piece that was broken (for the kind L, and for a list that means nothing, the line that says that the launcher
+did not start the child). If a replacement no longer matches the code exactly once, the script stops and says so: the
+list has to follow the code.
 
 The output of each run goes to a file and not to a pipe: a broken version can leave a child of the probe behind, which
 would hold a pipe open after the test has ended.
@@ -115,6 +117,11 @@ THE_TEST_TOKEN_AGAIN = (
 # (or the line that says that the launcher did not start the child).
 BROKEN = [
     ("restored", [], None),
+    (
+        "T low: the name is taken out, which changes nothing: a description that names no token has this one",
+        [without("low")],
+        None,
+    ),
     ("T job-ui: the name is taken out of the list", [without("job-ui")], "job-ui"),
     ("T policies: the name is taken out of the list", [without("policies")], "policies"),
     ("T system-fonts: the name is taken out of the list", [without("system-fonts")], "system-fonts"),
@@ -262,7 +269,7 @@ def main() -> int:
         for row in wrong:
             print(row)
         return 1
-    print("every broken version fails the probe on its own piece, and the restored one passes")
+    print("every broken version fails the probe on its own piece; the code as it is and the list without `low` pass")
     return 0
 
 

@@ -509,7 +509,9 @@ jobs:
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child, so this is also a test of
       # the transport that starts content processes on Windows. Among them are the tests of the
-      # test token (issue #91): a child that cannot open the process that started it.
+      # test token (issue #91): a child that cannot open the process that started it; and the
+      # probe of the Windows lockdown (issues #96 and #270), which requires of a child that is
+      # started as `--sandbox` starts it an answer for each piece that only that piece gives.
       - name: Unit tests of preck-process (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
