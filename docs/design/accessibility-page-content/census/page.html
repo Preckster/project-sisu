@@ -6,7 +6,11 @@
    - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 <!-- The census page of docs/design/accessibility-page-content.md: one of each kind of
      content a screen reader has to be given, each with an id and with words that say
-     what it is. It loads nothing from the network. -->
+     what it is. It loads nothing from the network.
+     Since issue #158 the page is also the input of a check (docs/checks.md, "The page
+     census"): do not change a word of `invisible`, `hidden-aria` or the password's value
+     without changing the rule in components/servo/tests/accessibility_census.rs, and read
+     expected-tree.txt beside this file when any other element changes. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">

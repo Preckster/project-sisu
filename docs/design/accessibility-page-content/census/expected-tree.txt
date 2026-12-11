@@ -1,0 +1,66 @@
+# The tree a platform adapter walks for the census page (page.html): the nodes of Servo's
+# accessibility tree that AccessKit's reader keeps, each with its role, the name it would be
+# given, its tag and `id`, and what it can do. Where a paragraph or a group shows "(no name)",
+# its words do not reach a platform today.
+#
+# The test `census_of_the_accessibility_tree` (components/servo/tests/accessibility_census.rs,
+# run by `./mach test-unit` in `Linux build and test`; issue #158) fails if the tree it finds
+# differs from the lines below, and prints the difference. Lines that start with `#` are not
+# compared. This file is to be READ and updated, never regenerated unread: when a monthly merge
+# of Servo or a change of ours alters the tree, read each changed line, decide whether a screen
+# reader's user gains or loses by it, then run the test with CENSUS_UPDATE=1 to write the new
+# lines, and say in the pull request what changed (docs/checks.md, "The page census").
+#
+# At the time of writing it equals the last part of
+# docs/design/accessibility-page-content/results/census-as-it-is.txt.
+Window (no name) focusable
+  ScrollView (no name)
+    RootWebArea (no name) <body>
+      Banner (no name) <header id=banner>
+        Paragraph (no name) <p id=banner-text>
+      Navigation "Navigation of the census" <nav id=nav>
+        Link "Skip to the text" <a id=nav-link> focusable invocable
+      Main (no name) <main id=main>
+        Heading "Census heading one" <h1 id=h1>
+        Region "Text" <section id=text>
+          Heading "Text" <h2 id=h2-text>
+          Paragraph (no name) <p id=p-plain>
+          Paragraph (no name) <p id=p-inline>
+            Emphasis (no name) <em id=em>
+            Strong (no name) <strong id=strong>
+            Link "link inside it" <a id=link> focusable invocable
+            Code (no name) <code id=code>
+          Paragraph (no name) <p id=p-long>
+          Blockquote (no name) <blockquote id=quote>
+            Paragraph (no name) <p id=quote-text>
+          Paragraph (no name) <p id=p-lang>
+          Paragraph (no name) <p id=generated>
+          Paragraph (no name) <p id=invisible>
+          Paragraph (no name) <p id=hidden-aria>
+          Paragraph (no name) <p id=p-title>
+          Splitter (no name) <hr id=hr>
+        Region "Lists" <section id=lists>
+          Heading "Lists" <h2 id=h2-lists>
+          DescriptionList (no name) <dl id=dl>
+            Term (no name) <dt id=dt>
+            Definition (no name) <dd id=dd>
+          List (no name) <div id=aria-list>
+        Region "Buttons" <section id=controls>
+          Heading "Buttons" <h2 id=h2-controls>
+        Region "Form fields" <section id=fields>
+          Heading "Form fields" <h2 id=h2-fields>
+        Region "Images" <section id=images>
+          Heading "Images" <h2 id=h2-images>
+          Link "" <a id=link-image> focusable invocable
+        Region "Tables" <section id=tables>
+          Heading "Tables" <h2 id=h2-tables>
+        Region "Other content" <section id=other>
+          Heading "Other content" <h2 id=h2-other>
+          Alert (no name) <div id=alert>
+          Paragraph (no name) <p id=dialog-text>
+          Paragraph (no name) <p id=clipped-1>
+          Paragraph (no name) <p id=clipped-2>
+          Paragraph (no name) <p id=clipped-3>
+          Paragraph (no name) <p id=clipped-4>
+      ContentInfo (no name) <footer id=footer>
+        Paragraph (no name) <p id=footer-text>

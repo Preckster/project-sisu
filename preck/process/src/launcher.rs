@@ -12,18 +12,20 @@ use std::time::{Duration, Instant};
 use std::{io, thread};
 
 use ipc_channel::TryRecvError;
-use ipc_channel::ipc::{IpcOneShotServer, IpcReceiver, IpcSender};
+use ipc_channel::ipc::{IpcReceiver, IpcSender};
 
 use crate::error::StartError;
+use crate::first_channel::Meeting;
 use crate::kind::{ChildKind, Confinement};
 use crate::lockdown::{Lockdown, lockdown_for_this_system};
 use crate::process::ChildProcess;
 use crate::protocol::{FromChild, ToChild};
 use crate::{Payload, lifetime};
 
-/// The argument that tells a program that it is to run as a child. It is followed by the name of
-/// the connection to make. A program that is named for a child must pass both to
-/// [`enter`](crate::enter), and it must do so before it does anything else.
+/// The argument that tells a program that it is to run as a child. It is followed by what the
+/// child needs to reach the launcher: on Windows the numbers of two handles that it inherited, and
+/// elsewhere the name of the connection to make. A program that is named for a child must pass
+/// both to [`enter`](crate::enter), and it must do so before it does anything else.
 pub const CONTENT_PROCESS_ARGUMENT: &str = "--content-process";
 
 /// How long a new child has to connect, then to lock itself down, then to start, before the start
@@ -32,6 +34,10 @@ const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How often the launcher looks at a child that has not yet finished a step of its start.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long the launcher waits to learn how a child ended, once the child's end of the first
+/// channel has closed. A process's handles are closed a moment before its end can be read.
+const END_AFTER_CLOSE: Duration = Duration::from_secs(1);
 
 /// What the launcher waits for a child to say, once it has told it to begin.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -122,7 +128,7 @@ impl Launcher {
             },
         };
 
-        let (server, token) = IpcOneShotServer::<FromChild<P>>::new().map_err(|error| {
+        let mut meeting = Meeting::<P>::new().map_err(|error| {
             StartError::new(
                 kind,
                 error.kind(),
@@ -141,7 +147,7 @@ impl Launcher {
             })?,
         };
         let mut command = Command::new(&program);
-        command.arg(CONTENT_PROCESS_ARGUMENT).arg(token);
+        command.arg(CONTENT_PROCESS_ARGUMENT).arg(meeting.token());
         for name in ["RUST_BACKTRACE", "RUST_LOG"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
@@ -161,7 +167,7 @@ impl Launcher {
         lifetime::before_spawn(&mut command);
 
         #[allow(clippy::zombie_processes)]
-        let child = command.spawn().map_err(|error| {
+        let child = meeting.spawn(&mut command).map_err(|error| {
             StartError::new(
                 kind,
                 error.kind(),
@@ -175,7 +181,7 @@ impl Launcher {
         let mut process = ChildProcess::new(child, kind);
 
         // From here the child exists, and every way out ends it.
-        match self.finish_start(&mut process, server, lockdown, payload) {
+        match self.finish_start(&mut process, meeting, lockdown, payload) {
             Ok(()) => Ok(process),
             Err(error) => {
                 process.kill();
@@ -187,11 +193,21 @@ impl Launcher {
     fn finish_start<P: Payload>(
         &self,
         process: &mut ChildProcess,
-        server: IpcOneShotServer<FromChild<P>>,
+        mut meeting: Meeting<P>,
         lockdown: Option<&Arc<dyn Lockdown>>,
         payload: P,
     ) -> Result<(), StartError> {
         let kind = process.kind();
+        meeting.child_exists(process.child()).map_err(|error| {
+            StartError::new(
+                kind,
+                error.kind(),
+                format!(
+                    "handles cannot be passed to and from process {} ({error})",
+                    process.pid()
+                ),
+            )
+        })?;
         if let Some(lockdown) = lockdown {
             lockdown.adopt(kind, process.child()).map_err(|error| {
                 StartError::new(
@@ -205,7 +221,7 @@ impl Launcher {
             })?;
         }
 
-        let (receiver, sender) = self.wait_for_connection(server, process)?;
+        let (receiver, sender) = self.wait_for_connection(meeting, process)?;
         let confinement = match lockdown {
             Some(_) => Confinement::LockedDown,
             None => Confinement::Open,
@@ -219,11 +235,13 @@ impl Launcher {
         self.wait_for_step(&receiver, process, Step::Started)
     }
 
-    /// Wait for a child to connect to `server`. The thread that waits for the connection cannot
-    /// be stopped from outside; if the child never connects, it ends with the process.
+    /// Wait for a child to speak for the first time. The thread that waits cannot be stopped from
+    /// outside. On Windows it ends when the child does, because the child holds the only sending
+    /// end of its first channel; elsewhere, if the child never connects, it ends with the
+    /// process.
     fn wait_for_connection<P: Payload>(
         &self,
-        server: IpcOneShotServer<FromChild<P>>,
+        meeting: Meeting<P>,
         process: &mut ChildProcess,
     ) -> Result<Connection<P>, StartError> {
         let kind = process.kind();
@@ -231,7 +249,7 @@ impl Launcher {
         thread::Builder::new()
             .name("ChildProcessAccept".to_owned())
             .spawn(move || {
-                let _ = result_sender.send(server.accept());
+                let _ = result_sender.send(meeting.accept());
             })
             .map_err(|error| {
                 StartError::new(
@@ -260,10 +278,28 @@ impl Launcher {
                     ));
                 },
                 Ok(Err(error)) => {
+                    // The first channel closed without a message. On Windows that is how a
+                    // child that has ended is seen first, so say how it ended if that can be
+                    // read within a moment.
+                    let closed = Instant::now();
+                    let status = loop {
+                        match process.exit_status() {
+                            Some(status) => break Some(status),
+                            None if closed.elapsed() >= END_AFTER_CLOSE => break None,
+                            None => thread::sleep(POLL_INTERVAL / 10),
+                        }
+                    };
+                    let reason = match status {
+                        Some(status) => format!(
+                            "process {} ended before it could connect ({status})",
+                            process.pid()
+                        ),
+                        None => format!("process {} did not connect ({error})", process.pid()),
+                    };
                     return Err(StartError::new(
                         kind,
                         io::ErrorKind::ConnectionAborted,
-                        format!("process {} did not connect ({error})", process.pid()),
+                        reason,
                     ));
                 },
                 Err(RecvTimeoutError::Disconnected) => {

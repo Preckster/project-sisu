@@ -31,5 +31,9 @@ tempfile = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+# Reading the integrity level of the engine's processes, for `smoke --sandbox` (issue #91).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+
 [lints]
 workspace = true

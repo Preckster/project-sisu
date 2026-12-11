@@ -403,7 +403,7 @@ A crate under `preck/` owns: starting a child of a given kind (content, worker, 
 - [ ] The lockdown hook runs before the child receives its channels, and a test shows the order.
 - [ ] The smoke test passes in both modes on Linux and Windows; the list of Servo's files that changed is in the pull request.
 
-**7. A transport on Windows that needs no handle to the other process (G8).**
+**7. A transport on Windows that needs no handle to the other process (G8).** (Done in issue #91: [decision record 0004](../decisions/0004-windows-transport.md). `ipc-channel` comes from a fork of ours in which handles pass through the first process, and a child inherits its first channel. What [section 3.5](#35-on-windows) and the row for G8 say about the transport is the state before that.)
 Changes to `ipc-channel`, carried as decision record 0003 carries Boa, or another transport for the process boundary; the issue starts with that decision.
 - [ ] A test starts a content process under a token that cannot open the first process, and the smoke test passes with it.
 - [ ] No call to `OpenProcess` is reachable from a content process; a check in the tree fails if one appears.

@@ -84,6 +84,10 @@ pub(crate) fn expand_dom_object(
                 crate::DomObject::reflector(self) == crate::DomObject::reflector(other)
             }
         }
+
+        // What a DOM struct promises to the collector on Boa: `DomStruct`, and assertions about
+        // the alignment and the place of the first field. Writes nothing on SpiderMonkey.
+        js::dom_struct_impl!([#impl_generics] [#where_clause] #name #ty_generics, #first_field_name);
     };
 
     let mut params = proc_macro2::TokenStream::new();

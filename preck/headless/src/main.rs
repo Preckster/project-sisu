@@ -57,7 +57,10 @@ Options for every command:
                        --sandbox, issue #92): on Linux they cannot open files, make sockets or
                        start programs, and servoshell's log says what each one asked for. A test
                        tool, not a security boundary. Pages that need what it refuses fail; that
-                       is the point (docs/design/process-lockdown-linux.md). It cannot be
+                       is the point (docs/design/process-lockdown-linux.md). On Windows it is
+                       the test token of issue #91: the content processes run at low integrity,
+                       the pages are expected to pass, and `smoke` also checks the integrity
+                       levels (docs/decisions/0004-windows-transport.md). It cannot be
                        combined with --single-process.
 
 Options for `load` and `element`:

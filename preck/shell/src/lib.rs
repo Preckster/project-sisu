@@ -45,6 +45,7 @@ pub mod field;
 pub mod focus;
 pub mod look;
 pub mod page;
+pub mod page_tree;
 pub mod start_page;
 pub mod stats;
 pub mod strings;

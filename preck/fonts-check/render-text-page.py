@@ -6,10 +6,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Renders preck/fonts-check/pages/text.html to a PNG with preck-headless, for the before and
-after comparison of docs/design/fonts-skrifa.md.
+"""Renders preck/fonts-check/pages/text.html (or, with --page bitmaps, pages/bitmaps.html, the page of
+glyphs that are bitmaps) to a PNG with preck-headless, for the before and after comparison of
+docs/design/fonts-skrifa.md.
 
-    preck/fonts-check/render-text-page.py OUTPUT.png
+    preck/fonts-check/render-text-page.py [--page text|bitmaps] OUTPUT.png
 
 Run it from any directory, on a checkout where these have been built:
 
@@ -40,9 +41,19 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-PAGE = "preck/fonts-check/pages/text.html"
+# The page and the title that says its fonts loaded as expected. Of the three web fonts of the bitmaps page
+# only the `sbix` one loads: the browser's web font reader does not accept the two `CBDT` fonts (no cause
+# was looked for). The glyphs of the colour emoji then come from the emoji font that the system has, which is
+# a `CBDT` font too, so the page still draws both kinds of bitmap. If the other two ever load, this title
+# changes and the script says so, which is the moment to change it here.
+PAGES = {
+    "text": ("preck/fonts-check/pages/text.html", "all 4 font families loaded"),
+    "bitmaps": (
+        "preck/fonts-check/pages/bitmaps.html",
+        "1 of 3 font families loaded (not loaded: Check CBDT, Check Emoji)",
+    ),
+}
 WINDOW_SIZE = "800x640"
-FONTS_LOADED = "all 4 font families loaded"
 START_TIMEOUT = 60
 CHECK_TIMEOUT = 30
 
@@ -75,10 +86,16 @@ class WebDriver:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} OUTPUT.png", file=sys.stderr)
+    arguments = sys.argv[1:]
+    page_name = "text"
+    if len(arguments) == 3 and arguments[0] == "--page" and arguments[1] in PAGES:
+        page_name = arguments[1]
+        arguments = arguments[2:]
+    if len(arguments) != 1:
+        print(f"usage: {sys.argv[0]} [--page text|bitmaps] OUTPUT.png", file=sys.stderr)
         return 2
-    output = pathlib.Path(sys.argv[1]).resolve()
+    page, fonts_loaded = PAGES[page_name]
+    output = pathlib.Path(arguments[0]).resolve()
     root = pathlib.Path(__file__).resolve().parents[2]
     headless = root / "target" / "debug" / "preck-headless"
     if not headless.exists():
@@ -110,7 +127,7 @@ def main() -> int:
 
         session = driver.call("POST", "/session", {"capabilities": {"alwaysMatch": {}}})["sessionId"]
         driver.call("POST", f"/session/{session}/timeouts", {"pageLoad": 60000})
-        url = f"http://127.0.0.1:{web.server_address[1]}/{PAGE}"
+        url = f"http://127.0.0.1:{web.server_address[1]}/{page}"
         driver.call("POST", f"/session/{session}/url", {"url": url})
 
         # The title says "checked" only after the page has seen its fonts load or fail.
@@ -127,7 +144,7 @@ def main() -> int:
         print(f"url:        {url}")
         print(f"title:      {title}")
         print(f"screenshot: {output} ({len(png)} bytes)")
-        if FONTS_LOADED not in title:
+        if fonts_loaded not in title:
             print(
                 f"{sys.argv[0]}: the web fonts of the page did not all load (see the title "
                 "above); the screenshot is not the one the plan compares",

@@ -21,7 +21,7 @@ export const STRINGS = {
   step: "Step {n} of {total}",
   s1_heading: "Before you start",
   s1_privacy_heading: "Privacy notice",
-  s1_privacy_short: `[PLACEHOLDER: the short privacy notice, about eight lines of plain sentences. ${PLACEHOLDER}]`,
+  s1_privacy_short: `[PLACEHOLDER: the short privacy notice, about nine lines of plain sentences. ${PLACEHOLDER}]`,
   s1_read_privacy: "Read the full privacy notice",
   s1_terms_heading: "Terms of use",
   s1_terms_short: `[PLACEHOLDER: a few lines that say what the terms of use are. ${PLACEHOLDER}]`,

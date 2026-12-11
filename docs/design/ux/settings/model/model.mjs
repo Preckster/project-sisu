@@ -19,6 +19,9 @@ import { STRINGS as PROMPTS, DEFAULTS as PROMPT_DEFAULTS, KIND_ORDER, TAKE_BACK_
 export { MODES, MODE_NAME, FIRST_RUN, PROMPTS, PROMPT_DEFAULTS, checkDefaults };
 export const ownText = own;
 
+/** Rule UO2 of own requests: the defaults of the two checks in a release made today, the same in both modes. */
+export const CHECKS_TODAY = checkDefaults(MODES[0]);
+
 export const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (whole, key) => (key in values ? String(values[key]) : whole));
 
 // ---------- EX: every word that is this document's own ----------
@@ -211,6 +214,8 @@ export const STRINGS = {
     "Not touched: your protection mode ({mode}), history, bookmarks, downloads, passwords, cookies and what sites have stored, your answers to sites, and the lists “Sites to keep” and “Sites where blocking is off”.",
   reset_fixed: `Settings that are fixed in the file ${FILE} stay as they are.`,
   reset_checks: "The two checks under About and under Privacy and protection stay as you set them.",
+  reset_check_updates: "The check for updates under About stays as you set it.",
+  reset_check_lists: "The updating of the blocking lists under Privacy and protection stays as you set it.",
   reset_yes: "Put all back",
   reset_nothing: "Nothing to put back: no setting has been changed.",
   reset_done: "The settings were put back.",
@@ -402,7 +407,7 @@ export const STRING_USE = {
   reset_button: "Under the list of categories (ER2)",
   reset_q_heading: "The question (ER4)",
   reset_q_changes: "Above the rows of the question",
-  reset_q_none: "In the place of the rows, when the question lists nothing: only settings of the box were changed, or only a check in a profile that is older than the checks",
+  reset_q_none: "In the place of the rows, when the question lists nothing: only settings of the box were changed, or only a check that is off by default (EU6)",
   reset_row: "One row for each setting that will change",
   reset_keys: "One row for all keys that were changed",
   reset_warn_close: "Under the row of `site_data.clear_on_close`, when it goes back to deleting",
@@ -413,7 +418,9 @@ export const STRING_USE = {
   reset_box: "A box, not ticked, when one of those settings has been changed (ER6)",
   reset_untouched: "Under the rows, always",
   reset_fixed: "Under that, when the file fixes a setting",
-  reset_checks: "Under that, in a profile that is older than the checks (EU6)",
+  reset_checks: "Under that, where both checks are off by default in this profile, shown in this copy and not fixed by the file (EU6)",
+  reset_check_updates: "In its place, where that holds of the check for updates alone (EU6)",
+  reset_check_lists: "In its place, where that holds of the updating of the lists alone, as in a copy that has no switch for updates (EU6)",
   reset_yes: "The answer that puts back",
   reset_nothing: "Said, and shown beside the button, when nothing has been changed (ER7)",
   reset_done: "Shown beside the button and said, afterwards",
@@ -583,7 +590,7 @@ export const ITEMS = [
     id: "blocking.update_lists", cat: "privacy", group: FIRST_RUN.cmp_blocking, kind: "setting", control: "switch",
     name: own("lists_switch"), says: own("lists_note"), borrowed: "own-requests",
     extra: [own("lists_date"), own("lists_off"), STRINGS.lists_failed],
-    values: [["on", STRINGS.on], ["off", STRINGS.off]], def: "on", check: true,
+    values: [["on", STRINGS.on], ["off", STRINGS.off]], def: CHECKS_TODAY["blocking.update_lists"], check: true,
     leaves: "On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing",
     sent: true, asked: OWN("91-the-rules", "rules UO1 to UO5 and section 10.2"), when: "when the browser has a blocker",
     words: ["ip", "filter lists", "filters", "update", "refresh"], back: "checks",
@@ -710,7 +717,7 @@ export const ITEMS = [
   {
     id: "updates.automatic", cat: "about", group: STRINGS.g_version, kind: "setting", control: "switch",
     name: own("updates_switch"), says: own("updates_note"), borrowed: "own-requests", extra: [own("updates_off"), own("packaged_note")],
-    values: [["on", STRINGS.on], ["off", STRINGS.off]], def: "on", check: true,
+    values: [["on", STRINGS.on], ["off", STRINGS.off]], def: CHECKS_TODAY["updates.automatic"], check: true,
     leaves: "On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until “Check now” is pressed",
     sent: true, asked: OWN("91-the-rules", "rules UO1 to UO5 and section 10.1"), words: ["ip", "upgrade", "auto-update", "autoupdate", "security fixes"],
     when: "not in a copy that someone else updates (rule UO8 of own requests)", back: "checks",
@@ -767,17 +774,20 @@ export const sentByBrowser = (entry) => Boolean(entry.sent) || ["startup.open", 
 // lists    the three lists (EN2); keys: commands whose keys were changed
 // fixed    what the file beside the program fixes in this profile (EA3, EA9); file: what the file holds
 // older    the profile was made by a version without the two checks (EU1)
-export function profile({ mode = "user-friendly", own: set = {}, lists = {}, keys = {}, fixed = {}, older = false, packaged = false } = {}) {
-  // EA9: in a profile that is older than the checks, the file's "on" is not in force; its "off" is.
-  const inForceOfFile = older ? Object.fromEntries(Object.entries(fixed).filter(([, value]) => value === "off")) : { ...fixed };
+// made     the defaults of the two checks in the release that made the profile; a release made today, if none is given
+export function profile({ mode = "user-friendly", own: set = {}, lists = {}, keys = {}, fixed = {}, older = false, packaged = false, made = null } = {}) {
+  // Rule UO2 of own requests: a default is read once, when the profile is made. An older profile was made without the checks.
+  const madeWith = older ? { "updates.automatic": "off", "blocking.update_lists": "off" } : { ...(made ?? checkDefaults(mode)) };
+  // EA9: the file's "off" is always in force; its "on" only for a check that is on by default in this profile.
+  const inForceOfFile = Object.fromEntries(Object.entries(fixed).filter(([name, value]) => value === "off" || madeWith[name] === "on"));
   return {
-    mode, own: { ...set }, keys: { ...keys }, fixed: inForceOfFile, file: { ...fixed }, older, packaged,
+    mode, own: { ...set }, keys: { ...keys }, fixed: inForceOfFile, file: { ...fixed }, older, packaged, madeWith,
     lists: { "site_data.keep_for_sites": [], "blocking.off_for_sites": [], "the answers": [], ...lists },
   };
 }
 
-/** EU2: in a profile that is older than the checks, their usual value is off. */
-export const usualIn = (p, entry) => (entry.back === "checks" && p.older ? "off" : usual(entry, p.mode));
+/** EE4, EU2: the usual value of a check is the default its profile was made with; of any other setting, that of the mode. */
+export const usualIn = (p, entry) => (entry.back === "checks" ? p.madeWith[entry.id] : usual(entry, p.mode));
 
 /** EE4, EA3: the value in force. The file comes first, then the person's own value, then the usual one. */
 export function inForce(p, id) {
@@ -789,7 +799,7 @@ export function inForce(p, id) {
 
 /** EE9: the settings that carry the mark "Changed by you". */
 export const changedByYou = (p) =>
-  SETTINGS.filter((entry) => !entry.hidden && !entry.noUsual && !(entry.id in p.fixed) && p.own[entry.id] !== undefined && p.own[entry.id] !== usualIn(p, entry)).map((entry) => entry.id);
+  SETTINGS.filter((entry) => !entry.hidden && shownIn(p, entry) && !entry.noUsual && !(entry.id in p.fixed) && p.own[entry.id] !== undefined && p.own[entry.id] !== usualIn(p, entry)).map((entry) => entry.id);
 
 // ---------- EF: search ----------
 
@@ -953,11 +963,12 @@ export function plan(p, { box = false } = {}) {
   const warnings = [];
   const under = {};
   let boxShown = false;
-  const kept = changedByYou(p).filter((id) => item(id).back === "checks" && p.older); // EU6: these stay, and still carry the mark
+  const stays = (id) => item(id).back === "checks" && usualIn(p, item(id)) === "off"; // EU6: a check that is off by default is left as its person set it
+  const kept = changedByYou(p).filter(stays); // these stay, and still carry the mark
   const after = { ...p, own: { ...p.own }, keys: {} };
   for (const id of changedByYou(p)) {
     const entry = item(id);
-    if (entry.back === "checks" && p.older) continue; // EU6
+    if (stays(id)) continue; // EU6
     if (ACCESS(entry)) {
       boxShown = true;
       if (!box) continue;
@@ -976,7 +987,9 @@ export function plan(p, { box = false } = {}) {
   if (keys > 0) rows.push(fill(STRINGS.reset_keys, { n: keys }));
   const notes = [fill(STRINGS.reset_untouched, { mode: MODE_NAME[p.mode] })];
   if (Object.keys(p.fixed).length > 0) notes.push(STRINGS.reset_fixed);
-  if (p.older) notes.push(STRINGS.reset_checks);
+  // EU6: the sentence counts a check that is off by default, shown in this copy, and not fixed by the file (of that one EA7 speaks).
+  const offByDefault = FIXABLE.filter((id) => p.madeWith[id] === "off" && shownIn(p, item(id)) && !(id in p.fixed));
+  if (offByDefault.length > 0) notes.push(offByDefault.length === 2 ? STRINGS.reset_checks : offByDefault[0] === "updates.automatic" ? STRINGS.reset_check_updates : STRINGS.reset_check_lists);
   const asks = rows.length > 0 || boxShown || kept.length > 0; // ER7: no question only when no setting carries the mark
   return { asks, rows, warnings, under, boxShown, notes, after: rows.length > 0 ? after : p, line: asks ? null : STRINGS.reset_nothing };
 }
@@ -1033,7 +1046,7 @@ export function checksView(p) {
 
 /** EU3 to EU5: what the first start of a version with the checks shows, and what it leaves. */
 export function startWithChecks(p, { asked = false, startedWithAddress = false } = {}) {
-  if (!p.older) return { view: "none", why: "A new profile: both checks are on from the start (rule UO2 of own requests)", asked };
+  if (!p.older) return { view: "none", why: "A new profile: each check is as the release has it, and the welcome page asks about one that is off (rules UO2 and UO7 of own requests)", asked };
   if (FIXABLE.every((id) => p.fixed[id] === "off")) return { view: "none", why: "The file fixes both switches to off: there is nothing to turn on (EU7)", asked: true };
   if (asked) return { view: "none", why: "The view was shown once, and is not shown again (EU5)", asked: true };
   return {
@@ -1217,6 +1230,11 @@ export function drawItem(entry, p, facts = {}) {
   out.push(...mark);
   if (entry.id in p.fixed) out.push(...wrap(STRINGS.fixed_line, WIDTH, "      "));
   for (const line of facts.lines?.[entry.id] ?? []) out.push(...wrap(line, WIDTH, "      "));
+  // The line for "off" of own requests stands under a check while it is off; where the file fixes updates to off, EA4 has another in its place.
+  if (entry.back === "checks" && value === "off") {
+    const managed = entry.id === "updates.automatic" && p.fixed[entry.id] === "off";
+    out.push(...wrap(managed ? STRINGS.fixed_no_check : fill(own(entry.id === "updates.automatic" ? "updates_off" : "lists_off"), facts), WIDTH, "      "));
+  }
   if (entry.control === "list") {
     const rows = p.lists[entry.id];
     if (entry.id === "site_data.keep_for_sites" && inForce(p, "site_data.clear_on_close") !== "on") out.push(...wrap(STRINGS.keep_unused, WIDTH, "      ")); // EP5
