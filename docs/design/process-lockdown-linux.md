@@ -65,7 +65,7 @@ A filter that answered `SECCOMP_RET_ERRNO` would refuse silently: the kernel giv
 
 **Where it goes.** To standard error, which a content process inherits from servoshell: it is the same stream as servoshell's own log, and `preck-headless` keeps it in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
 
-**Where it was asked from.** With `PRECK_LOCKDOWN_STACKS=1` in the child's environment (servoshell and its content processes inherit it), each refusal is followed by the stack of the call, one frame to a line as `module(symbol+offset) [address]`, written by glibc's `backtrace_symbols_fd`. For the executable the offset is for `addr2line -e` (on a build with debug information it gives the function, the file and the line). It is how the work list of [section 5](#5-the-work-list-for-93-and-94) was traced to its source lines. It is off by default, because `backtrace` is not safe in a signal handler if the thread was in the allocator or the loader.
+**Where it was asked from.** With `PRECK_LOCKDOWN_STACKS=1` in the child's environment (servoshell and its content processes inherit it), each refusal is followed by the stack of the call, one frame to a line as `module(symbol+offset)[address]` (glibc puts a space before the bracket in newer versions), written by glibc's `backtrace_symbols_fd`. For the executable the offset is for `addr2line -e` (on a build with debug information it gives the function, the file and the line). It is how the work list of [section 5](#5-the-work-list-for-93-and-94) was traced to its source lines. It is off by default, because `backtrace` is not safe in a signal handler if the thread was in the allocator or the loader.
 
 **What it does not catch.**
 

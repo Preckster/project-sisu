@@ -251,16 +251,17 @@ fn with_stacks_asked_for_each_refusal_is_followed_by_the_calling_code() {
     let after: Vec<&str> = lines
         .take_while(|line| !line.starts_with("preck-lockdown:"))
         .collect();
+    let frame_of_the_child = |line: &&str| {
+        line.contains("preck-process-lockdown-child(") && line.contains("[0x")
+    };
     assert!(
-        after
-            .iter()
-            .any(|line| line.contains("preck-process-lockdown-child(") && line.contains(" [0x")),
+        after.iter().any(frame_of_the_child),
         "no frame of the child after {refusal:?}:\n{}",
         run.log
     );
     // Without it the log has no frames.
     let plain = run_child(directory.path(), "/etc/passwd", false);
-    assert!(!plain.log.contains(" [0x"), "{}", plain.log);
+    assert!(!plain.log.contains("[0x"), "{}", plain.log);
 }
 
 /// The ban on new machine code, where the engine allows it: memory that is writable and
