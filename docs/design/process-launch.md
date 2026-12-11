@@ -22,7 +22,7 @@ The roadmap's sandbox puts page content in processes with almost no permissions.
 | What does Servo's code do now? | `spawn_multiprocess` in the constellation is four lines that ask `Launcher::spawn`. `run_content_process` in `servo.rs` begins with `preck_process::enter`. Nothing in Servo starts a process or enters a sandbox itself. |
 | Where does the lockdown hook run? | In both processes, in a fixed order that the protocol enforces and a test shows: the launcher's `prepare` and `adopt`, then the child's `enter`, and only then is the child sent anything. [Section 3](#3-where-the-lockdown-hook-runs). |
 | What happens to `gaol`? | It is removed from `Cargo.lock` and from every manifest. Its profile, the rules that it enforced and the macOS code that used it go with it. [Section 4](#4-how-gaol-goes). |
-| What does `--sandbox` do? | It is routed to the crate and asks for a lockdown. This build has none for any system yet, so the child is not started, and servoshell ends with a message that says so. It is no longer possible for `--sandbox` to run with no sandbox and say nothing. [Section 5](#5-what---sandbox-does). |
+| What does `--sandbox` do? | It is routed to the crate and asks for a lockdown. This build has none for any system yet, so the child is not started, and servoshell ends with a message that says so. Without `--multiprocess`, or in a build without the feature, there is no child to lock down, and servoshell refuses `--sandbox` with a message that names it. It is no longer possible for `--sandbox` to run with no sandbox and say nothing. [Section 5](#5-what---sandbox-does). |
 | Can the embedder name the program that is a child (G14)? | Yes: `Opts::content_process_program`. servoshell passes itself. `None` is the running program, as before. |
 | How does it fit #87 and #89? | #89 is built on: its waits, its limits and its four tests moved into the crate unchanged in behaviour. #87 (content processes end with the first process) has merged, and its two functions now live in the crate, called by the launcher for every child. [Section 7](#7-how-it-fits-87-and-89). |
 
@@ -132,7 +132,10 @@ It is **routed to the crate**, not removed. The option exists in servoshell's co
 
 - `--sandbox` gives `Confinement::LockedDown`.
 - The launcher looks for a lockdown for this system first, **before it makes a connection or starts anything**. There is none for any system yet, so `spawn` returns an error: "Could not start a content process: a lockdown was asked for (the `--sandbox` option), and this build has none for this system yet; nothing was started". The error is logged, and servoshell ends with it (since #89, a page whose content process cannot start is an error that ends a run that is to end by itself, with exit code 1).
+- **Where there is no child at all, servoshell refuses it before it starts anything.** A run without `--multiprocess` (single-process, or `--force-ipc`) never reaches the launcher, so the check cannot live there; in a build without the `multiprocess` feature there is no launcher either. `parse_command_line_arguments` in `ports/servoshell/prefs.rs` refuses `--sandbox` in both cases, with a message that names the option and says what to add or that this build cannot ("--sandbox asks for a lockdown of content processes, and there are none without --multiprocess, so it would change nothing; nothing was started. Add --multiprocess"), and servoshell ends with exit code 1. The logger is not set up yet when arguments are read, so on a desktop the message goes to standard error. It is a refusal and not a warning for the same reason as below. The test is `sandbox_without_content_processes_is_refused_and_says_so` in `prefs.rs`, run by `./mach test-unit`, so it needs no row of its own in `docs/checks.md`.
 - The option's help text and the doc comments of `Opts::sandbox` say the same.
+
+This is a change from the first version of this note, which routed only the multi-process case and so left `--sandbox` alone in single-process runs (found in review, round 1).
 
 The other way to do it would be to warn and start the child unconfined. It was not chosen, because a person who types `--sandbox` wants a sandbox, and a run that goes on without one looks like a run that has one. Failing is also what `--sandbox` did before, on every system it was tried on ([process-split.md, 2.3](process-split.md#servos-own-sandbox-does-not-start)); the difference is that it now fails at once and says why, where before it failed after the child had been killed by its own filter. The test `a_lockdown_that_is_asked_for_and_not_there_is_an_error_and_starts_nothing` holds this, and is the one to change when #92 adds the first lockdown.
 
@@ -149,7 +152,7 @@ The other way to do it would be to warn and start the child unconfined. It was n
 | `components/servo/servo.rs` | `run_content_process` begins with `preck_process::enter` and ends its set-up with `started`; `create_sandbox` and the `gaol` imports go |
 | `components/servo/Cargo.toml` | The same as the constellation's |
 | `components/config/opts.rs` | `content_process_program`; the doc comment of `sandbox` |
-| `ports/servoshell/prefs.rs` | servoshell passes itself; the help text of `--sandbox` |
+| `ports/servoshell/prefs.rs` | servoshell passes itself; the help text of `--sandbox`; `--sandbox` without a child to lock down is refused, with a test |
 
 `components/constellation/event_loop.rs`, `serviceworker.rs` and `sharedworker.rs` are **not** changed: they call `spawn_multiprocess` as before, and their `Process` is the new type. Our files: `preck/process/` (new), `docs/design/process-launch.md`, `docs/checks.md`, and one step each in `.github/workflows/build-linux.yml` and `build-windows.yml`.
 
