@@ -75,3 +75,12 @@ jobs:
       - name: Check licences, bans, advisories and sources
         # The same flags that ./mach test-tidy passes, so that the two agree.
         run: cargo deny --locked --all-features check
+
+      # No call to OpenProcess where a content process on Windows could reach it (issue #91,
+      # docs/decisions/0004-windows-transport.md). It reads the source of every crate that the
+      # workspace depends on for Windows; cargo-deny has just put them into Cargo's cache.
+      - name: Check that no content process can reach OpenProcess
+        run: |
+          set -euo pipefail
+          python3 etc/ci/check_no_openprocess.py --self-test
+          python3 etc/ci/check_no_openprocess.py
