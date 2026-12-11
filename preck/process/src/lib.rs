@@ -13,7 +13,11 @@
 //!   sends the child what it is to run, its first channels, only when the lockdown is on it.
 //! * [`enter`] is the other end: the first thing a child does.
 //! * [`Lockdown`] is the hook. Linux has a test lockdown, `LinuxLockdown` (issue #92,
-//!   `docs/design/process-lockdown-linux.md`); the Windows lockdown is issue #96.
+//!   `docs/design/process-lockdown-linux.md`), and Windows a test token, `WindowsTestToken`
+//!   (issue #91, `docs/decisions/0004-windows-transport.md`); the Windows lockdown is issue #96.
+//! * On Windows a child inherits its first channel, and the handles that it sends and receives
+//!   afterwards pass through the process that started it (issue #91, the same record). The
+//!   module `first_channel` is where the systems differ.
 //!
 //! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
 //!
@@ -29,6 +33,7 @@
 
 mod child;
 mod error;
+mod first_channel;
 mod kind;
 mod launcher;
 mod lifetime;
@@ -40,6 +45,8 @@ mod linux;
 mod lockdown;
 mod process;
 mod protocol;
+#[cfg(windows)]
+mod windows;
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +61,8 @@ pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, Launcher};
 pub use crate::linux::LinuxLockdown;
 pub use crate::lockdown::{Lockdown, lockdown_for_this_system};
 pub use crate::process::ChildProcess;
+#[cfg(windows)]
+pub use crate::windows::WindowsTestToken;
 
 /// What a child is sent to run: everything it needs that the launcher knows (its channels, the
 /// options and preferences), as one value. It crosses the process boundary, so it is serialised

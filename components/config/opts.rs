@@ -49,8 +49,9 @@ pub struct Opts {
     pub background_hang_monitor: bool,
 
     /// Whether to ask for a lockdown of child processes (`--sandbox`, with `multiprocess`). On
-    /// Linux it is the test lockdown of `docs/design/process-lockdown-linux.md`. A child that is
-    /// asked to be locked down is not started on a system that has no lockdown yet: see
+    /// Linux it is the test lockdown of `docs/design/process-lockdown-linux.md`, and on Windows
+    /// the test token of `docs/decisions/0004-windows-transport.md`. A child that is asked to be
+    /// locked down is not started on a system that has no lockdown yet: see
     /// `docs/design/process-launch.md`.
     pub sandbox: bool,
 

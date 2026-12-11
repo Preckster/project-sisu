@@ -50,8 +50,11 @@ pub trait Lockdown: Send + Sync {
 /// * **Linux on x86-64 and aarch64:** the test lockdown of issue #92 ([`LinuxLockdown`]). It bans
 ///   new machine code, unless the build says that its engine makes machine code at run time (the
 ///   crate's feature `engine-makes-machine-code`, which Servo's `js_jit` turns on).
+/// * **Windows:** the test token of issue #91 ([`WindowsTestToken`](crate::WindowsTestToken)):
+///   a child at low integrity, which cannot open the first process with any right that acts on
+///   it. It is a test tool; the Windows lockdown is issue #96.
 /// * **Elsewhere:** none yet, so a child that is asked to be locked down is not started, with a
-///   message that says so. The Windows lockdown is issue #96.
+///   message that says so.
 pub fn lockdown_for_this_system() -> Option<Arc<dyn Lockdown>> {
     #[cfg(all(
         target_os = "linux",
@@ -63,9 +66,16 @@ pub fn lockdown_for_this_system() -> Option<Arc<dyn Lockdown>> {
                 .forbid_new_machine_code(!cfg!(feature = "engine-makes-machine-code")),
         ))
     }
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(windows)]
+    {
+        Some(Arc::new(crate::windows::WindowsTestToken))
+    }
+    #[cfg(not(any(
+        windows,
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
     )))]
     {
         None

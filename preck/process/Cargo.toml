@@ -38,6 +38,14 @@ name = "preck-process-lockdown-child"
 path = "test-support/lockdown_child.rs"
 test = false
 
+# The child of the Windows test token's tests (issue #91): it says at which integrity level it
+# runs and whether it can open the process that started it, and passes handles both ways. On
+# other systems it is an empty program.
+[[bin]]
+name = "preck-process-token-child"
+path = "test-support/token_child.rs"
+test = false
+
 [dependencies]
 ipc-channel = { workspace = true }
 log = { workspace = true }
@@ -50,7 +58,7 @@ libc = { workspace = true }
 seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
