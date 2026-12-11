@@ -81,11 +81,16 @@
 //! holds a handle to the DOM object and the realm it was made in; the DOM object holds its
 //! wrappers. The design is in `docs/design/boa-swap/dom-wrappers.md`.
 //!
+//! # Weak references (issue 12)
+//!
+//! [`WeakRef`], [`MutableWeakRef`], [`WeakRefVec`] and [`DOMTracker`] are in `weak.rs`, on
+//! Boa's `WeakGc`. The design is in `docs/design/boa-swap/weak-refs.md`.
+//!
 //! # What is not here yet
 //!
 //! The cells that DOM objects keep handles in (`MutNullableDom`, `DomRefCell`) and `UnrootedDom`
-//! are issue 11, weak references issue 12, `Trusted` issue 13. (`#[dom_struct]` and
-//! `JSTraceable` on Boa's `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
+//! are issue 11, `Trusted` issue 13. (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`,
+//! issue 10, are in `macros.rs` and in `js::custom_trace!`.)
 
 mod handle;
 mod inherit;
@@ -93,6 +98,7 @@ mod live;
 mod macros;
 mod reflector;
 mod slice;
+mod weak;
 mod world;
 mod wrap;
 
@@ -104,6 +110,9 @@ pub use self::reflector::{
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
 };
 pub use self::slice::{DomSlice, RefSlice};
+pub use self::weak::{
+    DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
+};
 pub use self::world::{
     ContextAccess, install_world, set_world_document, set_world_prototype, world_document,
     world_number, world_prototype,

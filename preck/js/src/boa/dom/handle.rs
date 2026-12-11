@@ -131,6 +131,16 @@ impl<T: Trace + 'static> Dom<T> {
         }
     }
 
+    /// The collector's own handle, for `js::dom`'s own code (weak references).
+    pub(super) fn gc(&self) -> &Gc<T> {
+        &self.handle
+    }
+
+    /// A handle made from the collector's own, which is moved in.
+    pub(super) fn from_gc(handle: Gc<T>) -> Dom<T> {
+        Dom { handle }
+    }
+
     /// The address of the object. It does not move for as long as it is alive.
     pub fn as_ptr(&self) -> *const T {
         ptr::from_ref::<T>(&self.handle)
