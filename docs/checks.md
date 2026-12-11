@@ -8,7 +8,7 @@ The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("Wha
 
 | Check (the name branch protection uses) | Workflow file | What it looks at | Typical run time |
 | --- | --- | --- | --- |
-| `Style` | `.github/workflows/style.yml` | Servo's tidy lints, the formatting of Rust, Python and TOML files, and the lists of files that call the JavaScript engine directly | 2 min 10 s |
+| `Style` | `.github/workflows/style.yml` | Servo's tidy lints, the formatting of Rust, Python and TOML files, and the lists of files that call the JavaScript engine directly, and the contrast of the window's colours | 2 min 10 s |
 | `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock`; and that no code that a content process on Windows could reach calls `OpenProcess` | 1 min 15 s |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 | `Clippy` | `.github/workflows/clippy.yml` | Rust's lints (`./mach clippy`) over the whole workspace | 8 min |
@@ -23,7 +23,7 @@ A seventh workflow, `.github/workflows/release-build.yml`, is **not** one of the
 
 ### Style
 
-**What it does.** It runs three things, in this order: the check on direct engine calls (below), the check that this page and the workflows agree about the tests of each crate (below), then `./mach test-tidy --no-progress --all`, which is the command Servo's own lint workflow runs for its tidy step.[1] Reading `python/servo/testing_commands.py` shows that `test-tidy` does all of this:
+**What it does.** It runs four things, in this order: the check on direct engine calls (below), the check that this page and the workflows agree about the tests of each crate (below), the check of the window's colours and sizes (below), then `./mach test-tidy --no-progress --all`, which is the command Servo's own lint workflow runs for its tidy step.[1] Reading `python/servo/testing_commands.py` shows that `test-tidy` does all of this:
 
 - Servo's file rules: licence headers, line length, trailing whitespace, file endings, Rust source rules, WebIDL and specification links.
 - `ruff check` (Python lints) and `pyrefly` (Python types).
@@ -44,6 +44,8 @@ A seventh workflow, `.github/workflows/release-build.yml`, is **not** one of the
 - **Run it yourself**, from the root of any checkout, in about a second: `python3 etc/ci/check_engine_calls.py`. After a deliberate change, `python3 etc/ci/check_engine_calls.py --write` rewrites both lists from the source, and the difference shows in the pull request.
 
 **The tests of each crate.** The second step is `python3 etc/ci/check_checks_doc.py`. It reads this page and the two build workflows, with the same `python3` and in about a second, and compares the `cargo test` commands the workflows run with the rows of the table [Tests of each crate](#tests-of-each-crate). It exits with an error, naming the command, if a workflow runs a command that has no row, if a row names a command that no workflow runs, if a row and the workflows disagree about Linux or Windows, or if the rows (or the steps in a workflow) are out of alphabetical order or hold a command twice. To add a test of a crate, add its step to the workflow and its row to the table; the two lines are the whole change to this page. It was chosen over generating the table from the workflows because the table also says what each test is for and why it is Linux only, which a script cannot know, and because a row written by hand is a line that a pull request adds and that no other pull request touches. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_checks_doc.py`.
+
+**Colours and sizes of the window.** The third step is `python3 etc/ci/check_palette.py --self-test` and then `python3 etc/ci/check_palette.py` (issue #82). It reads `preck/shell/palette.toml`, the one file that the window's colours and sizes are built from (`preck/shell/build.rs` writes it out as Rust, so the code and the check read the same lines and cannot drift), with the `python3` of the runner and in a fraction of a second. For the light, the dark and the high-contrast variant it fails if any pair of text and background in the file's `[text-pairs]` is under 4.5 to 1, or any edge or ring in `[edge-pairs]` is under 3 to 1 against what is next to it (WCAG 2.2, success criteria 1.4.3 and 1.4.11); if a control is under 24 logical pixels high or the focus ring under 2 wide; if a colour is in no pair, or the three variants do not have the same colours; and if the table that gives the high-contrast colours of Windows' own makes a pair that Microsoft does not name as one to use together. `--self-test` changes the file in memory in fifteen ways and fails unless the check fails each time. [The palette](design/ux/palette.md) says what each colour is for. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_palette.py`; it prints every pair with its ratio. To see it fail, make one colour in the file faint and run it again.
 
 **Why there is no separate `./mach fmt --check` step.** `./mach fmt --check` runs the same three formatters (`format_python_files_with_ruff`, `format_toml_files_with_taplo` and `format_with_rustfmt` in the same file) that `./mach test-tidy` already runs, so a second step would only repeat them.
 
@@ -69,6 +71,14 @@ A seventh workflow, `.github/workflows/release-build.yml`, is **not** one of the
 - **sources:** crates come from crates.io, or from the `servo` organisation on GitHub.
 
 The flags are the ones `./mach test-tidy` passes, so that the two never disagree. `--locked` makes the check fail instead of changing `Cargo.lock`.
+
+**One list of licences, and the rule for a new entry.** Two files hold the accepted licences: `allow` in `deny.toml`, which is the check, and `accepted` in `about.toml`, which is what the licence page (`resources/resource_protocol/license.html`) accepts. They are the same list. Change both in one pull request, and do not add to one only. Every entry other than MIT, Apache-2.0, BSD and ISC has a comment in `deny.toml` that names the package or packages that need it. A pull request that adds an entry:
+
+- names the package that needs the licence (and the comment says so);
+- says that the licence allows commercial use and does not ask for the source of the whole program (as MIT, Apache-2.0, MPL-2.0 and the licences of fonts do not), and says how it knows, with a link to the licence text;
+- for a licence of the GPL family (GPL, LGPL, AGPL), has a decision record in `docs/decisions/` first, because such a licence may ask for more than a notice. A package that offers one of these next to a permissive licence (`MIT OR GPL-2.0-only`) does not need an entry: `cargo deny` takes the permissive choice.
+
+An entry that no package needs any more is taken out in the same way, in both files.
 
 **Advisories change without a change to our code.** The advisory database is fetched afresh at each run. A new advisory can turn this check red on a pull request that touches nothing. Deal with it in a pull request of its own: update the crate, or add the advisory number to `ignore` in `deny.toml` with a comment saying why it is safe, as Servo does.
 

@@ -8019,6 +8019,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "url",
+ "windows",
 ]
 
 [[package]]

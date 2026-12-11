@@ -13,14 +13,15 @@
 //! The parts that need neither the window nor the engine are always built, and are what
 //! `cargo test -p preck-shell --no-default-features` tests, quickly and on any system:
 //!
-//! * [`address`] reads what is typed in the address bar.
 //! * [`access`] is the accessibility tree: the name and role of every control of the window.
+//! * [`address`] reads what is typed in the address bar.
+//! * [`appearance`] reads what the system says about colours: whether a contrast theme is on.
 //! * [`check`] is the self-check script behind `preck-shell --check`.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
 //! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
-//! * [`look`] has the sizes.
+//! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`page`] is what the window knows about the page.
 //! * [`start_page`] is the new tab page and the welcome page, as data and rules.
 //! * [`tab`] is a tab, and the list of them (one long, for now).
@@ -31,6 +32,7 @@
 //!
 //! * [`engine`] is the only code that touches the embedding API.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
+//! * [`paint`] gives every widget its style, from the colours of [`look`].
 //! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
 //! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
@@ -38,6 +40,7 @@
 
 pub mod access;
 pub mod address;
+pub mod appearance;
 pub mod check;
 pub mod cli;
 pub mod commands;
@@ -59,6 +62,8 @@ pub mod bridge;
 pub mod engine;
 #[cfg(feature = "window")]
 pub mod page_view;
+#[cfg(feature = "window")]
+pub mod paint;
 #[cfg(feature = "window")]
 pub mod start_view;
 #[cfg(feature = "window")]

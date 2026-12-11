@@ -99,6 +99,14 @@ url = { workspace = true }
 # Other systems have no adapter yet.
 accesskit_windows = { workspace = true, optional = true }
 servo = { workspace = true, optional = true, features = ["no-wgl"] }
+# What Windows says about contrast themes (`src/appearance.rs`): whether one is on, and its
+# colours. The same version and the same calls as the title-bar trial (issue #80) used.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints]
 workspace = true
