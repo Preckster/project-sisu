@@ -25,9 +25,16 @@ pub const SMALL_TEXT: f32 = 13.0;
 /// guess the size of the page before the window has reported the real one.
 pub const CHROME_HEIGHT: u32 = 116;
 
+/// The pages of the window itself (`start_view.rs`): the width of their text column, the space
+/// round it, and the size of a heading.
+pub const PAGE_COLUMN: f32 = 640.0;
+pub const PAGE_PADDING: f32 = 32.0;
+pub const HEADING: f32 = 26.0;
+
 /// The ring that shows which control has the keyboard: its width and the roundness of its
 /// corners, in logical pixels. It is drawn on every control, in a space that every control has
-/// round it all the time, so that nothing moves when it appears.
+/// round it all the time, so that nothing moves when it appears. The stops of the window's own
+/// pages have it too.
 pub const RING_WIDTH: f32 = 2.0;
 pub const RING_RADIUS: f32 = 4.0;
 

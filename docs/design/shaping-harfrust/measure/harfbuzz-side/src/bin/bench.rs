@@ -38,8 +38,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use preck_shaping_check::Dir;
 use preck_shaping_check::bench::{RustShaper, Workload, workloads};
-use preck_shaping_check::{Dir, HarfbuzzShaper, harfbuzz_version};
+use preck_shaping_check_harfbuzz::{HarfbuzzShaper, harfbuzz_version};
 
 /// The time of `calls` calls of `run`, in nanoseconds for one call.
 fn per_call(run: &dyn Fn() -> usize, calls: u64) -> f64 {

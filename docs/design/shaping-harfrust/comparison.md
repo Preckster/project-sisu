@@ -5,7 +5,7 @@
 - **Plan:** [`docs/design/shaping-harfrust.md`](../shaping-harfrust.md), section 5, step 1
 - **Scripts:** [`measure/`](measure/), next to this document
 
-Servo shapes text with HarfRust by default, and keeps HarfBuzz as an opt-in back end (`--features harfbuzz`) so that the two can be compared. This document is that comparison, made before HarfBuzz is taken out of the tree. Nothing in Servo's files was changed to make it.
+Servo shapes text with HarfRust by default, and kept HarfBuzz as an opt-in back end (`--features harfbuzz`) so that the two could be compared. This document is that comparison, made before HarfBuzz was taken out of the tree (issue #70, 11 December 2026; the commands in it that name `--features harfbuzz` or `fonts_shaping_backend=harfbuzz` or `compare` need a commit before that). Nothing in Servo's files was changed to make it.
 
 ## Result
 

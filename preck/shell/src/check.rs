@@ -21,6 +21,17 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
 use crate::focus::Focus;
 use crate::page::PageState;
+use crate::start_page::{self, StartPage};
+
+/// A key as a person presses it, with nothing held down with it.
+fn press(key: Key) -> Shortcut {
+    Shortcut {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        key,
+    }
+}
 
 /// The two test pages, written to a temporary directory by the program for the check.
 pub const PAGE_ONE: &str = include_str!("../tests/pages/one.html");
@@ -148,6 +159,19 @@ pub fn edits(restored: &str) -> Vec<Edit> {
 /// How many redraws of the window an edit may take to show in the field before the check fails.
 const EDIT_PATIENCE: u64 = 300;
 
+/// What the window itself knows, which the script cannot read from the engine: what it asked
+/// the engine for, and which of its own pages it is showing.
+#[derive(Clone, Copy, Debug)]
+pub struct Observed<'a> {
+    /// Every address the engine was told to load, in order, the first one included.
+    pub requested: &'a [String],
+    /// The window's own page that fills the tab, if one does.
+    pub shown: Option<StartPage>,
+}
+
+/// The only address the engine may be asked for, or report, while the window's own pages are open.
+const BLANK: &str = "about:blank";
+
 /// One key press of the tour of the window's controls: the key, where it must put the keyboard,
 /// and, if the window is to be photographed there, the word that goes into the file's name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,11 +229,24 @@ fn describe(focus: Focus) -> String {
         Focus::Button(command) => format!("the {} button", command.label()),
         Focus::Address => "the address field".to_owned(),
         Focus::Page => "the page".to_owned(),
+        Focus::Stop(_) => "a stop of the window's own page".to_owned(),
     }
 }
 
 #[derive(Debug)]
 enum Stage {
+    /// The welcome page is open. Waiting for it to be drawn, then Tab, until Continue (the last
+    /// stop) has the keyboard.
+    Welcome,
+    /// Tab was pressed this many times, and the keyboard is to be on the stop of that number. The
+    /// last stop is "Continue", and Space presses it.
+    Tabbing {
+        pressed: usize,
+    },
+    /// Continue was pressed. Waiting for the new tab page, then a few redraws of it.
+    Continued {
+        since: Option<u64>,
+    },
     /// Waiting for the page the window was started with.
     FirstLoad,
     /// The address was typed. Waiting for the second page.
@@ -275,6 +312,12 @@ pub struct Script {
     report: Vec<String>,
     /// What the address field holds and where its caret is, as the window last saw it.
     field: Option<(String, Option<Caret>)>,
+    /// What the window reported last (see [`Script::observe`]).
+    requested: Vec<String>,
+    shown: Option<StartPage>,
+    /// Whether the engine may be asked for nothing but the blank page (see
+    /// [`Script::start_pages`]).
+    blank_only: bool,
 }
 
 impl Script {
@@ -286,6 +329,9 @@ impl Script {
             screenshot,
             report: Vec::new(),
             field: None,
+            requested: Vec::new(),
+            shown: None,
+            blank_only: false,
         }
     }
 
@@ -297,7 +343,32 @@ impl Script {
             screenshot: Some(path),
             report: Vec::new(),
             field: None,
+            requested: Vec::new(),
+            shown: None,
+            blank_only: false,
         }
+    }
+
+    /// The check of issue #78 that opening the window's own pages causes no network request. The
+    /// welcome page is open; the script presses Tab and Space, as a person would, to reach
+    /// and press "Continue", which leads to the new tab page. At every step the engine must have
+    /// been asked for `about:blank` and nothing else, and must report nothing else.
+    pub fn start_pages(screenshot: Option<PathBuf>) -> Self {
+        Script {
+            stage: Stage::Welcome,
+            pages: None,
+            screenshot,
+            report: Vec::new(),
+            requested: Vec::new(),
+            shown: None,
+            blank_only: true,
+        }
+    }
+
+    /// Tells the script what the window knows. Call it before every [`Script::poll`].
+    pub fn observe(&mut self, observed: Observed<'_>) {
+        self.requested = observed.requested.to_vec();
+        self.shown = observed.shown;
     }
 
     /// Tells the script what the address field holds and where its caret is. Call it before
@@ -319,6 +390,9 @@ impl Script {
             Stage::Back { .. } => "going back",
             Stage::Forward { .. } => "going forward",
             Stage::Reload { .. } => "the reload",
+            Stage::Welcome => "the welcome page to be drawn",
+            Stage::Tabbing { .. } => "the keyboard to reach Continue",
+            Stage::Continued { .. } => "Continue to lead to the new tab page",
             Stage::Again { .. } => "the first page to load again",
             Stage::BackAgain { .. } => "going back from the third page",
             Stage::Tour { .. } | Stage::TourShot { .. } => {
@@ -385,6 +459,11 @@ impl Script {
         if let Some(reason) = &page.crashed {
             self.stage = Stage::Done;
             return Some(Action::Finish(Err(format!("the page crashed: {reason}"))));
+        }
+
+        if let Some(reason) = self.network(page) {
+            self.stage = Stage::Done;
+            return Some(Action::Finish(Err(reason)));
         }
 
         let url = page.url.as_deref();
@@ -480,6 +559,51 @@ impl Script {
                 let first = self.pages.as_ref().map(|pages| pages[0].clone())?;
                 self.stage = Stage::Again { loads: page.loads };
                 Some(Action::TypeAddress(first))
+            },
+            Stage::Welcome => {
+                let drawn = frames > 0 && page.loaded && page.loads > 0;
+                if !(drawn && self.shown == Some(StartPage::Welcome) && redraws >= SETTLE_REDRAWS) {
+                    return None;
+                }
+                self.report.push(
+                    "the welcome page opened; the engine was asked for about:blank only"
+                        .to_string(),
+                );
+                self.stage = Stage::Tabbing { pressed: 1 };
+                Some(Action::Key(press(Key::Tab)))
+            },
+            Stage::Tabbing { pressed } => {
+                // The page is the one with the keyboard when it opens; each Tab goes on to the
+                // next stop, and the last of them is "Continue".
+                let last = start_page::stops(StartPage::Welcome, 0).len();
+                if focus != Focus::Stop(pressed - 1) {
+                    return None;
+                }
+                if pressed < last {
+                    self.stage = Stage::Tabbing {
+                        pressed: pressed + 1,
+                    };
+                    return Some(Action::Key(press(Key::Tab)));
+                }
+                self.stage = Stage::Continued { since: None };
+                Some(Action::Key(press(Key::Space)))
+            },
+            Stage::Continued { since } => {
+                if self.shown != Some(StartPage::NewTab) {
+                    return None;
+                }
+                let since = since.unwrap_or(redraws);
+                if redraws < since + SETTLE_REDRAWS {
+                    self.stage = Stage::Continued { since: Some(since) };
+                    return None;
+                }
+                self.report.push(
+                    "Continue (Tab, Tab, Tab, Space) opened the new tab page; the engine was \
+                     still asked for about:blank only"
+                        .to_string(),
+                );
+                self.stage = Stage::Settle { redraws };
+                None
             },
             Stage::Again { loads } => {
                 if !(page.loaded && page.loads > loads && at(0)) {
@@ -625,6 +749,28 @@ impl Script {
                 }
             },
             Stage::Shot | Stage::Done => None,
+        }
+    }
+
+    /// Why the run must fail, if the engine was asked for, or reports, anything but the blank
+    /// page. The window's own pages are drawn by the window; the engine's blank page stands
+    /// behind them. Only a script made by [`Script::start_pages`] has this rule.
+    fn network(&self, page: &PageState) -> Option<String> {
+        if !self.blank_only || matches!(self.stage, Stage::Done) {
+            return None;
+        }
+        if let Some(address) = self.requested.iter().find(|address| *address != BLANK) {
+            return Some(format!(
+                "the engine was asked to load {address}; opening a page of the window must \
+                 ask it for {BLANK} only"
+            ));
+        }
+        match page.url.as_deref() {
+            Some(url) if url != BLANK => Some(format!(
+                "the engine reports the address {url}; opening a page of the window must \
+                 leave it on {BLANK}"
+            )),
+            _ => None,
         }
     }
 
@@ -1085,6 +1231,146 @@ mod tests {
             script.screenshot_taken(Ok("saved".to_string())),
             Some(Action::Finish(Ok(())))
         );
+    }
+
+    const BLANK_PAGE: &str = "about:blank";
+
+    fn blank() -> PageState {
+        page(BLANK_PAGE, "", true, 1, 3)
+    }
+
+    fn blank_request() -> Vec<String> {
+        vec![BLANK_PAGE.to_string()]
+    }
+
+    fn observe(script: &mut Script, requested: &[String], shown: StartPage) {
+        script.observe(Observed {
+            requested,
+            shown: Some(shown),
+        });
+    }
+
+    #[test]
+    fn the_start_page_check_passes_when_the_engine_is_asked_for_nothing() {
+        let mut script = Script::start_pages(Some(PathBuf::from("shot.png")));
+        let asked = blank_request();
+
+        // The window is still being drawn.
+        observe(&mut script, &asked, StartPage::Welcome);
+        assert_eq!(script.poll(&blank(), 1, 3, Focus::Page), None);
+
+        // Tab, three times, each time to the next stop; the last of them is Continue.
+        let tab = Some(Action::Key(press(Key::Tab)));
+        observe(&mut script, &asked, StartPage::Welcome);
+        assert_eq!(
+            script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page),
+            tab.clone()
+        );
+        // The key has not moved the keyboard yet: the script waits.
+        assert_eq!(script.poll(&blank(), 1, 11, Focus::Page), None);
+        assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab.clone());
+        assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), None);
+        assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(1)), tab);
+        observe(&mut script, &asked, StartPage::Welcome);
+        assert_eq!(
+            script.poll(&blank(), 1, 11, Focus::Stop(2)),
+            Some(Action::Key(press(Key::Space)))
+        );
+
+        // Continue has not shown the new tab page yet.
+        observe(&mut script, &asked, StartPage::Welcome);
+        assert_eq!(script.poll(&blank(), 1, 12, Focus::Address), None);
+
+        observe(&mut script, &asked, StartPage::NewTab);
+        assert_eq!(script.poll(&blank(), 1, 13, Focus::Address), None);
+        observe(&mut script, &asked, StartPage::NewTab);
+        assert_eq!(
+            script.poll(&blank(), 1, 13 + SETTLE_REDRAWS, Focus::Address),
+            None
+        );
+        observe(&mut script, &asked, StartPage::NewTab);
+        assert_eq!(
+            script.poll(&blank(), 1, 13 + 2 * SETTLE_REDRAWS, Focus::Address),
+            Some(Action::Screenshot(PathBuf::from("shot.png")))
+        );
+        assert_eq!(
+            script.screenshot_taken(Ok("saved".to_string())),
+            Some(Action::Finish(Ok(())))
+        );
+        assert_eq!(script.report().len(), 3);
+    }
+
+    #[test]
+    fn the_start_page_check_fails_when_the_engine_is_asked_for_an_address() {
+        // The opening of the welcome page loads an address (a request to the internet).
+        let mut script = Script::start_pages(None);
+        let asked = vec![
+            BLANK_PAGE.to_string(),
+            "http://127.0.0.1:18093/".to_string(),
+        ];
+        observe(&mut script, &asked, StartPage::Welcome);
+        match script.poll(&blank(), 1, 0, Focus::Page) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains("http://127.0.0.1:18093/"), "{message}")
+            },
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_start_page_check_fails_when_the_new_tab_page_asks_for_an_address() {
+        // Continue passes, and then the new tab page is opened with a load.
+        let mut script = Script::start_pages(None);
+        let asked = blank_request();
+        observe(&mut script, &asked, StartPage::Welcome);
+        script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page);
+        for stop in 0..3 {
+            script.poll(&blank(), 1, 11, Focus::Stop(stop));
+        }
+        let asked = vec![BLANK_PAGE.to_string(), "https://example.org/".to_string()];
+        observe(&mut script, &asked, StartPage::NewTab);
+        assert!(matches!(
+            script.poll(&blank(), 1, 12, Focus::Address),
+            Some(Action::Finish(Err(_)))
+        ));
+    }
+
+    #[test]
+    fn the_start_page_check_fails_when_the_engine_reports_another_address() {
+        let mut script = Script::start_pages(None);
+        let asked = blank_request();
+        observe(&mut script, &asked, StartPage::Welcome);
+        let elsewhere = page("https://example.org/", "Example", true, 1, 3);
+        match script.poll(&elsewhere, 1, 0, Focus::Page) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains("https://example.org/"), "{message}")
+            },
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_start_page_check_keeps_watching_while_it_waits_for_the_screenshot() {
+        let mut script = Script::start_pages(None);
+        script.stage = Stage::Settle { redraws: 20 };
+        let asked = vec!["http://example.org/".to_string()];
+        observe(&mut script, &asked, StartPage::NewTab);
+        assert!(matches!(
+            script.poll(&blank(), 1, 21, Focus::Page),
+            Some(Action::Finish(Err(_)))
+        ));
+    }
+
+    #[test]
+    fn the_other_scripts_may_load_any_address() {
+        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
+        let asked = vec!["https://example.org/".to_string()];
+        script.observe(Observed {
+            requested: &asked,
+            shown: None,
+        });
+        let any = page("https://example.org/", "Example", true, 1, 3);
+        assert_eq!(script.poll(&any, 1, 4, Focus::Page), None);
     }
 
     #[test]

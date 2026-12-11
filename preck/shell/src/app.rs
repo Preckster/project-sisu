@@ -36,17 +36,18 @@ use url::Url;
 use crate::access::{self, Layout, Part};
 use crate::address::{is_unencrypted, parse_address};
 use crate::bridge::{self, FromPlatform};
-use crate::check::{Action, PAGE_ONE, PAGE_TWO, Script};
+use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
 use crate::page_view::{PageEvent, PageView};
+use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
-use crate::tab::Tabs;
+use crate::tab::{Content, Tabs};
 use crate::watch::watched;
-use crate::{look, strings};
+use crate::{look, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -336,6 +337,12 @@ enum Message {
     /// A key was pressed or released, or a mouse button was: whatever it did to the address
     /// field's caret, the window looks at it again.
     Input,
+    /// A choice of the welcome page was ticked or cleared.
+    Choose(Choice),
+    /// "Continue" on the welcome page.
+    Proceed,
+    /// A pinned site of the new tab page was opened.
+    OpenSite(usize),
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
@@ -359,6 +366,10 @@ struct App {
     /// The tabs of the window: one, for now. The page, its address and the message about the
     /// address belong to the tab.
     tabs: Tabs,
+    /// The sites on the new tab page. None are made by the browser.
+    pinned: Vec<PinnedSite>,
+    /// What is chosen on the welcome page. Neither is, in advance.
+    choices: Choices,
     /// Whether the self-check wants the panel over the page to be shown.
     demo_panel: bool,
     frame: Option<Handle>,
@@ -414,6 +425,8 @@ impl App {
             engine: None,
             problem: None,
             tabs: Tabs::default(),
+            pinned: start_page::default_sites(),
+            choices: Choices::default(),
             demo_panel: false,
             frame: None,
             frames: 0,
@@ -452,7 +465,13 @@ impl App {
                 }
             },
         }
-        (app, Task::none())
+        // The new tab page opens with the cursor in the address field (section 5.5). The welcome
+        // page does not take the keyboard: the first Tab goes to its first choice.
+        let focus = match app.tabs.active().content {
+            Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
+            _ => Task::none(),
+        };
+        (app, focus)
     }
 
     /// Decides which page to open, and sets up the script if there is one.
@@ -466,7 +485,9 @@ impl App {
                         self.options.screenshot.clone(),
                     ));
                     self._pages = Some(directory);
-                    self.tabs.active_mut().address = one.to_string();
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Web;
+                    tab.address = one.to_string();
                     return one;
                 },
                 Err(error) => {
@@ -480,16 +501,31 @@ impl App {
             }
         }
 
+        // The engine always has a page, and its own blank one stands behind the window's pages.
+        // The window's pages ask it for nothing (`start_page::open`).
         let blank = Url::parse("about:blank").expect("a fixed address");
         let Some(typed) = self.options.address.clone() else {
-            if let Some(path) = self.options.screenshot.clone() {
+            let page = if self.options.welcome || self.options.check_start_pages {
+                StartPage::Welcome
+            } else {
+                StartPage::NewTab
+            };
+            let opened = start_page::open(page);
+            let tab = self.tabs.active_mut();
+            tab.content = Content::Start(page);
+            tab.address = opened.address;
+            if self.options.check_start_pages {
+                self.script = Some(Script::start_pages(self.options.screenshot.clone()));
+            } else if let Some(path) = self.options.screenshot.clone() {
                 self.script = Some(Script::screenshot_only(path));
             }
-            return blank;
+            return opened.load.unwrap_or(blank);
         };
         match parse_address(&typed) {
             Ok(url) => {
-                self.tabs.active_mut().address = url.to_string();
+                let tab = self.tabs.active_mut();
+                tab.content = Content::Web;
+                tab.address = url.to_string();
                 if let Some(path) = self.options.screenshot.clone() {
                     self.script = Some(Script::screenshot_only(path));
                 }
@@ -506,7 +542,11 @@ impl App {
     }
 
     fn title(&self) -> String {
-        strings::window_title(self.tabs.active().page.title.as_deref())
+        let tab = self.tabs.active();
+        match tab.content {
+            Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
+            Content::Web => strings::window_title(tab.page.title.as_deref()),
+        }
     }
 
     /// What the panel over the page says, if it is shown.
@@ -518,7 +558,9 @@ impl App {
             Some(problem.clone())
         } else if let Some(notice) = &tab.notice {
             Some(notice.clone())
-        } else if self.engine.as_ref().is_some_and(Engine::is_loading) {
+        } else if tab.content == Content::Web &&
+            self.engine.as_ref().is_some_and(Engine::is_loading)
+        {
             Some(strings::LOADING.to_string())
         } else {
             None
@@ -539,11 +581,12 @@ impl App {
             active_tab: self.tabs.active_index(),
             can_go_back: tab.page.can_go_back,
             can_go_forward: tab.page.can_go_forward,
-            can_reload: self.engine.is_some(),
+            can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
             caret: self.access.caret,
             not_secure: is_unencrypted(&tab.address),
             status: self.status_text(),
+            page_stops: self.page_stops().len(),
             focus: Focus::default(),
         };
         // The control that has the keyboard, or the one that took its place if it has gone.
@@ -587,9 +630,10 @@ impl App {
             None => Task::none(),
             // Enter belongs to the address field, which sends the command itself when it has the
             // keyboard. On a button it presses the button, and elsewhere it does nothing.
-            Some(Command::GoToAddress) => match self.access_state().focus.button() {
-                Some(command) => self.press(command),
-                None => Task::none(),
+            Some(Command::GoToAddress) => match self.access_state().focus {
+                Focus::Button(command) => self.press(command),
+                Focus::Stop(index) => self.activate(index),
+                _ => Task::none(),
             },
             Some(command) => self.run(command),
         }
@@ -800,7 +844,14 @@ impl App {
                 Task::batch([moved, self.run(command)])
             },
             Message::Key(shortcut) => self.key(shortcut),
-            Message::MousePressed => operation::is_focused(ADDRESS_ID).map(Message::AddressFocused),
+            Message::MousePressed => {
+                // A click takes the keyboard from a stop of the window's own page, as it does
+                // from a button.
+                if matches!(self.focus, Focus::Stop(_)) {
+                    self.focus = Focus::Page;
+                }
+                operation::is_focused(ADDRESS_ID).map(Message::AddressFocused)
+            },
             Message::AddressFocused(focused) => {
                 // Iced's field takes the keyboard from a click on itself, and gives it up on a
                 // click anywhere else. The window's own idea of it follows. A click on a button
@@ -812,6 +863,12 @@ impl App {
                 }
                 Task::none()
             },
+            Message::Choose(choice) => {
+                self.choices.toggle(choice);
+                Task::none()
+            },
+            Message::Proceed => self.proceed(),
+            Message::OpenSite(index) => self.open_site(index),
             Message::Page(event) => {
                 let resized = matches!(event, PageEvent::Resized(_));
                 let task = self.page_event(event);
@@ -972,10 +1029,23 @@ impl App {
         // What the window has to say about the page. It is drawn over the page, in its corner, by
         // Iced: the page is a picture inside Iced's own drawing, so anything of the interface
         // can cover it.
-        let mut page = Stack::new()
-            .push(PageView::new(self.frame.as_ref(), Message::Page))
-            .width(Fill)
-            .height(Fill);
+        // What fills the page area: the engine's picture, or one of the window's own pages, which
+        // are drawn here by Iced and ask the engine for nothing.
+        // The stop of a window page that has the keyboard, if one does.
+        let stop = match focus {
+            Focus::Stop(index) => Some(index),
+            _ => None,
+        };
+        let content: Element<'_, Message> = match tab.content {
+            Content::Web => PageView::new(self.frame.as_ref(), Message::Page).into(),
+            Content::Start(StartPage::NewTab) => {
+                start_view::new_tab(&self.pinned, stop, Message::OpenSite)
+            },
+            Content::Start(StartPage::Welcome) => {
+                start_view::welcome(self.choices, stop, Message::Choose, Message::Proceed)
+            },
+        };
+        let mut page = Stack::new().push(content).width(Fill).height(Fill);
         if let Some(status) = state.status {
             page = page.push(
                 container(
@@ -994,7 +1064,7 @@ impl App {
                 .id(widget::Id::new(PAGE_ID))
                 .width(Fill)
                 .height(Fill),
-            focus == Focus::Page,
+            focus == Focus::Page && state.page_stops == 0,
         )
         .width(Fill)
         .height(Fill);
@@ -1023,13 +1093,40 @@ impl App {
         }
 
         let page = engine.page();
+        if let Some(script) = self.script.as_mut() {
+            script.observe(Observed {
+                requested: &engine.requested(),
+                shown: match self.tabs.active().content {
+                    Content::Start(own) => Some(own),
+                    Content::Web => None,
+                },
+            });
+        }
         let tab = self.tabs.active_mut();
         if page.url != tab.page.url &&
             let Some(url) = &page.url
         {
-            tab.address = url.clone();
-            tab.address_edited = false;
-            tab.notice = None;
+            let blank = url == "about:blank";
+            if !blank {
+                // A page of the web is on screen, whoever asked for it (the address field, a
+                // link, Forward).
+                tab.content = Content::Web;
+                tab.address = url.clone();
+                tab.address_edited = false;
+                tab.notice = None;
+            } else if tab.content == Content::Web &&
+                tab.page
+                    .url
+                    .as_deref()
+                    .is_some_and(|before| before != "about:blank")
+            {
+                // Back went to the engine's blank page, which is where the window's own new tab
+                // page stands.
+                tab.content = Content::Start(StartPage::NewTab);
+                tab.address.clear();
+                tab.address_edited = false;
+                tab.notice = None;
+            }
         }
         tab.page = page;
 
@@ -1183,6 +1280,9 @@ impl App {
                 if let Some(button) = self.access_state().focus.button() {
                     return self.press(button);
                 }
+                if let Focus::Stop(index) = self.access_state().focus {
+                    return self.activate(index);
+                }
             },
             Command::Cancel => {
                 let tab = self.tabs.active_mut();
@@ -1201,12 +1301,57 @@ impl App {
                 tab.notice = None;
                 tab.address = url.to_string();
                 tab.address_edited = false;
+                tab.content = Content::Web;
                 if let Some(engine) = &self.engine {
                     engine.load(url);
                 }
             },
             Err(error) => tab.notice = Some(error.to_string()),
         }
+    }
+
+    /// The stops of the page the window is showing itself, if it is.
+    fn page_stops(&self) -> Vec<Stop> {
+        match self.tabs.active().content {
+            Content::Start(page) => start_page::stops(page, self.pinned.len()),
+            Content::Web => Vec::new(),
+        }
+    }
+
+    /// Presses the stop of the window's own page with this number (Space or Enter on it).
+    fn activate(&mut self, index: usize) -> Task<Message> {
+        match self.page_stops().get(index) {
+            Some(Stop::Site(site)) => self.open_site(*site),
+            Some(Stop::Choice(choice)) => {
+                self.choices.toggle(*choice);
+                Task::none()
+            },
+            Some(Stop::Continue) => self.proceed(),
+            None => Task::none(),
+        }
+    }
+
+    /// "Continue" on the welcome page: the tab becomes a new tab page. What was chosen cannot be
+    /// done yet, and the window says so. Nothing is loaded.
+    fn proceed(&mut self) -> Task<Message> {
+        let notice = self.choices.cannot_yet();
+        let opened = start_page::open(StartPage::NewTab);
+        let tab = self.tabs.active_mut();
+        tab.content = Content::Start(StartPage::NewTab);
+        tab.address = opened.address;
+        tab.address_edited = false;
+        tab.notice = notice;
+        self.choices = Choices::default();
+        self.set_focus(Focus::Address)
+    }
+
+    /// Opens a pinned site of the new tab page, as if its address had been typed.
+    fn open_site(&mut self, index: usize) -> Task<Message> {
+        if let Some(site) = self.pinned.get(index) {
+            self.tabs.active_mut().address = site.address.clone();
+            self.submit_address();
+        }
+        Task::none()
     }
 
     fn page_event(&mut self, event: PageEvent) -> Task<Message> {
@@ -1338,7 +1483,7 @@ fn focus_task(focus: Focus) -> Task<Message> {
             operation::focus(ADDRESS_ID),
             operation::select_all(ADDRESS_ID),
         ]),
-        Focus::Tab(_) | Focus::Button(_) | Focus::Page => {
+        Focus::Tab(_) | Focus::Button(_) | Focus::Stop(_) | Focus::Page => {
             widget::operate(widget::operation::focusable::unfocus::<Message>())
         },
     }

@@ -162,6 +162,8 @@ Check: the report. Pass: no WPT test that passes with HarfBuzz fails with HarfRu
 
 **Step 5: remove HarfBuzz from the tree.** Delete `components/fonts/shapers/harfbuzz.rs` and `compare.rs`, the `DynShaper` and the `cfg` gates in `shapers/mod.rs`, `lib.rs` and `font.rs`, the `harfbuzz` features and the `harfbuzz-sys` lines in four `Cargo.toml` files, the preference's values `harfbuzz` and `compare`, the three system packages, the stale comments, and the `harfbuzz-sys` entry of `Cargo.lock` if the workspace dependency goes too. 17 of Servo's files change (the 18 of section 2, less `ROADMAP.md`, which is ours, and the root `Cargo.toml`, whose `harfbuzz-sys` line `preck-shaping-check` still uses, plus `Cargo.lock`), and perhaps code that only the HarfBuzz shaper used, such as `Font::table_for_tag`. That is a conflict risk at each monthly merge, so this step comes last, when steps 1 to 4 show parity, and only if Servo has not done it first. Check upstream before starting. Keep one way to record the golden file after the removal (`preck-shaping-check` keeps `harfbuzz-sys` as an optional dependency, so the step 0 test still builds and the golden file can be recorded again). Pass: `./mach build` and the checks on both systems; `libharfbuzz-dev` removed from the package lists without a build failing in the clean-environment run of `docs/building.md`.
 
+**Done:** issue #70, 11 December 2026. Servo's `main` (`6099a35`, 10 December 2026) still has HarfBuzz, with the same four files in `shapers/`, so nothing was taken from upstream and the change is ours; it deletes and does not add, which keeps a later merge of Servo's own removal simple. What was removed: `shapers/harfbuzz.rs` and `shapers/compare.rs`; `DynShaper`, `HarfBuzzShaper`, `CompareShaper` and the `cfg` gates in `shapers/mod.rs`, `lib.rs` and `font.rs` (with `Font`'s `variations()`, which only the HarfBuzz shaper called); the `harfbuzz` feature of `servo-fonts`, `servo` and `servoshell`; `harfbuzz-sys` from `components/fonts/Cargo.toml` (three lines) and from the root `Cargo.toml`; the three system packages (`libharfbuzz-dev`, `harfbuzz-devel` twice); and the stale comments in `glyph.rs` and `layout/flow/inline/mod.rs`. The `harfrust` feature stays, since a dozen `Cargo.toml` files name it. **The preference** `fonts_shaping_backend` stays, and now has one working value: the empty default and `harfrust` both mean HarfRust (before, the empty default also meant HarfRust when both back ends were built, and HarfBuzz was reached only by naming it); `harfbuzz`, `compare` or any other value stops with a message that says so, as an unknown value did before. **The measuring tools were moved, not retired:** the HarfBuzz side of `preck-shaping-check` (`harfbuzz.rs`, `preck-shaping-compare`, `preck-shaping-bench` and the live-HarfBuzz test) is now the crate `docs/design/shaping-harfrust/measure/harfbuzz-side/`, with its own `[workspace]` table, so that it is not in the browser's workspace and the root `Cargo.lock` has no `harfbuzz-sys`. `cargo tree --workspace --all-features -i harfbuzz-sys` finds nothing. (`./mach test-tidy` asks every `Cargo.toml` to inherit its lints and to declare path dependencies in a workspace table, so the crate's manifest has two small workspace tables for that; and its `.cargo/config.toml` builds in the `target` directory at the root of the repository, which tidy ignores.) The `hbtest` and `hbbench` C programs are unchanged: they build HarfBuzz from tarballs and never touched the browser's build. `docs/building.md` named no HarfBuzz package (the lists are in `python/servo/platform/linux_packages/`), and the two build workflows named it only in a comment.
+
 **Later, and not a step on the way:** a case for fonts that lack Arabic substitutions (HarfRust has no fallback shaper). Needs a test font; see the risks.
 
 ## 6. How shaping is compared before and after
@@ -184,7 +186,7 @@ Check: the report. Pass: no WPT test that passes with HarfBuzz fails with HarfRu
 
 Seven further tests say what each script's shaping has to do, so that a pass cannot come from both sides doing the same simple thing: Arabic letters take three different joining forms, none of them the isolated one; lam-alef is one glyph; a mark has no advance and is moved; the Devanagari short i sign comes before its consonant in one cluster; a conjunct is one glyph, and more than one with the conjunct features off; a reph stays in the cluster of its consonant; and the clusters run the right way for each direction. One more test checks that the font has a glyph for every character (a missing glyph gives glyph 0, and a pass would show nothing).
 
-**What the result is.** All 21 cases give the same output in HarfRust 0.15.0 and in the HarfBuzz that `harfbuzz-sys` 0.8.0 carries. Run with `cargo run -p preck-shaping-check --features harfbuzz --bin preck-shaping-compare`, it prints `0 of 21 cases differ`. As a control, changing one number in the golden file makes the test fail and name the case.
+**What the result is.** All 21 cases give the same output in HarfRust 0.15.0 and in the HarfBuzz that `harfbuzz-sys` 0.8.0 carries. Run with `cargo run --bin preck-shaping-compare` in `docs/design/shaping-harfrust/measure/harfbuzz-side/` (the HarfBuzz side moved there in issue #70; it was `cargo run -p preck-shaping-check --features harfbuzz --bin preck-shaping-compare`), it prints `0 of 21 cases differ`. As a control, changing one number in the golden file makes the test fail and name the case.
 
 **What it does not show.**
 
@@ -216,12 +218,12 @@ The step was small enough for this issue, so it is landed here.
 
 | File | What |
 | --- | --- |
-| `Cargo.toml` | Depends on `harfrust` (the workspace's 0.15). The feature `harfbuzz`, off by default, adds `harfbuzz-sys` with `bundled`. |
-| `src/lib.rs` | The 21 cases (`CASES`), and `shape_with_harfrust`; with the feature, `shape_with_harfbuzz`. Each case is one text with its font, script, direction, language and features. |
-| `src/harfbuzz.rs` | The HarfBuzz side, 138 lines with its `unsafe` FFI. Only with the feature. |
-| `src/bin/compare.rs` | `preck-shaping-compare`: prints, for each case, whether HarfBuzz and HarfRust agree, and with `--golden` prints the golden file. Only with the feature. |
+| `Cargo.toml` | Depends on `harfrust` (the workspace's 0.15). (Issue #70: the feature `harfbuzz`, which added `harfbuzz-sys`, moved out with the HarfBuzz side; see below.) |
+| `src/lib.rs` | The 21 cases (`CASES`), and `shape_with_harfrust`. (Issue #70: `shape_with_harfbuzz` is in `measure/harfbuzz-side/`.) Each case is one text with its font, script, direction, language and features. |
+| `src/harfbuzz.rs` | The HarfBuzz side, 138 lines with its `unsafe` FFI. Moved by issue #70 to `docs/design/shaping-harfrust/measure/harfbuzz-side/src/lib.rs`. |
+| `src/bin/compare.rs` | `preck-shaping-compare`: prints, for each case, whether HarfBuzz and HarfRust agree, and with `--golden` prints the golden file. Moved by issue #70 to `measure/harfbuzz-side/src/bin/`. |
 | `golden/harfbuzz.txt` | HarfBuzz 8.4.0's output for each case, recorded with the command above. |
-| `tests/shaping.rs` | 10 tests without the feature, 11 with it. |
+| `tests/shaping.rs` | 10 tests. (The eleventh, the golden file against a live HarfBuzz, is `measure/harfbuzz-side/tests/golden.rs` since issue #70.) |
 
 It reads two fonts that are already in the repository, and adds none: `components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf` and `tests/wpt/tests/fonts/noto/NotoSansDevanagari-Regular.ttf`.
 
@@ -238,12 +240,12 @@ It reads two fonts that are already in the repository, and adds none: `component
 
 ```sh
 cargo test --locked -p preck-shaping-check                            # what CI runs; HarfRust only
-cargo test --locked -p preck-shaping-check --features harfbuzz        # also checks the golden file against a live HarfBuzz
-cargo run -p preck-shaping-check --features harfbuzz --bin preck-shaping-compare            # the table
-cargo run -q -p preck-shaping-check --features harfbuzz --bin preck-shaping-compare -- --golden > preck/shaping-check/golden/harfbuzz.txt   # record again
+(cd docs/design/shaping-harfrust/measure/harfbuzz-side && cargo test)                 # since #70: the golden file against a live HarfBuzz
+(cd docs/design/shaping-harfrust/measure/harfbuzz-side && cargo run --bin preck-shaping-compare)   # the table
+(cd docs/design/shaping-harfrust/measure/harfbuzz-side && cargo run -q --bin preck-shaping-compare -- --golden > ../../../../../preck/shaping-check/golden/harfbuzz.txt)   # record again
 ```
 
-The feature `harfbuzz` builds C++ and needs a compiler for it; the checks on a pull request do not.
+The crate `harfbuzz-side` builds C++ and needs a compiler for it; it is outside the workspace, and the checks on a pull request do not build it. (Before issue #70 this was the feature `harfbuzz` of `preck-shaping-check`, with `--features harfbuzz` in each command.)
 
 **What was run** (on Linux, in a debug build of this branch; the Windows run is the pull request's):
 
