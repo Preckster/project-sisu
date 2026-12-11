@@ -153,8 +153,8 @@ Hand-written impls of `Traceable` and `CustomTraceable`, 45 in the four crates, 
 | Impl | File | State |
 | --- | --- | --- |
 | `Dom<T>` (`trace_reflector`) | `script_bindings/root.rs` | Replaced as a whole by `js::dom::Dom` (decision D1), so it gets no Boa version of its own. |
-| `MutableWeakRef`, `DOMTracker` | `script/dom/bindings/weakref.rs` | Issue 12: they drop dead weak references from a list when traced, which Boa's `WeakGc` has no use for. |
-| `WeakRangeVec` | `script/dom/range/range.rs` | Issue 12, as above; its criterion is that it has a Boa version or is shown to need none. |
+| `MutableWeakRef`, `DOMTracker` | `script/dom/bindings/weakref.rs` | **Done in issue 12** ([`weak-refs.md`](weak-refs.md)): `js::dom` has Boa versions of both. They do not clean their lists when traced, because in Boa's `trace` nobody knows yet which objects are dead. |
+| `WeakRangeVec` | `script/dom/range/range.rs` | **Shown to need no version of its own** in issue 12 ([`weak-refs.md`](weak-refs.md), section 4): its `JSTraceable` impl goes, and the rest is written over `WeakRefVec`. |
 | `HeapBufferSource`, `DOMStringType`, `NameOrUrl` | `buffer_source.rs`, `domstring.rs`, `performanceentry.rs` | **Converted here** (issue 4's search missed them: they trace through `RootedTraceableBox` or `DOMString`, in `unsafe` blocks). |
 | `RootedPromise` | `promise.rs` | **New impl.** It was traced through `Deref` to `Promise` by `field.trace(tracer)` of `task!` and of the derive; `mark` takes a `&dyn Traceable` and does not dereference. |
 | `TraceableTokenizer` | `servoparser/prefetch.rs` | **Converted here**, with `mark_custom`. |

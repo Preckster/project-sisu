@@ -60,5 +60,10 @@ libc = { workspace = true }
 name = "dom_handles"
 required-features = ["boa"]
 
+# The cost of `js::dom::WeakRef`: bytes and time of 100,000 weak references. Run it with `--release`.
+[[example]]
+name = "weak_refs"
+required-features = ["boa"]
+
 [lints]
 workspace = true
