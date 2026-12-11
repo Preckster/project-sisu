@@ -137,3 +137,52 @@ python3 docs/design/shaping-harfrust/measure/wpt_diff.py --a freetype ft-A.log f
 `./mach test-wpt` exits with 1 whenever any test has an unexpected result, which Servo's tree always has; that is not an error of the run. For step 3, run the same four commands on the commit that turns Skrifa on, with a build that has the feature on by default and compare `TOTAL` and the output of `wpt_diff.py` with the FreeType columns here. A different number of processes, a release build or another machine moves the timeouts.
 
 **Not measured:** the noise beyond two runs of each backend (the two tests above moved in two runs; a third and fourth run would show whether more do); a release build; any platform but Linux; the pixels (above).
+
+## Step 3: the same slices with Skrifa as the default
+
+- **Date:** 11 December 2026
+- **Issue:** [#105](https://github.com/Preckster/project-sisu/issues/105), the pull request that turns `skrifa_backend` on by default on Linux
+
+**In short.** With Skrifa as the default, **no test that passed in the baseline fails**, apart from one that crashes at random with either backend. Of 4,847 tests, 3,011 and 3,013 pass completely in the two runs (the baseline: 3,012 with FreeType, 3,012 and 3,013 with Skrifa). Every difference from the baseline is a test that also changes from run to run with the same binary.
+
+**What was measured.** Commit `7a9a5cbecedd0aabe82d6616a2f4d649327124dc`, which has the code of the pull request that the two builds below use (the later commits of the branch change documents, and add the feature to the C API and to `preck-shell`, which servoshell does not use), on `dev` at `181627de`. Two debug builds of servoshell made from it, one after the other in the same tree, and kept as in the baseline:
+
+| Build | Command | servoshell SHA-256 |
+| --- | --- | --- |
+| Skrifa, the new default | `./mach build` | `5bea3af6d36194d6a0afe54cae622075dca27e0ef1c3452c56ce5ded44137011` |
+| FreeType, the fall-back | `./mach build --features freetype_backend` | `85ffa53edd195df98e9b3dfb9c20f8c61938bfd3da1453d26bc990b7d0c849ab` |
+
+The Skrifa one contains the path `fonts/platform/skrifa/font.rs`; the FreeType one does not (the module is compiled, but nothing uses it). The slices, the number of processes and the machine are those of the baseline; the slices ran one after the other with other jobs taking the lock between them, in this order: Skrifa run 1, FreeType (fall-back), Skrifa run 2 ([`wpt-slices.txt`](wpt-slices.txt) has the times).
+
+| File | What it is |
+| --- | --- |
+| [`wpt-skrifa-default.tsv`](wpt-skrifa-default.tsv), [`wpt-skrifa-default-run2.tsv`](wpt-skrifa-default-run2.tsv) | The default build, runs 1 and 2 |
+| [`wpt-freetype-fallback.tsv`](wpt-freetype-fallback.tsv) | The build with `--features freetype_backend`, run 1, same commit |
+| [`wpt-step3-repeats.txt`](wpt-step3-repeats.txt) | The three tests that moved, ten runs of each with each binary |
+
+**The totals.**
+
+| | FreeType, baseline run 1 | Skrifa, baseline run 1 | Skrifa default, run 1 | Skrifa default, run 2 | FreeType fall-back, same commit |
+| --- | --- | --- | --- | --- | --- |
+| Tests passed completely | 3,012 | 3,012 | 3,011 | 3,013 | 3,013 |
+| Subtests passed | 11,231 | 11,231 | 11,230 | 11,231 | 11,231 |
+| Tests that timed out | 6 | 6 | 6 | 6 | 6 |
+| Tests that crashed | 1 | 1 | 2 | 1 | 1 |
+
+The six timeouts are the same six tests as in the baseline, in every run. The crash that is in every run is `css/css-writing-modes/orthogonal-cell-rowspan-004.html`; the second crash of run 1 is the test below.
+
+**What differs.** `wpt_diff.py`, over all 5,127 ids, as in the baseline:
+
+| Compared | Tests that differ |
+| --- | --- |
+| Baseline FreeType run 1 with Skrifa default run 1 | 2: `css-font-loading/fontfaceset-worker-fontface-crash.html` (`PASS`, then `CRASH`), and one subtest of `css-fonts/variations/at-font-face-font-matching.html` (`Matching font-stretch: '110%' should prefer '105%' over '100%'`, `PASS`, then `FAIL`; the test as a whole never passed completely, because its seven `font-style: oblique` subtests fail in every run) |
+| Baseline FreeType run 2 with Skrifa default run 2 | 1: `fontfaceset-worker-fontface-crash.html` (`CRASH`, then `PASS`) |
+| Baseline Skrifa run 2 with Skrifa default run 2 | **0** |
+| Skrifa default run 1 with run 2 (the noise of the new build) | 3: the two tests above, and `css-fonts/font-feature-settings-descriptor-01.html` (`FAIL`, then `PASS`, the test that also moved between the baseline runs) |
+| Same commit, FreeType fall-back with Skrifa default, run 1 each | 3: the same three |
+
+**Whether the three are noise.** [`wpt-step3-repeats.txt`](wpt-step3-repeats.txt): each of the three tests, ten times, with each binary, in one `./mach test-wpt --repeat 10`. The crash test passed 10 of 10 with Skrifa and crashed once in 10 with FreeType (it crashed once in four baseline runs, with FreeType). The font-stretch subtest passed 10 of 10 with both. `font-feature-settings-descriptor-01.html` failed once in 10 with Skrifa and never with FreeType in these ten runs, and failed in run 1 of both backends in the baseline and passed in run 2 of both, so it follows the run and not the backend (why was not looked into, as in the baseline). So no test has been seen to fail with Skrifa that does not also fail, in some run, with the same binary or with FreeType. **Not shown:** that the three tests have the same chance of failing with both backends; ten runs cannot show a difference between one in ten and none in ten.
+
+**What else was run with the new default.** `cargo test -p servo-fonts` (the four tests of `font_context.rs` and the one of `font_template.rs`, with the Skrifa backend, because the crate's dev-dependency turns it on) and `cargo test -p preck-fonts-check` (nine tests, the comparison of the two backends on the test fonts, the variable font and the bitmap fonts): all pass. The page of section 5 of the plan (`preck/fonts-check/render-text-page.py`) rendered with the default build and with the fall-back build gives **the same file, byte for byte** (220,160 bytes, SHA-256 `229dae80f8a38a3b5bda8021a60328b12cd38f417e2d528a47effe54c94a243b`; `preck-fonts-check diff`: `0 of 512000 pixels differ`), and the title of the page says that all four font families loaded.
+
+**The raw logs** are not in the repository: the six slices and the two repeat runs, 117 MB; compressed together with `xz -9` 2.1 MB, SHA-256 `648a39b1b8c68449ede207403b7ffe455e7405ad58a31e7945f85ec68f19d3da`. A first attempt at run 1 of the Skrifa build stopped after 962 of 3,274 tests of slice A, when its test runner's workers died (`FileNotFoundError` in `multiprocessing`; the container's `/dev/shm` had been recreated a few minutes after the run began, by something that was not looked into); it was stopped and run again from the start, and its log was overwritten.

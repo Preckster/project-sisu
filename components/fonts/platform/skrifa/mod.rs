@@ -6,7 +6,8 @@
 
 //! A font backend that reads fonts with Skrifa instead of FreeType, on Linux.
 //!
-//! It is compiled only with the Cargo feature `skrifa_backend`, which is off by default. It
+//! It is compiled only with the Cargo feature `skrifa_backend`, which `servo` and `servoshell`
+//! turn on by default since step 3 (the feature `freetype_backend` chooses FreeType again). It
 //! answers the questions that `servo-fonts` asks of a platform font (glyph numbers, advances,
 //! ink boxes, line measurements, tables) from the tables of the font, and stays within the
 //! limits that `preck/fonts-check` sets (step 1 of `docs/design/fonts-skrifa.md`). It does not

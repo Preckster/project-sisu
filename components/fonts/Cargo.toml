@@ -25,8 +25,11 @@ harfrust = ["dep:harfrust", "fonts_traits/harfrust"]
 bundled_freetype = ["freetype-sys/bundled"]
 tracing = ["dep:tracing"]
 # Read fonts with Skrifa instead of FreeType on Linux (docs/design/fonts-skrifa.md, step 1).
-# Off by default.
+# `servo` and `servoshell` turn it on by default (step 3).
 skrifa_backend = []
+# The fall-back for one release (step 3): with this feature the FreeType backend is chosen on
+# Linux even when `skrifa_backend` is on.
+freetype_backend = []
 
 [dependencies]
 app_units = { workspace = true }
@@ -102,7 +105,7 @@ harfbuzz-sys = { workspace = true, optional = true, features = ["directwrite"] }
 winapi = { workspace = true }
 
 [dev-dependencies]
-servo-fonts = { path = ".", features = ["harfrust"] }
+servo-fonts = { path = ".", features = ["harfrust", "skrifa_backend"] }
 
 [lints]
 workspace = true
