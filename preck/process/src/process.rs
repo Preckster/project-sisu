@@ -47,10 +47,14 @@ impl ChildProcess {
         let _ = self.child.wait();
     }
 
-    /// Wait for the child to end, and collect it.
-    pub fn wait(&mut self) {
-        if let Err(error) = self.child.wait() {
-            warn!("Could not wait for process {}: {error}", self.pid());
+    /// Wait for the child to end, and collect it. Returns how it ended, if that could be read.
+    pub fn wait(&mut self) -> Option<ExitStatus> {
+        match self.child.wait() {
+            Ok(status) => Some(status),
+            Err(error) => {
+                warn!("Could not wait for process {}: {error}", self.pid());
+                None
+            },
         }
     }
 }

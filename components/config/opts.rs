@@ -48,9 +48,10 @@ pub struct Opts {
     /// Whether we want background hang monitor enabled or not
     pub background_hang_monitor: bool,
 
-    /// Whether to ask for a lockdown of child processes (`--sandbox`, with `multiprocess`). A
-    /// child that is asked to be locked down is not started when the build has no lockdown for
-    /// this system, and none exists yet: see `docs/design/process-launch.md`.
+    /// Whether to ask for a lockdown of child processes (`--sandbox`, with `multiprocess`). On
+    /// Linux it is the test lockdown of `docs/design/process-lockdown-linux.md`. A child that is
+    /// asked to be locked down is not started on a system that has no lockdown yet: see
+    /// `docs/design/process-launch.md`.
     pub sandbox: bool,
 
     /// The program that serves as a content process, which the embedder names. It is started with

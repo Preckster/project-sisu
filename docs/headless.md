@@ -260,6 +260,20 @@ Two things to know about this mode:
 - **A servoshell that is killed takes its content processes with it** (issue #87; before it, they stayed running, as measured in the design document). The program stops the engine through WebDriver, which ends them all. When it has to kill servoshell instead, it still ends the content processes it finds, on Linux only, as a second safeguard. A `preck-headless` that is itself killed with SIGKILL ends servoshell on Linux (the parent-death signal), and servoshell then ends its content processes; on Windows it leaves servoshell running.
 - **Isolation is unchanged.** Cookies, storage and the HTTP cache stay in the servoshell process, not in the content processes, and the isolation check passes in both modes.
 
+### With the test lockdown
+
+`--sandbox`, which every command takes, passes servoshell its own `--sandbox` (issue #92, [design/process-lockdown-linux.md](design/process-lockdown-linux.md)). On Linux each content process then cannot open a file, make a socket or start a program: the call fails with an error, and the log of servoshell says what was asked for. It is a test tool and not a security boundary, and it is for finding what a content process still does that it should not: **a page that needs what it refuses fails, and that is the result.** It needs content processes, so it cannot be combined with `--single-process`, and on a system with no lockdown servoshell refuses to start the content process and says so.
+
+When the run ends, the program prints the lines of servoshell's log that begin with `preck-lockdown:` (and any panic that followed) to standard error, each after `servoshell log: `, because the log is deleted with the run's profile. With `PRECK_LOCKDOWN_STACKS=1` in the environment the content process also writes the stack of each refusal, and those lines are printed too.
+
+```console
+$ target/debug/preck-headless smoke --sandbox
+FAIL  fetch.html
+        the screenshot has one colour only: the page did not render
+```
+
+The failures of this run, grouped by the issue that will fix them, are the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94). The check does not run in the automated checks: it fails until those issues are done.
+
 ## The terms of use and the privacy notice
 
 **None of this is built yet.** It is what a build of `preck-headless` owes before it is published for anyone to download. (Changed after the legal review of the first-run screen, #172: this section is new, and issue #175 asked for it.) A build that a developer makes from this repository, which is the only kind there is today, has none of it.
