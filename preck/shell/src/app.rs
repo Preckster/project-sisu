@@ -27,8 +27,7 @@ use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::{Stack, button, column, container, operation, row, text, text_input, tooltip};
 use iced::window::{self, Screenshot};
 use iced::{
-    Border, Color, Element, Fill, Rectangle, Size, Subscription, Task, Theme, event, exit,
-    keyboard, mouse,
+    Element, Fill, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse, system, theme,
 };
 use tempfile::TempDir;
 use url::Url;
@@ -44,11 +43,12 @@ use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
+use crate::paint::Paint;
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::tab::{Content, Tabs};
 use crate::watch::watched;
-use crate::{look, start_view, strings};
+use crate::{appearance, look, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -367,6 +367,12 @@ enum Message {
     Surveyed(Surveyed),
     /// The system's accessibility interface asked for something.
     Platform(FromPlatform),
+    /// The system says whether it is set to light or to dark colours.
+    SystemMode(theme::Mode),
+    /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
+    /// read (`appearance.rs`), so elsewhere nothing sends this.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    SystemContrast(Option<look::SystemColours>),
 }
 
 struct App {
@@ -396,6 +402,11 @@ struct App {
     /// The control that has the keyboard (`focus.rs`). It may name a control that has just gone;
     /// [`App::access_state`] gives the one that really has it.
     focus: Focus,
+    /// What the system says about colours: light or dark (Iced reads it), and the contrast
+    /// theme, if one is on (Windows).
+    system: look::System,
+    /// The colours the window is drawn in, from `system` and `--colours`.
+    paint: Paint,
     script: Option<Script>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
@@ -413,7 +424,7 @@ pub fn run(options: Options) -> iced::Result {
     iced::application(move || App::boot(options.clone()), App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
-        .theme(|_: &App| Theme::Light)
+        .theme(|app: &App| app.paint.theme())
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),
             // AccessKit's adapter must be attached before the window is first shown, so on a
@@ -432,6 +443,12 @@ impl App {
             *slot = Some(receiver);
         }
 
+        // The system's contrast theme is read now; whether it is set to light or dark is asked
+        // of Iced below, and the answer arrives as a message.
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
         let mut app = App {
             engine: None,
             problem: None,
@@ -446,6 +463,11 @@ impl App {
             page_size: None,
             access: Access::default(),
             focus: Focus::default(),
+            system,
+            paint: Paint::new(look::Colours::new(
+                look::variant(options.colours, &system),
+                &system,
+            )),
             script: None,
             screenshot_path: None,
             bench: None,
@@ -482,7 +504,10 @@ impl App {
             Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
             _ => Task::none(),
         };
-        (app, focus)
+        (
+            app,
+            Task::batch([focus, system::theme().map(Message::SystemMode)]),
+        )
     }
 
     /// Decides which page to open, and sets up the script if there is one.
@@ -893,6 +918,9 @@ impl App {
         subscriptions.push(event::listen_with(input_seen));
         subscriptions.push(window::open_events().map(Message::Opened));
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
+        subscriptions.push(system::theme_changes().map(Message::SystemMode));
+        #[cfg(windows)]
+        subscriptions.push(Subscription::run(appearance::changes).map(Message::SystemContrast));
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
             // the time-out something to count with.
@@ -1055,11 +1083,28 @@ impl App {
                 self.survey()
             },
             Message::Platform(FromPlatform::Action(request)) => self.access_action(request),
+            Message::SystemMode(mode) => {
+                self.system.dark = mode == theme::Mode::Dark;
+                self.restyle();
+                Task::none()
+            },
+            Message::SystemContrast(contrast) => {
+                self.system.contrast = contrast;
+                self.restyle();
+                Task::none()
+            },
         }
+    }
+
+    /// Draws in the colours that `--colours` and the system now call for.
+    fn restyle(&mut self) {
+        let variant = look::variant(self.options.colours, &self.system);
+        self.paint = Paint::new(look::Colours::new(variant, &self.system));
     }
 
     fn view(&self) -> Element<'_, Message> {
         let tab = self.tabs.active();
+        let paint = self.paint;
         // The same state the accessibility tree is made from, so that what is drawn and what is
         // described are the same thing.
         let state = self.access_state();
@@ -1074,9 +1119,10 @@ impl App {
                 .enumerate()
                 .map(|(index, label)| -> Element<'_, Message> {
                     ring(
+                        paint,
                         container(text(label.clone()).size(look::SMALL_TEXT))
                             .padding([4.0, look::GAP * 2.0])
-                            .style(container::bordered_box)
+                            .style(paint.panel())
                             .id(tab_id(index)),
                         focus == Focus::Tab(index),
                     )
@@ -1086,21 +1132,25 @@ impl App {
 
         let toolbar = row![
             command_button(
+                paint,
                 Command::Back,
                 state.enabled(Command::Back),
                 focus == Focus::Button(Command::Back)
             ),
             command_button(
+                paint,
                 Command::Forward,
                 state.enabled(Command::Forward),
                 focus == Focus::Button(Command::Forward)
             ),
             command_button(
+                paint,
                 Command::Reload,
                 state.enabled(Command::Reload),
                 focus == Focus::Button(Command::Reload)
             ),
             ring(
+                paint,
                 watched(
                     ADDRESS_ID,
                     &tab.address,
@@ -1108,7 +1158,8 @@ impl App {
                         .on_input(Message::AddressEdited)
                         .on_submit(Message::Command(Command::GoToAddress))
                         .size(look::TEXT)
-                        .padding(look::GAP),
+                        .padding(look::GAP)
+                        .style(paint.field()),
                 ),
                 focus == Focus::Address
             )
@@ -1141,10 +1192,10 @@ impl App {
         let content: Element<'_, Message> = match tab.content {
             Content::Web => PageView::new(self.frame.as_ref(), Message::Page).into(),
             Content::Start(StartPage::NewTab) => {
-                start_view::new_tab(&self.pinned, stop, Message::OpenSite)
+                start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
             },
             Content::Start(StartPage::Welcome) => {
-                start_view::welcome(self.choices, stop, Message::Choose, Message::Proceed)
+                start_view::welcome(paint, self.choices, stop, Message::Choose, Message::Proceed)
             },
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
@@ -1153,7 +1204,7 @@ impl App {
                 container(
                     container(text(status).size(look::SMALL_TEXT))
                         .padding(look::PANEL_PADDING)
-                        .style(container::rounded_box)
+                        .style(paint.panel())
                         .id(widget::Id::new(STATUS_ID)),
                 )
                 .padding(look::GAP)
@@ -1162,6 +1213,7 @@ impl App {
             );
         }
         let page = ring(
+            paint,
             container(page)
                 .id(widget::Id::new(PAGE_ID))
                 .width(Fill)
@@ -1577,15 +1629,22 @@ impl App {
 /// around it has the id that the accessibility tree finds the button's place by: Iced's button
 /// passes none of its own on. A click sends [`Message::Pressed`], which also takes the keyboard
 /// to the button.
-fn command_button(command: Command, enabled: bool, focused: bool) -> Element<'static, Message> {
+fn command_button(
+    paint: Paint,
+    command: Command,
+    enabled: bool,
+    focused: bool,
+) -> Element<'static, Message> {
     ring(
+        paint,
         container(tooltip(
             button(text(command.label()).size(look::TEXT))
                 .height(look::TARGET)
+                .style(paint.button())
                 .on_press_maybe(enabled.then_some(Message::Pressed(command))),
             container(text(command.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
-                .style(container::rounded_box),
+                .style(paint.panel()),
             tooltip::Position::Bottom,
         ))
         .id(widget::Id::new(command.name())),
@@ -1598,24 +1657,13 @@ fn command_button(command: Command, enabled: bool, focused: bool) -> Element<'st
 /// (and is empty when the control does not have the keyboard), so that nothing moves when the
 /// keyboard does.
 fn ring<'a>(
+    paint: Paint,
     control: impl Into<Element<'a, Message>>,
     focused: bool,
 ) -> iced::widget::Container<'a, Message> {
-    let [red, green, blue] = look::RING_COLOUR;
     container(control)
         .padding(look::RING_WIDTH + look::RING_GAP)
-        .style(move |_theme: &Theme| container::Style {
-            border: Border {
-                color: if focused {
-                    Color::from_rgb8(red, green, blue)
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: look::RING_WIDTH,
-                radius: look::RING_RADIUS.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(paint.ring(focused))
 }
 
 /// What Iced has to do when the keyboard goes to a control: the address field is Iced's own and
