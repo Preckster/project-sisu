@@ -196,10 +196,10 @@ impl App {
                         rgb[4]
                     );
                 }
-                if let Some(limit) = self.options.exit_after {
-                    if now.duration_since(self.started) > limit {
-                        return iced::exit();
-                    }
+                if let Some(limit) = self.options.exit_after
+                    && now.duration_since(self.started) > limit
+                {
+                    return iced::exit();
                 }
             },
             Message::TabPressed => {

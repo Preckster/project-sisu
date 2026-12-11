@@ -128,13 +128,13 @@ function Shot([string]$name)
     Say "picture: $Mode-$name.png ($w x $h)"
 }
 
-function Move([int]$x, [int]$y) { [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 120 }
+function MoveMouse([int]$x, [int]$y) { [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 120 }
 function Down() { [W]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
 function Up() { [W]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120 }
-function Click([int]$x, [int]$y) { Move $x $y; Down; Up }
+function Click([int]$x, [int]$y) { MoveMouse $x $y; Down; Up }
 function DoubleClick([int]$x, [int]$y)
 {
-    Move $x $y
+    MoveMouse $x $y
     [W]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30
     [W]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
     [W]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30
@@ -142,13 +142,13 @@ function DoubleClick([int]$x, [int]$y)
 }
 function RightClick([int]$x, [int]$y)
 {
-    Move $x $y
+    MoveMouse $x $y
     [W]::mouse_event(0x8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
     [W]::mouse_event(0x10, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500
 }
 function Drag([int]$x, [int]$y, [int]$dx, [int]$dy)
 {
-    Move $x $y
+    MoveMouse $x $y
     Down
     for ($i = 1; $i -le 10; $i++) { [void][W]::SetCursorPos($x + [int]($dx * $i / 10), $y + [int]($dy * $i / 10)); Start-Sleep -Milliseconds 40 }
     Start-Sleep -Milliseconds 100
@@ -205,7 +205,7 @@ if ($Mode -eq 'system') {
         if (-not $ranges.Contains($code)) { $ranges[$code] = @($x, $x) } else { $ranges[$code][1] = $x }
     }
     foreach ($code in $ranges.Keys) {
-        Say "scan of the system title bar at y=$y: $(HitName $code) from x=$($ranges[$code][0]) to x=$($ranges[$code][1])"
+        Say "scan of the system title bar at y=${y}: $(HitName $code) from x=$($ranges[$code][0]) to x=$($ranges[$code][1])"
     }
     $mid = { param($code) if ($ranges.Contains($code)) { [int](($ranges[$code][0] + $ranges[$code][1]) / 2) } else { $null } }
     $points.blank = @((& $mid 2), $y)
@@ -269,7 +269,7 @@ if ($points.tab[0] -ne $null) {
 # --- 3. What it looks like with the mouse over the maximise button -----------------------------------
 
 if ($points.max[0] -ne $null) {
-    Move $points.max[0] $points.max[1]
+    MoveMouse $points.max[0] $points.max[1]
     Start-Sleep -Milliseconds 1500
     Shot 'over-maximise'
     $menu = MenuOpen

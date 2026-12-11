@@ -29,7 +29,9 @@ pub const BAR_HEIGHT: f32 = 40.0;
 /// The width of each of the three caption buttons (46 is what Windows 11 itself uses).
 pub const BUTTON_WIDTH: f32 = 46.0;
 /// Where the one tab stands, from the left of the window.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const TAB_LEFT: f32 = 8.0;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const TAB_RIGHT: f32 = 208.0;
 /// How far from the edge of the window a drag resizes it.
 pub const EDGE: f32 = 5.0;
@@ -86,7 +88,7 @@ mod platform {
     use std::sync::atomic::Ordering;
 
     use iced::window::Window;
-    use iced::window::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use iced::window::raw_window_handle::RawWindowHandle;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
     use windows::Win32::Graphics::Gdi::{
