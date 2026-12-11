@@ -60,6 +60,7 @@ let child: ChildProcess = Launcher::new()
 | `Payload` | What the child is sent: any value that is `Serialize + Deserialize + Send + 'static`. Servo's is `UnprivilegedContent`, which carries the channels, the options and the preferences. The crate does not know what is in it. |
 | `ChildProcess` | The child as a value: `pid`, `kind`, `exit_status` (does not wait), `kill` and `wait`. Every kind of child is looked at, ended and collected the same way; the constellation's `Process` is this type. |
 | `StartError` | A message that begins "Could not start a content process" (or "a worker process") and says why, an `io::ErrorKind`, and a conversion into `io::Error` and into Servo's `IpcError`. It is also logged when it is made. |
+| `LARGE_SEND_LIMIT` | On Windows only: how long a large message from a process that has started a child may wait for a receiver that is there and takes nothing, 30 seconds. The launcher sets it for the whole process at its first start, so that a child that hangs cannot hold a thread of the first process in `send` for ever (#243; [decision record 0004, section 8](../decisions/0004-windows-transport.md#8-a-large-message-whose-receiver-is-gone)). |
 
 **The child's side.**
 
