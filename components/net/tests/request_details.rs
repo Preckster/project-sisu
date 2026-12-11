@@ -1,0 +1,322 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! What the window (the embedder) is told about each request: whether the engine is reading
+//! ahead, whether it is a background refresh, whether a connection is kept open, where a
+//! redirect points to, and whether the engine has already refused the request
+//! (`docs/design/blocker-lists.md`, rules BQ3, BQ6 and BQ12, and section 14, follow-up 3).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use crossbeam_channel::{Receiver, unbounded};
+use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
+use http::StatusCode;
+use http::header::{self, HeaderValue};
+use http_body_util::combinators::BoxBody;
+use hyper::body::Incoming;
+use hyper::{Request as HyperRequest, Response as HyperResponse};
+use net::connector::CACertificates;
+use net::embedder::NetToEmbedderMsg;
+use net::protocols::ProtocolRegistry;
+use net::resource_thread::new_core_resource_thread;
+use net::test_util::make_server;
+use net_traits::request::{Referrer, RequestBuilder, RequestMode, RequestPurpose};
+use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
+use profile_traits::mem::ProfilerChan as MemProfilerChan;
+use profile_traits::time::ProfilerChan;
+use servo_base::generic_channel::{self, GenericCallback};
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_url::ServoUrl;
+use tempfile::TempDir;
+
+use crate::{create_generic_embedder_proxy_and_receiver, fetch_with_context, new_fetch_context};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// An embedder that lets every request go and hands each `WebResourceRequest` it was asked
+/// about to the test, in the order it was asked.
+fn recording_embedder() -> (
+    GenericEmbedderProxy<NetToEmbedderMsg>,
+    Receiver<WebResourceRequest>,
+) {
+    let (embedder_proxy, embedder_receiver) = create_generic_embedder_proxy_and_receiver();
+    let (request_sender, request_receiver) = unbounded();
+    std::thread::spawn(move || {
+        while let Ok(message) = embedder_receiver.recv() {
+            if let NetToEmbedderMsg::WebResourceRequested(_, request, response_sender) = message {
+                let _ = request_sender.send(request);
+                let _ = response_sender.send(WebResourceResponseMsg::DoNotIntercept);
+            }
+        }
+    });
+    (embedder_proxy, request_receiver)
+}
+
+fn plain_page_handler(
+    _: HyperRequest<Incoming>,
+    response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>,
+) {
+    *response.body_mut() = crate::make_body(b"page".to_vec());
+}
+
+/// Starts the tests' async runtime (the nextest run gives each test a process of its own), by
+/// starting a server that the test does not use.
+fn start_async_runtime() -> impl Sized {
+    make_server(plain_page_handler)
+}
+
+/// A request that the page made itself has none of the new marks.
+#[test]
+fn test_pages_own_request_has_no_marks() {
+    let (server, url) = make_server(plain_page_handler);
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .build();
+    let response = fetch_with_context(request, &mut context);
+    let _ = server.close();
+    assert!(!response.is_network_error());
+
+    let seen = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(seen.url, url.url());
+    assert!(!seen.is_reading_ahead);
+    assert!(!seen.is_background_refresh);
+    assert!(!seen.keeps_connection_open);
+    assert!(!seen.is_redirect);
+    assert_eq!(seen.redirect_url, None);
+    assert!(!seen.is_already_refused);
+}
+
+/// What the engine fetches while it reads ahead is marked, and what the page asks for
+/// later is not (BQ3).
+#[test]
+fn test_reading_ahead_is_marked() {
+    let (server, url) = make_server(plain_page_handler);
+    let (embedder_proxy, requests) = recording_embedder();
+
+    let (tx, _rx) = generic_channel::channel().unwrap();
+    let (mtx, _mrx) = generic_channel::channel().unwrap();
+    let (exit_sender, exit_receiver) = generic_channel::oneshot().unwrap();
+    let temporary_directory = TempDir::new().unwrap();
+    let (resource_thread, _private_resource_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(tx)),
+        MemProfilerChan(mtx),
+        embedder_proxy,
+        temporary_directory.path().to_owned(),
+        temporary_directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        Arc::new(ProtocolRegistry::with_internal_protocols()),
+    );
+
+    let builder = || {
+        RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+            .origin(url.origin())
+            .pipeline_id(Some(TEST_PIPELINE_ID))
+            .policy_container(Default::default())
+    };
+
+    // What the parser fetches ahead of itself goes by this channel
+    // (`components/script/dom/servoparser/prefetch.rs`).
+    resource_thread
+        .send(CoreResourceMsg::Fetch(builder(), FetchChannels::Prefetch))
+        .unwrap();
+    let read_ahead = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(read_ahead.url, url.url());
+    assert!(read_ahead.is_reading_ahead);
+    assert!(!read_ahead.is_background_refresh);
+    assert!(!read_ahead.is_already_refused);
+
+    // A page's own request for the same address, made through a channel of its own, is not.
+    let (callback, response_receiver) =
+        GenericCallback::<FetchResponseMsg>::new_blocking().unwrap();
+    resource_thread
+        .send(CoreResourceMsg::Fetch(
+            builder(),
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .unwrap();
+    let own = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(own.url, url.url());
+    assert!(!own.is_reading_ahead);
+    drop(response_receiver);
+
+    let _ = server.close();
+    resource_thread
+        .send(CoreResourceMsg::Exit(exit_sender))
+        .unwrap();
+    exit_receiver.recv().unwrap();
+}
+
+/// The same marks are on the request, whatever channel carries it.
+#[test]
+fn test_purpose_is_kept_by_the_builder() {
+    let url = ServoUrl::parse("https://example.org/").unwrap();
+    let builder = || {
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            net_traits::blob_url_store::UrlWithBlobClaim::new(url.clone(), None),
+            Referrer::NoReferrer,
+        )
+    };
+    assert_eq!(builder().build().purpose, RequestPurpose::Normal);
+    assert_eq!(
+        builder()
+            .purpose(RequestPurpose::ReadingAhead)
+            .build()
+            .purpose,
+        RequestPurpose::ReadingAhead
+    );
+    assert_eq!(
+        builder()
+            .purpose(RequestPurpose::BackgroundRefresh)
+            .build()
+            .purpose,
+        RequestPurpose::BackgroundRefresh
+    );
+}
+
+/// When the engine serves a kept copy and fetches a fresh one in the background, the
+/// refresh is marked and the page's own two requests are not (BQ6).
+#[test]
+fn test_background_refresh_is_marked() {
+    let handler = |_: HyperRequest<Incoming>,
+                   response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("max-age=0, stale-while-revalidate=30"),
+        );
+        *response.body_mut() = crate::make_body(b"cached".to_vec());
+    };
+    let (server, url) = make_server(handler);
+    let (embedder_proxy, requests) = recording_embedder();
+    // One context, so that both fetches use the same cache.
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .build();
+
+    // Cold: from the server. Warm: the kept copy is stale, is served at once, and a fresh
+    // copy is fetched in the background.
+    let _ = fetch_with_context(request.clone(), &mut context);
+    let _ = fetch_with_context(request, &mut context);
+
+    let first = requests.recv_timeout(WAIT).unwrap();
+    let second = requests.recv_timeout(WAIT).unwrap();
+    let refresh = requests.recv_timeout(WAIT).unwrap();
+    let _ = server.close();
+
+    assert!(!first.is_background_refresh && !first.is_reading_ahead);
+    assert!(!second.is_background_refresh && !second.is_reading_ahead);
+    assert!(refresh.is_background_refresh);
+    assert!(!refresh.is_reading_ahead);
+    assert_eq!(refresh.url, url.url());
+}
+
+/// A redirect is asked about with the address it points to (the site button's rule SN6).
+#[test]
+fn test_redirect_gives_the_address_it_points_to() {
+    let handler = |request: HyperRequest<Incoming>,
+                   response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+        if request.uri().path() == "/" {
+            *response.status_mut() = StatusCode::FOUND;
+            response
+                .headers_mut()
+                .insert(header::LOCATION, HeaderValue::from_static("target"));
+        } else {
+            *response.body_mut() = crate::make_body(b"target".to_vec());
+        }
+    };
+    let (server, url) = make_server(handler);
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .build();
+    let response = fetch_with_context(request, &mut context);
+    let _ = server.close();
+    assert!(!response.is_network_error());
+
+    let target = ServoUrl::parse(&format!("{}target", url.url())).unwrap();
+
+    let first = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(first.url, url.url());
+    assert!(!first.is_redirect);
+    assert_eq!(first.redirect_url, None);
+
+    let after_redirect = requests.recv_timeout(WAIT).unwrap();
+    assert!(after_redirect.is_redirect);
+    // `url` is still the first address; the new field is the one the redirect points to.
+    assert_eq!(after_redirect.url, url.url());
+    assert_eq!(after_redirect.redirect_url, Some(target));
+}
+
+/// A request that opens a connection that is kept open says so. The request goes to a port
+/// that a request may not use, so that the engine refuses it before it looks for the
+/// WebSocket's own channels, which the test does not have; the question to the window is
+/// asked all the same.
+#[test]
+fn test_connection_kept_open_is_marked() {
+    let _runtime = start_async_runtime();
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    // The engine turns the scheme of a WebSocket request into http or https before it
+    // fetches it (`websocket_connect` in `components/net/resource_thread.rs`).
+    let url = ServoUrl::parse("http://127.0.0.1:6000/").unwrap();
+    let request = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        net_traits::blob_url_store::UrlWithBlobClaim::new(url.clone(), None),
+        Referrer::NoReferrer,
+    )
+    .origin(url.origin())
+    .mode(RequestMode::WebSocket {
+        protocols: vec![],
+        original_url: ServoUrl::parse("ws://127.0.0.1:6000/").unwrap(),
+    })
+    .policy_container(Default::default())
+    .build();
+    let _ = fetch_with_context(request, &mut context);
+
+    let seen = requests.recv_timeout(WAIT).unwrap();
+    assert!(seen.keeps_connection_open);
+    assert!(!seen.is_reading_ahead);
+    assert!(!seen.is_background_refresh);
+}
+
+/// A request that the engine has refused by itself is marked as refused (BQ12). Port 6000
+/// is on the list of ports that a request may not use, so nothing needs to be listening.
+#[test]
+fn test_request_already_refused_is_marked() {
+    let _runtime = start_async_runtime();
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    let url = ServoUrl::parse("http://127.0.0.1:6000/").unwrap();
+    let request = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        net_traits::blob_url_store::UrlWithBlobClaim::new(url.clone(), None),
+        Referrer::NoReferrer,
+    )
+    .origin(url.origin())
+    .policy_container(Default::default())
+    .build();
+    let response = fetch_with_context(request, &mut context);
+    assert!(response.is_network_error());
+
+    let seen = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(seen.url, url);
+    assert!(seen.is_already_refused);
+    assert!(!seen.keeps_connection_open);
+}

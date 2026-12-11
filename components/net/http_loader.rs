@@ -49,9 +49,9 @@ use net_traits::pub_domains::{is_same_site, reg_suffix};
 use net_traits::request::{
     BackpressureMode, BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination,
     Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
-    ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts, get_cors_unsafe_header_names,
-    is_cors_non_wildcard_request_header_name, is_cors_safelisted_method,
-    is_cors_safelisted_request_header,
+    RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
+    get_cors_unsafe_header_names, is_cors_non_wildcard_request_header_name,
+    is_cors_safelisted_method, is_cors_safelisted_request_header,
 };
 use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
 use net_traits::{
@@ -1996,6 +1996,8 @@ fn spawn_stale_while_revalidate(
     // we ensure that the background revalidation fetch will always go to the network, and preventing an inifinite loop.
     let mut revalidation_request = http_request.clone();
     revalidation_request.cache_mode = CacheMode::NoCache;
+    // Tell the embedder that this is the engine's own refresh and not the page's request.
+    revalidation_request.purpose = RequestPurpose::BackgroundRefresh;
 
     // A background revalidation must not itself spin up service workers
     revalidation_request.service_workers_mode = ServiceWorkersMode::None;

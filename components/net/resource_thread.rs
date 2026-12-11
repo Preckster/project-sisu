@@ -22,6 +22,7 @@ use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::pub_domains::public_suffix_list_size_of;
 use net_traits::request::{
     BackpressureMode, Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId,
+    RequestPurpose,
 };
 use net_traits::response::{Response, ResponseInit};
 use net_traits::{
@@ -460,15 +461,20 @@ impl ResourceChannelManager {
                         protocols,
                     )
                 },
-                FetchChannels::Prefetch => self.resource_manager.fetch(
-                    request_builder,
-                    None,
-                    DiscardFetch,
-                    http_state,
-                    Arc::new(Default::default()),
-                    None,
-                    protocols,
-                ),
+                FetchChannels::Prefetch => {
+                    // The page has not asked for this yet; tell the embedder (the blocker
+                    // does not count a stop of it, the page's own request comes later).
+                    let request_builder = request_builder.purpose(RequestPurpose::ReadingAhead);
+                    self.resource_manager.fetch(
+                        request_builder,
+                        None,
+                        DiscardFetch,
+                        http_state,
+                        Arc::new(Default::default()),
+                        None,
+                        protocols,
+                    )
+                },
             },
             CoreResourceMsg::Cancel(request_ids) => {
                 for cancellation_listener in request_ids
