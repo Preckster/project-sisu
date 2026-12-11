@@ -1,0 +1,72 @@
+# TEMPORARY trial of etc/ci/collect-windows-build.ps1 for issue #269. Not for review.
+name: Trial collect 269
+
+on:
+  push:
+    branches: [trial-collect-269]
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make a stage of fake build output (a real program, empty DLLs named like ours)
+        run: |
+          New-Item -ItemType Directory -Force target\debug | Out-Null
+          Copy-Item C:\Windows\System32\notepad.exe target\debug\preck-shell.exe
+          Copy-Item C:\Windows\System32\notepad.exe target\debug\servoshell.exe
+          foreach ($n in 'libEGL.dll', 'libGLESv2.dll', 'msvcp140.dll', 'vcruntime140.dll', 'api-ms-win-crt-runtime-l1-1-0.dll') { Set-Content "target\debug\$n" 'x' }
+          Get-ChildItem target\debug | Format-Table Name, Length
+
+      - name: 1. The five DLLs pass
+        run: |
+          .\etc\ci\collect-windows-build.ps1 -Stage "$env:RUNNER_TEMP\s1" -TargetDir debug -Programs 'preck-shell.exe', 'servoshell.exe' -Commit $env:GITHUB_SHA -Origin 'trial'
+          if (-not $?) { throw 'should have passed' }
+
+      - name: 2. A GStreamer DLL fails, naming it
+        run: |
+          Set-Content target\debug\gstapp-1.0-0.dll 'x'
+          $message = $null
+          try { .\etc\ci\collect-windows-build.ps1 -Stage "$env:RUNNER_TEMP\s2" -TargetDir debug -Programs 'preck-shell.exe' -Commit $env:GITHUB_SHA -Origin 'trial' } catch { $message = $_.Exception.Message }
+          "message: $message"
+          if (-not $message -or $message -notmatch 'gstapp-1\.0-0\.dll') { throw 'the script did not fail on a GStreamer DLL, or did not name it' }
+          Remove-Item target\debug\gstapp-1.0-0.dll
+
+      - name: 3. An FFmpeg DLL and a GLib DLL fail
+        run: |
+          foreach ($n in 'avcodec-59.dll', 'glib-2.0-0.dll') {
+            Set-Content "target\debug\$n" 'x'
+            $message = $null
+            try { .\etc\ci\collect-windows-build.ps1 -Stage "$env:RUNNER_TEMP\s3-$n" -TargetDir debug -Programs 'preck-shell.exe' -Commit $env:GITHUB_SHA -Origin 'trial' } catch { $message = $_.Exception.Message }
+            "message for ${n}: $message"
+            if (-not $message -or $message -notmatch [regex]::Escape($n)) { throw "the script did not fail on $n, or did not name it" }
+            Remove-Item "target\debug\$n"
+          }
+
+      - name: 4. A program that imports a listed DLL fails (the list is made to hold kernel32.dll, which notepad imports)
+        run: |
+          (Get-Content etc\ci\collect-windows-build.ps1 -Raw).Replace("'orc-*'", "'orc-*', 'kernel32.dll'") | Set-Content "$env:RUNNER_TEMP\collect-modified.ps1"
+          $message = $null
+          try { & "$env:RUNNER_TEMP\collect-modified.ps1" -Stage "$env:RUNNER_TEMP\s4" -TargetDir debug -Programs 'preck-shell.exe' -Commit $env:GITHUB_SHA -Origin 'trial' } catch { $message = $_.Exception.Message }
+          "message: $message"
+          if (-not $message -or $message -notmatch 'preck-shell\.exe imports KERNEL32\.dll') { throw 'the import check did not fail, or did not name the library' }
+
+      - name: 5. A folder named for GStreamer fails
+        run: |
+          # the stage gets the folder from the resources: put it in the repository's resources copy
+          New-Item -ItemType Directory -Force resources\gstreamer-1.0 | Out-Null
+          Set-Content resources\gstreamer-1.0\x.txt 'x'
+          $message = $null
+          try { .\etc\ci\collect-windows-build.ps1 -Stage "$env:RUNNER_TEMP\s5" -TargetDir debug -Programs 'preck-shell.exe' -Commit $env:GITHUB_SHA -Origin 'trial' } catch { $message = $_.Exception.Message }
+          "message: $message"
+          if (-not $message -or $message -notmatch 'gstreamer-1\.0') { throw 'a folder named for GStreamer did not fail the script' }
