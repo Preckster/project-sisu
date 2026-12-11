@@ -701,6 +701,13 @@ fn what_a_child_can_still_do_under_each_piece() {
         })
         .collect();
 
+    // What `--sandbox` is (issue #270) is looked at first and required last, so that its lines
+    // are in the log whatever the older requirements below make of the run.
+    let wrong = not_as_required_as_sandbox(&all, &handle_users);
+    for line in &wrong {
+        println!("probe-requirement|{line}");
+    }
+
     // The plainest piece is what the test token of issue #91 is: it must do here what it does
     // there, or nothing that this probe prints about the others can be trusted.
     let (_, by_itself, launched) = &all[0];
@@ -830,16 +837,30 @@ fn what_a_child_can_still_do_under_each_piece() {
         }
     }
 
-    // What `--sandbox` is (issue #270): the pieces that are turned on. The child was started
-    // by a launcher that was told nothing about the lockdown, as the engine's is. Of each
-    // piece the test requires an answer that only that piece gives: something that Windows
-    // says of the child, or refuses it, because of that piece and of no other. Such an answer
-    // is another one when only that piece is taken out of the list, whatever the other
-    // pieces, the job of issue #87 or the runner do. That it is the piece's is checked here
-    // against the same child under `low`, the plainest piece, which has to answer otherwise.
-    // Every answer that is not as required is printed before the test fails, on a line that
-    // begins `probe-requirement|`.
+    // What `--sandbox` is, last: the answers that were not as required were printed above.
+    assert!(
+        wrong.is_empty(),
+        "as --sandbox, {} answers are not as required: {wrong:#?}",
+        wrong.len()
+    );
+}
+
+/// What is not as required of the child that was started as `--sandbox` starts it (issue #270),
+/// in words; nothing, if everything is.
+///
+/// `--sandbox` is the pieces that are turned on. The child was started by a launcher that was
+/// told nothing about the lockdown, as the engine's is. Of each piece the test requires an
+/// answer that only that piece gives: something that Windows says of the child, or refuses it,
+/// because of that piece and of no other. Such an answer is another one when only that piece is
+/// taken out of the list, whatever the other pieces, the job of issue #87 or the runner do.
+/// That it is the piece's is checked here against the same child under `low`, the plainest
+/// piece, which has to answer otherwise.
+fn not_as_required_as_sandbox(
+    all: &[(&str, Findings, Findings)],
+    handle_users: &[(&str, Findings)],
+) -> Vec<String> {
     let on = "on";
+    let refused = "refused (error 5)";
     let (_, _, plain) = &all[0];
     let (_, _, sandboxed) = all
         .iter()
@@ -973,15 +994,7 @@ fn what_a_child_can_still_do_under_each_piece() {
             ));
         }
     }
-
-    for line in &wrong {
-        println!("probe-requirement|{line}");
-    }
-    assert!(
-        wrong.is_empty(),
-        "as --sandbox, {} answers are not as required: {wrong:#?}",
-        wrong.len()
-    );
+    wrong
 }
 
 /// `--sandbox` with pieces named in the environment: a name that is no piece starts nothing,

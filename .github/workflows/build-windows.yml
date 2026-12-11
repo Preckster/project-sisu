@@ -212,15 +212,104 @@ jobs:
           target\debug\preck-headless.exe smoke --single-process
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --single-process failed' }
 
-      # The same test with the content processes under the test token of issue #91
-      # (docs/decisions/0004-windows-transport.md): at low integrity, where a process
-      # cannot open servoshell. Every handle that a page needs then reaches its content
-      # process through servoshell, and the test reads the integrity levels from outside.
-      - name: Headless smoke test, test token (preck-headless smoke --sandbox)
+      # The same test with the content processes under the pieces of the Windows lockdown that
+      # are turned on (issue #270, docs/design/process-lockdown-windows.md): at low integrity,
+      # where a process cannot open servoshell, each in a job of its own, and under the
+      # mitigation policies that today's engine runs under. Every handle that a page needs
+      # then reaches its content process through servoshell, and the test asks Windows from
+      # outside for the integrity level and the policies of each content process. Until issue
+      # #270 this step ran under the test token of issue #91.
+      - name: Headless smoke test, pieces of the Windows lockdown (preck-headless smoke --sandbox)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: |
           target\debug\preck-headless.exe smoke --sandbox
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox failed' }
+
+      # And once more as a user who is no administrator (issue #270). The runner's own user is
+      # the built-in administrator, whose programs run at high integrity, which a person's
+      # browser does not. A user is made for this step, in the group Users and in no other, on
+      # a machine that is thrown away afterwards; its password is random, stays in this step
+      # and is never printed. servoshell then runs at medium integrity and its content
+      # processes below it. A process that is started for another user inherits the
+      # environment of this one, with this user's folders in it, so the other user's own
+      # folders are put in their place by a script that the other user can read. The step
+      # fails if the test fails, cannot be started, or has not ended after ten minutes: there
+      # is no continue-on-error, and a red step here is a red job.
+      - name: Headless smoke test as a user who is no administrator (preck-headless smoke --sandbox)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $letters = (48..57) + (65..90) + (97..122)
+          $password = -join ($letters | Get-Random -Count 28 | ForEach-Object { [char]$_ })
+          $secure = ConvertTo-SecureString ($password + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name 'precksmoke' -Password $secure -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member 'precksmoke'
+          $credential = [System.Management.Automation.PSCredential]::new('precksmoke', $secure)
+
+          $folder = Join-Path $env:RUNNER_TEMP 'smoke-as-another-user'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $public = 'C:\Users\Public\preck-smoke'
+          New-Item -ItemType Directory -Path $public | Out-Null
+          $script = Join-Path $public 'run.ps1'
+          @'
+          param($Program)
+          $own = [Environment]::GetFolderPath('UserProfile')
+          $env:USERPROFILE = $own
+          $env:LOCALAPPDATA = Join-Path $own 'AppData\Local'
+          $env:APPDATA = Join-Path $own 'AppData\Roaming'
+          $env:TEMP = Join-Path $own 'AppData\Local\Temp'
+          $env:TMP = $env:TEMP
+          $env:USERNAME = [Environment]::UserName
+          "user: $env:USERNAME; profile: $env:USERPROFILE; temp: $env:TEMP (there: $(Test-Path $env:TEMP))"
+          whoami /groups
+          & $Program smoke --sandbox
+          exit $LASTEXITCODE
+          '@ | Set-Content -Path $script
+
+          # The lines are printed as they come, and the test is ended here after ten minutes,
+          # so that a test that waits for ever still leaves what it printed in the log.
+          $outFile = Join-Path $folder 'out.txt'
+          $errFile = Join-Path $folder 'err.txt'
+          $process = Start-Process -FilePath pwsh.exe `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, "$PWD\target\debug\preck-headless.exe" `
+            -Credential $credential -LoadUserProfile -WorkingDirectory 'C:\Users\Public' `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
+          $null = $process.Handle
+          $printed = 0
+          $deadline = (Get-Date).AddMinutes(10)
+          while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+            if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)]; $printed = $lines.Count }
+          }
+          if ($process.HasExited) {
+            $code = "$($process.ExitCode)"
+          } else {
+            & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+            $code = 'no exit code: this step ended it after ten minutes'
+          }
+          Start-Sleep -Seconds 2
+          $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+          if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)] }
+          '--- standard error'
+          Get-Content $errFile -ErrorAction SilentlyContinue
+          "preck-headless smoke --sandbox as a user who is no administrator ended with $code"
+
+          $left = @(Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue)
+          if ($left.Count -gt 0) {
+            $left | Stop-Process -Force
+            throw "The step left $($left.Count) process(es) running; they have been ended."
+          }
+          # The test has to have run as that user, with content processes under the pieces: a
+          # step that passed without those lines would have tested something else.
+          $medium = @($lines | Where-Object { $_ -match 'Mandatory Label\\Medium Mandatory Level' })
+          $passed = @($lines | Where-Object { $_ -match '^smoke: \d+ passed, 0 failed' })
+          $lockdown = @($lines | Where-Object { $_ -match '^ok\s+lockdown: ' })
+          if ($code -ne '0') { throw "preck-headless smoke --sandbox failed as a user who is no administrator ($code)" }
+          if ($medium.Count -eq 0) { throw 'The user that the test ran as is not at medium integrity, so this was not the run of a user who is no administrator' }
+          if ($passed.Count -eq 0 -or $lockdown.Count -eq 0) { throw 'The lines that say that the smoke test and its check of the lockdown passed are not in the output' }
 
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
