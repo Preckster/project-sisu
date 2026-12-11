@@ -228,7 +228,11 @@ jobs:
 
           $log = Join-Path $env:RUNNER_TEMP 'uia-shell.out'
           $err = Join-Path $env:RUNNER_TEMP 'uia-shell.err'
+          # The window is given about:blank. With no address it opens on the new tab page (issue
+          # #78), titled "New tab - Preck", with Reload greyed, so neither the expected tree nor
+          # the press of Reload below would mean what they are meant to.
           $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
+            -ArgumentList 'about:blank' `
             -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
           "preck-shell process: $($shell.Id)"
           $code = 2
