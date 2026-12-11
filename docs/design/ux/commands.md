@@ -30,8 +30,8 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 
 | Name | Label | Windows | Linux | Firefox | Chrome | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `navigation.back` | Back | Alt+Left | Alt+Left | Alt+Left [1] | Alt+Left [2] | Note 1. |
-| `navigation.forward` | Forward | Alt+Right | Alt+Right | Alt+Right [1] | Alt+Right [2] | Note 1. |
+| `navigation.back` | Back | Alt+Left | Alt+Left | Alt+Left (Linux also Ctrl+[) [1] | Alt+Left [2] | Note 1. |
+| `navigation.forward` | Forward | Alt+Right | Alt+Right | Alt+Right (Linux also Ctrl+]) [1] | Alt+Right [2] | Note 1. |
 | `navigation.reload` | Reload | F5, Ctrl+R | F5, Ctrl+R | F5, Ctrl+R [1] | F5, Ctrl+R [2] | |
 | `address.go` | Go to the typed address | Enter | Enter | Not listed [1] | Enter [2] | Note 2. |
 | `address.focus` | Go to the address | Ctrl+L, Alt+D | Ctrl+L, Alt+D | Ctrl+L, Alt+D, F6 [1] | Ctrl+L, Alt+D, F6 [2] | Note 3. |
@@ -43,7 +43,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 
 ## 3. What the notes say
 
-1. **Back and Forward.** Firefox also goes back with Backspace and forward with Shift+Backspace, but only when `browser.backspace_action` is set to 0, which is not the default;[1] it also lists other keys for other systems that this page does not claim for Windows or Linux. Chrome lists only the two Alt keys for Windows and Linux.[2] The shell takes the two that both agree on.
+1. **Back and Forward.** Firefox also goes back with Backspace and forward with Shift+Backspace, but only when `browser.backspace_action` is set to 0, which is not the default;[1] on Linux it also has Ctrl+[ for Back and Ctrl+] for Forward (the page lists them when it is read as Linux, and Firefox's own `browser-sets.inc.xhtml` has them under `#ifdef XP_UNIX`),[1][3] and the page lists other keys for macOS, which this page does not claim. Chrome lists only the two Alt keys for Windows and Linux.[2] The shell takes the two that both agree on, Alt+Left and Alt+Right, on both systems. Ctrl+[ and Ctrl+] are not taken by any command, so they stay free; if a command takes them later, it is a key in its own row, and the tests check it like any other.
 2. **Enter.** Both browsers go to what is typed in the address bar on Enter. Chrome's page says so ("Type a search term + Enter").[2] Firefox's page lists only variants of it (Alt+Enter, Shift+Enter, Ctrl+Enter),[1] and Enter for opening a focused link or bookmark. In the shell Enter is also the second key of "Press the button that has the keyboard" (note 7): in the address field it goes to the address, on a button it presses the button, and elsewhere it does nothing. It is written in this table once, against the command it is the key of in the address field, so that no key is in two rows.
 3. **The address.** Ctrl+L and Alt+D are in both browsers' pages. Both pages also list F6 for it. The shell does not use F6 for it: see section 4.
 4. **Escape.** Both browsers stop loading the page on Escape.[1][2] The shell puts back the address of the page if the address field was edited, or showed a message, and closes the message. **Stopping a load is not there:** the engine's embedding API has no call for it (`docs/shell.md`, "Keys").
@@ -91,7 +91,7 @@ The window has no tabs to open or close, no search in the page, no bookmarks, hi
 | Find in the page | Ctrl+F [1] | Ctrl+F, F3 [2] | Yes |
 | Bookmark this page | Ctrl+D [1] | Ctrl+D [2] | Yes |
 | History | Ctrl+H (sidebar) [1] | Ctrl+H (page) [2] | Yes (the keys; what opens differs) |
-| Downloads | Ctrl+J [1] | Ctrl+J [2] | Yes |
+| Downloads | Ctrl+J (Windows), Ctrl+Shift+Y (Linux) [1][3] | Ctrl+J [2] | Windows only. On Linux Firefox's key is Ctrl+Shift+Y. |
 | Clear browsing data | Ctrl+Shift+Delete [1] | Ctrl+Shift+Delete [2] | Yes |
 | Zoom in, out, reset | Ctrl++, Ctrl+-, Ctrl+0 [1] | Ctrl++, Ctrl+-, Ctrl+0 [2] | Yes |
 | Full screen | F11 [1] | F11 [2] | Yes |
@@ -111,7 +111,8 @@ A key already in the table cannot be given to a second command: the tests fail f
 
 ## 7. Sources
 
-Read on 11 December 2026. The pages change; a key that a page no longer lists is a reason to look again, not a reason to change the table by itself.
+Read on 11 December 2026. The Mozilla page [1] shows different keys depending on the reader's system (it follows the browser's user agent), so the table is written for two readings, Windows and Linux, and a key that differs between them is written for its system only. A script cannot fetch the page (the site asks for a captcha), so whoever checks it must open it in a browser on each system; the keys that differ between Windows and Linux (Ctrl+[ and Ctrl+] for Back and Forward, Ctrl+J or Ctrl+Shift+Y for Downloads) are also checked against Firefox's own source, [3], which gives them for each system (Linux builds define `XP_UNIX`, and `XP_GNOME` for the Downloads key). Google's page [2] is read with its "Windows & Linux" part. The pages change; a key that a page no longer lists is a reason to look again, not a reason to change the table by itself.
 
 - [1] Mozilla Support: "Keyboard shortcuts - Perform common Firefox tasks quickly", https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly. The rows used: Navigation (Back, Forward, Reload, Stop), Current Page (Focus Next Link or Input Field, Focus Previous Link or Input Field, Move to Next Frame, Pop-Up), Miscellaneous (Focus Address Bar), Windows & Tabs, Bookmarks, History and Tools.
 - [2] Google Chrome Help: "Chrome keyboard shortcuts", the "Windows & Linux" part, https://support.google.com/chrome/answer/157179?hl=en&co=GENIE.Platform%3DDesktop. The rows used: Tab & window shortcuts, Google Chrome feature shortcuts (Switch focus to unfocused dialog and all toolbars; Skip to web contents), Address bar shortcuts (Jump to the address bar) and Webpage shortcuts (Reload, Stop the page loading, Browse clickable items).
+- [3] Firefox source, `browser/base/content/browser-sets.inc.xhtml` (the keys `goBackKb2` and `goForwardKb2` under `#ifdef XP_UNIX`, with `[` and `]` in `browser/locales/en-US/browser/browserSets.ftl`; and `key_openDownloads`, with `accel,shift` under `#ifdef XP_GNOME`, and `downloads-shortcut`, which is `Y` for `[linux]` and `J` otherwise), https://github.com/mozilla-firefox/firefox/blob/main/browser/base/content/browser-sets.inc.xhtml. Read on 11 December 2026 as a second source, for the keys that differ on Linux.
