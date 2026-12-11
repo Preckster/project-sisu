@@ -1,0 +1,925 @@
+
+== Section 3: every case ==
+
+| # | What happens | What the person sees | Its first words | Section |
+| --- | --- | --- | --- | --- |
+| 1 | A page is handed protected video to play (before phase 4 of the roadmap) | A line under the toolbar | This browser cannot play protected video yet. | 4 |
+| 2 | A page tries to set up a call, or asks to share the screen (before phase 5 of the roadmap, which is proposed) | A line under the toolbar | This browser cannot make calls yet. / This browser cannot share your screen yet. | 4 |
+| 3 | The tab is sent to a PDF file | A line under the toolbar | This browser cannot show PDF files yet. | 4 |
+| 4 | A site that the list in the browser names as refusing this browser by name | A line under the toolbar | mail.example turned this browser away when this version was made. | 4, 11 |
+| 5 | A site refuses this browser by name, and the list does not name it | Nothing from the browser: it cannot tell (NM2). The person reports it from the site button | The site says that this browser is not supported | 4, 9 |
+| 6 | The person types an address of a kind the browser cannot open | The Enter line of the address field | This browser cannot open `ftp` addresses. | 4 |
+| 7 | A page sends the tab to such an address | A line under the toolbar; the tab stays on the page | This browser cannot open `mailto` addresses. | 4 |
+| 8 | The name of the host cannot be looked up | A page of ours, once the engine tells this case from others (NP7); until then, the page of row 18 | example.org could not be found | 5 |
+| 9 | The computer has no network | The same | This computer is not connected to a network | 5 |
+| 10 | The host does not answer | The same | example.org did not answer | 5 |
+| 11 | The connection breaks off while the page arrives | The same | The connection to example.org broke off | 5 |
+| 12 | The site answers every request by pointing elsewhere | A page of ours | example.org kept sending this browser elsewhere | 5 |
+| 13 | The site's answer cannot be read | A page of ours | The answer from example.org could not be read | 5 |
+| 14 | The site answers with an error and sends no page | A page of ours, once the engine tells the window of such an answer (NP7); until then the tab shows the empty answer | example.org answered with an error and no page | 5 |
+| 15 | The address names a port that browsers do not connect to | A page of ours | This address cannot be opened | 5 |
+| 16 | A `file:` address names no file that can be read | A page of ours | This file could not be opened | 5 |
+| 17 | The part of the browser that shows the page stops | A page of ours | This page stopped working | 5 |
+| 18 | The load fails and the engine gives no reason that has a row above | A page of ours | This page could not be loaded | 5 |
+| 19 | The site's certificate cannot be checked | A warning, with the way back first | This browser could not check that this is really example.org | 6 |
+| 20 | A name typed without `https://` does not answer with encryption | The page that asks | example.org could not be reached with encryption | 7 |
+| 21 | An `http:` address, where encryption is tried first, does not answer with encryption | The page that asks | example.org could not be reached with encryption | 7 |
+| 22 | A page is slow to load | The reload button is a stop button, and a thin line under the toolbar moves | Stop | 8.1 |
+| 23 | The blocker stops a request of the page | No message. The number on the site button, and the list behind "Show" | (the site button's words) | 8.2 |
+| 24 | A page asks for something without a click, and is refused quietly | No message. A row in the site button's panel | (the words of permission prompts) | 8.2 |
+| 25 | A dangerous site | Nothing: the browser has no protection of that kind yet, and says so where it is asked | (none yet) | 8.3 |
+| 26 | The whole browser stops | At the next start, the question of #177. Not this document's | (the words of #177) | 8.2 |
+
+== Section 4.2: the sentences of the line ==
+
+| What the browser cannot do | The line reads | Its buttons | Shown when | Not shown when | In the roadmap |
+| --- | --- | --- | --- | --- | --- |
+| Play protected video | This browser cannot play protected video yet. | "Close" | The page was handed protected media to play | The page asked whether protected video is supported | phase 4 |
+| Make calls | This browser cannot make calls yet. | "Close" | The page tried to set up a call within five seconds of a click or a key press on it | The page looked for the feature, or tried with no click or key press | phase 5 (proposed) |
+| Share the screen | This browser cannot share your screen yet. | "Close" | The page asked to share the screen within five seconds of a click or a key press on it | The page looked for the feature, or asked with no click or key press | phase 5 (proposed) |
+| Show PDF files | This browser cannot show PDF files yet. | "Close" | The tab was sent to a PDF file | A PDF file is offered as a download | not placed in a phase |
+| Open a kind of address | This browser cannot open `mailto` addresses. | "Copy the address", "Close" | A page sends the tab to an address of that kind | A part of a page asks for such an address: that is the page's matter | not planned |
+| Get into a site that refuses it by name | mail.example turned this browser away when this version was made. | "Close" | The list in the browser names the site, with the cause "refuses this browser" | The site is not on that list: the browser reads no page to guess | a privacy commitment: such sites are contacted and listed |
+| The same, once the site has been written to | bank.example turned this browser away when this version was made. Its owners have been asked to stop. | "Close" | The row's state is "site contacted" |  |  |
+
+== Section 4.2: kinds of address ==
+
+| The address | The browser | The sentence |
+| --- | --- | --- |
+| `ftp://files.example/a.zip` | cannot open it | This browser cannot open `ftp` addresses. |
+| `mailto:ana@example.org` | cannot open it | This browser cannot open `mailto` addresses. |
+| `TEL:112` | cannot open it | This browser cannot open `tel` addresses. |
+| `magnet:?xt=urn:btih:abc` | cannot open it | This browser cannot open `magnet` addresses. |
+| `view-source:https://example.org/` | cannot open it | This browser cannot open `view-source` addresses. |
+| `steam://run/440` | cannot open it | This browser cannot open `steam` addresses. |
+| `https://example.org/` | has another rule for it |  |
+| `about:settings` | has another rule for it |  |
+| `javascript:alert(1)` | has another rule for it |  |
+| `example.org` | has another rule for it |  |
+| `localhost:8080` | has another rule for it |  |
+
+== Section 4.3: lines, worked ==
+
+| # | Site | What happens | The line |
+| --- | --- | --- | --- |
+| 1 | `films.example` | A page asks whether protected video is supported, and plays nothing | none |
+| 2 | `films.example` | The page is handed protected video to play | This browser cannot play protected video yet. |
+| 3 | `films.example` | The same, after the person closed the line on this site earlier | none |
+| 4 | `other.example` | Another site does the same | This browser cannot play protected video yet. |
+| 5 | `meet.example` | A page looks for the call feature while it loads, with no click | none |
+| 6 | `meet.example` | The person presses "Join", and the page tries to set up a call | This browser cannot make calls yet. |
+| 7 | `meet.example` | Then the person presses "Share screen" | This browser cannot make calls yet. |
+| 8 | `meet.example` | The person closes the line | This browser cannot share your screen yet. |
+| 9 | `docs.example` | The person clicks a link to a PDF file | This browser cannot show PDF files yet. |
+| 10 | `www.mail.example` | A page of a site that the list names as refusing this browser | mail.example turned this browser away when this version was made. |
+| 11 | `bank.example` | A site on the list, written to, that also needs protected video | bank.example turned this browser away when this version was made. Its owners have been asked to stop. |
+| 12 | `shop.example` | A site whose row in the list is fixed | none |
+| 13 | `video.example` | A site on the list for another cause than refusing | none |
+| 14 | `example.org` | The person clicks a link to an e-mail address | This browser cannot open `mailto` addresses. |
+| 15 | `example.org` | The person closes that line, and clicks a link to a telephone number | This browser cannot open `tel` addresses. |
+| 16 | `example.org` | The person clicks a link to another site | none |
+
+== Section 4.4: the line, drawn ==
+
++------------------------------------------------------------------------------+
+| This browser cannot play protected video yet.                      [ Close ] |
++------------------------------------------------------------------------------+
+
++------------------------------------------------------------------------------+
+| bank.example turned this browser away when this version was made.  [ Close ] |
+| Its owners have been asked to stop.                                          |
++------------------------------------------------------------------------------+
+
++------------------------------------------------------------------------------+
+| This browser cannot open `mailto` addresses.  [ Copy the address ] [ Close ] |
++------------------------------------------------------------------------------+
+
+== Section 5.2: pages for a load that failed ==
+
+| Kind | Heading | What happened | What to try | Buttons |
+| --- | --- | --- | --- | --- |
+| name | example.org could not be found | The name example.org could not be looked up. It may be misspelt, or this computer may have no connection. | Check the address for typing mistakes, and check that this computer is connected to a network. If the site opens in another browser on this computer, report the site. | "Try again", "Report this site" |
+| offline | This computer is not connected to a network | No network was found, so nothing could be loaded. | Connect to a network, then try again. | "Try again" |
+| connect | example.org did not answer | This browser asked example.org for the page and got no answer. The site may be down, or something on the network may be in the way. | Try again in a little while. If the site opens in another browser on this computer, report the site. | "Try again", "Report this site" |
+| cut | The connection to example.org broke off | The connection ended before the page had arrived. | Try again. If it keeps happening here and not in another browser, report the site. | "Try again", "Report this site" |
+| redirect | example.org kept sending this browser elsewhere | The site answered each request by pointing to another address, and never with a page. That is usually a fault of the site. | Try again later. If it keeps happening here and not in another browser, report the site. | "Try again", "Report this site" |
+| unreadable | The answer from example.org could not be read | The site answered, but not in a form that this browser understands. The fault may be this browser's. | If the page opens in another browser, report the site. | "Try again", "Report this site" |
+| empty | example.org answered with an error and no page | The site's answer was the number 404, which means that there is no page at this address, and it sent nothing to show. | Check the address. If the page opens in another browser, report the site: some sites turn away browsers they do not know. | "Try again", "Report this site" |
+| port | This address cannot be opened | The address has :25 after the name of the site. That is a port number which browsers do not connect to, because it is used for other things than web pages. | Check the address. | none |
+| file | This file could not be opened | There is no file with this name in this folder, or this browser is not allowed to read it. | Check the name of the file and of the folder. | "Try again" |
+| crash | This page stopped working | The part of the browser that was showing this page has stopped. The fault is this browser's. | Try again. If it happens again on this page, report the site. | "Try again", "Report this site" |
+| unknown | This page could not be loaded | This browser could not tell why. | Check the address, and check that this computer is connected to a network. Then try again. If it keeps happening here and not in another browser, report the site. | "Try again", "Report this site" |
+
+== Section 5.3: what a number means ==
+
+| The site's answer | What happened reads |
+| --- | --- |
+| 403 | The site's answer was the number 403, which means that the site will not show this page to this browser or to you, and it sent nothing to show. |
+| 404 | The site's answer was the number 404, which means that there is no page at this address, and it sent nothing to show. |
+| 410 | The site's answer was the number 410, which means that the page has been taken away, and it sent nothing to show. |
+| 429 | The site's answer was the number 429, which means that the site was asked too often, and it sent nothing to show. |
+| 500 | The site's answer was the number 500, which means that something went wrong on the site's side, and it sent nothing to show. |
+| 503 | The site's answer was the number 503, which means that something went wrong on the site's side, and it sent nothing to show. |
+| 418 | The site's answer was the number 418, and it sent nothing to show. |
+
+== Section 5.4: what the engine says today ==
+
+| The engine's name for it | Becomes | Note |
+| --- | --- | --- |
+| `LoadCancelled` | no page | No page: the next load shows one |
+| `SslValidation` | certificate warning | The warning of section 6, or the page that asks where NH6 says so; not a page of this section |
+| `Crash` | the page "crash" |  |
+| `UnsupportedScheme` | line | The line of section 4, with the kind of address; the tab stays on the page it was on |
+| `CorsGeneral` | the page "unknown" | Belongs to a part of a page |
+| `CrossOriginResponse` | the page "unknown" | Belongs to a part of a page |
+| `CorsCredentials` | the page "unknown" | Belongs to a part of a page |
+| `CorsAllowMethods` | the page "unknown" | Belongs to a part of a page |
+| `CorsAllowHeaders` | the page "unknown" | Belongs to a part of a page |
+| `CorsMethod` | the page "unknown" | Belongs to a part of a page |
+| `CorsAuthorization` | the page "unknown" | Belongs to a part of a page |
+| `CorsHeaders` | the page "unknown" | Belongs to a part of a page |
+| `ConnectionFailure` | the page "unknown" | The engine uses it where the body of a request could not be sent |
+| `RedirectError` | the page "unknown" | The engine uses it for one request that was sent elsewhere and may not follow, which is no fault that a page of ours can name |
+| `TooManyRedirects` | the page "redirect" |  |
+| `TooManyInFlightKeepAliveRequests` | the page "unknown" | Belongs to a part of a page |
+| `InvalidMethod` | the page "unknown" |  |
+| `ResourceLoadError` | the page "unknown" | A text and no kind: a file that is missing, an address that cannot be read. "file" for a `file:` address |
+| `ContentSecurityPolicy` | the page "unknown" | A rule that a page set forbade the load; which page, the engine does not say |
+| `Nosniff` | the page "unreadable" |  |
+| `MimeType` | the page "unreadable" |  |
+| `SubresourceIntegrity` | the page "unknown" | Belongs to a part of a page |
+| `MixedContent` | the page "unknown" | Belongs to a part of a page |
+| `CacheError` | the page "unknown" |  |
+| `InvalidPort` | the page "port" |  |
+| `WebsocketConnectionFailure` | the page "unknown" | Belongs to a part of a page |
+| `LocalDirectoryError` | the page "unknown" | A folder of this computer was asked for, and the engine does not list folders as it is set |
+| `PartialResponseToNonRangeRequestError` | the page "unreadable" |  |
+| `ProtocolHandlerSubstitutionError` | the page "unknown" |  |
+| `BlobURLStoreError` | the page "unknown" |  |
+| `HttpError` | the page "unknown" | A text of the HTTP library and no kind: a name that was not found, a refusal, a wait that ran out and a connection that broke off all arrive like this. The pages "name", "offline", "connect" and "cut" wait for the engine to tell them apart, and the page "empty" waits for it to tell the window of an answer with nothing in it |
+| `DecompressionError` | the page "unreadable" |  |
+
+== Section 5.5: a page, drawn ==
+
++------------------------------------------------------------------------------+
+| The answer from example.org could not be read                                |
+|                                                                              |
+| The site answered, but not in a form that this browser understands. The      |
+| fault may be this browser's.                                                 |
+| If the page opens in another browser, report the site.                       |
+|                                                                              |
+| [ Try again ]   [ Report this site ]   [ Details ]                           |
++------------------------------------------------------------------------------+
+
++------------------------------------------------------------------------------+
+| The answer from example.org could not be read                                |
+|                                                                              |
+| The site answered, but not in a form that this browser understands. The      |
+| fault may be this browser's.                                                 |
+| If the page opens in another browser, report the site.                       |
+|                                                                              |
+| [ Try again ]   [ Report this site ]   [ Details ]                           |
+|   What the browser's engine reported, in its own words:                      |
+|   Decompression error                                                        |
++------------------------------------------------------------------------------+
+
++------------------------------------------------------------------------------+
+| This address cannot be opened                                                |
+|                                                                              |
+| The address has :25 after the name of the site. That is a port number which  |
+| browsers do not connect to, because it is used for other things than web     |
+| pages.                                                                       |
+| Check the address.                                                           |
++------------------------------------------------------------------------------+
+
+== Section 6.2: certificate warnings, worked ==
+
+| # | Host | The site has asked always to be reached with encryption | Window | The reason reads | Last under "More" |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `example.org` | no | ordinary | Its certificate is not valid today: it runs from 3 March 2026 to 3 June 2026. This computer's clock says that today is 11 December 2026. If that is wrong, set the clock and try again. | The button "Open example.org anyway", which holds until you close the browser |
+| 2 | `example.org` | no | ordinary | Its certificate was issued for another name: other.example. | The button "Open example.org anyway", which holds until you close the browser |
+| 3 | `router.home.arpa` | no | ordinary | Its certificate was issued by the site itself, so nobody vouches for it. | The button "Open router.home.arpa anyway", which holds until you close the browser |
+| 4 | `example.org` | no | private | Its certificate was issued by someone this computer does not know: Corporate Filter CA. | The button "Open example.org anyway", which holds until the last private window is closed |
+| 5 | `example.org` | no | ordinary | Its certificate was refused. | The button "Open example.org anyway", which holds until you close the browser |
+| 6 | `bank.example` | yes | ordinary | Its certificate was issued by someone this computer does not know: Corporate Filter CA. | No button: there is no way past |
+| 7 | `bank.example` | yes | private | Its certificate is not valid today: it runs from 3 March 2026 to 3 June 2026. This computer's clock says that today is 11 December 2026. If that is wrong, set the clock and try again. | No button: there is no way past |
+
+384 warnings were worked for the rules under the table.
+
+== Section 6.3: the warning, drawn ==
+
++------------------------------------------------------------------------------+
+| This browser could not check that this is really example.org                 |
+|                                                                              |
+| A site proves who it is with a certificate. The one that arrived could not   |
+| be checked, so this may be another computer standing in for example.org, or  |
+| the site may be set up wrongly.                                              |
+| Its certificate is not valid today: it runs from 3 March 2026 to 3 June      |
+| 2026. This computer's clock says that today is 11 December 2026. If that is  |
+| wrong, set the clock and try again.                                          |
+| Nothing of yours has been sent to it.                                        |
+|                                                                              |
+| [ Go back ]   [ Try again ]   [ More ]                                       |
++------------------------------------------------------------------------------+
+
++------------------------------------------------------------------------------+
+| This browser could not check that this is really example.org                 |
+|                                                                              |
+| A site proves who it is with a certificate. The one that arrived could not   |
+| be checked, so this may be another computer standing in for example.org, or  |
+| the site may be set up wrongly.                                              |
+| Its certificate is not valid today: it runs from 3 March 2026 to 3 June      |
+| 2026. This computer's clock says that today is 11 December 2026. If that is  |
+| wrong, set the clock and try again.                                          |
+| Nothing of yours has been sent to it.                                        |
+|                                                                              |
+| [ Go back ]   [ Try again ]   [ More ]                                       |
+|   The certificate that arrived: issued to example.org, www.example.org, by   |
+|   Example Trust Services, valid from 3 March 2026 to 3 June 2026.            |
+|   If example.org opens without a warning in another browser on this          |
+|   computer, report the site.                                                 |
+|   [ Report this site ]                                                       |
+|   If you go on, this browser accepts this certificate for example.org until  |
+|   you close the browser. Whoever is standing in for the site could read and  |
+|   change what you send and receive, passwords included.                      |
+|   [ Open example.org anyway ]                                                |
++------------------------------------------------------------------------------+
+
++------------------------------------------------------------------------------+
+| This browser could not check that this is really bank.example                |
+|                                                                              |
+| A site proves who it is with a certificate. The one that arrived could not   |
+| be checked, so this may be another computer standing in for bank.example, or |
+| the site may be set up wrongly.                                              |
+| Its certificate was issued by someone this computer does not know: Corporate |
+| Filter CA.                                                                   |
+| Nothing of yours has been sent to it.                                        |
+|                                                                              |
+| [ Go back ]   [ Try again ]   [ More ]                                       |
+|   The certificate that arrived: issued to bank.example, by Corporate Filter  |
+|   CA, valid from 3 March 2026 to 3 June 2026.                                |
+|   If bank.example opens without a warning in another browser on this         |
+|   computer, report the site.                                                 |
+|   [ Report this site ]                                                       |
+|   bank.example has told browsers never to open it without a certificate that |
+|   can be checked, so there is no way past this page.                         |
++------------------------------------------------------------------------------+
+
+== Section 7.2: without encryption, worked ==
+
+| # | How the address arrived | Host | `connections.https_only` | The site has asked always to be reached with encryption | The try with encryption meets | Agreed for, in this kind of window | What happens |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | typed with no scheme | `example.org` | off | no | an answer | nobody | loaded with encryption |
+| 2 | typed with no scheme | `example.org` | off | no | no answer | nobody | the page that asks |
+| 3 | typed with no scheme | `example.org` | off | no | a certificate that cannot be checked | nobody | the certificate warning |
+| 4 | typed with no scheme | `example.org` | off | no | none is made | `example.org` | loaded without encryption (the person agreed earlier) |
+| 5 | typed with no scheme | `example.org` | off | no | no answer | `example.net`, `www.example.org` | the page that asks |
+| 6 | `https:` in the address | `example.org` | on | no | no answer | `example.org` | a page that says it could not be loaded |
+| 7 | `https:` in the address | `example.org` | off | no | a certificate that cannot be checked | nobody | the certificate warning |
+| 8 | `http:` in the address | `example.org` | off | no | none is made | nobody | loaded without encryption |
+| 9 | `http:` in the address | `example.org` | on | no | an answer | nobody | loaded with encryption |
+| 10 | `http:` in the address | `example.org` | on | no | no answer | nobody | the page that asks |
+| 11 | `http:` in the address | `example.org` | on | no | a certificate that cannot be checked | nobody | the page that asks |
+| 12 | `http:` in the address | `example.org` | on | no | none is made | `example.org` | loaded without encryption (the person agreed earlier) |
+| 13 | `http:` in the address | `localhost` | on | no | none is made | nobody | loaded without encryption (never asked about: this computer) |
+| 14 | `http:` in the address | `192.168.1.1` | on | no | none is made | nobody | loaded without encryption (never asked about: the local network) |
+| 15 | `http:` in the address | `printer` | on | no | none is made | nobody | loaded without encryption (never asked about: the local network) |
+| 16 | `http:` in the address | `203.0.113.7` | on | no | no answer | nobody | the page that asks |
+| 17 | `http:` in the address | `203.0.113.7` | off | no | none is made | nobody | loaded without encryption |
+| 18 | `http:` in the address | `bank.example` | off | yes | an answer | nobody | loaded with encryption |
+| 19 | `http:` in the address | `bank.example` | off | yes | no answer | nobody | a page that says it could not be loaded |
+| 20 | typed with no scheme | `bank.example` | on | yes | no answer | `bank.example` | a page that says it could not be loaded |
+| 21 | `http:` in the address | `bank.example` | on | yes | a certificate that cannot be checked | nobody | the certificate warning |
+
+5,472 navigations were worked for the rules under the table.
+
+== Section 7.3: hosts that are never asked about ==
+
+| Host | Counts as | Asked about, where encryption is tried first |
+| --- | --- | --- |
+| `localhost` | this computer | no |
+| `LOCALHOST` | this computer | no |
+| `localhost.` | this computer | no |
+| `app.localhost` | this computer | no |
+| `127.0.0.1` | this computer | no |
+| `127.255.255.254` | this computer | no |
+| `[::1]` | this computer | no |
+| `10.0.0.5` | the local network | no |
+| `10.255.255.255` | the local network | no |
+| `172.16.0.1` | the local network | no |
+| `172.31.255.255` | the local network | no |
+| `192.168.0.1` | the local network | no |
+| `192.168.255.255` | the local network | no |
+| `169.254.10.2` | the local network | no |
+| `[fc00::1]` | the local network | no |
+| `[FD00::1]` | the local network | no |
+| `[fe80::1]` | the local network | no |
+| `[febf::1]` | the local network | no |
+| `printer` | the local network | no |
+| `Printer` | the local network | no |
+| `nas.local` | the local network | no |
+| `nas.local.` | the local network | no |
+| `router.home.arpa` | the local network | no |
+| `build.internal` | the local network | no |
+| `site.test` | the local network | no |
+| `9.255.255.255` | public | yes |
+| `11.0.0.1` | public | yes |
+| `126.0.0.1` | public | yes |
+| `128.0.0.1` | public | yes |
+| `172.15.255.255` | public | yes |
+| `172.32.0.1` | public | yes |
+| `192.167.1.1` | public | yes |
+| `192.169.1.1` | public | yes |
+| `169.253.1.1` | public | yes |
+| `169.255.1.1` | public | yes |
+| `203.0.113.7` | public | yes |
+| `[2001:db8::1]` | public | yes |
+| `[fec0::1]` | public | yes |
+| `[fb00::1]` | public | yes |
+| `[fd::1]` | public | yes |
+| `example.org` | public | yes |
+| `localhost.example.org` | public | yes |
+| `local.example` | public | yes |
+| `site.contest` | public | yes |
+| `home.arpa.example` | public | yes |
+| `example.dev` | public | yes |
+| `ns.example.arpa` | public | yes |
+| `a.localhost.example.org` | public | yes |
+| `www.test.example.org` | public | yes |
+| `10.1.2.3.example.org` | public | yes |
+| `0.0.0.0` | public | yes |
+| `100.64.0.1` | public | yes |
+| `170.254.1.1` | public | yes |
+| `173.16.0.1` | public | yes |
+| `193.168.1.1` | public | yes |
+| `198.168.1.1` | public | yes |
+| `[fe7f::1]` | public | yes |
+| `[fd0::1]` | public | yes |
+
+== Section 7.4: the page that asks, drawn ==
+
++------------------------------------------------------------------------------+
+| example.org could not be reached with encryption                             |
+|                                                                              |
+| This browser asked for https://example.org and got no answer. The site may   |
+| have no encryption, or someone on the network may be blocking it.            |
+| You typed no http:// or https://, so this browser tried encryption first.    |
+| Without encryption, anyone on the network between you and this site can read |
+| and change what you send and receive.                                        |
+| If you open it, this browser goes on opening example.org without encryption  |
+| until you close the browser.                                                 |
+|                                                                              |
+| [ Go back ]   [ Try again ]   [ Open http://example.org without encryption ] |
+|   If https://example.org opens in another browser on this computer, report   |
+|   the site.                                                                  |
+|   [ Report this site ]                                                       |
++------------------------------------------------------------------------------+
+
++------------------------------------------------------------------------------+
+| example.org could not be reached with encryption                             |
+|                                                                              |
+| This browser asked for https://example.org, and the certificate that arrived |
+| could not be checked. The site may have no working encryption, or someone on |
+| the network may be standing in for it.                                       |
+| You are asked because this browser is set to try encryption first.           |
+| Without encryption, anyone on the network between you and this site can read |
+| and change what you send and receive.                                        |
+| If you open it, this browser goes on opening example.org without encryption  |
+| until the last private window is closed.                                     |
+|                                                                              |
+| [ Go back ]   [ Try again ]   [ Open http://example.org without encryption ] |
+|   If https://example.org opens in another browser on this computer, report   |
+|   the site.                                                                  |
+|   [ Report this site ]                                                       |
++------------------------------------------------------------------------------+
+
+== Section 9.2: the parts of a report ==
+
+| Part | In the report | Its line | Where the browser has it from |
+| --- | --- | --- | --- |
+| What kind of report it is | always | A site does not work | How the report page was opened |
+| The host of the page | always | Site: {host} | The address of the tab the report was opened from, at that moment |
+| What goes wrong | always; "not said" until a choice is made | Problem: {problem} | The person's choice on the report page |
+| A description | only if the person writes one | Description: {description} | What the person types, as one line of at most 1,000 characters |
+| What the browser showed | only when a line of section 4, a page of ours or a warning was on screen in that tab | The browser showed: {sentence} | The line or the heading that was on screen: a sentence of this document |
+| The browser's version and the kind of computer | always | Browser: version {version}, {platform} | The running browser. The kind of computer is the one a download of an update names (own requests, request O3) |
+| The protection mode and its three working settings | always | Protection: {mode}; cookies of embedded sites {cookies}; pages without encryption {http}; site data at close {close} | The settings, as they stand |
+| Whether blocking is on for the site | always: "on", "off for this site", "off for all sites" or "not working" | Blocking on this site: {blocking} | The stored switch for that site and the one in Settings, and whether the blocker's lists were loaded |
+| The address of the page | only if ticked | Page: {address} | The tab's address, shortened as section 9.5 shows |
+| What was blocked on the page | only if ticked; the tick is there only when something was blocked | Blocked on this page: {count} | The list behind "Show" in the site button's panel, as it stood when the report was opened: each different address once, shortened, 200 at most, and then "and {n} more that are not listed" |
+| The date of the blocker's lists | only if ticked; the tick is there only when lists are in use | Blocker's lists: of {date} | The date of the lists file in use (rule BF4 of the blocker's lists) |
+| What the page asked for and did not get | only if ticked; the tick is there only when there is such a thing | Asked for and not got: {kinds} | The rows "asked, not answered" of the site button's panel for that document |
+| The engine's own words about a failure | only if ticked; the tick is there only when there are any | The engine reported: {text} | What stands behind "Details" on the page of ours or under "More" on the warning: one line of at most 1,000 characters, with each address in it shortened |
+
+== Section 9.3: the report page, as it opens ==
+
++------------------------------------------------------------------------------+
+| Report a site that does not work                                             |
+|                                                                              |
+| Nothing on this page is sent anywhere. You make the report here, copy it,    |
+| and post it yourself in a public form.                                       |
+|                                                                              |
+| What goes wrong?                                                             |
+|   ( ) The page stays blank or does not load                                  |
+|   ( ) Part of the page is missing or looks wrong                             |
+|   ( ) Buttons, forms or menus do not respond                                 |
+|   ( ) Video or sound does not play                                           |
+|   ( ) I cannot sign in                                                       |
+|   ( ) The site says that this browser is not supported                       |
+|   ( ) The page is very slow                                                  |
+|   ( ) Something else                                                         |
+| Describe it, if you like                                                     |
+|   [                                                                        ] |
+|   Leave out passwords, names and anything else that is private: the form is  |
+|   public.                                                                    |
+| Add to the report                                                            |
+|   [ ] The address of the page: its path stays, and what follows a ? or a #   |
+|       is left out                                                            |
+|   [ ] The addresses that were blocked on this page, each without what        |
+|       follows a ? or a #                                                     |
+|   [ ] The date of the blocker's lists in use                                 |
+|   [ ] What this page asked for and did not get                               |
+|                                                                              |
+| The report, in full                                                          |
+|   : A site does not work                                                     |
+|   : Site: www.example.org                                                    |
+|   : Problem: not said                                                        |
+|   : Browser: version 1.4.2, windows-x86_64                                   |
+|   : Protection: Privacy first; cookies of embedded sites blocked; pages      |
+|   : without encryption asked about; site data at close deleted               |
+|   : Blocking on this site: on                                                |
+|   This is everything. Nothing is added when you copy it, and this browser    |
+|   keeps no copy.                                                             |
+| [ Copy the report ]                                                          |
+|   This opens a page of code.example in a new tab, and sends it nothing of    |
+|   the report. To post there you need an account with it. What you post can   |
+|   be read by everyone, under your account's name.                            |
+| [ Open the public form ]                                                     |
+|   The sites that are known not to work yet, and why. Opening it loads a page |
+|   of code.example in a new tab.                                              |
+| [ Open the public list of sites ]                                            |
++------------------------------------------------------------------------------+
+
+== Section 9.3: the report page, filled in ==
+
++------------------------------------------------------------------------------+
+| Report a site that does not work                                             |
+|                                                                              |
+| Nothing on this page is sent anywhere. You make the report here, copy it,    |
+| and post it yourself in a public form.                                       |
+|                                                                              |
+| What goes wrong?                                                             |
+|   ( ) The page stays blank or does not load                                  |
+|   (o) Part of the page is missing or looks wrong                             |
+|   ( ) Buttons, forms or menus do not respond                                 |
+|   ( ) Video or sound does not play                                           |
+|   ( ) I cannot sign in                                                       |
+|   ( ) The site says that this browser is not supported                       |
+|   ( ) The page is very slow                                                  |
+|   ( ) Something else                                                         |
+| Describe it, if you like                                                     |
+|   [ The price list under the picture is empty.                             ] |
+|   Leave out passwords, names and anything else that is private: the form is  |
+|   public.                                                                    |
+| Add to the report                                                            |
+|   [x] The address of the page: its path stays, and what follows a ? or a #   |
+|       is left out                                                            |
+|   [ ] The addresses that were blocked on this page, each without what        |
+|       follows a ? or a #                                                     |
+|   [x] The date of the blocker's lists in use                                 |
+|   [ ] What this page asked for and did not get                               |
+|                                                                              |
+| The report, in full                                                          |
+|   : A site does not work                                                     |
+|   : Site: www.example.org                                                    |
+|   : Problem: Part of the page is missing or looks wrong                      |
+|   : Description: The price list under the picture is empty.                  |
+|   : Browser: version 1.4.2, windows-x86_64                                   |
+|   : Protection: Privacy first; cookies of embedded sites blocked; pages      |
+|   : without encryption asked about; site data at close deleted               |
+|   : Blocking on this site: on                                                |
+|   : Page: https://www.example.org/guide/start                                |
+|   : Blocker's lists: of 2 March 2027                                         |
+|   This is everything. Nothing is added when you copy it, and this browser    |
+|   keeps no copy.                                                             |
+| [ Copy the report ]                                                          |
+|   This opens a page of code.example in a new tab, and sends it nothing of    |
+|   the report. To post there you need an account with it. What you post can   |
+|   be read by everyone, under your account's name.                            |
+| [ Open the public form ]                                                     |
+|   The sites that are known not to work yet, and why. Opening it loads a page |
+|   of code.example in a new tab.                                              |
+| [ Open the public list of sites ]                                            |
++------------------------------------------------------------------------------+
+
+== Section 9.3: the report page, opened from About ==
+
++------------------------------------------------------------------------------+
+| Report a problem with this browser                                           |
+|                                                                              |
+| Nothing on this page is sent anywhere. You make the report here, copy it,    |
+| and post it yourself in a public form.                                       |
+|                                                                              |
+| What goes wrong?                                                             |
+|   ( ) The browser closed by itself or stopped responding                     |
+|   ( ) Something in the browser's own windows looks wrong or does not respond |
+|   (o) A setting does not do what its sentence says                           |
+|   ( ) Something else                                                         |
+| Describe it, if you like                                                     |
+|   [                                                                        ] |
+|   Leave out passwords, names and anything else that is private: the form is  |
+|   public.                                                                    |
+|                                                                              |
+| The report, in full                                                          |
+|   : A problem with the browser                                               |
+|   : Problem: A setting does not do what its sentence says                    |
+|   : Browser: version 1.4.2, windows-x86_64                                   |
+|   This is everything. Nothing is added when you copy it, and this browser    |
+|   keeps no copy.                                                             |
+| [ Copy the report ]                                                          |
+|   This opens a page of code.example in a new tab, and sends it nothing of    |
+|   the report. To post there you need an account with it. What you post can   |
+|   be read by everyone, under your account's name.                            |
+| [ Open the public form ]                                                     |
+|   If you have found a security problem, do not post it in the public form,   |
+|   where everyone can read it. Report it in the private form. That form is    |
+|   another page of code.example: it opens in a new tab, and it needs an       |
+|   account with it too.                                                       |
+| [ Open the private form ]                                                    |
++------------------------------------------------------------------------------+
+
+== Section 9.4: report 1 ==
+
+A site does not work
+Site: www.example.org
+Problem: not said
+Browser: version 1.4.2, windows-x86_64
+Protection: Privacy first; cookies of embedded sites blocked; pages without encryption asked about; site data at close deleted
+Blocking on this site: on
+
+== Section 9.4: report 2 ==
+
+A site does not work
+Site: www.example.org
+Problem: Part of the page is missing or looks wrong
+Description: The price list under the picture is empty.
+Browser: version 1.4.2, windows-x86_64
+Protection: Privacy first; cookies of embedded sites blocked; pages without encryption asked about; site data at close deleted
+Blocking on this site: on
+Page: https://www.example.org/guide/start
+Blocked on this page: 11 requests
+  https://tracker.example/pixel.gif
+  https://tracker.example/collect
+  wss://live.tracker.example/socket
+  https://ads.example.net/banner.js
+  https://cdn.example.net/track.js
+  https://ads.example.net/frame.html
+  https://stats.example.com/analytics.js
+Blocker's lists: of 2 March 2027
+Asked for and not got: the location
+
+== Section 9.4: report 3 ==
+
+A site does not work
+Site: example.org
+Problem: The page stays blank or does not load
+The browser showed: The answer from example.org could not be read
+Browser: version 1.4.2, windows-x86_64
+Protection: User-friendly; cookies of embedded sites kept apart; pages without encryption opened; site data at close kept
+Blocking on this site: on
+The engine reported: Decompression error
+
+== Section 9.4: report 4 ==
+
+A problem with the browser
+Problem: A setting does not do what its sentence says
+Description: "Stronger focus outline" is on, and the outline in the settings is as thin as before.
+Browser: version 1.4.2, windows-x86_64
+
+== Section 9.4: how many were tried ==
+
+384 reports were built from one page with words planted in its address, its blocked requests, the date of its lists, what it asked for, the engine's words, the description and the sentence shown.
+
+== Section 9.5: addresses, shortened ==
+
+| The address | In a report |
+| --- | --- |
+| `https://www.example.org/guide/start` | `https://www.example.org/guide/start` |
+| `https://www.example.org/search?q=my+illness` | `https://www.example.org/search` |
+| `https://www.example.org/account#orders` | `https://www.example.org/account` |
+| `https://ana:pw@www.example.org/` | `https://www.example.org/` |
+| `https://www.example.org/reset/8f3a9c?token=abc` | `https://www.example.org/reset/8f3a9c` |
+| `http://ana:pw@192.168.1.1:8080/admin?page=2#top` | `http://192.168.1.1:8080/admin` |
+| `wss://ana:pw@live.tracker.example/socket?id=77#x` | `wss://live.tracker.example/socket` |
+| `ftp://ana:pw@files.example/a.zip?x=1` | `ftp://files.example/a.zip` |
+| `file:///home/ana/page.html?x=1#y` | `file:///home/ana/page.html` |
+| `data:text/html,<p>hello</p>` | `data:…` |
+| `blob:https://www.example.org/1f0c` | `blob:…` |
+| `not an address` | `(an address that could not be read)` |
+| `https://www.example.org/?session=abc` | `https://www.example.org/` |
+| `https://www.example.org:8443/a/?b=1#c` | `https://www.example.org:8443/a/` |
+| `ws://ana:pw@live.tracker.example/socket` | `ws://live.tracker.example/socket` |
+
+== Section 10.2: what each act on the report page sends ==
+
+| Act | A request? | To | The address | What of the report is in it |
+| --- | --- | --- | --- | --- |
+| Open the report page | none |  |  |  |
+| Choose what goes wrong | none |  |  |  |
+| Write a description | none |  |  |  |
+| Tick or untick a part | none |  |  |  |
+| Select text of the report | none |  |  |  |
+| Press "Copy the report" | none. The report's text is put on the clipboard of this computer |  |  |  |
+| Press "Open the public form" | yes: the page that the button names, in a new tab | `code.example` | `https://code.example/browser/reports/new` | nothing |
+| Press "Open the public list of sites" | yes: the page that the button names, in a new tab | `code.example` | `https://code.example/browser/known-site-problems` | nothing |
+| Press "Open the private form" (a report about the browser) | yes: the page that the button names, in a new tab | `code.example` | `https://code.example/browser/security/report` | nothing |
+| Close the report page | none. Nothing is kept |  |  |  |
+
+== Section 11.2: the public list, as an example ==
+
+| site | what does not work | cause | state | since | issue | fixed in |
+| --- | --- | --- | --- | --- | --- | --- |
+| `video.example` | Films do not play: the site needs protected video | the engine | confirmed | 2027-03-02 | 9001 |  |
+| `shop.example` | The basket stays empty | the blocker | fixed | 2027-02-11 | 9002 | 1.4.1 |
+| `bank.example` | Answers "browser not supported" to this browser's name | refuses this browser | site contacted | 2027-02-20 | 9003 |  |
+| `mail.example` | Answers with an empty page to this browser's name | refuses this browser | confirmed | 2027-03-01 | 9004 |  |
+| `blog.example` | The archive page is broken in every browser | the site itself | confirmed | 2027-03-04 | 9005 |  |
+
+== Section 11.3: what becomes of a report ==
+
+| # | The report says | Seen by the makers? | The row | What follows |
+| --- | --- | --- | --- | --- |
+| 1 | `news.example`: The comments do not load. With blocking off they do | yes | news.example, the blocker, confirmed | A rule in the makers' own list that lets the request go, and a report to the writers of the list that broke the site (rule BL7 of the blocker's lists) |
+| 2 | `films.example`: Video stays black | yes | films.example, the engine, confirmed | An issue for the engine; the row links to it |
+| 3 | `tickets.example`: The site answers "Please use a supported browser" | yes | tickets.example, refuses this browser, confirmed | The site's owners are written to; the row's state becomes "site contacted" on that day |
+| 4 | `diary.example`: A page of the site is broken in every browser | yes | diary.example, the site itself, confirmed | The row says so; the site's owners are told if a way to reach them is found |
+| 5 | `forum.example`: "It does not work", and nothing more | no | none | The person is asked for more in the form; no row until someone has seen the fault |
+| 6 | `chat.example`: "Your engine is at fault", and nobody can see the fault | no | none | The person is asked for more in the form; no row until someone has seen the fault |
+| 7 | `mail.example`: A second report of a site on the list | yes | none added: the site is listed | The report is joined to the row's issue and closed |
+| 8 | `mail.example`: "It does not work", and nothing more, about a site on the list | no | none added: the site is listed | The report is joined to the row's issue and closed |
+
+== Section 11.4: the copy in the browser ==
+
+| Site | In the copy? | On a page of the site | On the report page |
+| --- | --- | --- | --- |
+| `video.example` | yes: the engine, confirmed | nothing | video.example is already on the public list of sites that do not work yet. You need not report it again. |
+| `shop.example` | no: fixed | nothing | nothing |
+| `bank.example` | yes: refuses this browser, site contacted | The line: bank.example turned this browser away when this version was made. Its owners have been asked to stop. | bank.example is already on the public list of sites that do not work yet. You need not report it again. |
+| `mail.example` | yes: refuses this browser, confirmed | The line: mail.example turned this browser away when this version was made. | mail.example is already on the public list of sites that do not work yet. You need not report it again. |
+| `blog.example` | yes: the site itself, confirmed | nothing | blog.example is already on the public list of sites that do not work yet. You need not report it again. |
+| `example.org` | no: not on the list | nothing | nothing |
+
+== Section 12.2: where Tab stops ==
+
+| Screen | Stops, in order |
+| --- | --- |
+| The line | "Close" |
+| The line for a kind of address | "Copy the address", "Close" |
+| A page for a load that failed (kind "unreadable", with the engine's words) | "Try again", "Report this site", "Details" |
+| A page for a load that failed (kind "port") | none: the page has no control, and focus is on the page itself |
+| The certificate warning, as it opens | "Go back", "Try again", "More" |
+| The same, with "More" open | "Go back", "Try again", "More", "Report this site", "Open example.org anyway" |
+| The same, for a site that has asked always to be reached with encryption | "Go back", "Try again", "More", "Report this site" |
+| The page that asks | "Go back", "Try again", "Open http://example.org without encryption", "Report this site" |
+| The report page, for a site | "What goes wrong?", "Describe it, if you like", "The address of the page: its path stays, and what follows a ? or a # is left out", "The addresses that were blocked on this page, each without what follows a ? or a #", "The date of the blocker's lists in use", "What this page asked for and did not get", "The report, in full", "Copy the report", "Open the public form", "Open the public list of sites" |
+| The report page, opened from a page of ours | "What goes wrong?", "Describe it, if you like", "The address of the page: its path stays, and what follows a ? or a # is left out", "The date of the blocker's lists in use", "What the browser's engine reported, in its own words, with what follows a ? or a # left out of each address", "The report, in full", "Copy the report", "Open the public form", "Open the public list of sites" |
+| The report page, opened from About | "What goes wrong?", "Describe it, if you like", "The report, in full", "Copy the report", "Open the public form", "Open the private form" |
+
+== Section 12.3: runs of keys, worked ==
+
+| # | Screen | Keys, from the control that has focus when the screen opens | Focus ends on | "More" or "Details" is | Pressed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | The line for a kind of address | Tab | "Close" |  | nothing |
+| 2 | The line for a kind of address | Tab, Tab | "Copy the address" |  | nothing |
+| 3 | The line | Enter | the page: the line is gone |  | "Close" |
+| 4 | A page for a load that failed | Tab, Tab | "Details" | closed | nothing |
+| 5 | A page for a load that failed | Tab, Tab, Enter | "Details" | open | nothing |
+| 6 | A page for a load that failed | Tab, Tab, Space, Space | "Details" | closed | nothing |
+| 7 | A page for a load that failed | Tab, Enter | "Report this site" | closed | "Report this site" |
+| 8 | The certificate warning | Tab, Tab | "More" | closed | nothing |
+| 9 | The certificate warning | Tab, Tab, Enter | "More" | open | nothing |
+| 10 | The certificate warning | Tab, Tab, Space | "More" | open | nothing |
+| 11 | The certificate warning | Tab, Tab, Enter, Enter | "More" | closed | nothing |
+| 12 | The certificate warning | Tab, Tab, Enter, Tab | "Report this site" | open | nothing |
+| 13 | The certificate warning | Tab, Tab, Enter, Tab, Tab | "Open example.org anyway" | open | nothing |
+| 14 | The certificate warning | Tab, Tab, Enter, Tab, Tab, Tab | "Go back" | open | nothing |
+| 15 | The certificate warning | Tab, Tab, Enter, Shift+Tab | "Try again" | open | nothing |
+| 16 | The certificate warning | Tab, Tab, Enter, Shift+Tab, Shift+Tab, Shift+Tab | "Open example.org anyway" | open | nothing |
+| 17 | The certificate warning | Tab, Tab, Enter, Tab, Tab, Enter | "Open example.org anyway" | open | "Open example.org anyway" |
+| 18 | The certificate warning, no way past | Tab, Tab, Enter, Tab, Tab | "Go back" | open | nothing |
+| 19 | The certificate warning | Enter | "Go back" | closed | "Go back" |
+| 20 | The certificate warning | Shift+Tab | "More" | closed | nothing |
+| 21 | The page that asks | Tab | "Try again" |  | nothing |
+| 22 | The page that asks | Tab, Tab, Enter | "Open http://example.org without encryption" |  | "Open http://example.org without encryption" |
+| 23 | The page that asks | Tab, Tab, Tab | "Report this site" |  | nothing |
+| 24 | The page that asks | Tab, Tab, Tab, Tab | "Go back" |  | nothing |
+| 25 | The page that asks | Enter | "Go back" |  | "Go back" |
+| 26 | The report page | Tab, Tab, Tab, Tab, Tab, Tab | "The report, in full" |  | nothing |
+| 27 | The report page | Tab, Tab, Tab, Tab, Tab, Tab, Tab | "Copy the report" |  | nothing |
+| 28 | The report page | Tab, Tab, Tab, Tab, Tab, Tab, Tab, Tab | "Open the public form" |  | nothing |
+| 29 | The report page | Shift+Tab | "Open the public list of sites" |  | nothing |
+| 30 | The report page, opened from About | Tab, Tab | "The report, in full" |  | nothing |
+| 31 | The report page, opened from About | Tab, Tab, Tab, Tab, Tab | "Open the private form" |  | nothing |
+| 32 | The report page, opened from About | Shift+Tab, Shift+Tab | "Open the public form" |  | nothing |
+| 33 | The line for a kind of address | Shift+Tab | "Close" |  | nothing |
+| 34 | The line for a kind of address | Space | "Copy the address" |  | "Copy the address" |
+| 35 | A page for a load that failed | Shift+Tab | "Details" | closed | nothing |
+| 36 | The page that asks | Shift+Tab | "Report this site" |  | nothing |
+| 37 | The page that asks | Tab, Tab, Space | "Open http://example.org without encryption" |  | "Open http://example.org without encryption" |
+| 38 | The report page | Tab, Tab, Tab, Tab, Tab, Tab, Tab, Enter | "Copy the report" |  | "Copy the report" |
+| 39 | The report page | Shift+Tab, Space | "Open the public list of sites" |  | "Open the public list of sites" |
+| 40 | The report page, opened from About | Shift+Tab, Enter | "Open the private form" |  | "Open the private form" |
+
+== Section 13: what a screen reader is given ==
+
+| Thing | Type | Name | Description, or what is said |
+| --- | --- | --- | --- |
+| The line, when it appears | `Status` |  | "This browser cannot play protected video yet." (the line's sentence, whichever it is; said once, and focus does not move) |
+| "Copy the address", on the line for a kind of address | `Button` | "Copy the address" |  |
+| After it is pressed | `Status` |  | "Copied." |
+| The line's button "Close" | `Button` | "Close this message" | The one button whose name is longer than its words, so that it says what it closes |
+| The reload button while a page loads | `Button` | "Stop" |  |
+| A load starts | `Status` |  | "Loading example.org" |
+| A load ends | `Status` |  | "Page loaded" |
+| The person stops a load | `Status` |  | "Loading stopped" |
+| A page for a load that failed, when it appears | `Document` | "The answer from example.org could not be read" | "The site answered, but not in a form that this browser understands. The fault may be this browser's." "If the page opens in another browser, report the site." (its heading is its name; what happened and what to try are its description) |
+| "Try again" | `Button` | "Try again" |  |
+| "Report this site" | `Button` | "Report this site" | It opens the report in a new tab and sends nothing (NR1) |
+| "Details" | `Button` | "Details" | "What the browser's engine reported, in its own words:" (and whether it is open; the engine's words follow it as text that can be read and selected) |
+| The certificate warning, when it appears | `Document` | "This browser could not check that this is really example.org" | "A site proves who it is with a certificate. The one that arrived could not be checked, so this may be another computer standing in for example.org, or the site may be set up wrongly." "Its certificate is not valid today: it runs from 3 March 2026 to 3 June 2026. This computer's clock says that today is 11 December 2026. If that is wrong, set the clock and try again." "Nothing of yours has been sent to it." (the reason is whichever applies) |
+| "Go back" | `Button` | "Go back" |  |
+| "More" | `Button` | "More" | "The certificate that arrived: issued to example.org, www.example.org, by Example Trust Services, valid from 3 March 2026 to 3 June 2026." (and whether it is open; the description is given once it is. The engine's words, where there are some, follow under their sentence as text that can be read and selected) |
+| "Report this site", under "More" | `Button` | "Report this site" | "If example.org opens without a warning in another browser on this computer, report the site." |
+| The button to go on | `Button` | "Open example.org anyway" | "If you go on, this browser accepts this certificate for example.org until you close the browser. Whoever is standing in for the site could read and change what you send and receive, passwords included." (with the words for the kind of window) |
+| Where there is no way past: said when "More" opens | `Status` |  | "example.org has told browsers never to open it without a certificate that can be checked, so there is no way past this page." |
+| The page that asks, when it appears | `Document` | "example.org could not be reached with encryption" | "This browser asked for https://example.org and got no answer. The site may have no encryption, or someone on the network may be blocking it." "You are asked because this browser is set to try encryption first." (whichever two apply) |
+| Its third button | `Button` | "Open http://example.org without encryption" | "Without encryption, anyone on the network between you and this site can read and change what you send and receive." "If you open it, this browser goes on opening example.org without encryption until you close the browser." (with the words for the kind of window) |
+| "Report this site", on the page that asks | `Button` | "Report this site" | "If https://example.org opens in another browser on this computer, report the site." |
+| The report page | `Document` | "Report a site that does not work" | "Nothing on this page is sent anywhere. You make the report here, copy it, and post it yourself in a public form." "example.org is already on the public list of sites that do not work yet. You need not report it again." "You opened this from a private window. A report names the site you had open there." (the second only when the site is on the list, the third only from a private window) |
+| The choices | `RadioGroup` | "What goes wrong?" | Each choice is a `RadioButton` with its words as its name |
+| The description | `TextInput` | "Describe it, if you like" | "Leave out passwords, names and anything else that is private: the form is public." |
+| The ticks | `Group` | "Add to the report" | Each tick is a `CheckBox` with its words as its name |
+| The report's text | `MultilineTextInput` | "The report, in full" | "This is everything. Nothing is added when you copy it, and this browser keeps no copy." (read-only; its value is the report, and it changes without being said) |
+| "Copy the report" | `Button` | "Copy the report" |  |
+| After it is pressed | `Status` |  | "Copied. Nothing was sent." |
+| "Open the public form" | `Button` | "Open the public form" | "This opens a page of code.example in a new tab, and sends it nothing of the report. To post there you need an account with it. What you post can be read by everyone, under your account's name." |
+| "Open the public list of sites" | `Button` | "Open the public list of sites" | "The sites that are known not to work yet, and why. Opening it loads a page of code.example in a new tab." |
+| "Open the private form" | `Button` | "Open the private form" | "If you have found a security problem, do not post it in the public form, where everyone can read it. Report it in the private form. That form is another page of code.example: it opens in a new tab, and it needs an account with it too." |
+
+== Section 14: every word ==
+
+| Name | Words | Where | What it is |
+| --- | --- | --- | --- |
+| `line_video` | This browser cannot play protected video yet. | The line; the words are those of section 5.14 of the UX direction | text |
+| `line_calls` | This browser cannot make calls yet. | The line | text |
+| `line_screen` | This browser cannot share your screen yet. | The line | text |
+| `line_pdf` | This browser cannot show PDF files yet. | The line | text |
+| `line_scheme` | This browser cannot open `{kind}` addresses. | The line, when a page sends the tab to such an address; the Enter line of the address field, when the person types one (its rule S5) | text |
+| `line_refused` | {site} turned this browser away when this version was made. | The line, for a site that the list in the browser names as refusing it | text |
+| `line_refused_asked` | {site} turned this browser away when this version was made. Its owners have been asked to stop. | The same, once the list says that the site has been written to | text |
+| `line_copy` | Copy the address | Button, on the line for a kind of address only | button |
+| `line_copied` | Copied. | Said, and shown in the line, after that button is pressed | status |
+| `line_close` | Close | Button, on every line | button |
+| `line_close_name` | Close this message | That button's name for assistive tools, and its tooltip | label |
+| `load_stop` | Stop | The reload button while a page loads: its name and tooltip | button |
+| `load_status` | Loading {host} | Said once to a screen reader when a load starts | status |
+| `load_done` | Page loaded | Said once when it ends | status |
+| `load_stopped` | Loading stopped | Said when the person stops it | status |
+| `fail_name_h` | {host} could not be found | Heading | heading |
+| `fail_name_b` | The name {host} could not be looked up. It may be misspelt, or this computer may have no connection. | What happened | text |
+| `fail_name_t` | Check the address for typing mistakes, and check that this computer is connected to a network. If the site opens in another browser on this computer, report the site. | What to try | text |
+| `fail_offline_h` | This computer is not connected to a network | Heading | heading |
+| `fail_offline_b` | No network was found, so nothing could be loaded. | What happened | text |
+| `fail_offline_t` | Connect to a network, then try again. | What to try | text |
+| `fail_connect_h` | {host} did not answer | Heading | heading |
+| `fail_connect_b` | This browser asked {host} for the page and got no answer. The site may be down, or something on the network may be in the way. | What happened | text |
+| `fail_connect_t` | Try again in a little while. If the site opens in another browser on this computer, report the site. | What to try | text |
+| `fail_cut_h` | The connection to {host} broke off | Heading | heading |
+| `fail_cut_b` | The connection ended before the page had arrived. | What happened | text |
+| `fail_cut_t` | Try again. If it keeps happening here and not in another browser, report the site. | What to try | text |
+| `fail_redirect_h` | {host} kept sending this browser elsewhere | Heading | heading |
+| `fail_redirect_b` | The site answered each request by pointing to another address, and never with a page. That is usually a fault of the site. | What happened | text |
+| `fail_redirect_t` | Try again later. If it keeps happening here and not in another browser, report the site. | What to try | text |
+| `fail_unreadable_h` | The answer from {host} could not be read | Heading | heading |
+| `fail_unreadable_b` | The site answered, but not in a form that this browser understands. The fault may be this browser's. | What happened | text |
+| `fail_unreadable_t` | If the page opens in another browser, report the site. | What to try | text |
+| `fail_empty_h` | {host} answered with an error and no page | Heading | heading |
+| `fail_empty_b` | The site's answer was the number {status}, and it sent nothing to show. | What happened, for a number with no row in section 5.3 | text |
+| `fail_empty_b_means` | The site's answer was the number {status}, which means {meaning}, and it sent nothing to show. | What happened, for a number that has a row there | text |
+| `fail_empty_t` | Check the address. If the page opens in another browser, report the site: some sites turn away browsers they do not know. | What to try | text |
+| `fail_port_h` | This address cannot be opened | Heading | heading |
+| `fail_port_b` | The address has :{port} after the name of the site. That is a port number which browsers do not connect to, because it is used for other things than web pages. | What happened | text |
+| `fail_port_t` | Check the address. | What to try | text |
+| `fail_file_h` | This file could not be opened | Heading | heading |
+| `fail_file_b` | There is no file with this name in this folder, or this browser is not allowed to read it. | What happened | text |
+| `fail_file_t` | Check the name of the file and of the folder. | What to try | text |
+| `fail_crash_h` | This page stopped working | Heading | heading |
+| `fail_crash_b` | The part of the browser that was showing this page has stopped. The fault is this browser's. | What happened | text |
+| `fail_crash_t` | Try again. If it happens again on this page, report the site. | What to try | text |
+| `fail_unknown_h` | This page could not be loaded | Heading | heading |
+| `fail_unknown_b` | This browser could not tell why. | What happened | text |
+| `fail_unknown_t` | Check the address, and check that this computer is connected to a network. Then try again. If it keeps happening here and not in another browser, report the site. | What to try | text |
+| `mean_403` | that the site will not show this page to this browser or to you | The meaning of 403 | word |
+| `mean_404` | that there is no page at this address | The meaning of 404 | word |
+| `mean_410` | that the page has been taken away | The meaning of 410 | word |
+| `mean_429` | that the site was asked too often | The meaning of 429 | word |
+| `mean_5xx` | that something went wrong on the site's side | The meaning of 500 to 599 | word |
+| `fail_try` | Try again | Button, on a page that could not be loaded and on both warnings | button |
+| `fail_report` | Report this site | Button, on eight of the pages that could not be loaded, under "More" on the certificate warning and on the page that asks; it opens the report in a new tab and sends nothing | button |
+| `fail_details` | Details | Button that opens and closes the engine's own words | button |
+| `fail_details_note` | What the browser's engine reported, in its own words: | Above those words, behind "Details" and under "More" | text |
+| `cert_h` | This browser could not check that this is really {host} | Heading | heading |
+| `cert_b` | A site proves who it is with a certificate. The one that arrived could not be checked, so this may be another computer standing in for {host}, or the site may be set up wrongly. | What happened | text |
+| `cert_dates` | Its certificate is not valid today: it runs from {from} to {until}. This computer's clock says that today is {today}. If that is wrong, set the clock and try again. | The reason, when the dates are the fault | text |
+| `cert_name` | Its certificate was issued for another name: {names}. | The reason, when the name is the fault | text |
+| `cert_self` | Its certificate was issued by the site itself, so nobody vouches for it. | The reason, for a certificate that a site made for itself | text |
+| `cert_issuer` | Its certificate was issued by someone this computer does not know: {issuer}. | The reason, when the issuer is the fault | text |
+| `cert_other` | Its certificate was refused. | The reason, when the engine gives no kind | text |
+| `cert_nothing` | Nothing of yours has been sent to it. | Under the reason | text |
+| `cert_back` | Go back | Button, the first and the one with focus; on both warnings | button |
+| `cert_more` | More | Button that opens and closes the rest | button |
+| `cert_details` | The certificate that arrived: issued to {names}, by {issuer}, valid from {from} to {until}. | Under "More" | text |
+| `cert_report` | If {host} opens without a warning in another browser on this computer, report the site. | Under "More", above "Report this site" | text |
+| `cert_go` | Open {host} anyway | Button, the last under "More", when going on is offered | button |
+| `cert_go_note` | If you go on, this browser accepts this certificate for {host} {until}. Whoever is standing in for the site could read and change what you send and receive, passwords included. | Above that button | text |
+| `cert_hsts` | {host} has told browsers never to open it without a certificate that can be checked, so there is no way past this page. | Under "More", in place of that button, when going on is not offered | text |
+| `until_browser` | until you close the browser | How long a choice holds, in an ordinary window | word |
+| `until_private` | until the last private window is closed | The same, in a private window | word |
+| `http_h` | {host} could not be reached with encryption | Heading | heading |
+| `http_b_none` | This browser asked for https://{host} and got no answer. The site may have no encryption, or someone on the network may be blocking it. | What happened, when nothing answered | text |
+| `http_b_cert` | This browser asked for https://{host}, and the certificate that arrived could not be checked. The site may have no working encryption, or someone on the network may be standing in for it. | What happened, when a certificate arrived and could not be checked | text |
+| `http_why_typed` | You typed no http:// or https://, so this browser tried encryption first. | Why the person is asked, after a name typed without a scheme | text |
+| `http_why_setting` | You are asked because this browser is set to try encryption first. | Why, where `connections.https_only` is on and the address began with http: | text |
+| `http_risk` | Without encryption, anyone on the network between you and this site can read and change what you send and receive. | What going on means | text |
+| `http_go` | Open http://{host} without encryption | Button, the third | button |
+| `http_holds` | If you open it, this browser goes on opening {host} without encryption {until}. | The last sentence above the buttons | text |
+| `http_report` | If https://{host} opens in another browser on this computer, report the site. | Above "Report this site" | text |
+| `rep_title_site` | Report a site that does not work | Heading of the report page, for a site | heading |
+| `rep_title_browser` | Report a problem with this browser | Heading, when it is opened from About or by its address | heading |
+| `rep_intro` | Nothing on this page is sent anywhere. You make the report here, copy it, and post it yourself in a public form. | First sentence | text |
+| `rep_known` | {site} is already on the public list of sites that do not work yet. You need not report it again. | Under the first sentence, when the list in the browser names the site | text |
+| `rep_private_window` | You opened this from a private window. A report names the site you had open there. | Under the first sentence, when the report was opened from a private window | text |
+| `rep_problem` | What goes wrong? | Label of the group of choices | label |
+| `rep_p_blank` | The page stays blank or does not load | Choice, for a site | label |
+| `rep_p_looks` | Part of the page is missing or looks wrong | Choice, for a site | label |
+| `rep_p_dead` | Buttons, forms or menus do not respond | Choice, for a site | label |
+| `rep_p_media` | Video or sound does not play | Choice, for a site | label |
+| `rep_p_signin` | I cannot sign in | Choice, for a site | label |
+| `rep_p_refused` | The site says that this browser is not supported | Choice, for a site | label |
+| `rep_p_slow` | The page is very slow | Choice, for a site | label |
+| `rep_p_other` | Something else | Choice, in both kinds of report | label |
+| `rep_b_closed` | The browser closed by itself or stopped responding | Choice, for the browser | label |
+| `rep_b_looks` | Something in the browser's own windows looks wrong or does not respond | Choice, for the browser | label |
+| `rep_b_setting` | A setting does not do what its sentence says | Choice, for the browser | label |
+| `rep_describe` | Describe it, if you like | Label of the text field | label |
+| `rep_describe_note` | Leave out passwords, names and anything else that is private: the form is public. | Under the text field | text |
+| `rep_add` | Add to the report | Label of the group of ticks | label |
+| `rep_t_page` | The address of the page: its path stays, and what follows a ? or a # is left out | Tick | label |
+| `rep_t_blocked` | The addresses that were blocked on this page, each without what follows a ? or a # | Tick, shown when something was blocked | label |
+| `rep_t_lists` | The date of the blocker's lists in use | Tick, shown when the blocker has lists in use | label |
+| `rep_t_asked` | What this page asked for and did not get | Tick, shown when there is such a thing | label |
+| `rep_t_engine` | What the browser's engine reported, in its own words, with what follows a ? or a # left out of each address | Tick, shown when the engine reported something | label |
+| `rep_text` | The report, in full | Label of the report's text | label |
+| `rep_text_note` | This is everything. Nothing is added when you copy it, and this browser keeps no copy. | Under the report's text | text |
+| `rep_copy` | Copy the report | Button | button |
+| `rep_copied` | Copied. Nothing was sent. | Said, and shown beside the button, after it is pressed | status |
+| `rep_form` | Open the public form | Button | button |
+| `rep_form_note` | This opens a page of {form_host} in a new tab, and sends it nothing of the report. To post there you need an account with it. What you post can be read by everyone, under your account's name. | Above that button | text |
+| `rep_list` | Open the public list of sites | Button, in a report about a site | button |
+| `rep_list_note` | The sites that are known not to work yet, and why. Opening it loads a page of {form_host} in a new tab. | Above that button | text |
+| `rep_security` | If you have found a security problem, do not post it in the public form, where everyone can read it. Report it in the private form. That form is another page of {form_host}: it opens in a new tab, and it needs an account with it too. | In a report about the browser | text |
+| `rep_private` | Open the private form | Button under that sentence | button |
+| `rt_head_site` | A site does not work | First line of a report about a site | report |
+| `rt_head_browser` | A problem with the browser | First line of a report about the browser | report |
+| `rt_site` | Site: {host} | Line of the report | report |
+| `rt_problem` | Problem: {problem} | Line of the report | report |
+| `rt_problem_none` | Problem: not said | The same, when no choice was made | report |
+| `rt_description` | Description: {description} | Line of the report, when something was written | report |
+| `rt_shown` | The browser showed: {sentence} | Line of the report, when a line of section 4, a page of ours or a warning was on screen in that tab | report |
+| `rt_browser` | Browser: version {version}, {platform} | Line of the report | report |
+| `rt_protection` | Protection: {mode}; cookies of embedded sites {cookies}; pages without encryption {http}; site data at close {close} | Line of the report | report |
+| `rt_blocking` | Blocking on this site: {blocking} | Line of the report | report |
+| `rt_page` | Page: {address} | Line of the report, when ticked | report |
+| `rt_blocked` | Blocked on this page: {count} | Line of the report, when ticked; the addresses follow, one to a line | report |
+| `rt_lists` | Blocker's lists: of {date} | Line of the report, when ticked | report |
+| `rt_asked` | Asked for and not got: {kinds} | Line of the report, when ticked | report |
+| `rt_engine` | The engine reported: {text} | Line of the report, when ticked | report |
+| `rw_cookies_apart` | kept apart | In the line about protection, for `cookies.third_party` at `partitioned` | word |
+| `rw_cookies_blocked` | blocked | The same, at `blocked` | word |
+| `rw_http_opened` | opened | In the same line, for `connections.https_only` off | word |
+| `rw_http_asked` | asked about | The same, on | word |
+| `rw_close_kept` | kept | In the same line, for `site_data.clear_on_close` off | word |
+| `rw_close_deleted` | deleted | The same, on | word |
+| `rw_block_on` | on | In the line about blocking | word |
+| `rw_block_off_site` | off for this site | The same, where the person turned it off for the site | word |
+| `rw_block_off_all` | off for all sites | The same, where it is turned off in Settings | word |
+| `rw_block_broken` | not working | The same, where the blocker's lists could not be loaded | word |
+| `rw_requests_one` | 1 request | In the line about what was blocked | word |
+| `rw_requests` | {n} requests | The same, for more than one | word |
+| `rw_more` | and {n} more that are not listed | Last line of the blocked addresses, beyond 200; the site button's words | word |
+| `rw_unreadable` | (an address that could not be read) | In the place of an address that the browser cannot take apart | word |
+
+== Check ==
+
+148 strings; 4 things the browser cannot do yet; 11 kinds of address by name; 11 pages for a load that failed; 32 errors of the engine; 5 reasons on the certificate warning; 8 choices for a site and 4 for the browser; 5 ticks; 10 acts on the report page.
+All checks passed.

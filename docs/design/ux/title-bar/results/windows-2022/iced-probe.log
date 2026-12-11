@@ -1,0 +1,24 @@
+title-bar-probe: started, process 6192, mode iced; Iced 0.14.0 as published
+title-bar-probe: attached a subclass to the window
+title-bar-probe: colours read (reading 1): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: the tab was pressed (1 so far)
+title-bar-probe: Iced was asked to drag the window
+title-bar-probe: Iced was asked to drag the window
+title-bar-probe: Iced was asked to drag the window
+title-bar-probe: Iced was asked to maximise or restore the window
+title-bar-probe: Iced was asked to drag the window
+title-bar-probe: Iced was asked to drag the window
+title-bar-probe: Iced was asked to maximise or restore the window
+title-bar-probe: Iced was asked to maximise or restore the window
+title-bar-probe: Iced was asked to maximise or restore the window
+title-bar-probe: Iced was asked to show the system menu
+title-bar-probe: Iced was asked to resize the window: SouthEast
+title-bar-probe: Iced was asked to minimise the window
+title-bar-probe: colours read (reading 22): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 24): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 25): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 29): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 50): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: colours read (reading 51): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: colours read (reading 57): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: Iced was asked to close the window

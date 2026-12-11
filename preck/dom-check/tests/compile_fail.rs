@@ -13,6 +13,8 @@
 //!   be accepted.
 //! - **A DOM struct whose alignment is above 16** (Boa only): `#[dom_struct]` asserts it where the
 //!   struct is made, and not only where `Dom::new` first allocates one.
+//! - **A collection while an `UnrootedDom` is alive** (Boa only, issue 11): `UnrootedDom<'a, T>`
+//!   borrows the `NoGC` token of the context, and a collection needs `&mut JSContext`.
 //!
 //! A refusal at compile time can only be seen by compiling something, so each test runs `rustc`
 //! on a small program, against the crates as Cargo built them for this test: the macros, `js` and
@@ -386,6 +388,100 @@ mod dom_struct_alignment {
             assert!(
                 stderr.contains(MESSAGE),
                 "the output does not have the message of the assertion:\n{stderr}"
+            );
+        }
+    }
+}
+
+/// `UnrootedDom<'a, T>` borrows the `NoGC` token (issue 11): while one is alive, a collection,
+/// which takes `&mut JSContext`, is refused by the borrow checker, as it is on SpiderMonkey.
+#[cfg(all(
+    feature = "boa",
+    not(feature = "spidermonkey"),
+    target_pointer_width = "64"
+))]
+mod unrooted_dom {
+    use super::*;
+
+    /// What the programs below start with.
+    const NAMES: &str = r"
+        use js::context::JSContext;
+        use js::dom::{Dom, DomRoot, MutDom, MutNullableDom};
+        use js::jsapi::GCReason;
+        use js::rust::wrappers2::JS_GC;
+        use preck_dom_check::model::Node;
+    ";
+
+    /// What the borrow checker says of a collection that is asked for while the token is
+    /// borrowed.
+    const MESSAGE: &str = "cannot borrow `*cx` as mutable because it is also borrowed as immutable";
+
+    /// A function that makes an `UnrootedDom` in `make`, asks for a collection, and then uses
+    /// the `UnrootedDom`, so that it is alive at the collection. `drop_first` drops it before.
+    fn program(make: &str, drop_first: bool) -> String {
+        let drop_it = if drop_first { "drop(unrooted);" } else { "" };
+        let use_it = if drop_first { "" } else { "drop(unrooted);" };
+        format!(
+            r"
+            {NAMES}
+            pub fn collect(
+                cx: &mut JSContext,
+                cell: &MutNullableDom<Node>,
+                always: &MutDom<Node>,
+                dom: &Dom<Node>,
+                root: DomRoot<Node>,
+            ) {{
+                let unrooted = {make};
+                {drop_it}
+                // SAFETY: nothing here runs; the program is only compiled.
+                unsafe {{ JS_GC(cx, GCReason::API) }};
+                {use_it}
+            }}
+            "
+        )
+    }
+
+    /// The ways to an `UnrootedDom`: each takes the token that `cx.no_gc()` gives.
+    const MAKES: [(&str, &str); 4] = [
+        (
+            "nullable",
+            "cell.get_unrooted(cx.no_gc()).expect(\"a value\")",
+        ),
+        ("mut", "always.get_unrooted(cx.no_gc())"),
+        ("dom", "dom.as_unrooted(cx.no_gc())"),
+        ("root", "root.as_unrooted(cx.no_gc())"),
+    ];
+
+    #[test]
+    fn a_collection_while_an_unrooted_dom_is_alive_does_not_compile() {
+        for (name, make) in MAKES {
+            let output = compile(&format!("unrooted_{name}"), &program(make, false));
+            let stderr = stderr_of(&output);
+            // Shown with `-- --nocapture`.
+            eprintln!(
+                "--- rustc output for a collection beside an UnrootedDom ({name}) ---\n{stderr}"
+            );
+            assert!(
+                !output.status.success(),
+                "a collection while an UnrootedDom ({name}) is alive must not compile"
+            );
+            assert!(
+                stderr.contains(MESSAGE),
+                "the output is not the borrow checker's refusal ({name}):\n{stderr}"
+            );
+        }
+    }
+
+    /// The same programs with the `UnrootedDom` dropped before the collection compile, so the
+    /// refusal above is the token's and not a mistake of the programs.
+    #[test]
+    fn a_collection_after_the_unrooted_dom_is_dropped_compiles() {
+        for (name, make) in MAKES {
+            let output = compile(&format!("rooted_{name}"), &program(make, true));
+            assert!(
+                output.status.success(),
+                "must compile ({name}):\n{}",
+                stderr_of(&output)
             );
         }
     }
