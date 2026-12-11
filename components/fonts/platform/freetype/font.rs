@@ -90,6 +90,39 @@ impl PlatformFontMethods for PlatformFont {
         })
     }
 
+    const LOCAL_FONTS_FROM_DATA: bool = true;
+
+    fn new_from_local_font_data(
+        font_identifier: LocalFontIdentifier,
+        font_data: &FontData,
+        requested_size: Option<Au>,
+    ) -> Result<PlatformFont, &'static str> {
+        let library = FreeTypeLibraryHandle::get().lock();
+        // `FontBackingStore::Web` holds any `FontData`: here the bytes that the system font
+        // service read, shared with this process as shared memory.
+        let face = FreeTypeFace::new_from_memory(
+            &library,
+            FontBackingStore::Web(font_data.clone()),
+            font_identifier.face_index_for_freetype(),
+        )?;
+
+        let (requested_face_size, actual_face_size) = match requested_size {
+            Some(requested_size) => (requested_size, face.set_size(requested_size)?),
+            None => (Au::zero(), Au::zero()),
+        };
+
+        Ok(PlatformFont {
+            face: ReentrantMutex::new(face),
+            requested_face_size,
+            actual_face_size,
+            synthetic_bold: false,
+            data_and_index: FontDataAndIndex {
+                data: font_data.clone(),
+                index: font_identifier.index(),
+            },
+        })
+    }
+
     fn new_from_local_font_identifier(
         font_identifier: LocalFontIdentifier,
         requested_size: Option<Au>,

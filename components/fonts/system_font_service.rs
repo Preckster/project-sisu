@@ -9,8 +9,9 @@ use std::thread;
 
 use app_units::Au;
 use fonts_traits::{
-    FontDescriptor, FontIdentifier, FontTemplate, FontTemplateRef, LowercaseFontFamilyName,
-    SystemFontServiceMessage, SystemFontServiceProxySender,
+    FontData, FontDataAndIndex, FontDescriptor, FontIdentifier, FontTemplate, FontTemplateRef,
+    LocalFontIdentifier, LowercaseFontFamilyName, SystemFontServiceMessage,
+    SystemFontServiceProxySender,
 };
 use malloc_size_of::MallocSizeOf as MallocSizeOfTrait;
 use malloc_size_of_derive::MallocSizeOf;
@@ -20,7 +21,7 @@ use profile_traits::mem::{
 };
 use profile_traits::path;
 use rustc_hash::FxHashMap;
-use servo_base::generic_channel::{self, GenericReceiver};
+use servo_base::generic_channel::{self, GenericReceiver, use_ipc};
 use servo_base::id::PainterId;
 use servo_config::pref;
 use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
@@ -65,6 +66,10 @@ pub struct SystemFontService {
     // keys already have the IdNamespace for webrender
     webrender_fonts: HashMap<(FontIdentifier, PainterId), FontKey>,
     font_instances: HashMap<FontInstancesMapKey, FontInstanceKey>,
+    /// The bytes of the system font files that were asked for with
+    /// [`SystemFontServiceMessage::GetFontData`], read once. With more than one process they
+    /// are shared memory, so that every content process maps the same pages.
+    local_font_data: HashMap<LocalFontIdentifier, Option<FontDataAndIndex>>,
     generic_fonts: ResolvedGenericFontFamilies,
 
     /// This is an optimization that allows the [`SystemFontService`] to send font data to
@@ -98,6 +103,7 @@ impl SystemFontService {
                     paint_api,
                     webrender_fonts: HashMap::new(),
                     font_instances: HashMap::new(),
+                    local_font_data: HashMap::new(),
                     generic_fonts: Default::default(),
                     free_font_keys: Default::default(),
                     free_font_instance_keys: Default::default(),
@@ -143,6 +149,9 @@ impl SystemFontService {
                     let _ = result.send(self.get_font_instance(
                         painter_id, identifier, pt_size, flags, options, variations,
                     ));
+                },
+                SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
+                    let _ = result_sender.send(self.get_font_data(identifier));
                 },
                 SystemFontServiceMessage::GetFontKey(painter_id, result_sender) => {
                     self.fetch_font_keys_if_needed(painter_id);
@@ -257,6 +266,30 @@ impl SystemFontService {
                 font_templates.find_for_descriptor(descriptor_to_match)
             })
             .unwrap_or_default()
+    }
+
+    /// Read the file of a system font, for a process that is not allowed to open it. This is
+    /// the only place that opens a system font's file on behalf of the other processes.
+    #[servo_tracing::instrument(skip_all)]
+    fn get_font_data(&mut self, identifier: LocalFontIdentifier) -> Option<FontDataAndIndex> {
+        self.local_font_data
+            .entry(identifier)
+            .or_insert_with_key(|identifier| {
+                let data_and_index = identifier.font_data_and_index()?;
+                // With one process the memory map is shared as it is. With more, a map of the
+                // file cannot cross the boundary, so the bytes are copied once into shared
+                // memory, which every later request and every process maps.
+                let data = if use_ipc() {
+                    FontData::SharedMemory(data_and_index.data.as_ipc_shared_memory())
+                } else {
+                    data_and_index.data
+                };
+                Some(FontDataAndIndex {
+                    data,
+                    index: data_and_index.index,
+                })
+            })
+            .clone()
     }
 
     #[servo_tracing::instrument(skip_all)]
