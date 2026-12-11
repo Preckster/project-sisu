@@ -78,10 +78,10 @@ print(STRINGS.reset_button + "  [button, under the list of categories]");
 
 section("Section 4.3: what can leave");
 table(
-  ["Category", "Setting or button", "What leaves the computer because of it"],
+  ["Category", "Setting or button", "Kind", "What leaves the computer because of it"],
   M.shownItems()
     .filter(M.canLeave)
-    .map((entry) => [CATEGORY_NAME[entry.cat], M.fill(entry.name, { engine: ENGINE }), entry.leaves]),
+    .map((entry) => [CATEGORY_NAME[entry.cat], M.fill(entry.name, { engine: ENGINE }), M.sentByBrowser(entry) ? "The browser sends" : "A site gets or can find out", entry.leaves]),
 );
 count("things that can make something leave", M.shownItems().filter(M.canLeave).length);
 
@@ -208,7 +208,7 @@ section("Section 6.3: searches, worked");
     ["example.org", p, 2, "A site in a list (EF3): it is on the list of sites to keep, and one of its hosts has an answer"],
     ["meet", p, 1, "The beginning of a host in the list of answers"],
     ["shortcut", p, 1, "Another word for \"keys\""],
-    ["reset", p, 0, "The button under the list of categories is no setting; the search says where it is (EF8)"],
+    ["reset", p, 0, "The button under the list of categories belongs to no category and is not among the results; it is shown under the line (EF8)"],
     ["cook", p, 5, "The beginning of a word is enough"],
     ["sent", p, 6, "A word of several sentences: the results stand in the order of the page"],
     ["administrator", fixed, 1, "A setting that the file fixes (EA6)"],
@@ -224,6 +224,8 @@ section("Section 6.3: searches, worked");
     ["#", "Typed", "Finds", "Said, and shown above the results", "Why"],
     cases.map(([text, state, expected, why], index) => {
       const result = M.search(text, state);
+      if (result.button !== (text === "reset")) problems.push(`search ${index + 1}, "${text}": the button "${STRINGS.reset_button}" is ${result.button ? "shown" : "not shown"}`);
+      if (result.found.length > 1 && !result.line.startsWith(`${result.found.length} settings match`)) problems.push(`search ${index + 1}, "${text}": the line does not count what was found`);
       if (expected !== null && result.found.length !== expected) problems.push(`search ${index + 1}, "${text}": found ${result.found.length}, the row expects ${expected}`);
       count("worked searches");
       const extra = [...result.none.map((name) => STRINGS[name]), ...(result.button ? [`(the button "${STRINGS.reset_button}" is shown under the line)`] : [])];
@@ -254,7 +256,7 @@ for (const line of M.box(M.drawView(M.profile(), { text: "ip", facts: FACTS })))
 section("Section 7.2: the question");
 const messy = M.profile({
   mode: "privacy-first",
-  own: { "site_data.clear_on_close": "off", "search.engine": "Example Search", "search.suggestions": "on", "updates.automatic": "off", "appearance.theme": "dark", "accessibility.zoom": "150" },
+  own: { "site_data.clear_on_close": "off", "search.engine": "Example Search", "updates.automatic": "off", "appearance.theme": "dark", "accessibility.zoom": "150" },
   keys: { "tab.new": ["Ctrl+L"], "address.focus": ["Alt+D"] },
   lists: { "site_data.keep_for_sites": ["example.org"] },
 });
@@ -264,7 +266,7 @@ section("Section 7.3: putting back, worked");
 {
   const cases = [
     ["Nothing has been changed", M.profile(), {}],
-    ["User-friendly; the search engine is Example Search, suggestions are on, colours are dark", M.profile({ own: { "search.engine": "Example Search", "search.suggestions": "on", "appearance.theme": "dark" } }), {}],
+    ["User-friendly; the search engine is Example Search, colours are dark", M.profile({ own: { "search.engine": "Example Search", "appearance.theme": "dark" } }), {}],
     ["Privacy first, with deleting at close turned off by hand", M.profile({ mode: "privacy-first", own: { "site_data.clear_on_close": "off" } }), {}],
     ["Both checks were turned off", M.profile({ own: { "updates.automatic": "off", "blocking.update_lists": "off" } }), {}],
     ["Zoom at 150%, a stronger focus outline, dark colours; the box is not ticked", M.profile({ own: { "accessibility.zoom": "150", "accessibility.strong_focus": "on", "appearance.theme": "dark" } }), {}],
@@ -274,6 +276,7 @@ section("Section 7.3: putting back, worked");
     ["A profile that is older than the checks; the person turned updates on, and chose dark colours", M.profile({ older: true, own: { "updates.automatic": "on", "appearance.theme": "dark" } }), {}],
     ["Two commands have other keys", M.profile({ keys: { "tab.new": ["Ctrl+L"], "address.focus": ["Alt+D"] } }), {}],
     ["Three sites to keep, two sites where blocking is off, two answers; nothing else", M.profile({ lists: { "site_data.keep_for_sites": ["example.org", "example.net", "example.com"], "blocking.off_for_sites": ["example.org", "example.net"], "the answers": answers } }), {}],
+    ["A profile that is older than the checks; the person turned updates on, and nothing else", M.profile({ older: true, own: { "updates.automatic": "on" } }), {}],
   ];
   table(
     ["#", "The profile", "Asks", "The question lists", "And warns", "The box", "Afterwards"],
@@ -328,7 +331,17 @@ section("Section 7.3: putting back, worked");
                   if (older && M.inForce(after, id) === "on" && M.inForce(p, id) !== "on") problems.push(`${tag}: a check was turned on in a profile that is older than the checks`);
                 }
                 if (todo.rows.length === 0 && after !== p) problems.push(`${tag}: something changed though the question lists nothing`);
-                if (!todo.asks && M.changedByYou(p).filter((id) => !(M.item(id).back === "checks" && older)).length + Object.keys(p.keys).length > 0) problems.push(`${tag}: no question though something was changed`);
+                if (!todo.asks && M.changedByYou(p).length + Object.keys(p.keys).length > 0) problems.push(`${tag}: no question though something was changed`);
+                if (todo.asks && M.changedByYou(p).length + Object.keys(p.keys).length === 0) problems.push(`${tag}: a question though no setting carries the mark`);
+                if (todo.rows.length > 0 && Object.keys(after.keys).length > 0) problems.push(`${tag}: a command kept other keys`);
+                if (todo.asks) {
+                  // ER7, EA7, EU6: what the question says under its rows.
+                  if (!(todo.notes[0] ?? "").includes(`(${MODE_NAME[mode]})`) || !/history, bookmarks, downloads, passwords/.test(todo.notes[0] ?? "")) problems.push(`${tag}: the question does not say what is not touched`);
+                  if (Object.keys(p.fixed).length > 0 !== todo.notes.includes(STRINGS.reset_fixed)) problems.push(`${tag}: the line about fixed settings is ${Object.keys(p.fixed).length > 0 ? "missing" : "shown for nothing"}`);
+                  if (older !== todo.notes.includes(STRINGS.reset_checks)) problems.push(`${tag}: the line about the two checks is ${older ? "missing" : "shown for nothing"}`);
+                }
+                const engineBack = M.inForce(p, "search.engine") !== M.inForce(after, "search.engine");
+                if (engineBack !== todo.warnings.includes(M.fill(STRINGS.reset_warn_engine, { engine: "Qwant" }))) problems.push(`${tag}: the warning about the search engine is ${engineBack ? "missing" : "shown for nothing"}`);
                 // ER8: "Undo" gives back exactly what was there.
                 if (todo.rows.length > 0) {
                   let s = { ...M.open({ p }), focus: "put all back" };
@@ -347,7 +360,7 @@ section("Section 7.4: what it does with each thing");
     usual: "Put back to its usual value",
     mode: "Put back to the value of the mode that is on",
     access: "Left alone, unless the box is ticked; then put back to its usual value",
-    checks: "Put back to on; in a profile that is older than the checks, left alone (EU6)",
+    checks: "Put back to on; left alone in a profile that is older than the checks (EU6), and where the file fixes it (EA7)",
     kept: "Left alone",
     none: "Nothing to put back",
   };
@@ -358,6 +371,12 @@ section("Section 7.4: what it does with each thing");
 
 section("Section 8.2: the file, worked");
 {
+  // What each row has to fix, and what it must not read, written down apart from the model.
+  const both = { "updates.automatic": "off", "blocking.update_lists": "off" };
+  const FILE_EXPECT = [
+    [{}, []], [{ "updates.automatic": "on" }, []], [{ "updates.automatic": "off" }, []], [{ "blocking.update_lists": "off" }, []], [both, []],
+    [{}, ["updates.automatic", "search.suggestions"]], [{}, ["the whole file"]], [{}, ["updates.automatic"]],
+  ];
   const cases = [
     ["No file", null, {}, false],
     ['{"updates.automatic": "on"}', '{"updates.automatic": "on"}', { "updates.automatic": "off" }, false],
@@ -369,9 +388,11 @@ section("Section 8.2: the file, worked");
     ['{"updates.automatic": "on"}, in a copy that someone else updates', '{"updates.automatic": "on"}', {}, true],
   ];
   table(
-    ["#", "The file holds", "Fixed", "Not read", "About shows", "The switch for the lists", "One check by itself asks for", "\"Check now\" asks for"],
+    ["#", "The file holds", "Fixed", "Not used", "About shows", "The switch for the lists", "One check by itself asks for", "\"Check now\" asks for"],
     cases.map(([words, content, set, packaged], index) => {
       const read = M.readFile(content, { packaged });
+      if (!same(read.fixed, FILE_EXPECT[index][0]) || !same(read.unread, FILE_EXPECT[index][1])) problems.push(`file ${index + 1}: fixed ${JSON.stringify(read.fixed)}, not read ${JSON.stringify(read.unread)}`);
+      const unreadLines = read.unread.map((name) => `the line "${name === "the whole file" ? STRINGS.fixed_unread_file : M.fill(STRINGS.fixed_unread, { name })}"`);
       const p = M.profile({ fixed: read.fixed, own: set, packaged });
       const view = M.checksView(p);
       count("worked files");
@@ -381,7 +402,7 @@ section("Section 8.2: the file, worked");
       return [
         index + 1, content === null ? words : code(content) + (packaged ? ", in a copy that someone else updates" : "") + (Object.keys(set).length ? "; the person had turned updates off" : ""),
         Object.entries(read.fixed).map(([id, value]) => `${code(id)}: ${value}`).join(", ") || "nothing", read.unread.join(", ") || "nothing",
-        view.about, view.lists, view.byItself.join(", ") || "no request", view.whenAsked === null ? "there is no such button" : view.whenAsked.join(", ") || "no request",
+        [view.about, ...unreadLines].join("; "), view.lists, view.byItself.join(", ") || "no request", view.whenAsked === null ? "there is no such button" : view.whenAsked.join(", ") || "no request",
       ];
     }),
   );
@@ -397,15 +418,19 @@ section("Section 9.2: profiles, worked");
     ["The same, started with an address", M.profile({ older: true }), { startedWithAddress: true }],
     ["The same profile, at a later start; the person closed the view without turning anything on", M.profile({ older: true }), { asked: true }],
     ["The same profile; the person turned updates on in the view", M.profile({ older: true, own: { "updates.automatic": "on" } }), { asked: true }],
-    ["An older profile on a computer whose file fixes both switches to on", M.profile({ older: true, fixed: { "updates.automatic": "on", "blocking.update_lists": "on" } }), {}],
+    ["An older profile on a computer whose file says \"on\" for both switches, which is not in force in such a profile (EA9)", M.profile({ older: true, fixed: { "updates.automatic": "on", "blocking.update_lists": "on" } }), {}],
     ["An older profile; the file fixes updates to off and says nothing of the lists", M.profile({ older: true, fixed: { "updates.automatic": "off" } }), {}],
+    ["An older profile; the file fixes both switches to off", M.profile({ older: true, fixed: { "updates.automatic": "off", "blocking.update_lists": "off" } }), {}],
   ];
   table(
     ["#", "The profile", "At this start", "Updates", "The lists", "Why"],
     cases.map(([words, p, options], index) => {
       const result = M.startWithChecks(p, options);
       count("worked profiles");
-      if (p.older && !("updates.automatic" in p.fixed) && p.own["updates.automatic"] === undefined && M.inForce(p, "updates.automatic") !== "off") problems.push(`profile ${index + 1}: a check is on that nobody turned on`);
+      for (const id of M.FIXABLE) if (p.older && p.own[id] !== "on" && M.inForce(p, id) === "on") problems.push(`profile ${index + 1}: ${id} is on, and its person did not turn it on`);
+      const VIEW_EXPECT = ["none", "front", "behind", "none", "none", "front", "front", "none"];
+      const view = result.view === "none" ? "none" : /behind/.test(result.view) ? "behind" : "front";
+      if (view !== VIEW_EXPECT[index]) problems.push(`profile ${index + 1}: the view is ${view}, the row expects ${VIEW_EXPECT[index]}`);
       return [index + 1, words, result.view === "none" ? "nothing is shown" : result.view, M.inForce(p, "updates.automatic"), M.inForce(p, "blocking.update_lists"), result.why];
     }),
   );
@@ -434,7 +459,7 @@ section("Section 10.3: runs");
   const cases = [
     ["Settings opened from the menu, Privacy first", M.open({ p: pf }), ["Tab", "Tab", "Down", "Tab", "Tab"], { focus: "protection.mode", on: "privacy-first", cat: "privacy", mode: "privacy-first" }, "The search field, the button under it, the list of categories, the button under the list, the first setting. Focus lands on the mode that is on (EO4)"],
     ["On the mode, Privacy first", at(M.open({ p: pf, at: "Change mode" }), "protection.mode", "privacy-first"), ["Up"], { focus: "protection.mode", on: "user-friendly", mode: "privacy-first" }, "An arrow moves to the other mode and does not choose it (EO4)"],
-    ["The same", at(M.open({ p: pf, at: "Change mode" }), "protection.mode", "privacy-first"), ["Up", "Space"], { focus: "protection.mode", on: "user-friendly", mode: "user-friendly", said: STRINGS.mode_uf_on }, "Space chooses. To User-friendly nothing is asked (EP2)"],
+    ["The same", at(M.open({ p: pf, at: "Change mode" }), "protection.mode", "privacy-first"), ["Up", "Space"], { focus: "protection.mode", on: "user-friendly", mode: "user-friendly", said: STRINGS.mode_uf_on }, "Space chooses. To User-friendly nothing is asked when no setting of the mode was changed by hand (EP2)"],
     ["Opened with \"Change mode\", User-friendly", M.open({ p: uf, at: "Change mode" }), ["Down", "Space"], { focus: "question: Cancel", mode: "user-friendly", question: true }, "To Privacy first a question comes first, with focus on \"Cancel\" (EP2, EO6)"],
     ["The same", M.open({ p: uf, at: "Change mode" }), ["Down", "Space", "Escape"], { focus: "protection.mode", on: "user-friendly", mode: "user-friendly" }, "Escape is \"Cancel\": nothing changed, and focus is back on the mode that is on"],
     ["The same", M.open({ p: uf, at: "Change mode" }), ["Down", "Space", "Tab", "Enter"], { focus: "protection.mode", mode: "privacy-first", said: STRINGS.mode_pf_on }, "The answer that switches"],
@@ -447,6 +472,9 @@ section("Section 10.3: runs");
     ["On \"Cookies and site data when you close the browser\", User-friendly", at(M.open({ p: uf, at: "Change mode" }), "site_data.clear_on_close", "off"), ["Space", "Down", "Enter"], { focus: "question: Cancel", question: true, mode: "user-friendly", close: "off" }, "Deleting at close, turned on by hand, asks first as the switch of the mode does (EP4)"],
     ["The same", at(M.open({ p: uf, at: "Change mode" }), "site_data.clear_on_close", "off"), ["Space", "Down", "Enter", "Tab", "Enter"], { focus: "site_data.clear_on_close", on: "on", mode: "user-friendly", close: "on" }, "The answer that turns it on; the setting then carries the mark \"Changed by you\""],
     ["Opened with \"Open settings\"; the file fixes the lists' switch", M.open({ p: fixed, at: "Open settings" }), ["Tab", "Tab", "Space"], { focus: "blocking.update_lists", said: STRINGS.fixed_line, lists: "on" }, "A fixed switch takes focus, does not change, and says why (EA4)"],
+    ["Dark colours and suggestions were chosen", at(M.open({ p: changed }), "put all back"), ["Enter", "Escape"], { focus: "put all back", theme: "dark", undo: false }, "Escape in the question is \"Cancel\": nothing is put back, and there is nothing to undo (EO6)"],
+    ["The same", at(M.open({ p: changed }), "put all back"), ["Enter", "Enter"], { focus: "put all back", theme: "dark", undo: false }, "Enter on \"Cancel\", where focus starts, does the same"],
+    ["The same", at(M.open({ p: changed }), "put all back"), ["Enter", "Tab", "Enter", "Tab", "Tab", "Tab", "Tab", "Tab", "Space", "Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"], { focus: "put all back", theme: "system", undo: false }, "After the settings were put back, the switch of the new tab page is turned: \"Undo\" is gone, and Shift+Tab passes where it stood (ER8)"],
   ];
   table(
     ["#", "Starts", "Keys", "Ends on", "Then", "Why"],
@@ -463,6 +491,7 @@ section("Section 10.3: runs");
       if (ends.text !== undefined && s.text !== ends.text) problems.push(`${tag}: the search holds ${s.text}`);
       if (Boolean(ends.question) !== Boolean(s.question)) problems.push(`${tag}: a question is ${s.question ? "open" : "not open"}`);
       if (ends.said && !s.said.includes(ends.said)) problems.push(`${tag}: was not said: ${ends.said}`);
+      if (ends.undo !== undefined && Boolean(s.undo) !== ends.undo) problems.push(`${tag}: "Undo" is ${s.undo ? "offered" : "not offered"}`);
       count("worked runs of keys");
       const NAMES = { "search field": "the search field", "put all back": `"${STRINGS.reset_button}"`, "question: Cancel": `"${STRINGS.cancel}", in the question` };
       const where = NAMES[s.focus] ?? `${M.fill(M.item(s.focus).name, { engine: ENGINE })}${s.on ? `, on "${M.wordsOfValue(M.item(s.focus), s.on)}"` : ""}`;
@@ -484,7 +513,7 @@ table(
     entry.kind === "list" ? "a list" : entry.open ?? (entry.free ? "a folder" : entry.values.map(([value]) => code(value)).join(", ")),
     entry.kind === "list" ? entry.def : entry.noUsual ? "none" : entry.free && entry.id !== "search.engine" ? M.usual(entry, "user-friendly") : code(M.usual(entry, "user-friendly")),
     entry.kind === "list" ? entry.def : entry.noUsual ? "none" : entry.free && entry.id !== "search.engine" ? M.usual(entry, "privacy-first") : code(M.usual(entry, "privacy-first")),
-    /first-run/.test(entry.asked) && !/ux-direction\.md#5[^9]/.test(entry.asked) ? "the first-run screen, section 15" : /own-requests/.test(entry.asked) ? "own requests, section 14" : /site-button/.test(entry.asked) ? "the site button, section 13" : /permission-prompts/.test(entry.asked) ? "permission prompts, section 16" : /address-field/.test(entry.asked) ? "the address field, section 10" : "this document",
+    entry.id === "protected video" ? "permission prompts, rule PV4, which gives it neither a name nor values: the row keeps a place for it" : /first-run/.test(entry.asked) && !/ux-direction\.md#5[^9]/.test(entry.asked) ? "the first-run screen, section 15" : /own-requests/.test(entry.asked) ? "own requests, section 14" : /site-button/.test(entry.asked) ? "the site button, section 13" : /permission-prompts/.test(entry.asked) ? "permission prompts, section 16" : /address-field/.test(entry.asked) ? "the address field, section 10" : "this document",
   ]),
 );
 
@@ -514,11 +543,11 @@ section("Section 12.2: words taken from the other specifications");
 for (const name of Object.keys(STRINGS)) if (!STRING_USE[name]) problems.push(`the string ${name} has no place`);
 for (const name of Object.keys(STRING_USE)) if (!(name in STRINGS)) problems.push(`a place is given for ${name}, which is no string`);
 // EX3, EX4: no name of a product or project, no mention of donations, no praise.
-const everyWord = [...Object.entries(STRINGS), ...Object.entries(ADDRESS_FIELD), ...ITEMS.map((e) => [e.id, `${e.name} ${e.says} ${e.leaves}`])];
+const everyWord = [...Object.entries(STRINGS), ...Object.entries(ADDRESS_FIELD), ...ITEMS.map((e) => [e.id, `${e.name} ${e.says} ${e.leaves} ${(e.values ?? []).map(([, words]) => words).join(" ")}`])];
 for (const [name, words] of everyWord) {
   if (/donat/i.test(words)) problems.push(`${name}: mentions donations`);
   if (/preck|sisu|servo|firefox|chrome/i.test(words)) problems.push(`${name}: holds a name`);
-  if (/recommended|\bbest\b|\bsafest\b/i.test(words)) problems.push(`${name}: praises`);
+  if (/recommended|\bbest\b|\bsafe(r|st)\b/i.test(words)) problems.push(`${name}: praises`);
   if (/PLACEHOLDER/.test(words)) problems.push(`${name}: a placeholder`);
   if (/[“”]/.test(words) && name in STRINGS) problems.push(`${name}: quotation marks of two kinds`);
 }
@@ -553,6 +582,9 @@ for (const entry of M.shownItems()) {
   } else if (entry.says && !entry.borrowed && sentences(entry.says) !== 1) problems.push(`${entry.id}: its description is ${sentences(entry.says)} sentences`);
   // EE3: a thing that sends says so in its sentence.
   if ((entry.sent || ["appearance.theme", "accessibility.zoom", "startup.open"].includes(entry.id)) && entry.says && !/sent|asks|contacted|told|can work out/.test(entry.says)) problems.push(`${entry.id}: its sentence does not say that something leaves`);
+  // EE3: and to whom. The report's own page says to whom a report goes (#77).
+  if (M.sentByBrowser(entry) && !M.canLeave(entry)) problems.push(`${entry.id}: the browser sends because of it, and it is not among the things that can make something leave`);
+  if (M.sentByBrowser(entry) && entry.says && !["report a problem", "clear data"].includes(entry.id) && !/(to|asks) (this search engine|\{engine\}|its makers' server)|sites are contacted|advertising and tracking services/.test(entry.says)) problems.push(`${entry.id}: its sentence does not say to whom`);
   if (entry.sent && !M.canLeave(entry)) problems.push(`${entry.id}: sends, and is not among the things that can make something leave`);
 }
 // The address field, section 6.2: changing the engine turns suggestions off, and says so.
@@ -600,7 +632,7 @@ for (const mode of MODES) {
   const field = flat(readFileSync(join(here, "../../address-field.md"), "utf8"));
   for (const [name, words] of Object.entries(ADDRESS_FIELD)) {
     const engine = name === "sugg_none" ? "Example Search" : "Qwant";
-    const wanted = M.fill(words, { engine }).replace("the text in", "Sent to Qwant: the text in");
+    const wanted = M.fill(words, { engine });
     if (!field.includes(name === "sugg_sent" ? wanted : M.fill(words, { engine }))) problems.push(`${name}: not in the address field's specification as it stands here`);
   }
   const first = flat(readFileSync(join(here, "../../../first-run.md"), "utf8"));
@@ -610,6 +642,57 @@ for (const mode of MODES) {
   for (const words of ['"Change mode"', '"Settings for all sites"', '"Open settings"']) if (!button.includes(words)) problems.push(`${words}: not in the site button's specification`);
   const direction = flat(readFileSync(join(here, "../../../ux-direction.md"), "utf8"));
   if (!direction.includes(STRINGS.none_video)) problems.push("none_video: not the sentence of the UX direction");
+}
+
+// ---------- More checks that have no table (added after a second reading) ----------
+
+// EL7: where the three buttons of the site button's panel lead.
+for (const [button, cat, focus] of [["Change mode", "privacy", "protection.mode"], ["Settings for all sites", "privacy", "protection.mode"], ["Open settings", "privacy", "blocking.enabled"]]) {
+  const s = M.open({ at: button });
+  if (s.cat !== cat || s.focus !== focus) problems.push(`"${button}" opens ${s.cat} at ${s.focus}`);
+}
+// EE4: the usual values, written down a second time, so that a slip in the tree shows.
+const USUAL = {
+  "startup.open": "new_tab", "new_tab.blocked_count": "on", "blocking.enabled": "on", "blocking.update_lists": "on", "search.engine": "qwant", "search.suggestions": "off",
+  "appearance.theme": "system", "appearance.text_size": "100", "appearance.bookmarks_bar": "new_tab", "accessibility.motion": "system", "accessibility.strong_focus": "off",
+  "accessibility.contrast": "system", "accessibility.zoom": "100", "updates.automatic": "on", "permissions.take_back_after_weeks": "8",
+};
+for (const [id, value] of Object.entries(USUAL)) for (const mode of MODES) if (M.usual(M.item(id), mode) !== value) problems.push(`${id}: its usual value in ${mode} is ${M.usual(M.item(id), mode)}, and this file says ${value}`);
+// ER6: which settings wait for the box.
+const UNDER_THE_BOX = ["appearance.text_size", "accessibility.motion", "accessibility.strong_focus", "accessibility.contrast", "accessibility.zoom"];
+if (!same(M.SETTINGS.filter((e) => e.back === "access").map((e) => e.id), UNDER_THE_BOX)) problems.push("the settings that wait for the box are not the text size and those under Accessibility");
+// EP3, EP4: what is said after a switch, and the words of the question before deleting at close.
+{
+  const switched = M.chooseMode(M.profile({ mode: "privacy-first" }), "user-friendly");
+  if (!same(switched.said, [STRINGS.mode_uf_on, STRINGS.mode_pages])) problems.push("after a switch of the mode the two lines are not said");
+  const asked = M.change(M.profile(), "site_data.clear_on_close", "on");
+  if (!asked.asks || asked.heading !== STRINGS.q_close_heading || !same(asked.lines, [STRINGS.q_close_body])) problems.push("turning on deleting at close does not ask with its words");
+}
+// EA4, EP5: what a drawing shows.
+{
+  const drawn = (id, p) => M.drawItem(M.item(id), p).join(" ").replace(/\s+/g, " ");
+  if (!drawn("blocking.update_lists", M.profile({ fixed: { "blocking.update_lists": "off" } })).includes(STRINGS.fixed_line)) problems.push("a fixed switch is drawn without its line");
+  if (drawn("blocking.off_for_sites", M.profile()).includes(STRINGS.remove_all)) problems.push("\"Remove all\" is drawn under an empty list");
+  const keep = (mode) => drawn("site_data.keep_for_sites", M.profile({ mode })).includes(STRINGS.keep_unused);
+  if (!keep("user-friendly") || keep("privacy-first")) problems.push("the line under the sites to keep is not shown exactly while nothing is deleted at close");
+}
+// EE10, EF10: what a copy does not show is not found, and is no stop.
+{
+  const packaged = M.profile({ packaged: true });
+  const managed = M.profile({ fixed: { "updates.automatic": "off" } });
+  const ids = (p, text) => M.search(text, p).found.map((e) => e.id);
+  if (ids(packaged, "update").includes("check now") || ids(packaged, "update").includes("updates.automatic")) problems.push("a copy that someone else updates finds the switch for updates or \"Check now\"");
+  if (ids(managed, "update").includes("check now") || !ids(managed, "update").includes("updates.automatic")) problems.push("where the file fixes updates to off, \"Check now\" is found, or the switch is not");
+  if (M.stops({ ...M.open({ p: managed }), cat: "about" }).includes("check now")) problems.push("\"Check now\" is a stop where the file fixes updates to off");
+  if (!M.stops({ ...M.open(), cat: "about" }).includes("check now")) problems.push("\"Check now\" is no stop in an ordinary copy");
+  for (const word of ["phase", "fingerprinting", "protected", "video", "reset", "strict"]) if (M.search(word).found.some((e) => e.hidden)) problems.push(`"${word}" finds a thing that no build shows`);
+}
+// EA9: in a profile that is older than the checks, the file's "on" is not in force, and its "off" is.
+{
+  const p = M.profile({ older: true, fixed: { "updates.automatic": "on", "blocking.update_lists": "off" } });
+  if (M.inForce(p, "updates.automatic") !== "off") problems.push("the file turned a check on in a profile that is older than the checks");
+  if (!("blocking.update_lists" in p.fixed) || "updates.automatic" in p.fixed) problems.push("in an older profile the file does not fix exactly what it sets to off");
+  if (M.change(p, "updates.automatic", "on").ok === false) problems.push("in an older profile the person cannot turn on a check that the file says \"on\" for");
 }
 
 section("Check");

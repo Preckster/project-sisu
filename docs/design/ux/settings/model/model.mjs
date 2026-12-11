@@ -40,6 +40,7 @@ export const STRINGS = {
   cat_keyboard: "Keyboard",
   cat_accessibility: "Accessibility",
   cat_about: "About",
+  cat_list: "Categories",
   on: "On",
   off: "Off",
   changed_mark: "Changed by you",
@@ -49,8 +50,10 @@ export const STRINGS = {
   cancel: "Cancel",
   remove_all: "Remove all",
   as_system: "The same as the system",
-  fixed_line: `Fixed for every account on this computer, in the file ${FILE} beside the program. It cannot be changed here.`,
-  fixed_unread: `An entry of the file ${FILE} could not be read and is not used: {name}.`,
+  fixed_line: `Fixed in the file ${FILE} beside the program. It cannot be changed here.`,
+  fixed_unread: `An entry of the file ${FILE} is not used: {name}.`,
+  fixed_unread_file: `The file ${FILE} could not be read and is not used.`,
+  fixed_no_check: "This copy does not check for updates.",
   private_line: "Settings are the same in every window. A change you make here is kept after this private window is closed.",
   pages_line: "Pages that are open follow this after they are reloaded.",
 
@@ -83,7 +86,7 @@ export const STRINGS = {
   q_pf_yes: "Switch to Privacy first",
   q_uf_heading: "Switch to User-friendly?",
   q_uf_yes: "Switch to User-friendly",
-  q_put_back: "Your changes to these settings will be put back: {settings}.",
+  q_put_back: "These settings, which you changed by hand, will follow the mode again: {settings}.",
   g_sets: "What this mode sets",
   third_says: "Decides whether a site shown inside another site, such as an embedded video, can keep cookies there.",
   close_says: "Decides whether what sites have stored is deleted every time you close the browser, which signs you out of them.",
@@ -94,6 +97,7 @@ export const STRINGS = {
   keep_says: "Cookies and site data of these sites are kept when the rest is deleted at close; what other sites shown inside them have stored is not.",
   keep_unused: "This list is used only while cookies and site data are deleted at close.",
   keep_empty: "No site is on this list.",
+  keep_removed: "{site} will be signed out when you next close the browser, unless you add it again before then.",
   add_site: "Add a site",
   add_field: "Site name, such as example.org",
   add_bad: "“{text}” is not the name of a site.",
@@ -102,14 +106,14 @@ export const STRINGS = {
   blocking_name: "Block ads and trackers",
   blocking_says: "Requests to known advertising and tracking services are not sent, except on the sites listed below.",
   offsites_name: "Sites where blocking is off",
-  offsites_says: "On these sites nothing is blocked, because you turned blocking off for them in the panel of the site button.",
+  offsites_says: "On these sites nothing is blocked, so their advertising and tracking services are contacted; you turned blocking off for them in the panel of the site button.",
   offsites_empty: "Blocking is not off for any site.",
   q_offsites_all_heading: "Remove all {n} sites from “Sites where blocking is off”?",
   q_offsites_all_body: "Blocking will be on again on these sites. Pages that are open follow this after they are reloaded.",
   lists_failed: "The lists could not be updated since {date}.",
   g_clear: "Clear what has been stored",
   clear_name: "Clear data",
-  clear_says: "Deletes what you choose, now: cookies and site data, your history, or the list of downloads.",
+  clear_says: "Deletes, now, what you choose in the question that opens.",
   clear_q_heading: "Clear what?",
   clear_sites: "Cookies and site data of every site",
   clear_sites_note: "You will be signed out of every site, the sites on “Sites to keep” included. Open pages will be reloaded.",
@@ -131,6 +135,7 @@ export const STRINGS = {
   answers_name: "Your answers to sites",
   answers_says: "Every site you have answered with “Always allow” or “Block”, with what it asked for.",
   answers_empty: "You have not given any site a lasting answer.",
+  answers_unused: "Not used while no site may ask for this.",
   q_answers_all_heading: "Remove all {n} answers?",
   q_answers_all_body: "Sites you blocked will be able to ask again, and sites you allowed will have to ask again.",
 
@@ -208,13 +213,14 @@ export const STRINGS = {
   reset_checks: "The two checks under About and under Privacy and protection stay as you set them.",
   reset_yes: "Put all back",
   reset_nothing: "Nothing to put back: no setting has been changed.",
-  reset_done: "All settings were put back.",
+  reset_done: "The settings were put back.",
+  reset_none_done: "Nothing was put back.",
   reset_undo: "Undo",
   reset_undone: "Your settings are as they were before.",
 
   new_heading: "Two new settings",
   new_intro:
-    "This version can check for updates and for newer blocking lists by itself. Both are off until you turn them on. You find them again in Settings, under About and under Privacy and protection.",
+    "This version can check for updates and for newer blocking lists by itself. Neither is on unless you turn it on. You find both again in Settings, under About and under Privacy and protection.",
   new_done: "Done",
 
   none_language: "This browser is in English only for now, so it has no language setting.",
@@ -247,6 +253,7 @@ export const STRING_USE = {
   cat_keyboard: "The same",
   cat_accessibility: "The same",
   cat_about: "The same",
+  cat_list: "The name of the list of categories, for a screen reader (ED1)",
   on: "A switch that is on (EE7)",
   off: "A switch that is off",
   changed_mark: "Beside a setting that differs from its usual value (EE9)",
@@ -257,7 +264,9 @@ export const STRING_USE = {
   remove_all: "Under each of the three lists, when it has an entry",
   as_system: "First value of Colours, Motion and Contrast",
   fixed_line: "Under a setting that the file fixes (EA4)",
-  fixed_unread: "About, under the version, when the file has an entry that cannot be read (EA2)",
+  fixed_unread: "About, under the version, once for each entry of the file that is not used (EA2)",
+  fixed_unread_file: "The same place, when the file is not in the form of EA1",
+  fixed_no_check: "Under the switch for updates, in the place of its line for \"off\", where the file fixes it to off (EA4, EA5)",
   private_line: "Top of the page, in a private window (EL8)",
   pages_line: "Under the switch for blocking, after it was changed (EP6)",
   g_start: "General, first group",
@@ -285,9 +294,9 @@ export const STRING_USE = {
   q_pf_heading: "The question before a switch to Privacy first (EP2)",
   q_close_body: "That question, and the question before deleting at close is turned on by hand (EP4)",
   q_pf_yes: "That question, the answer that switches",
-  q_uf_heading: "The question before a switch to User-friendly that puts back a change made by hand",
+  q_uf_heading: "The question before a switch to User-friendly while a setting of the mode carries the mark of a change made by hand",
   q_uf_yes: "That question, the answer that switches",
-  q_put_back: "Both questions, when a change made by hand will be put back",
+  q_put_back: "Both questions, when a setting that was changed by hand will follow the mode again (EP2)",
   g_sets: "Privacy and protection, second group",
   third_says: "The sentence of `cookies.third_party`",
   close_says: "The sentence of `site_data.clear_on_close`",
@@ -298,6 +307,7 @@ export const STRING_USE = {
   keep_says: "Its sentence",
   keep_unused: "Under it, while nothing is deleted at close",
   keep_empty: "In the place of the rows, when the list is empty",
+  keep_removed: "Said, and shown under the list, after a site was removed from it while cookies and site data are deleted at close (EP5)",
   add_site: "Button under the list",
   add_field: "The name of the field that the button opens",
   add_bad: "Under the field, when what was typed is not a site name",
@@ -335,6 +345,7 @@ export const STRING_USE = {
   answers_name: "The name of the list of answers",
   answers_says: "Its sentence",
   answers_empty: "In the place of the rows, when the list is empty",
+  answers_unused: "In a row that says \"always allowed\", while its kind is set to \"No site may ask\" (EP9)",
   q_answers_all_heading: "The question before the whole list is emptied",
   q_answers_all_body: "That question",
   g_engine: "Search: the group, and the name of `search.engine`",
@@ -391,7 +402,7 @@ export const STRING_USE = {
   reset_button: "Under the list of categories (ER2)",
   reset_q_heading: "The question (ER4)",
   reset_q_changes: "Above the rows of the question",
-  reset_q_none: "In the place of the rows, when only the settings of the box have been changed and the box is not ticked",
+  reset_q_none: "In the place of the rows, when the question lists nothing: only settings of the box were changed, or only a check in a profile that is older than the checks",
   reset_row: "One row for each setting that will change",
   reset_keys: "One row for all keys that were changed",
   reset_warn_close: "Under the row of `site_data.clear_on_close`, when it goes back to deleting",
@@ -406,12 +417,13 @@ export const STRING_USE = {
   reset_yes: "The answer that puts back",
   reset_nothing: "Said, and shown beside the button, when nothing has been changed (ER7)",
   reset_done: "Shown beside the button and said, afterwards",
-  reset_undo: "Button beside that line (ER8)",
+  reset_none_done: "The same, when the question listed nothing and the box was left as it was (ER8)",
+  reset_undo: "Button beside the line `reset_done` (ER8)",
   reset_undone: "Said after “Undo”",
   new_heading: "Heading of the view of section 9",
   new_intro: "Under that heading",
   new_done: "Button under the two switches",
-  none_language: "Under the results, for a search about languages (EF7)",
+  none_language: "After the line that says how many were found, for a search about languages (EF7)",
   none_telemetry: "The same, about telemetry",
   none_account: "The same, about an account or sync",
   none_crash: "The same, about crash reports",
@@ -427,7 +439,9 @@ export const ADDRESS_FIELD = {
   sugg_label: "Show suggestions from {engine} as you type",
   sugg_says: "Each letter you type in the address field is sent to {engine} as you type it, before you press Enter.",
   sugg_what: "What is sent",
-  sugg_sent: "the text in the address field, each time it changes while you type. As with any connection, {engine} also sees your IP address and the name and version of this browser.",
+  sugg_sent: "Sent to {engine}: the text in the address field, each time it changes while you type. As with any connection, {engine} also sees your IP address and the name and version of this browser.",
+  sugg_not_sent:
+    "Not sent: cookies, or anything else that identifies you or this copy of the browser; the page you are on; your history, bookmarks or open tabs; anything you type in a private window; text that looks like an address or the path of a file, from its first dot, slash or colon on; text with an @ sign in it; text you paste, until you type after it.",
   sugg_none: "{engine} does not offer suggestions.",
   sugg_changed: "Turned off because the search engine changed.",
 };
@@ -481,7 +495,7 @@ export const ITEMS = [
   // General
   {
     id: "startup.open", cat: "general", group: STRINGS.g_start, kind: "setting", control: "choice",
-    name: STRINGS.startup_name, says: STRINGS.startup_says, extra: [STRINGS.startup_note],
+    name: STRINGS.startup_name, says: STRINGS.startup_says, extra: [STRINGS.startup_note], always: [STRINGS.startup_note],
     values: [["new_tab", STRINGS.startup_new], ["last_tabs", STRINGS.startup_last]], def: "new_tab",
     leaves: "With “A new tab”: nothing. With “The tabs of last time”: the pages of those tabs are asked for again from their sites when the browser starts",
     asked: DIRECTION("53-the-tab-model", "section 5.3: “whether an ordinary start reopens yesterday's tabs is a setting”; section 5.9, “start-up”"),
@@ -503,7 +517,7 @@ export const ITEMS = [
   {
     id: "new_tab.blocked_count", cat: "general", group: STRINGS.g_newtab, kind: "setting", control: "switch",
     name: STRINGS.newtab_name, says: STRINGS.newtab_says, values: [["on", STRINGS.on], ["off", STRINGS.off]], def: "on",
-    leaves: NOTHING, asked: DIRECTION("55-the-new-tab-page", "section 5.5: the line “can be hidden”"),
+    leaves: NOTHING, asked: DIRECTION("55-the-new-tab-page", "section 5.5: the line “can be hidden”"), when: "when the new tab page has that line, which waits for the blocker",
     words: ["count", "counter", "statistics", "hide"], back: "usual",
   },
   // Privacy and protection
@@ -556,14 +570,14 @@ export const ITEMS = [
     name: STRINGS.blocking_name, says: STRINGS.blocking_says, extra: [STRINGS.pages_line],
     values: [["on", STRINGS.on], ["off", STRINGS.off]], def: "on",
     leaves: "On: nothing because of the setting; a blocked request is not sent. Off: requests to advertising and tracking services are sent to those services, as in a browser without blocking",
-    sites: true, asked: BUTTON("13-settings-this-specification-needs", "section 13, and “Open settings” in its section 5.4"),
+    sites: true, asked: BUTTON("13-settings-this-specification-needs", "section 13, and “Open settings” in its section 5.4"), when: "when the browser has a blocker",
     words: ["adblock", "ad blocker", "advertising", "adverts", "shields", "blocker"], back: "usual",
   },
   {
     id: "blocking.off_for_sites", cat: "privacy", group: FIRST_RUN.cmp_blocking, kind: "list", control: "list",
     name: STRINGS.offsites_name, says: STRINGS.offsites_says, def: "empty",
     leaves: "Nothing to the makers. On the sites of the list, requests to advertising and tracking services are sent to those services",
-    sites: true, asked: BUTTON("71-the-rules", "rule SW9 and section 13"), words: ["exceptions", "whitelist", "allow list"], back: "kept",
+    sites: true, asked: BUTTON("71-the-rules", "rule SW9 and section 13"), when: "when the browser has a blocker", words: ["exceptions", "whitelist", "allow list"], back: "kept",
   },
   {
     id: "blocking.update_lists", cat: "privacy", group: FIRST_RUN.cmp_blocking, kind: "setting", control: "switch",
@@ -571,13 +585,14 @@ export const ITEMS = [
     extra: [own("lists_date"), own("lists_off"), STRINGS.lists_failed],
     values: [["on", STRINGS.on], ["off", STRINGS.off]], def: "on", check: true,
     leaves: "On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing",
-    sent: true, asked: OWN("91-the-rules", "rules UO1 to UO5 and section 10.2"),
+    sent: true, asked: OWN("91-the-rules", "rules UO1 to UO5 and section 10.2"), when: "when the browser has a blocker",
     words: ["ip", "filter lists", "filters", "update", "refresh"], back: "checks",
   },
   {
     id: "clear data", cat: "privacy", group: STRINGS.g_clear, kind: "action", control: "button",
     name: STRINGS.clear_name, says: STRINGS.clear_says, extra: [STRINGS.clear_sites, STRINGS.clear_history, STRINGS.clear_downloads],
-    leaves: NOTHING, asked: DIRECTION("59-settings", "section 5.9, “what to clear and when”"),
+    leaves: "Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded",
+    asked: DIRECTION("59-settings", "section 5.9, “what to clear and when”"), when: "when at least one of its boxes can be carried out (EP8)",
     words: ["delete", "erase", "wipe", "cache", "browsing data", "forget"], back: "none",
   },
   ...KIND_ORDER.map((kind) => ({
@@ -599,7 +614,7 @@ export const ITEMS = [
   {
     id: "the answers", cat: "privacy", group: STRINGS.g_perm, kind: "list", control: "list",
     name: STRINGS.answers_name, says: STRINGS.answers_says, def: "empty",
-    leaves: "Nothing: the list is on this computer, and is sent to nobody",
+    leaves: "Nothing is sent: the list is on this computer. A site with a row “always allowed” gets the thing without a question",
     asked: PROMPT("41-the-rules", "rules PA8 and PA11, section 16 and follow-up 2"), words: ["permission", "permissions", "allowed", "blocked", "revoke"], back: "kept",
   },
   {
@@ -619,6 +634,9 @@ export const ITEMS = [
     id: "search.suggestions", cat: "search", group: STRINGS.g_engine, kind: "setting", control: "switch",
     name: ADDRESS_FIELD.sugg_label, says: ADDRESS_FIELD.sugg_says, borrowed: "address-field",
     extra: [ADDRESS_FIELD.sugg_what, ADDRESS_FIELD.sugg_sent, ADDRESS_FIELD.sugg_changed],
+    // What "What is sent" folds away. The second paragraph says what is not sent, and is not searched (EF3).
+    folded: [ADDRESS_FIELD.sugg_what, ADDRESS_FIELD.sugg_sent, ADDRESS_FIELD.sugg_not_sent],
+    when: "when it is known that the engine's suggestion service may be called (follow-up 12 of the address field)",
     values: [["off", STRINGS.off], ["on", STRINGS.on]], def: "off",
     leaves: "Off: nothing. On: the text typed so far, to the search engine's suggestion service, each time it changes, with the internet address and the name and version of the browser",
     sent: true, asked: FIELD("6-the-switch-for-suggestions-from-the-search-engine", "section 6, and section 10"), words: ["autocomplete", "predictions", "keystrokes"], back: "usual",
@@ -641,7 +659,7 @@ export const ITEMS = [
     id: "appearance.bookmarks_bar", cat: "appearance", group: "", kind: "setting", control: "choice",
     name: STRINGS.bar_name, says: STRINGS.bar_says,
     values: [["new_tab", STRINGS.bar_newtab], ["always", STRINGS.bar_always]], def: "new_tab",
-    leaves: NOTHING, asked: DIRECTION("52-layout", "section 5.2: “unless the person asks for it always”"), words: ["favourites", "favorites", "toolbar"], back: "usual",
+    leaves: NOTHING, asked: DIRECTION("52-layout", "section 5.2: “unless the person asks for it always”"), words: ["favourites", "favorites", "toolbar"], when: "when the browser has bookmarks", back: "usual",
   },
   // Keyboard
   {
@@ -686,7 +704,7 @@ export const ITEMS = [
   {
     id: "check now", cat: "about", group: STRINGS.g_version, kind: "action", control: "button",
     name: own("check_now"), says: "", borrowed: "own-requests", check: true,
-    leaves: "When pressed: the request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time",
+    leaves: "When pressed: the request for the index and, when there is a newer version, for it, and for newer lists while the lists' switch is on, to the makers' host, which sees the internet address and the time",
     sent: true, asked: OWN("71-the-rules", "rule UW6"), words: ["update", "upgrade", "ip"], when: "not in a copy that someone else updates (rule UO8 of own requests), and not where the file fixes updates to off (EA5)", back: "none",
   },
   {
@@ -740,15 +758,20 @@ export const wordsOfValue = (entry, value) => (entry.values.find(([stored]) => s
 /** EE3, EF11: whether anything can leave the computer because of the item. */
 export const canLeave = (entry) => entry.leaves !== NOTHING && !/^Nothing(\.|:| because of the setting\. With)/.test(entry.leaves);
 
+/** EE3: the browser itself sends something because of the item that it otherwise would not; the others change what a site gets or can find out. */
+export const sentByBrowser = (entry) => Boolean(entry.sent) || ["startup.open", "blocking.enabled", "blocking.off_for_sites", "clear data"].includes(entry.id);
+
 // ---------- A profile, for the worked examples ----------
 //
 // own      values that the person set, by name (only those that differ are kept: EN2)
 // lists    the three lists (EN2); keys: commands whose keys were changed
-// fixed    what the file beside the program fixes (EA)
+// fixed    what the file beside the program fixes in this profile (EA3, EA9); file: what the file holds
 // older    the profile was made by a version without the two checks (EU1)
 export function profile({ mode = "user-friendly", own: set = {}, lists = {}, keys = {}, fixed = {}, older = false, packaged = false } = {}) {
+  // EA9: in a profile that is older than the checks, the file's "on" is not in force; its "off" is.
+  const inForceOfFile = older ? Object.fromEntries(Object.entries(fixed).filter(([, value]) => value === "off")) : { ...fixed };
   return {
-    mode, own: { ...set }, keys: { ...keys }, fixed: { ...fixed }, older, packaged,
+    mode, own: { ...set }, keys: { ...keys }, fixed: inForceOfFile, file: { ...fixed }, older, packaged,
     lists: { "site_data.keep_for_sites": [], "blocking.off_for_sites": [], "the answers": [], ...lists },
   };
 }
@@ -806,11 +829,15 @@ const startsOneOf = (typed, words) => typed.every((t) => words.some((w) => w.sta
 /** EF8: the button under the list of categories is no setting; these words bring it. */
 export const RESET_WORDS = wordsOf(`${STRINGS.reset_button} reset restore default defaults factory original undo`);
 
+/** EE10, EF10: what this copy does not show: "Check now" where someone else updates the copy or the file fixes updates to off (EA5), and the switch for updates where someone else updates the copy. */
+export const shownIn = (p, entry) => !(entry.id === "check now" && (p.packaged || p.fixed["updates.automatic"] === "off")) && !(entry.id === "updates.automatic" && p.packaged);
+
 /** EF3: the items that a text finds, in the order of the page (EF5), and the sentences of EF7. */
 export function search(text, p = profile()) {
   const typed = wordsOf(text);
   if (typed.length === 0) return { typed, found: [], none: [], button: false, line: null };
   const found = shownItems().filter((entry) => startsOneOf(typed, wordsOf(searchedText(entry, p))));
+  for (let i = found.length - 1; i >= 0; i -= 1) if (!shownIn(p, found[i])) found.splice(i, 1); // EF10
   const none = NO_SETTING.filter(([, phrases]) => phrases.some((phrase) => startsOneOf(typed, wordsOf(phrase)))).map(([name]) => name);
   const line =
     found.length === 0 ? fill(STRINGS.search_none, { text }) : fill(found.length === 1 ? STRINGS.search_one : STRINGS.search_many, { n: found.length, text });
@@ -926,6 +953,7 @@ export function plan(p, { box = false } = {}) {
   const warnings = [];
   const under = {};
   let boxShown = false;
+  const kept = changedByYou(p).filter((id) => item(id).back === "checks" && p.older); // EU6: these stay, and still carry the mark
   const after = { ...p, own: { ...p.own }, keys: {} };
   for (const id of changedByYou(p)) {
     const entry = item(id);
@@ -935,7 +963,7 @@ export function plan(p, { box = false } = {}) {
       if (!box) continue;
     }
     const to = usualIn(p, entry);
-    rows.push(fill(STRINGS.reset_row, { name: fill(entry.name, { engine: ENGINE }), from: wordsOfValue(entry, p.own[id]), to: wordsOfValue(entry, to) }));
+    rows.push(fill(STRINGS.reset_row, { name: fill(entry.name, { engine: wordsOfValue(item("search.engine"), inForce(p, "search.engine")) }), from: wordsOfValue(entry, p.own[id]), to: wordsOfValue(entry, to) }));
     if (id === "site_data.clear_on_close" && to === "on") warnings.push(STRINGS.reset_warn_close);
     if (id === "updates.automatic" && to === "on") warnings.push(STRINGS.reset_warn_updates);
     if (id === "blocking.update_lists" && to === "on") warnings.push(STRINGS.reset_warn_lists);
@@ -949,7 +977,8 @@ export function plan(p, { box = false } = {}) {
   const notes = [fill(STRINGS.reset_untouched, { mode: MODE_NAME[p.mode] })];
   if (Object.keys(p.fixed).length > 0) notes.push(STRINGS.reset_fixed);
   if (p.older) notes.push(STRINGS.reset_checks);
-  return { asks: rows.length > 0 || boxShown, rows, warnings, under, boxShown, notes, after: rows.length > 0 ? after : p, line: rows.length > 0 || boxShown ? null : STRINGS.reset_nothing };
+  const asks = rows.length > 0 || boxShown || kept.length > 0; // ER7: no question only when no setting carries the mark
+  return { asks, rows, warnings, under, boxShown, notes, after: rows.length > 0 ? after : p, line: asks ? null : STRINGS.reset_nothing };
 }
 
 // ---------- EA: the file beside the program ----------
@@ -985,6 +1014,7 @@ export function checksView(p) {
   else {
     about.push(`the switch, ${updates}${"updates.automatic" in p.fixed ? ", fixed" : ""}`);
     if (!managed) about.push(`“${own("check_now")}”`);
+    else about.push(`the line “${STRINGS.fixed_no_check}” in the place of the line for “off”`);
   }
   const checkNow = !p.packaged && !managed;
   const settings = { "updates.automatic": p.packaged ? "off" : updates, "blocking.update_lists": lists };
@@ -1004,7 +1034,7 @@ export function checksView(p) {
 /** EU3 to EU5: what the first start of a version with the checks shows, and what it leaves. */
 export function startWithChecks(p, { asked = false, startedWithAddress = false } = {}) {
   if (!p.older) return { view: "none", why: "A new profile: both checks are on from the start (rule UO2 of own requests)", asked };
-  if (FIXABLE.every((id) => id in p.fixed)) return { view: "none", why: "The file fixes both switches: there is nothing to ask (EU7)", asked: true };
+  if (FIXABLE.every((id) => p.fixed[id] === "off")) return { view: "none", why: "The file fixes both switches to off: there is nothing to turn on (EU7)", asked: true };
   if (asked) return { view: "none", why: "The view was shown once, and is not shown again (EU5)", asked: true };
   return {
     view: startedWithAddress ? "the view, in a tab behind the page that was asked for" : "the view, in a tab in front",
@@ -1021,7 +1051,7 @@ export function stops(state) {
   if (state.question) return [...(state.question.box ? ["box"] : []), "question: Cancel", `question: ${state.question.yes}`];
   const out = ["search field", "filter button", "categories", "put all back"];
   if (state.undo) out.push("Undo");
-  const shown = state.text ? search(state.text, state.p).found : shownItems().filter((entry) => entry.cat === state.cat);
+  const shown = state.text ? search(state.text, state.p).found : shownItems().filter((entry) => entry.cat === state.cat && shownIn(state.p, entry));
   for (const entry of shown) out.push(entry.id);
   return out;
 }
@@ -1092,13 +1122,14 @@ export function press(state, key) {
       if (yes) {
         if (asked.reset) {
           const done = plan(s.p, { box: asked.ticked });
-          if (done.rows.length === 0) s.said = [STRINGS.reset_nothing];
+          if (done.rows.length === 0) s.said = [STRINGS.reset_none_done]; // the question listed nothing, and the box was left as it was
           else {
             s.undo = s.p; // ER8
             s.p = done.after;
             s.said = [STRINGS.reset_done];
           }
         } else {
+          s.undo = null; // ER8
           s.p = asked.after;
           s.said = asked.said ?? [];
           if (s.on !== null) s.on = inForce(s.p, s.focus);
@@ -1131,6 +1162,7 @@ export function press(state, key) {
         s.question = { after: result.after, yes: result.yes, said: result.said, from: s.focus, on: inForce(s.p, target.id) };
         s.focus = "question: Cancel";
       } else {
+        if (JSON.stringify(result.after) !== JSON.stringify(s.p)) s.undo = null; // ER8: "Undo" stays until another setting is changed
         s.p = result.after;
         s.said = result.said ?? [];
       }
@@ -1181,11 +1213,13 @@ export function drawItem(entry, p, facts = {}) {
   else if (entry.control === "button") out.push(`  [ ${name} ]`);
   else out.push(`  ${name}`);
   if (entry.says) out.push(...wrap(fill(entry.says, { engine: ENGINE }), WIDTH, "      "));
+  for (const line of entry.always ?? []) out.push(...wrap(line, WIDTH, "      ")); // EG2: a second line that is always there
   out.push(...mark);
   if (entry.id in p.fixed) out.push(...wrap(STRINGS.fixed_line, WIDTH, "      "));
   for (const line of facts.lines?.[entry.id] ?? []) out.push(...wrap(line, WIDTH, "      "));
   if (entry.control === "list") {
     const rows = p.lists[entry.id];
+    if (entry.id === "site_data.keep_for_sites" && inForce(p, "site_data.clear_on_close") !== "on") out.push(...wrap(STRINGS.keep_unused, WIDTH, "      ")); // EP5
     if (rows.length === 0) out.push(`      ${{ "site_data.keep_for_sites": STRINGS.keep_empty, "blocking.off_for_sites": STRINGS.offsites_empty, "the answers": STRINGS.answers_empty }[entry.id]}`);
     for (const row of rows) out.push(...beside(`      ${typeof row === "string" ? row : `${row.host}   ${row.what}   ${row.state}`}`, `[ ${PROMPTS.btn_remove} ]`));
     const buttons = [];
@@ -1199,7 +1233,7 @@ export function drawItem(entry, p, facts = {}) {
 /** A category, or the results of a search, as a drawing. */
 export function drawView(p, { cat = null, text = "", only = null, facts = {} } = {}) {
   const result = text ? search(text, p) : null;
-  const shown = (result ? result.found : shownItems().filter((entry) => entry.cat === cat)).filter((entry) => !only || only.includes(entry.id));
+  const shown = (result ? result.found : shownItems().filter((entry) => entry.cat === cat)).filter((entry) => (!only || only.includes(entry.id)) && shownIn(p, entry));
   const out = [];
   if (result) out.push(result.line, "");
   let lastCat = result ? null : cat;
@@ -1217,6 +1251,12 @@ export function drawView(p, { cat = null, text = "", only = null, facts = {} } =
     }
     lastGroup = entry.group;
     out.push(...drawItem(entry, p, facts));
+    // EF5: a setting that is found only by a line that is folded away is shown with that line open.
+    const plain = [CATEGORY_NAME[entry.cat], entry.group, entry.name, entry.says, ...(entry.values ?? []).map(([, words]) => words), ...(entry.words ?? [])].join(" ");
+    if (result && entry.folded && !startsOneOf(result.typed, wordsOf(fill(plain, { engine: ENGINE })))) {
+      out.push(`      ${entry.folded[0]}`);
+      for (const line of entry.folded.slice(1)) out.push(...wrap(fill(line, { engine: ENGINE }), WIDTH, "        "));
+    }
   }
   if (result) for (const name of result.none) out.push("", ...wrap(STRINGS[name], WIDTH, "  "));
   return out;
