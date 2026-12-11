@@ -266,9 +266,9 @@ Steps 8 and 14 are both about the note of the release. Step 8 stands with the li
 
 ### 14. The release note claims no more about screen readers than the statement of what works
 
-**Rule.** Whatever the note says about screen readers and other assistive tools, it says no more than the statement at the end of [section 8 of the page-content document](design/accessibility-page-content.md#8-how-honest-a-claim-can-be), which begins "With a preference switched on". The same section names the words that would be untrue of pages while levels 3 and 4 of its table do not hold; none of them is in the note. The safest note quotes the statement word for word, or says nothing on the subject. The same holds for `README.txt` in the package.
+**Rule.** Whatever the note says about screen readers and other assistive tools, it says no more than the statement of what works in [section 8 of the page-content document](design/accessibility-page-content.md#8-how-honest-a-claim-can-be): the quoted paragraph that begins "With a preference switched on". The same section names the words that would be untrue of pages while levels 3 and 4 of its table do not hold; none of them is in the note. The safest note quotes the statement word for word, or says nothing on the subject. The same holds for `README.txt` in the package.
 
-**Shown by.** Every line that these two commands print has been read beside the statement:
+**Shown by.** Every line that these two commands print has been read beside the statement. The check that holds the repository's own documents to the statement (`etc/ci/check_accessibility_claims.py`, a step of `Style`, issue #159) reads neither a release note nor the files of a package, which is why this step is a person's:
 
 ```sh
 words='screen.?reader|assistive|accessib|a11y|braille|UI Automation|NVDA|Narrator|JAWS|VoiceOver|TalkBack|Orca'
