@@ -1319,7 +1319,18 @@ where
                 self.handle_request_from_background_hang_monitor(message);
             },
             #[cfg(feature = "multiprocess")]
-            Request::RemoveProcess(index) => self.process_manager.remove(index),
+            Request::RemoveProcess(index) => {
+                // The lifeline of a content process has closed: the process has ended. If
+                // pages were still running in it, it did not end because they were done.
+                if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
+                    self.process_manager.remove(index)
+                {
+                    self.handle_event_loop_lost(
+                        event_loop_id,
+                        "The content process of this page ended unexpectedly".to_string(),
+                    );
+                }
+            },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
         }
@@ -2887,7 +2898,11 @@ where
 
                     if let Ok(process) = content.spawn_multiprocess() {
                         let crossbeam_receiver = receiver.route_preserving_errors();
-                        self.process_manager.add(crossbeam_receiver, process);
+                        self.process_manager.add(
+                            crossbeam_receiver,
+                            process,
+                            crate::process_manager::ProcessOwner::ServiceWorkerManager,
+                        );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
                     }
@@ -3348,12 +3363,58 @@ where
             return;
         };
 
+        // A script event loop in a process of its own cannot be reached any more, so the whole
+        // process is lost, not only this pipeline. Treating it so means that the other pipelines
+        // in it are reported at once and that the crash page is not put in the dead process again.
+        if pipeline.event_loop.is_in_own_process() {
+            let event_loop_id = pipeline.event_loop.id();
+            return self.handle_event_loop_lost(
+                event_loop_id,
+                format!("The content process of this page could not be reached ({error})"),
+            );
+        }
+
         // Treat send error the same as receiving a panic message
         self.handle_panic_in_webview(
             pipeline.webview_id,
             &format!("Send failed ({error})"),
             &None,
         );
+    }
+
+    /// The script event loop `event_loop_id` can no longer run its pages: its process has ended,
+    /// or cannot be reached. Every tab that had a page in it is told to the embedder
+    /// (`WebViewDelegate::notify_crashed`, once for each tab) and shows a crash page that can be
+    /// reloaded, exactly as after a panic in a script thread. A process that ended after its last
+    /// page was closed has nothing to report.
+    fn handle_event_loop_lost(&mut self, event_loop_id: ScriptEventLoopId, reason: String) {
+        if self.shutting_down {
+            return;
+        }
+
+        // Nothing new may be put in the lost event loop, or the crash page of the tab that was in
+        // it would be started in the process that is gone.
+        for webview in self.webviews.values() {
+            webview
+                .browsing_context_group()
+                .borrow_mut()
+                .event_loops
+                .retain(|_, event_loop| {
+                    event_loop
+                        .upgrade()
+                        .is_some_and(|event_loop| event_loop.id() != event_loop_id)
+                });
+        }
+
+        if !self
+            .pipelines
+            .values()
+            .any(|pipeline| pipeline.event_loop.id() == event_loop_id)
+        {
+            return;
+        }
+        warn!("{event_loop_id:?}: {reason}");
+        self.handle_panic(Some(event_loop_id), reason, None);
     }
 
     #[servo_tracing::instrument(skip_all)]
