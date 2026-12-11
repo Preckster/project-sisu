@@ -25,6 +25,12 @@ Options:
                        go back, go forward and reload, and compare what the engine reports with
                        what each step should cause. Prints one line per step. Exit code 0: every
                        step did what it should; 1: one did not, or the check timed out.
+  --check-start-pages  Run the check that opening the window's own pages causes no network
+                       request: open the welcome page, press Shift+Tab and Space to reach and
+                       press Continue, which opens the new tab page. Exit code 0 only if the
+                       engine was asked for about:blank and nothing else, and reported nothing
+                       else, all the way. Cannot be combined with an address, --check or
+                       --welcome.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished).
   --stats              Print, on exit, how long getting each picture of the page into the window
@@ -44,6 +50,8 @@ pub struct Options {
     pub check: bool,
     /// Open the welcome page in the first tab.
     pub welcome: bool,
+    /// Run the check that opening the window's own pages causes no network request.
+    pub check_start_pages: bool,
     pub screenshot: Option<PathBuf>,
     pub stats: bool,
     /// The size of the window, in logical pixels.
@@ -56,6 +64,7 @@ impl Default for Options {
             address: None,
             check: false,
             welcome: false,
+            check_start_pages: false,
             screenshot: None,
             stats: false,
             size: (1100, 800),
@@ -80,6 +89,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "-V" | "--version" => return Ok(Command::Version),
             "--check" => options.check = true,
             "--welcome" => options.welcome = true,
+            "--check-start-pages" => options.check_start_pages = true,
             "--stats" => options.stats = true,
             "--screenshot" => {
                 let path = args.next().ok_or("--screenshot needs a file name")?;
@@ -105,6 +115,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         return Err(
             "--welcome opens the first of two tabs, and the window has one: leave the address \
              and --check out"
+                .to_string(),
+        );
+    }
+    if options.check_start_pages &&
+        (options.address.is_some() || options.check || options.welcome)
+    {
+        return Err(
+            "--check-start-pages opens the welcome page itself: leave the address, --check and \
+             --welcome out"
                 .to_string(),
         );
     }
@@ -175,6 +194,19 @@ mod tests {
         assert!(!Options::default().welcome);
         assert!(parse_all(&["--welcome", "a.org"]).is_err());
         assert!(parse_all(&["--welcome", "--check"]).is_err());
+    }
+
+    #[test]
+    fn the_start_page_check_is_asked_for_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--check-start-pages", "--screenshot", "a.png"])
+        else {
+            panic!("expected a run");
+        };
+        assert!(options.check_start_pages);
+        assert!(!Options::default().check_start_pages);
+        assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
+        assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
+        assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
     }
 
     #[test]

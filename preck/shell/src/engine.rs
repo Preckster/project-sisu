@@ -85,6 +85,8 @@ struct Shared {
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
     crashed: RefCell<Option<String>>,
+    /// Every address the window asked the engine to load, the first one included.
+    requested: RefCell<Vec<String>>,
 }
 
 impl Shared {
@@ -195,6 +197,7 @@ impl Engine {
         servo.setup_logging();
 
         let shared = Rc::new(Shared::default());
+        shared.requested.borrow_mut().push(url.to_string());
         let webview = WebViewBuilder::new(&servo, context.clone())
             .url(url)
             .hidpi_scale_factor(Scale::new(scale))
@@ -236,8 +239,14 @@ impl Engine {
         )
     }
 
+    /// Every address the window has asked the engine to load, in order, the first one included.
+    pub fn requested(&self) -> Vec<String> {
+        self.shared.requested.borrow().clone()
+    }
+
     /// Loads `url`. It becomes a new entry in the history.
     pub fn load(&self, url: Url) {
+        self.shared.requested.borrow_mut().push(url.to_string());
         self.webview.load(url);
     }
 

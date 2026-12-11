@@ -199,6 +199,13 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # Issue #78: opening the window's own pages asks the engine for nothing (docs/shell.md).
+      - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check-start-pages --screenshot "$env:RUNNER_TEMP\preck-shell-start-pages.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-start-pages failed' }
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:

@@ -35,7 +35,7 @@ use url::Url;
 use crate::access::{self, Layout, Part};
 use crate::address::{is_unencrypted, parse_address};
 use crate::bridge::{self, FromPlatform};
-use crate::check::{Action, PAGE_ONE, PAGE_TWO, Script};
+use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Press, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
@@ -451,7 +451,7 @@ impl App {
         // The window's pages ask it for nothing (`start_page::open`).
         let blank = Url::parse("about:blank").expect("a fixed address");
         let Some(typed) = self.options.address.clone() else {
-            let page = if self.options.welcome {
+            let page = if self.options.welcome || self.options.check_start_pages {
                 StartPage::Welcome
             } else {
                 StartPage::NewTab
@@ -460,7 +460,9 @@ impl App {
             let tab = self.tabs.active_mut();
             tab.content = Content::Start(page);
             tab.address = opened.address;
-            if let Some(path) = self.options.screenshot.clone() {
+            if self.options.check_start_pages {
+                self.script = Some(Script::start_pages(self.options.screenshot.clone()));
+            } else if let Some(path) = self.options.screenshot.clone() {
                 self.script = Some(Script::screenshot_only(path));
             }
             return opened.load.unwrap_or(blank);
@@ -844,6 +846,15 @@ impl App {
         }
 
         let page = engine.page();
+        if let Some(script) = self.script.as_mut() {
+            script.observe(Observed {
+                requested: &engine.requested(),
+                shown: match self.tabs.active().content {
+                    Content::Start(own) => Some(own),
+                    Content::Web => None,
+                },
+            });
+        }
         let tab = self.tabs.active_mut();
         if page.url != tab.page.url &&
             let Some(url) = &page.url
@@ -902,6 +913,10 @@ impl App {
                 self.demo_panel = true;
                 self.run(Command::FocusAddress)
             },
+            Action::Press(press) => self.page_key(match press {
+                Press::Previous => PageKey::Previous,
+                Press::Space => PageKey::Space,
+            }),
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()
