@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use preck_blocker::hook::{Asked, Hook};
+use preck_blocker::policy::Cause;
 use preck_blocker::{Answer, Blocker, RequestKind};
 use preck_shell::engine::Engine;
 use url::Url;
@@ -105,7 +106,7 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         thread::spawn(move || serve(listener, port, seen));
     }
 
-    let lists = "||localhost^$third-party\n||127.0.0.1/favicon.ico\n";
+    let lists = "||localhost^$third-party\n/favicon.ico$image\n";
     let hook = Hook::new(Blocker::from_list_texts(&[lists]));
     let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
     let engine = Engine::with_blocker(
@@ -162,6 +163,9 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
             .iter()
             .all(|entry| entry.question.kind == RequestKind::Script)
     );
+    // The page's own request for it is among the questions (what the engine read ahead is asked
+    // about too, and is marked, so that a stop of it is not counted: BQ3).
+    assert!(tracker.iter().any(|entry| entry.cause == Cause::Page));
     assert!(
         !reached("/tracker.js"),
         "a stopped request reached the server"

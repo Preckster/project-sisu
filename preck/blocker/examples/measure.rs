@@ -704,6 +704,12 @@ fn main() {
         own.rules
     );
 
+    if cfg!(debug_assertions) {
+        println!(
+            "asking is measured in release builds only: the small matcher's questions are slow in a debug build"
+        );
+        return;
+    }
     // Asking: 200,000 questions, half of them for hosts that a rule of the lists names.
     let mut random = Random(0xa5c);
     let mut questions = Vec::new();

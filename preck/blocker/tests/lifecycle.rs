@@ -18,7 +18,7 @@ use preck_blocker::blocker::{Offer, Source};
 use preck_blocker::file::{self, Limits, Named, Rule, sha256_hex};
 use preck_blocker::{Answer, Blocker, Question, RequestKind, State};
 use serde_json::json;
-use support::{Build, DATE, EASYLIST, build, examples, good, gzip, lists};
+use support::{Build, DATE, EASYLIST, build, examples, good, lists};
 
 fn script(host: &str) -> Question {
     Question::new(
@@ -332,33 +332,6 @@ fn a_file_of_a_later_year_is_read_by_this_version() {
     // The rule it can read still stops; the rest is skipped.
     assert_eq!(blocker.ask(&script("ads.example")), Answer::Stop);
     assert_eq!(sha256_hex(b"x").len(), 64);
-}
-
-#[test]
-fn a_file_with_a_notices_part_is_not_read_by_this_version() {
-    // Issue #252 adds a part before the lists. Until the form says how, a file that has one is
-    // read as a table of contents followed by lists that do not fit, and is refused whole: it
-    // does not make the blocker use a wrong list. When #252 lands this test is replaced by
-    // the one that reads the notices.
-    let mut unpacked = Vec::new();
-    std::io::Read::read_to_end(
-        &mut flate2::read::GzDecoder::new(&good()[..]),
-        &mut unpacked,
-    )
-    .unwrap();
-    let toc_end = unpacked
-        .iter()
-        .enumerate()
-        .filter(|(_, byte)| **byte == b'\n')
-        .map(|(at, _)| at)
-        .nth(1)
-        .unwrap();
-    let mut with_notices = unpacked[..=toc_end].to_vec();
-    with_notices.extend_from_slice(b"NOTICES\nsome words of a notice\n");
-    with_notices.extend_from_slice(&unpacked[toc_end + 1..]);
-    let bytes = gzip(&with_notices);
-    let result = file::read(&bytes, &Named::of(&bytes, DATE), None, &Limits::default());
-    assert_eq!(result.err().map(|refusal| refusal.rule), Some(Rule::Bc5));
 }
 
 // ---------- The crate opens no connection ----------

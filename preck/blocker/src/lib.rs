@@ -9,8 +9,8 @@
 //! The crate does five things, each in a module of its own:
 //!
 //! - [`file`] reads the lists file and makes the checks of section 7 (BC1 to BC8). It is the
-//!   only place that knows the form of the file (BF2), so the notices part that issue #252 adds
-//!   before the lists is a change to one function.
+//!   only place that knows the form of the file (BF2): the line that names the form, the table of
+//!   contents, the notices and the lists.
 //! - [`conditions`] works out which rules of a list are under a condition that holds for this
 //!   browser (BK4), before the list is handed to the library.
 //! - [`rules`] is the library's seat. It is the only module that names the matching library

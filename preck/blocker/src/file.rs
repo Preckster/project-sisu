@@ -8,10 +8,10 @@
 //! `docs/design/blocker-lists.md`).
 //!
 //! **One parser.** The form of the file is read in exactly one place, [`parse_layout`]: the first
-//! line, the table of contents, and where the lists begin. Everything else works on what it
-//! returns. Issue #252 adds a part of notices before the lists; that is a change to
-//! `parse_layout` (where the lists begin) and to nothing else here. Until the notices exist the
-//! form is the one of the document, `blocker-lists 1`.
+//! line, the table of contents, the notices (issue #252) and where each list begins. Everything
+//! else works on what it returns. The form is `blocker-lists 1`, with the notices part as pull
+//! request #256 words section 6 of the specification; if that wording changes, `parse_layout` is
+//! the one function that does.
 //!
 //! **The file is a file.** It is read from a path by the caller. Nothing in this crate builds a
 //! list into the program.
@@ -147,9 +147,16 @@ pub struct ListEntry {
     pub id: String,
     pub name: String,
     pub publisher: String,
+    /// The list's copyright line, which the page of licences shows in place of the publisher's
+    /// name (BL8).
+    pub copyright: String,
     pub licence: String,
     pub licence_at: String,
+    /// The address of a second licence, for a list that has two (EasyList and EasyPrivacy).
+    pub second_licence_at: Option<String>,
     pub source: String,
+    /// The address of the files the list is built from.
+    pub files_at: String,
     pub fetched: String,
     pub length: u64,
     pub sha256: String,
@@ -168,6 +175,10 @@ pub struct ListsFile {
     pub date: String,
     /// The SHA-256 of the file as it was fetched.
     pub sha256: String,
+    /// The notices, text as they were in the file (BF2, section 6.3 of the specification). The
+    /// browser does not read into them: it hands them to the page of licences and notices, which
+    /// shows the licence text from them with no network (BL8).
+    pub notices: String,
     pub lists: Vec<ListEntry>,
     /// The text of each list, exactly as it was in the file (BF3), in the order of `lists`.
     pub texts: Vec<String>,
@@ -188,8 +199,18 @@ pub struct Accepted {
 struct Contents {
     format: u32,
     date: String,
+    /// The length and SHA-256 of the notices (BF4). Missing in a file as it was before the notices
+    /// were added, which BC5 refuses by name.
+    #[serde(default)]
+    notices: Option<RawNotices>,
     lists: Vec<RawList>,
     examples: Vec<RawExample>,
+}
+
+#[derive(Deserialize)]
+struct RawNotices {
+    length: u64,
+    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -207,6 +228,12 @@ struct RawList {
     #[serde(default)]
     licence_at: Value,
     #[serde(default)]
+    copyright: Value,
+    #[serde(default)]
+    second_licence_at: Value,
+    #[serde(default)]
+    files_at: Value,
+    #[serde(default)]
     source: Value,
 }
 
@@ -222,13 +249,15 @@ struct RawExample {
 /// The file once it is unpacked: the table of contents, and the bytes of each list.
 pub struct Layout<'a> {
     contents: Contents,
+    /// The notices, as they are in the unpacked file.
+    notices: &'a [u8],
     /// Where each list is in the unpacked file, in order.
     bodies: Vec<&'a [u8]>,
 }
 
 /// Reads the form of an unpacked file (BF2): the first line (BC4), the table of contents (BC5),
-/// and cuts the lists out by the lengths the table gives. **This is the only reader of the
-/// form.** Issue #252's notices part goes between the table of contents and `lists_at` below.
+/// and cuts the notices and the lists out by the lengths the table gives. **This is the only reader of the
+/// form.**
 pub fn parse_layout<'a>(
     unpacked: &'a [u8],
     named: &Named,
@@ -281,22 +310,36 @@ pub fn parse_layout<'a>(
         return Err(refuse(Rule::Bc5, "its date is not the one the index names"));
     }
 
-    // Where the lists begin: after the table of contents. (#252: the notices come before this.)
-    let lists_at = first_end + 1 + second_end + 1;
+    // The notices begin straight after the table of contents, and the first list straight after
+    // the last byte of the notices (BF2). This is the only place that knows it.
+    let Some(notices) = &contents.notices else {
+        return Err(refuse(Rule::Bc5, "its table of contents names no notices"));
+    };
     let lengths = || {
         refuse(
             Rule::Bc5,
             "the lengths in its table of contents do not fit the file",
         )
     };
-    let mut at = lists_at;
-    let mut bodies = Vec::with_capacity(contents.lists.len());
-    for list in &contents.lists {
-        let end = usize::try_from(list.length)
+    let end_of = |at: usize, length: u64| {
+        usize::try_from(length)
             .ok()
             .and_then(|length| at.checked_add(length))
             .filter(|end| *end <= unpacked.len())
-            .ok_or_else(lengths)?;
+    };
+    let mut at = first_end + 1 + second_end + 1;
+    let notices_end = end_of(at, notices.length).ok_or_else(lengths)?;
+    let notices_body = &unpacked[at..notices_end];
+    if sha256_hex(notices_body) != notices.sha256 {
+        return Err(refuse(
+            Rule::Bc5,
+            "its notices are not those that its table of contents names",
+        ));
+    }
+    at = notices_end;
+    let mut bodies = Vec::with_capacity(contents.lists.len());
+    for list in &contents.lists {
+        let end = end_of(at, list.length).ok_or_else(lengths)?;
         let body = &unpacked[at..end];
         at = end;
         if sha256_hex(body) != list.sha256 {
@@ -313,7 +356,11 @@ pub fn parse_layout<'a>(
     if at != unpacked.len() {
         return Err(lengths());
     }
-    Ok(Layout { contents, bodies })
+    Ok(Layout {
+        contents,
+        notices: notices_body,
+        bodies,
+    })
 }
 
 fn is_first_line_of_a_lists_file(line: &[u8]) -> bool {
@@ -381,7 +428,11 @@ pub fn read(
     // BC4 and BC5.
     let layout = parse_layout(&unpacked, named, limits)?;
 
-    // BC6: every list can be shown, and is text.
+    // BC6: the notices and every list can be shown, and are text. The table of contents has been
+    // checked whole (BC5) before any of this.
+    let notices = std::str::from_utf8(layout.notices)
+        .map_err(|_| refuse(Rule::Bc6, "its notices are not text"))?
+        .to_owned();
     let mut lists = Vec::with_capacity(layout.bodies.len());
     let mut texts = Vec::with_capacity(layout.bodies.len());
     for (raw, body) in layout.contents.lists.iter().zip(&layout.bodies) {
@@ -389,7 +440,7 @@ pub fn read(
             refuse(
                 Rule::Bc6,
                 format!(
-                    "the list {} lacks something that has to be shown: its name, its publisher, its licence, where that licence is stated or where the list came from",
+                    "the list {} lacks something that has to be shown: its name, its publisher, its copyright line, its licence, where that licence is stated, where the list came from or where its files are",
                     raw.id
                 ),
             )
@@ -400,13 +451,32 @@ pub fn read(
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned)
         };
+        let second_licence_at = match &raw.second_licence_at {
+            Value::Null => None,
+            value => Some(
+                shown(value)
+                    .filter(|text| is_web_address(text))
+                    .ok_or_else(|| {
+                        refuse(
+                            Rule::Bc6,
+                            format!(
+                                "the list {} has a second licence address that is not an address",
+                                raw.id
+                            ),
+                        )
+                    })?,
+            ),
+        };
         let entry = ListEntry {
             id: raw.id.clone(),
             name: shown(&raw.name).ok_or_else(lacks)?,
             publisher: shown(&raw.publisher).ok_or_else(lacks)?,
+            copyright: shown(&raw.copyright).ok_or_else(lacks)?,
             licence: shown(&raw.licence).ok_or_else(lacks)?,
             licence_at: shown(&raw.licence_at).ok_or_else(lacks)?,
+            second_licence_at,
             source: shown(&raw.source).ok_or_else(lacks)?,
+            files_at: shown(&raw.files_at).ok_or_else(lacks)?,
             fetched: raw.fetched.clone(),
             length: raw.length,
             sha256: raw.sha256.clone(),
@@ -463,6 +533,7 @@ pub fn read(
         file: ListsFile {
             date: layout.contents.date.clone(),
             sha256,
+            notices,
             lists,
             texts,
             examples,

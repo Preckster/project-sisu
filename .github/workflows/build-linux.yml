@@ -281,6 +281,16 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
 
+      # The page test of the content blocker (issue #248, docs/checks.md): a page with a
+      # tracker, an icon and a redirect is loaded in the engine, from a server of its own on the
+      # loopback address, and the server says what reached it. It needs no display: the engine
+      # draws in software. The engine is built by the step that built the window above.
+      - name: Content blocker on a page with a tracker, an icon and a redirect (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test blocker_page
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true

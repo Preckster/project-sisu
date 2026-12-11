@@ -22,11 +22,19 @@ pub const EASYLIST: &str = include_str!("../fixtures/model-easylist.txt");
 pub const UBLOCK: &str = include_str!("../fixtures/model-ublock.txt");
 pub const OWN: &str = include_str!("../fixtures/model-own.txt");
 
+/// Made-up notices, in the place and of the kind of section 6.3 of the specification: text, for
+/// each list its copyright line, its licence and where its files are. The browser does not read
+/// into them (BF2), so the words are not the real ones.
+pub const NOTICES: &str = "NOTICES FOR THE LISTS IN THIS FILE\n\nThis file holds filter lists that other people write.\n\nEasyList\n  Copyright (c) The EasyList authors (https://easylist.to/)\n  Licence: see the end of these notices.\n\nThe licence text of the made-up file follows.\n";
+
 #[derive(Clone)]
 pub struct ListSpec {
     pub id: &'static str,
     pub name: &'static str,
     pub publisher: &'static str,
+    pub copyright: &'static str,
+    pub second_licence_at: Option<&'static str>,
+    pub files_at: &'static str,
     pub licence: &'static str,
     pub licence_at: &'static str,
     pub source: &'static str,
@@ -48,6 +56,9 @@ pub fn lists() -> Vec<ListSpec> {
             id: "easylist",
             name: "EasyList",
             publisher: "The EasyList authors (https://easylist.to/)",
+            copyright: "Copyright (c) The EasyList authors (https://easylist.to/)",
+            second_licence_at: Some("https://creativecommons.org/licenses/by-sa/3.0/"),
+            files_at: "https://github.com/easylist/easylist",
             licence: "GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later",
             licence_at: "https://easylist.to/pages/licence.html",
             source: "https://easylist.to/easylist/easylist.txt",
@@ -58,6 +69,9 @@ pub fn lists() -> Vec<ListSpec> {
             id: "ublock-filters",
             name: "uBlock filters",
             publisher: "The uBlock Origin project (https://github.com/uBlockOrigin/uAssets)",
+            copyright: "Copyright (c) The uBlock Origin project and the contributors to its lists (https://github.com/uBlockOrigin/uAssets)",
+            second_licence_at: None,
+            files_at: "https://github.com/uBlockOrigin/uAssets",
             licence: "GNU General Public License version 3",
             licence_at: "https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE",
             source: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
@@ -68,6 +82,9 @@ pub fn lists() -> Vec<ListSpec> {
             id: "own",
             name: "The makers' own list",
             publisher: "The makers of this browser",
+            copyright: "Copyright (c) PLACEHOLDER: the registered name of the makers",
+            second_licence_at: None,
+            files_at: "PLACEHOLDER: the address of the repository",
             licence: "Mozilla Public License 2.0",
             licence_at: "https://mozilla.org/MPL/2.0/",
             source: "the browser's repository",
@@ -107,8 +124,11 @@ pub struct Build<'a> {
     pub date: &'a str,
     pub lists: Vec<ListSpec>,
     pub examples: Vec<ExampleSpec>,
+    pub notices: String,
     pub pack: bool,
     pub first_line: &'a str,
+    /// Changes the table of contents and the parts after it. In the parts, index 0 is the
+    /// notices and index `1 + i` is list `i`.
     pub tamper: Option<Tamper<'a>>,
 }
 
@@ -118,6 +138,7 @@ impl Default for Build<'_> {
             date: DATE,
             lists: lists(),
             examples: examples(),
+            notices: NOTICES.to_owned(),
             pack: true,
             first_line: FIRST_LINE,
             tamper: None,
@@ -131,30 +152,39 @@ pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-/// BF2 to BF5: one line that names the form, one line that is the table of contents, then every
-/// list as it was, one after another, and the whole packed with gzip.
+/// BF2 to BF5: one line that names the form, one line that is the table of contents, the notices,
+/// then every list as it was, one after another, and the whole packed with gzip.
 pub fn build(build: Build<'_>) -> Vec<u8> {
-    let mut bodies: Vec<Vec<u8>> = build
-        .lists
-        .iter()
-        .map(|list| list.text.clone().into_bytes())
+    let mut parts: Vec<Vec<u8>> = std::iter::once(build.notices.clone().into_bytes())
+        .chain(
+            build
+                .lists
+                .iter()
+                .map(|list| list.text.clone().into_bytes()),
+        )
         .collect();
     let list_entries: Vec<Value> = build
         .lists
         .iter()
-        .zip(&bodies)
+        .zip(&parts[1..])
         .map(|(list, body)| {
-            json!({
+            let mut entry = json!({
                 "id": list.id,
                 "name": list.name,
                 "publisher": list.publisher,
+                "copyright": list.copyright,
                 "licence": list.licence,
                 "licence_at": list.licence_at,
                 "source": list.source,
+                "files_at": list.files_at,
                 "fetched": list.fetched,
                 "length": body.len(),
                 "sha256": sha256_hex(body),
-            })
+            });
+            if let Some(second) = list.second_licence_at {
+                entry["second_licence_at"] = json!(second);
+            }
+            entry
         })
         .collect();
     let example_entries: Vec<Value> = build
@@ -175,15 +205,16 @@ pub fn build(build: Build<'_>) -> Vec<u8> {
     let mut contents = json!({
         "format": 1,
         "date": build.date,
+        "notices": { "length": parts[0].len(), "sha256": sha256_hex(&parts[0]) },
         "lists": list_entries,
         "examples": example_entries,
     });
     if let Some(tamper) = build.tamper {
-        tamper(&mut contents, &mut bodies);
+        tamper(&mut contents, &mut parts);
     }
     let mut unpacked = format!("{}\n{}\n", build.first_line, contents).into_bytes();
-    for body in &bodies {
-        unpacked.extend_from_slice(body);
+    for part in &parts {
+        unpacked.extend_from_slice(part);
     }
     if build.pack {
         gzip(&unpacked)

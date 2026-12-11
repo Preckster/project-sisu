@@ -277,9 +277,9 @@ fn the_files_of_section_7_2() {
     // Row 18: a list that is not text.
     let not_text = build(Build {
         tamper: Some(&|contents, bodies| {
-            bodies[1] = vec![0xff, 0xfe, 0x00, 0x41];
+            bodies[2] = vec![0xff, 0xfe, 0x00, 0x41];
             contents["lists"][1]["length"] = json!(4);
-            contents["lists"][1]["sha256"] = json!(sha256_hex(&bodies[1]));
+            contents["lists"][1]["sha256"] = json!(sha256_hex(&bodies[2]));
         }),
         ..Build::default()
     });
@@ -290,9 +290,9 @@ fn the_files_of_section_7_2() {
     // Row 19: the first list is not text and the second is not the one named: BC5 comes first.
     let both = build(Build {
         tamper: Some(&|contents, bodies| {
-            bodies[0] = vec![0xff, 0xfe, 0x00, 0x41];
+            bodies[1] = vec![0xff, 0xfe, 0x00, 0x41];
             contents["lists"][0]["length"] = json!(4);
-            contents["lists"][0]["sha256"] = json!(sha256_hex(&bodies[0]));
+            contents["lists"][0]["sha256"] = json!(sha256_hex(&bodies[1]));
             contents["lists"][1]["sha256"] = contents["lists"][2]["sha256"].clone();
         }),
         ..Build::default()
@@ -361,6 +361,129 @@ fn the_files_of_section_7_2() {
     let refusal = refused(&no_examples, &Named::of(&no_examples, DATE), None);
     assert_eq!(refusal.rule, Rule::Bc8);
     assert!(refusal.why.contains("no example of each"), "{refusal}");
+
+    // Row 25: a file as it was before the notices were added: its table of contents names none,
+    // and the lists follow it.
+    let before_notices = build(Build {
+        tamper: Some(&|contents, parts| {
+            contents.as_object_mut().unwrap().remove("notices");
+            parts[0].clear();
+        }),
+        ..Build::default()
+    });
+    let refusal = refused(&before_notices, &Named::of(&before_notices, DATE), None);
+    assert_eq!(refusal.rule, Rule::Bc5);
+    assert!(refusal.why.contains("names no notices"), "{refusal}");
+
+    // Row 26: the notices have one letter changed, at the same length.
+    let changed_notices = build(Build {
+        tamper: Some(&|_, parts| parts[0][0] = b'n'),
+        ..Build::default()
+    });
+    let refusal = refused(&changed_notices, &Named::of(&changed_notices, DATE), None);
+    assert_eq!(refusal.rule, Rule::Bc5);
+    assert!(
+        refusal
+            .why
+            .contains("notices are not those that its table of contents names"),
+        "{refusal}"
+    );
+
+    // Row 27: the table of contents gives the notices one byte too many.
+    let one_too_many = build(Build {
+        tamper: Some(&|contents, _| {
+            let length = contents["notices"]["length"].as_u64().unwrap();
+            contents["notices"]["length"] = json!(length + 1);
+        }),
+        ..Build::default()
+    });
+    let refusal = refused(&one_too_many, &Named::of(&one_too_many, DATE), None);
+    assert_eq!(refusal.rule, Rule::Bc5);
+    assert!(
+        refusal
+            .why
+            .contains("notices are not those that its table of contents names"),
+        "{refusal}"
+    );
+
+    // Row 28: notices that are not text, and that the table of contents names rightly.
+    let notices_not_text = build(Build {
+        tamper: Some(&|contents, parts| {
+            parts[0] = vec![0xff, 0xfe, 0x00, 0x41];
+            contents["notices"]["length"] = json!(4);
+            contents["notices"]["sha256"] = json!(sha256_hex(&parts[0]));
+        }),
+        ..Build::default()
+    });
+    let refusal = refused(&notices_not_text, &Named::of(&notices_not_text, DATE), None);
+    assert_eq!(refusal.rule, Rule::Bc6);
+    assert!(refusal.why.contains("notices are not text"), "{refusal}");
+
+    // Row 29: a list with no copyright line in the table of contents.
+    let mut no_copyright = lists();
+    no_copyright[1].copyright = "";
+    let no_copyright = build(Build {
+        lists: no_copyright,
+        ..Build::default()
+    });
+    let refusal = refused(&no_copyright, &Named::of(&no_copyright, DATE), None);
+    assert_eq!(refusal.rule, Rule::Bc6);
+    assert!(
+        refusal.why.contains("ublock-filters lacks") && refusal.why.contains("copyright line"),
+        "{refusal}"
+    );
+
+    // Not a row of the table, but a rule of BC6: no place for the files, and a second licence
+    // address that is not an address.
+    let mut no_files = lists();
+    no_files[2].files_at = "";
+    let no_files = build(Build {
+        lists: no_files,
+        ..Build::default()
+    });
+    let refusal = refused(&no_files, &Named::of(&no_files, DATE), None);
+    assert_eq!(refusal.rule, Rule::Bc6);
+    assert!(refusal.why.contains("own lacks"), "{refusal}");
+    let mut bad_second = lists();
+    bad_second[0].second_licence_at = Some("not an address");
+    let bad_second = build(Build {
+        lists: bad_second,
+        ..Build::default()
+    });
+    let refusal = refused(&bad_second, &Named::of(&bad_second, DATE), None);
+    assert_eq!(refusal.rule, Rule::Bc6);
+    assert!(refusal.why.contains("second licence address"), "{refusal}");
+
+    // The table of contents is checked whole (BC5) before anyone asks whether the notices are
+    // text (BC6): notices that are not text and a list that is not the one named come out as the
+    // second.
+    let both = build(Build {
+        tamper: Some(&|contents, parts| {
+            parts[0] = vec![0xff, 0xfe, 0x00, 0x41];
+            contents["notices"]["length"] = json!(4);
+            contents["notices"]["sha256"] = json!(sha256_hex(&parts[0]));
+            contents["lists"][1]["sha256"] = contents["lists"][2]["sha256"].clone();
+        }),
+        ..Build::default()
+    });
+    assert_eq!(
+        refused(&both, &Named::of(&both, DATE), None).rule,
+        Rule::Bc5
+    );
+}
+
+#[test]
+fn the_notices_are_handed_on_as_they_were() {
+    let bytes = good();
+    let accepted = file::read(&bytes, &Named::of(&bytes, DATE), None, &Limits::default()).unwrap();
+    assert_eq!(accepted.file.notices, support::NOTICES);
+    let easylist = &accepted.file.lists[0];
+    assert_eq!(
+        easylist.second_licence_at.as_deref(),
+        Some("https://creativecommons.org/licenses/by-sa/3.0/")
+    );
+    assert_eq!(easylist.files_at, "https://github.com/easylist/easylist");
+    assert!(accepted.file.lists[1].second_licence_at.is_none());
 }
 
 #[test]

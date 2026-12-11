@@ -42,6 +42,8 @@ pub enum State {
         date: String,
         sha256: String,
         lists: Vec<ListEntry>,
+        /// The notices of the file, for the page of licences and notices (BL8).
+        notices: String,
     },
     /// No file passed: the blocker cannot start, and the site button says so (its rule SE6).
     /// Every request is let go.
@@ -62,6 +64,7 @@ struct Loaded {
     date: String,
     sha256: String,
     lists: Vec<ListEntry>,
+    notices: String,
 }
 
 enum Inner {
@@ -138,6 +141,7 @@ impl Blocker {
                             date,
                             sha256: accepted.file.sha256.clone(),
                             lists: accepted.file.lists.clone(),
+                            notices: accepted.file.notices.clone(),
                         },
                     ));
                 },
@@ -172,6 +176,7 @@ impl Blocker {
             date: accepted.file.date.clone(),
             sha256: accepted.file.sha256.clone(),
             lists: accepted.file.lists.clone(),
+            notices: accepted.file.notices.clone(),
             rules: accepted.rules,
         }));
         self.shared.changed.notify_all();
@@ -208,6 +213,7 @@ impl Blocker {
                 date: loaded.date.clone(),
                 sha256: loaded.sha256.clone(),
                 lists: loaded.lists.clone(),
+                notices: loaded.notices.clone(),
             },
             Inner::NotWorking(why) => State::NotWorking(why.clone()),
         }
@@ -244,6 +250,7 @@ impl Blocker {
                     date: date.clone(),
                     sha256: accepted.file.sha256.clone(),
                     lists: accepted.file.lists.clone(),
+                    notices: accepted.file.notices.clone(),
                     rules: accepted.rules,
                 });
                 let mut inner = self.lock();
@@ -316,6 +323,7 @@ impl Blocker {
             date: String::new(),
             sha256: String::new(),
             lists: Vec::new(),
+            notices: String::new(),
         }));
         blocker
     }
