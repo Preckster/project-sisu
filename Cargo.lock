@@ -4233,19 +4233,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harfbuzz-sys"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b13f1cead31867a0d5b5e8905c262bc02b77701b8cd45ef402988f33745f9b7c"
-dependencies = [
- "cc",
- "objc2-core-graphics",
- "objc2-core-text",
- "pkg-config",
- "windows",
-]
-
-[[package]]
 name = "harfrust"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7942,7 +7929,6 @@ dependencies = [
 name = "preck-shaping-check"
 version = "0.1.0"
 dependencies = [
- "harfbuzz-sys",
  "harfrust 0.15.0",
 ]
 
@@ -9648,7 +9634,6 @@ dependencies = [
  "font-types 0.12.7",
  "fontsan",
  "freetype-sys",
- "harfbuzz-sys",
  "harfrust 0.15.0",
  "hashlink",
  "icu_locale_core",

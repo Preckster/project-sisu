@@ -27,7 +27,6 @@ gstreamer1.0-libav
 libgstrtspserver-1.0-dev
 gstreamer1.0-tools
 libges-1.0-dev
-libharfbuzz-dev
 liblzma-dev
 libudev-dev
 libunwind-dev

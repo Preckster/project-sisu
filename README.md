@@ -233,7 +233,7 @@ flowchart TB
 | Part | Today | Replacement | State on `dev` |
 | --- | --- | --- | --- |
 | JavaScript and WebAssembly | SpiderMonkey (C++) | Boa and Wasmtime | Under way: the seam, Boa and Wasmtime behind a build feature, and a first slice with one test suite for both engines. Pages still run on SpiderMonkey ([plan](docs/design/boa-swap.md), [first slice](docs/design/boa-swap/stand-in-slice-1.md)) |
-| Text shaping | HarfBuzz (C++) | HarfRust | The default build already shapes with HarfRust, a change made by Servo. HarfBuzz is still in the tree as an opt-in build, and the two have been compared on the web platform tests and the target sites ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
+| Text shaping | HarfBuzz (C++) | HarfRust | The browser shapes with HarfRust, the only shaper since issue #70; HarfBuzz is out of the tree. The two were compared on the web platform tests and the target sites before it went ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
 | Fonts | FreeType (C), on Linux | Skrifa | Planned. A test that compares the two runs in the checks ([plan](docs/design/fonts-skrifa.md)) |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Not started |
 | Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Not started |

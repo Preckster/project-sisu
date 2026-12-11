@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Shapes a fixed list of texts with HarfRust and, when the feature `harfbuzz` is on, with
-//! HarfBuzz, and writes the result in one plain form so that the two can be compared.
+//! Shapes a fixed list of texts with HarfRust and writes the result in one plain form, so that it
+//! can be compared with the golden file, which holds what HarfBuzz gave.
 //!
 //! The texts, the fonts and the reasons for choosing them are in `docs/design/shaping-harfrust.md`.
 //! Every case is shaped at the font's own units per em, so that advances and offsets are whole
@@ -20,11 +20,6 @@ use harfrust::{
 };
 
 pub mod bench;
-#[cfg(feature = "harfbuzz")]
-#[allow(unsafe_code)]
-mod harfbuzz;
-#[cfg(feature = "harfbuzz")]
-pub use harfbuzz::HarfbuzzShaper;
 
 /// The reading direction of a case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,18 +373,6 @@ pub fn shape_with_harfrust(case: &Case) -> Vec<Glyph> {
             y_offset: position.y_offset,
         })
         .collect()
-}
-
-/// Shapes the case with the HarfBuzz that `harfbuzz-sys` carries.
-#[cfg(feature = "harfbuzz")]
-pub fn shape_with_harfbuzz(case: &Case) -> Vec<Glyph> {
-    harfbuzz::shape(case)
-}
-
-/// The version of the HarfBuzz that `harfbuzz-sys` carries.
-#[cfg(feature = "harfbuzz")]
-pub fn harfbuzz_version() -> String {
-    harfbuzz::version()
 }
 
 /// Reads the golden file into `(name, line)` pairs, in file order. Lines that are empty or start
