@@ -18,6 +18,7 @@
 //! * [`check`] is the self-check script behind `preck-shell --check`.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
+//! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`look`] has the sizes.
 //! * [`page`] is what the window knows about the page.
@@ -29,6 +30,7 @@
 //!
 //! * [`engine`] is the only code that touches the embedding API.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
+//! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
 //! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
 //!   Automation, through AccessKit's adapter).
@@ -38,6 +40,7 @@ pub mod address;
 pub mod check;
 pub mod cli;
 pub mod commands;
+pub mod field;
 pub mod focus;
 pub mod look;
 pub mod page;
@@ -53,3 +56,5 @@ pub mod bridge;
 pub mod engine;
 #[cfg(feature = "window")]
 pub mod page_view;
+#[cfg(feature = "window")]
+pub mod watch;

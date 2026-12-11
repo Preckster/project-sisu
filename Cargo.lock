@@ -7961,6 +7961,7 @@ dependencies = [
  "rustls",
  "servo",
  "tempfile",
+ "unicode-segmentation",
  "url",
 ]
 

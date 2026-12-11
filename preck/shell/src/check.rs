@@ -18,6 +18,7 @@
 use std::path::PathBuf;
 
 use crate::commands::{Command, Key, Shortcut};
+use crate::field::{self, Caret};
 use crate::focus::Focus;
 use crate::page::PageState;
 
@@ -37,11 +38,115 @@ pub enum Action {
     FocusAddress,
     /// Press this key, as if a person had.
     Key(Shortcut),
+    /// Ask for the address field's whole text to be replaced, as an assistive tool does through
+    /// UI Automation (`SetValue`), by the window's own handler of such a request.
+    AccessSetValue(String),
+    /// Ask for the address field's caret and selection to be put here, as an assistive tool does
+    /// (`SetTextSelection`).
+    AccessSelect(Caret),
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
     Finish(Result<(), String>),
 }
+
+/// One thing that an assistive tool does to the address field in the check, and what the field
+/// must show afterwards.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Edit {
+    pub ask: Action,
+    /// The text the field must hold.
+    pub address: String,
+    /// Where the caret must be, if that is known.
+    pub caret: Option<Caret>,
+    /// The control that must have the keyboard.
+    pub focus: Focus,
+    /// What the report says when it worked.
+    pub said: String,
+}
+
+/// A text put in the address field from outside.
+pub const SET_FROM_OUTSIDE: &str = "https://example.org/set-from-outside";
+
+/// A text with a letter and its accent, which Iced's text field counts as one character and the
+/// tree must too: the caret after it is after 11 characters, not 12.
+pub const WITH_AN_ACCENT: &str = "e\u{301}xample.org";
+
+/// What an assistive tool does to the address field, in order, after the tour of the keyboard:
+/// the keyboard is first sent to the page (F6), so that the tool has to bring it back; it puts in
+/// a text, which does not move the keyboard; selects part of it, which does (the field must have
+/// the keyboard to show a caret); selects it the other way round; puts the caret in the middle;
+/// puts in a text with an accent; and last the person presses Escape, which puts the page's own
+/// address back. `restored` is that address.
+pub fn edits(restored: &str) -> Vec<Edit> {
+    let select = |anchor, focus| Edit {
+        ask: Action::AccessSelect(Caret { anchor, focus }),
+        address: SET_FROM_OUTSIDE.to_owned(),
+        caret: Some(Caret { anchor, focus }),
+        focus: Focus::Address,
+        said: if anchor == focus {
+            format!("an assistive tool put the caret of the address field after character {focus}")
+        } else {
+            format!(
+                "an assistive tool selected characters {anchor} to {focus} of the address \
+                 field ({:?}), and the field reported it",
+                field::slice(SET_FROM_OUTSIDE, anchor.min(focus), anchor.max(focus))
+            )
+        },
+    };
+    let key = |key| {
+        Action::Key(Shortcut {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            key,
+        })
+    };
+    vec![
+        Edit {
+            ask: key(Key::F6),
+            address: restored.to_owned(),
+            caret: None,
+            focus: Focus::Page,
+            said: "F6 moved the keyboard to the page, away from the address field".to_owned(),
+        },
+        Edit {
+            ask: Action::AccessSetValue(SET_FROM_OUTSIDE.to_owned()),
+            address: SET_FROM_OUTSIDE.to_owned(),
+            caret: Some(Caret::at(field::length(SET_FROM_OUTSIDE))),
+            focus: Focus::Page,
+            said: format!(
+                "an assistive tool put a text of {} characters in the address field, the caret \
+                 went to its end, and the keyboard stayed on the page",
+                field::length(SET_FROM_OUTSIDE)
+            ),
+        },
+        select(8, 15),
+        select(15, 8),
+        select(20, 20),
+        Edit {
+            ask: Action::AccessSetValue(WITH_AN_ACCENT.to_owned()),
+            address: WITH_AN_ACCENT.to_owned(),
+            caret: Some(Caret::at(field::length(WITH_AN_ACCENT))),
+            focus: Focus::Address,
+            said: format!(
+                "an assistive tool put in a text with an accented letter, and the caret at its \
+                 end is after character {} (the letter and its accent are one)",
+                field::length(WITH_AN_ACCENT)
+            ),
+        },
+        Edit {
+            ask: key(Key::Escape),
+            address: restored.to_owned(),
+            caret: None,
+            focus: Focus::Address,
+            said: "Escape put the page's own address back in the field".to_owned(),
+        },
+    ]
+}
+
+/// How many redraws of the window an edit may take to show in the field before the check fails.
+const EDIT_PATIENCE: u64 = 300;
 
 /// One key press of the tour of the window's controls: the key, where it must put the keyboard,
 /// and, if the window is to be photographed there, the word that goes into the file's name.
@@ -140,6 +245,12 @@ enum Stage {
     TourShot {
         index: usize,
     },
+    /// What an assistive tool does to the address field ([`edits`]): this step is next
+    /// (`asked` is empty) or was asked when the window had been drawn so many times.
+    Edit {
+        index: usize,
+        asked: Option<u64>,
+    },
     /// Everything was checked. Waiting a few redraws of the window, so that it shows the page.
     Settle {
         redraws: u64,
@@ -162,6 +273,8 @@ pub struct Script {
     pages: Option<[String; 2]>,
     screenshot: Option<PathBuf>,
     report: Vec<String>,
+    /// What the address field holds and where its caret is, as the window last saw it.
+    field: Option<(String, Option<Caret>)>,
 }
 
 impl Script {
@@ -172,6 +285,7 @@ impl Script {
             pages: Some([page_one, page_two]),
             screenshot,
             report: Vec::new(),
+            field: None,
         }
     }
 
@@ -182,7 +296,14 @@ impl Script {
             pages: None,
             screenshot: Some(path),
             report: Vec::new(),
+            field: None,
         }
+    }
+
+    /// Tells the script what the address field holds and where its caret is. Call it before
+    /// [`Script::poll`]. The caret is `None` until the window has looked at its field.
+    pub fn see_field(&mut self, address: &str, caret: Option<Caret>) {
+        self.field = Some((address.to_owned(), caret));
     }
 
     /// What the steps have shown so far, one line per step, for the program to print.
@@ -203,6 +324,7 @@ impl Script {
             Stage::Tour { .. } | Stage::TourShot { .. } => {
                 "the keyboard to move through the controls"
             },
+            Stage::Edit { .. } => "the address field to show what an assistive tool asked of it",
             Stage::Settle { .. } => "the window to show the page",
             Stage::Shot => "the screenshot",
             Stage::Done => "nothing",
@@ -393,10 +515,13 @@ impl Script {
             Stage::Tour { index, pressed } => {
                 let steps = tour();
                 let Some(step) = steps.get(index).copied() else {
-                    // The tour is over. The screenshot is to show the address field with the
-                    // keyboard in it, and a panel of the window over the page.
-                    self.stage = Stage::Settle { redraws };
-                    return Some(Action::FocusAddress);
+                    // The tour is over. The address field has the keyboard now, and an
+                    // assistive tool is to work on its text.
+                    self.stage = Stage::Edit {
+                        index: 0,
+                        asked: None,
+                    };
+                    return None;
                 };
                 let Some(since) = pressed else {
                     self.stage = Stage::Tour {
@@ -439,6 +564,51 @@ impl Script {
                 }
             },
             Stage::TourShot { .. } => None,
+            Stage::Edit { index, asked } => {
+                let restored = page.url.clone().unwrap_or_default();
+                let steps = edits(&restored);
+                let Some(step) = steps.get(index) else {
+                    // The edits are over. The screenshot is to show the address field with the
+                    // keyboard in it, and a panel of the window over the page.
+                    self.stage = Stage::Settle { redraws };
+                    return Some(Action::FocusAddress);
+                };
+                let Some(since) = asked else {
+                    self.stage = Stage::Edit {
+                        index,
+                        asked: Some(redraws),
+                    };
+                    return Some(step.ask.clone());
+                };
+                let (address, caret) = self.field.clone().unwrap_or_default();
+                let there = address == step.address &&
+                    step.caret.is_none_or(|wanted| caret == Some(wanted)) &&
+                    (focus == step.focus);
+                if !there {
+                    if redraws >= since + EDIT_PATIENCE {
+                        return Some(self.fail(&format!(
+                            "what an assistive tool asked of the address field did not show \
+                             ({} redraws later): expected {} characters with the caret at {:?} \
+                             and the keyboard on {}, found {} characters with the caret at \
+                             {:?} and the keyboard on {}",
+                            EDIT_PATIENCE,
+                            field::length(&step.address),
+                            step.caret,
+                            describe(step.focus),
+                            field::length(&address),
+                            caret,
+                            describe(focus)
+                        )));
+                    }
+                    return None;
+                }
+                self.report.push(step.said.clone());
+                self.stage = Stage::Edit {
+                    index: index + 1,
+                    asked: None,
+                };
+                None
+            },
             Stage::Settle { redraws: since } => {
                 if frames == 0 || redraws < since + SETTLE_REDRAWS {
                     return None;
@@ -568,7 +738,10 @@ mod tests {
             }
         }
 
-        // The tour is over: the keyboard goes to the address field, and the panel is shown.
+        // The tour is over: an assistive tool works on the address field, and then the keyboard
+        // goes to the field and the panel is shown.
+        let focus = through_the_edits(&mut script, &both, redraws, focus);
+        assert_eq!(focus, Focus::Address);
         assert_eq!(
             script.poll(&both, 1, redraws, focus),
             Some(Action::FocusAddress)
@@ -584,8 +757,196 @@ mod tests {
             Some(Action::Finish(Ok(())))
         );
         // Seven steps of the pages loading and going back and forth, nine moves of the keyboard
-        // (six of them with a picture), and the last picture.
-        assert_eq!(script.report().len(), 7 + 9 + 6 + 1);
+        // (six of them with a picture), seven edits of the address field, and the last picture.
+        assert_eq!(script.report().len(), 7 + 9 + 6 + 7 + 1);
+    }
+
+    /// Plays what an assistive tool does to the address field, as the check asks for it: each
+    /// edit is asked for once, waited for while the field still shows the old text, and reported
+    /// when the field shows the new one. The keyboard starts on the address field; it ends where
+    /// the last edit leaves it, which is returned.
+    fn through_the_edits(
+        script: &mut Script,
+        page: &PageState,
+        redraws: u64,
+        mut focus: Focus,
+    ) -> Focus {
+        let restored = page.url.clone().unwrap_or_default();
+        let mut before = ("an older text".to_owned(), None);
+        for (index, edit) in edits(&restored).into_iter().enumerate() {
+            // The first poll after the tour only notices that the tour is over.
+            let mut asked = script.poll(page, 1, redraws, focus);
+            if asked.is_none() {
+                asked = script.poll(page, 1, redraws, focus);
+            }
+            assert_eq!(asked, Some(edit.ask.clone()), "edit {index}");
+            // The field has not changed yet: the script waits.
+            script.see_field(&before.0, before.1);
+            assert_eq!(
+                script.poll(page, 1, redraws + 1, focus),
+                None,
+                "edit {index}"
+            );
+            let caret = edit.caret.or(Some(Caret::at(5)));
+            focus = edit.focus;
+            script.see_field(&edit.address, caret);
+            assert_eq!(
+                script.poll(page, 1, redraws + 2, focus),
+                None,
+                "edit {index}"
+            );
+            before = (edit.address, caret);
+        }
+        focus
+    }
+
+    #[test]
+    fn the_edits_of_an_assistive_tool_cover_a_text_a_selection_both_ways_a_caret_and_an_accent() {
+        let steps = edits("file:///page");
+        assert_eq!(steps.len(), 7);
+        // The keyboard is sent to the page first, so that an assistive tool has to bring it back.
+        assert_eq!(steps[0].focus, Focus::Page);
+        // A text put in from outside leaves the keyboard where it was, and the caret goes to
+        // its end.
+        assert_eq!(
+            steps[1].ask,
+            Action::AccessSetValue(SET_FROM_OUTSIDE.to_owned())
+        );
+        assert_eq!(steps[1].focus, Focus::Page);
+        assert_eq!(steps[1].caret, Some(Caret::at(36)));
+        // The selection is asked for both ways round, and then as a caret only.
+        let asked: Vec<Caret> = steps
+            .iter()
+            .filter_map(|step| match step.ask {
+                Action::AccessSelect(caret) => Some(caret),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                Caret {
+                    anchor: 8,
+                    focus: 15
+                },
+                Caret {
+                    anchor: 15,
+                    focus: 8
+                },
+                Caret::at(20)
+            ]
+        );
+        for step in &steps[2..5] {
+            assert_eq!(
+                step.caret,
+                Some(match step.ask {
+                    Action::AccessSelect(caret) => caret,
+                    _ => unreachable!(),
+                })
+            );
+            // Asking for a caret brings the keyboard to the field, from where it was.
+            assert_eq!(step.focus, Focus::Address);
+        }
+        // A letter with its accent is one character: the caret at the end is after 11, and the
+        // text has 12 code points.
+        assert_eq!(steps[5].caret, Some(Caret::at(11)));
+        assert_eq!(WITH_AN_ACCENT.chars().count(), 12);
+        // Escape puts the page's own address back.
+        assert_eq!(steps[6].address, "file:///page");
+        // No step starts from a field that already shows what it wants, or the wait would end
+        // before the window had done anything.
+        for pair in steps.windows(2) {
+            assert!(
+                pair[0].address != pair[1].address ||
+                    pair[0].caret != pair[1].caret ||
+                    pair[0].focus != pair[1].focus,
+                "{:?} and {:?} would look the same",
+                pair[0].ask,
+                pair[1].ask
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_that_never_shows_in_the_field_fails_and_says_what_was_found() {
+        let mut script = script();
+        let mut redraws = to_the_tour(&mut script);
+        let both = page(TWO, "Page two 0.7", true, 7, 20);
+        let mut focus = Focus::Page;
+        for step in tour() {
+            assert_eq!(
+                script.poll(&both, 1, redraws, focus),
+                Some(Action::Key(step.key))
+            );
+            focus = step.expect;
+            if step.shot.is_some() {
+                script.poll(&both, 1, redraws + 9, focus);
+                redraws += 10;
+                script.poll(&both, 1, redraws, focus);
+                script.screenshot_taken(Ok("saved".to_string()));
+            } else {
+                script.poll(&both, 1, redraws, focus);
+            }
+        }
+        let first = edits(TWO).remove(0);
+        let mut asked = script.poll(&both, 1, redraws, focus);
+        if asked.is_none() {
+            asked = script.poll(&both, 1, redraws, focus);
+        }
+        assert_eq!(asked, Some(first.ask));
+        // The field still holds the old text, with the caret at its start, and keeps doing so.
+        script.see_field("old text", Some(Caret::at(0)));
+        assert_eq!(script.poll(&both, 1, redraws + 299, focus), None);
+        match script.poll(&both, 1, redraws + 300, focus) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains("address field"), "{message}");
+                let expected = format!("expected {} characters", field::length(TWO));
+                assert!(message.contains(&expected), "{message}");
+                assert!(message.contains("found 8 characters"), "{message}");
+                assert!(message.contains("the keyboard on the page"), "{message}");
+            },
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_caret_in_the_wrong_place_is_not_taken_for_the_right_one() {
+        let mut script = script();
+        // The third edit: characters 8 to 15 are to be selected.
+        script.stage = Stage::Edit {
+            index: 2,
+            asked: None,
+        };
+        let both = page(TWO, "Page two 0.7", true, 7, 20);
+        assert_eq!(
+            script.poll(&both, 1, 0, Focus::Address),
+            Some(Action::AccessSelect(Caret {
+                anchor: 8,
+                focus: 15
+            }))
+        );
+        // Selected the other way round, which is another selection.
+        script.see_field(
+            SET_FROM_OUTSIDE,
+            Some(Caret {
+                anchor: 15,
+                focus: 8,
+            }),
+        );
+        assert_eq!(script.poll(&both, 1, 1, Focus::Address), None);
+        assert_eq!(script.report().len(), 0);
+        // The right selection, but the keyboard is somewhere else.
+        script.see_field(
+            SET_FROM_OUTSIDE,
+            Some(Caret {
+                anchor: 8,
+                focus: 15,
+            }),
+        );
+        assert_eq!(script.poll(&both, 1, 2, Focus::Page), None);
+        assert_eq!(script.report().len(), 0);
+        assert_eq!(script.poll(&both, 1, 3, Focus::Address), None);
+        assert_eq!(script.report().len(), 1);
     }
 
     #[test]
@@ -654,10 +1015,12 @@ mod tests {
             assert_eq!(script.poll(&both, 1, redraws, focus), None);
             redraws += 1;
         }
-        assert_eq!(
-            script.poll(&both, 1, redraws, focus),
-            Some(Action::FocusAddress)
-        );
+        // The tour is over; the first thing an assistive tool does to the address field is next.
+        let mut next = script.poll(&both, 1, redraws, focus);
+        if next.is_none() {
+            next = script.poll(&both, 1, redraws, focus);
+        }
+        assert_eq!(next, Some(edits(TWO).remove(0).ask));
     }
 
     #[test]
