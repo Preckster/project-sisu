@@ -41,9 +41,9 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Stage | Out-Null
 
 # `.\mach build --media-stack dummy` has put the DLLs that the programs load (ANGLE and the
-# Visual C++ runtime) next to them. It puts no GStreamer DLL there. The resources are laid out
-# as `.\mach package` lays them out: the
-# repository's `resources`, and the engine's own as `named_resources`.
+# Visual C++ runtime) next to them. It puts no GStreamer DLL there. The resources are laid
+# out as `.\mach package` lays them out: the repository's `resources`, and the engine's own
+# as `named_resources`.
 foreach ($program in $Programs) {
   Copy-Item "target\$TargetDir\$program" -Destination $Stage
 }
@@ -122,10 +122,9 @@ foreach ($program in $Programs) {
   if ($LASTEXITCODE -ne 0) { $problems += "llvm-objdump could not read the import table of $program"; continue }
   $imported = @($listing | Select-String -Pattern 'DLL Name:' | ForEach-Object { ($_.Line -replace '^\s*DLL Name:\s*', '').Trim() })
   if ($imported.Count -eq 0) { $problems += "The import table of $program lists no library, so the check for GStreamer proves nothing"; continue }
-  foreach ($library in $imported) {
-    if ($gstreamerNames | Where-Object { $library -like $_ }) { $problems += "$program imports $library, so it was built with GStreamer (build it with --media-stack dummy)" }
-  }
-  "{0} imports {1} libraries, none of them GStreamer's" -f $program, $imported.Count
+  $hits = @($imported | Where-Object { $library = $_; $gstreamerNames | Where-Object { $library -like $_ } })
+  foreach ($library in $hits) { $problems += "$program imports $library, so it was built with GStreamer (build it with --media-stack dummy)" }
+  if ($hits.Count -eq 0) { "{0} imports {1} libraries, none of them GStreamer's" -f $program, $imported.Count }
 }
 if ($problems.Count -gt 0) { throw ("The download is not as it must be:`n" + ($problems -join "`n")) }
 "Licence check passed: {0} DLLs, each covered by a line of licences\index.txt; no GStreamer" -f $dlls.Count
