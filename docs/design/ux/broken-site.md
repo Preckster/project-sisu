@@ -70,7 +70,7 @@ Other documents handed something to this one. Each is answered here.
 
 | Word | Meaning |
 | --- | --- |
-| The line | One row under the toolbar, in which the browser says what it cannot do ([section 4](#4-the-line-under-the-toolbar)). |
+| The line | One row under the toolbar, in which the browser says what it cannot do ([section 4](#4-the-line-under-the-toolbar)). The thin line that moves while a page loads is another thing: [section 8.1](#81-a-slow-page) calls it the moving line, and only there does "the line" stand for it. |
 | A page of ours | A page that the browser itself shows in the place of a page that could not be loaded. The site button's specification calls its kind of connection "failed". |
 | A warning | A page of ours that stands before a page and offers a choice: the certificate warning of section 6 and the page that asks of section 7. |
 | The tab's own document | The page whose address is in the address field, as distinct from its pictures, scripts and frames. |
