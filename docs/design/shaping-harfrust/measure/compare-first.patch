@@ -1,0 +1,74 @@
+diff --git a/components/fonts/shapers/compare.rs b/components/fonts/shapers/compare.rs
+index 1b56d104766..61d736a630c 100644
+--- a/components/fonts/shapers/compare.rs
++++ b/components/fonts/shapers/compare.rs
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::io::Write as _;
++use std::sync::OnceLock;
+ use std::sync::atomic::AtomicU64;
+ use std::time::Instant;
+ 
+@@ -15,6 +16,7 @@ use crate::{Font, ShapedText, ShapingOptions};
+ 
+ static BUZZ_NS: AtomicU64 = AtomicU64::new(0);
+ static RUST_NS: AtomicU64 = AtomicU64::new(0);
++static RUST_FIRST: OnceLock<bool> = OnceLock::new();
+ 
+ pub(crate) struct ShapedGlyphData {
+     buzz: HarfbuzzGlyphShapingResult,
+@@ -48,23 +50,36 @@ impl Shaper {
+         options: &ShapingOptions,
+         font_features: &[(Tag, u32)],
+     ) -> ShapedGlyphData {
+-        // Ensure glyph cache is warm before running either shaper, otherwise
+-        // the first shaper pays a significant penalty.
+-        self.buzz
+-            .shaped_glyph_data(font, text, options, font_features);
+-
+-        let (buzz, ns) = with_time(move || {
+-            self.buzz
+-                .shaped_glyph_data(font, text, options, font_features)
+-        });
+-        BUZZ_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+-
+-        let (rust, ns) = with_time(move || {
+-            self.rust
+-                .shaped_glyph_data(font, text, options, font_features)
+-        });
+-        RUST_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+-
++        // Neither shaper is warmed first, so each is timed on its own first call for a text, with
++        // the caches of `Font` and the processor's caches as the layout code left them. Only the
++        // shaper that goes first has those conditions; so one process times one of the two: with
++        // COMPARE_RUST_FIRST set HarfRust goes first and its figure is the one to read, without it
++        // HarfBuzz goes first and its figure is the one to read. The other shaper's figure is
++        // printed too, and is not to be used (it runs second, in the first one's wake).
++        let rust_first = *RUST_FIRST.get_or_init(|| std::env::var_os("COMPARE_RUST_FIRST").is_some());
++        let run_buzz = || {
++            let (buzz, ns) = with_time(move || {
++                self.buzz
++                    .shaped_glyph_data(font, text, options, font_features)
++            });
++            BUZZ_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
++            buzz
++        };
++        let run_rust = || {
++            let (rust, ns) = with_time(move || {
++                self.rust
++                    .shaped_glyph_data(font, text, options, font_features)
++            });
++            RUST_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
++            rust
++        };
++        let (buzz, rust) = if rust_first {
++            let rust = run_rust();
++            (run_buzz(), rust)
++        } else {
++            let buzz = run_buzz();
++            (buzz, run_rust())
++        };
+         ShapedGlyphData { buzz, rust }
+     }
+ 

@@ -19,9 +19,12 @@ use harfrust::{
     Buffer, ClusterLevel, Direction, Feature, Font, Language, Script, ShapeOptions, ShaperFont,
 };
 
+pub mod bench;
 #[cfg(feature = "harfbuzz")]
 #[allow(unsafe_code)]
 mod harfbuzz;
+#[cfg(feature = "harfbuzz")]
+pub use harfbuzz::HarfbuzzShaper;
 
 /// The reading direction of a case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
