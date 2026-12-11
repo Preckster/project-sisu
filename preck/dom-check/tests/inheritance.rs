@@ -359,8 +359,8 @@ fn servos_guard_in_castable_is_is_still_there() {
         .expect("`Castable::is` is in the file");
     let end = squeezed[start..]
         .find("fn upcast<T>")
-        .expect("`Castable::upcast` follows it")
-        + start;
+        .expect("`Castable::upcast` follows it") +
+        start;
     let is = &squeezed[start..end];
 
     assert!(

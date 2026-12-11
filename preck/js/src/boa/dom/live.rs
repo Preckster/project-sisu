@@ -107,7 +107,6 @@ pub(super) fn allocate<T: Trace + 'static>(value: T) -> Gc<T> {
 #[cfg(any(debug_assertions, feature = "dom-live-count"))]
 mod counted {
     use std::cell::Cell;
-
     #[cfg(debug_assertions)]
     use std::cell::RefCell;
     #[cfg(debug_assertions)]
