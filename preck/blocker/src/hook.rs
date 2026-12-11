@@ -27,9 +27,16 @@
 //! - `is_already_refused` means that nothing will be sent whatever is answered: the blocker is
 //!   not asked, and nothing is counted (BQ12).
 //!
-//! Still not told by the engine: which document of the tab a request belongs to, and a service
-//! worker's request (the feature is off, BQ10).
+//! The page of a request is its referrer, and the tab's address when the referrer is empty: the
+//! engine applies the page's referrer policy first, so `no-referrer` (which a tracker can ask
+//! for itself) leaves the referrer empty, and a rule `$third-party` or `$domain=` must still
+//! see another site's request as one.
+//!
+//! Still not told by the engine: which document of the tab a request belongs to (the tab's
+//! address is the page of a request from a frame too), and a service worker's request (the
+//! feature is off, BQ10; its `ServoDelegate::load_web_resource` is not wired).
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use content_security_policy::Destination;
@@ -37,7 +44,7 @@ use servo::{WebResourceLoad, WebResourceRequest, WebResourceResponse};
 
 use crate::blocker::Blocker;
 use crate::policy::Cause;
-use crate::request::{Answer, Question, RequestKind};
+use crate::request::{Answer, Question, RequestKind, page_for};
 
 /// A question the hook has put to the blocker, with the answer. Kept for the page test and for
 /// whoever has to find out why a request was stopped.
@@ -51,18 +58,21 @@ pub struct Asked {
     pub cause: Cause,
 }
 
+/// How many questions the hook remembers: the last ones. A session of any length holds no more.
+pub const ASKED_KEPT: usize = 512;
+
 /// The blocker, as the window's delegate uses it.
 #[derive(Clone)]
 pub struct Hook {
     blocker: Blocker,
-    asked: Arc<Mutex<Vec<Asked>>>,
+    asked: Arc<Mutex<VecDeque<Asked>>>,
 }
 
 impl Hook {
     pub fn new(blocker: Blocker) -> Hook {
         Hook {
             blocker,
-            asked: Arc::new(Mutex::new(Vec::new())),
+            asked: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
@@ -70,31 +80,41 @@ impl Hook {
         &self.blocker
     }
 
-    /// Every question asked so far, in order.
+    /// The last [`ASKED_KEPT`] questions asked, in order.
     pub fn asked(&self) -> Vec<Asked> {
         self.asked
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .iter()
+            .cloned()
+            .collect()
     }
 
-    /// Answers one load. Call it from `WebViewDelegate::load_web_resource` and from
-    /// `ServoDelegate::load_web_resource`.
-    pub fn intercept(&self, load: WebResourceLoad) -> Answer {
-        let Some(question) = question_for(&load.request) else {
+    /// Answers one load. `tab` is the address of the tab's document: it is the page of a request
+    /// whose referrer the engine left empty. Call it from `WebViewDelegate::load_web_resource`;
+    /// `ServoDelegate::load_web_resource` (a service worker's requests) is not wired, as the
+    /// feature is off (BQ10).
+    pub fn intercept(&self, load: WebResourceLoad, tab: Option<&str>) -> Answer {
+        let Some(question) = question_for(&load.request, tab) else {
             // BQ5: the tab's own document; BQ12: a request that is already refused.
             return Answer::LetGo;
         };
         let answer = self.blocker.ask(&question);
-        self.asked
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(Asked {
+        {
+            let mut asked = self
+                .asked
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if asked.len() >= ASKED_KEPT {
+                asked.pop_front();
+            }
+            asked.push_back(Asked {
                 question,
                 answer,
                 is_redirect: load.request.is_redirect,
                 cause: cause_of(&load.request),
             });
+        }
         if answer == Answer::Stop {
             let url = load.request.url.clone().into_url();
             load.intercept(WebResourceResponse::new(url)).cancel();
@@ -117,7 +137,7 @@ pub fn cause_of(request: &WebResourceRequest) -> Cause {
 
 /// The question for a request, or `None` if the blocker is not asked: the tab's own document
 /// (BQ5), or a request that the engine has already refused (BQ12).
-pub fn question_for(request: &WebResourceRequest) -> Option<Question> {
+pub fn question_for(request: &WebResourceRequest, tab: Option<&str>) -> Option<Question> {
     if request.is_for_main_frame ||
         request.destination == Destination::Document ||
         request.is_already_refused
@@ -130,13 +150,13 @@ pub fn question_for(request: &WebResourceRequest) -> Option<Question> {
         (Some(target), true) => target.as_str(),
         _ => request.url.as_str(),
     };
-    // The page that causes the request is its referrer. It can be empty, and then the request
-    // is asked about as the request's own site's.
-    let page = request
-        .referrer_url
-        .as_ref()
-        .map(|url| url.as_str())
-        .unwrap_or(address);
+    // The page that causes the request is its referrer. The engine leaves it empty under some
+    // referrer policies, and then the page is the tab's address (`page_for`).
+    let page = page_for(
+        request.referrer_url.as_ref().map(|url| url.as_str()),
+        tab,
+        address,
+    );
     let kind = if request.keeps_connection_open {
         RequestKind::Connection
     } else {

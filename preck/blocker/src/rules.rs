@@ -54,9 +54,9 @@ impl Rules {
         (Rules { engine }, built)
     }
 
-    /// The answer for a question (BK1). A request whose page cannot be read is asked about as if
-    /// the page were the request's own site, so that a rule `third-party` does not stop what the
-    /// page's own site asks for.
+    /// The answer for a question (BK1). The hook always names the page (the referrer, or the
+    /// tab's address: `request::page_for`). Only a question with no page at all, which no
+    /// request of a tab's page is, is asked about as if the page were the request's own site.
     pub fn ask(&self, question: &Question) -> Answer {
         let page = if question.page.is_empty() {
             question.address.as_str()
@@ -199,8 +199,17 @@ mod tests {
     }
 
     #[test]
-    fn a_request_with_no_known_page_is_not_third_party() {
+    fn a_third_party_rule_needs_the_page_and_a_question_with_no_page_at_all_is_not_one() {
         let (rules, _) = Rules::build(&["||widgets.example^$third-party\n"]);
+        // The page is named (the hook gives the tab's address when the referrer is empty):
+        // another site's request is a third party's, and is stopped.
+        let named = Question::new(
+            "https://widgets.example/w.js",
+            RequestKind::Script,
+            "https://news.example/story",
+        );
+        assert_eq!(rules.ask(&named), Answer::Stop);
+        // No page at all: the last resort is the request's own site, which is not a third party.
         let own = Question::new("https://widgets.example/w.js", RequestKind::Script, "");
         assert_eq!(rules.ask(&own), Answer::LetGo);
     }

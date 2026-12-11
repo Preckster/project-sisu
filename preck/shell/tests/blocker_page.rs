@@ -66,9 +66,26 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
          <script src=\"/redir.js\"></script>\
          </head><body><p>a page with a tracker, an icon and a redirect</p></body></html>"
     );
+    // The same page with a referrer policy of `no-referrer`: the engine then leaves every
+    // request's referrer empty (it applies the policy before it tells the window), and the
+    // blocker must still see the tracker as a third party. A tracker can ask for this itself.
+    let no_referrer_page = format!(
+        "<!doctype html><html><head><title>blocker page, no referrer</title>\
+         <meta name=\"referrer\" content=\"no-referrer\">\
+         <script src=\"http://localhost:{port}/tracker-nr.js\"></script>\
+         <script src=\"/ok-nr.js\"></script>\
+         <script src=\"/redir-nr.js\"></script>\
+         </head><body><p>the same page, with no referrer</p></body></html>"
+    );
     let (status, extra, kind, body) = match path.as_str() {
         "/" => ("200 OK", String::new(), "text/html", page),
-        "/ok.js" | "/tracker.js" | "/after-redirect.js" => (
+        "/no-referrer" => ("200 OK", String::new(), "text/html", no_referrer_page),
+        "/ok.js" |
+        "/tracker.js" |
+        "/after-redirect.js" |
+        "/ok-nr.js" |
+        "/tracker-nr.js" |
+        "/after-redirect-nr.js" => (
             "200 OK",
             String::new(),
             "text/javascript",
@@ -77,6 +94,12 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
         "/redir.js" => (
             "302 Found",
             format!("Location: http://localhost:{port}/after-redirect.js\r\n"),
+            "text/plain",
+            String::new(),
+        ),
+        "/redir-nr.js" => (
+            "302 Found",
+            format!("Location: http://localhost:{port}/after-redirect-nr.js\r\n"),
             "text/plain",
             String::new(),
         ),
@@ -136,10 +159,10 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     assert!(loaded_at.is_some(), "the page did not load");
 
     let asked = hook.asked();
-    let seen = seen.lock().unwrap().clone();
-    let reached = |path: &str| seen.iter().any(|(_, seen_path)| seen_path == path);
+    let seen_first = seen.lock().unwrap().clone();
+    let reached = |path: &str| seen_first.iter().any(|(_, seen_path)| seen_path == path);
     eprintln!("asked: {asked:#?}");
-    eprintln!("reached the server: {seen:?}");
+    eprintln!("reached the server: {seen_first:?}");
 
     // The tab's own document is never asked about (BQ5), and it loads.
     assert!(reached("/"), "the page's own document is loaded");
@@ -212,4 +235,86 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     let redirect = asked_about(&asked, "/redir.js");
     assert!(redirect.iter().all(|entry| !entry.is_redirect));
     assert!(redirect.iter().all(|entry| entry.answer == Answer::LetGo));
+
+    // The second page, the same engine: `no-referrer`. The tracker is still a third party, so it
+    // is stopped and nothing reaches the server; the page's own script and the redirect behave as
+    // before. Every question names the tab's address as its page, never the request's own.
+    let second = Url::parse(&format!("http://127.0.0.1:{port}/no-referrer")).unwrap();
+    engine.load(second.clone());
+    let started = Instant::now();
+    let mut loaded_at = None;
+    while started.elapsed() < Duration::from_secs(90) {
+        engine.spin();
+        let page = engine.page();
+        assert!(page.crashed.is_none(), "{:?}", page.crashed);
+        if page.loaded && page.url.as_deref() == Some(second.as_str()) && loaded_at.is_none() {
+            loaded_at = Some(Instant::now());
+        }
+        if loaded_at.is_some_and(|at| at.elapsed() > Duration::from_secs(4)) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        loaded_at.is_some(),
+        "the page with no referrer did not load"
+    );
+
+    let asked = hook.asked();
+    let seen = seen.lock().unwrap().clone();
+    let reached = |path: &str| seen.iter().any(|(_, seen_path)| seen_path == path);
+    eprintln!("asked (no referrer): {asked:#?}");
+    eprintln!("reached the server (no referrer): {seen:?}");
+    assert!(reached("/no-referrer"), "the second page's document loads");
+
+    let tracker = asked_about(&asked, "/tracker-nr.js");
+    assert!(
+        !tracker.is_empty(),
+        "the tracker of the no-referrer page was not put to the blocker"
+    );
+    assert!(
+        tracker.iter().all(|entry| entry.answer == Answer::Stop),
+        "a tracker was let go because the page's referrer policy left its referrer empty: {tracker:?}"
+    );
+    assert!(
+        tracker
+            .iter()
+            .all(|entry| entry.question.page == second.as_str()),
+        "the page of the question is not the tab's address: {tracker:?}"
+    );
+    assert!(
+        !reached("/tracker-nr.js"),
+        "a stopped tracker reached the server under no-referrer"
+    );
+    let ok = asked_about(&asked, "/ok-nr.js");
+    assert!(!ok.is_empty() && ok.iter().all(|entry| entry.answer == Answer::LetGo));
+    assert!(reached("/ok-nr.js"));
+    assert!(reached("/redir-nr.js"));
+    let target = asked_about(&asked, "/after-redirect-nr.js");
+    assert!(target.iter().any(|entry| entry.is_redirect));
+    assert!(target.iter().all(|entry| entry.answer == Answer::Stop));
+    assert!(
+        !reached("/after-redirect-nr.js"),
+        "the redirect's target reached the server under no-referrer"
+    );
+    // No question about a request of this page names the request's own address as its page. The
+    // page is the tab's address; while the engine is still moving to the new document (it reads
+    // ahead in its text first) the tab's address is still the previous page's, and a question
+    // asked then names that. The request the page itself makes is asked about with the new one.
+    let first = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    assert!(
+        asked
+            .iter()
+            .filter(|entry| entry.question.address.contains("-nr.js"))
+            .all(|entry| entry.question.page == second.as_str() ||
+                (entry.cause == Cause::ReadAhead && entry.question.page == first.as_str())),
+        "a question has the request's own address as its page, or none: {asked:#?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .filter(|entry| entry.question.address.contains("-nr.js") && entry.cause == Cause::Page)
+            .all(|entry| entry.question.page == second.as_str()),
+        "a request that the page made was asked about with another page than its own"
+    );
 }

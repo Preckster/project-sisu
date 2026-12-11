@@ -92,6 +92,23 @@ impl Question {
     }
 }
 
+/// The page that causes a request, for the question about it (the site button's rule SE1).
+///
+/// The engine applies the page's referrer policy before it tells the window about a request, so
+/// the referrer is empty under `no-referrer` and, for another site, under `same-origin` and
+/// `strict-origin`. A page, or a tracker on it, can choose that. The page is then the tab's
+/// address, so that a rule `$third-party` or `$domain=` still sees a request for another site as
+/// one. The request's own address is the page only when neither is known, which no request of a
+/// tab's page should reach.
+pub fn page_for(referrer: Option<&str>, tab: Option<&str>, address: &str) -> String {
+    [referrer, tab]
+        .into_iter()
+        .flatten()
+        .find(|page| !page.is_empty())
+        .unwrap_or(address)
+        .to_owned()
+}
+
 /// The first two answers of the site button's rule SE2. A blocker that gives only these "is
 /// enough" (BK1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,6 +138,21 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_is_the_referrer_then_the_tab_then_the_request_itself() {
+        let own = "https://ads.example/a.js";
+        let tab = Some("https://news.example/story");
+        let referrer = Some("https://news.example/story?page=2");
+        assert_eq!(
+            page_for(referrer, tab, own),
+            "https://news.example/story?page=2"
+        );
+        // A referrer policy left the referrer empty: the tab's address, never the request's own.
+        assert_eq!(page_for(None, tab, own), "https://news.example/story");
+        assert_eq!(page_for(Some(""), tab, own), "https://news.example/story");
+        assert_eq!(page_for(None, None, own), own);
+    }
 
     #[test]
     fn words_round_trip() {

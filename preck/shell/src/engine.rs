@@ -151,9 +151,12 @@ impl WebViewDelegate for Delegate {
 
     /// Called for every request a page of this view causes, before anything is sent. The
     /// blocker either lets the engine go on (the load is dropped untouched) or cancels the load.
-    fn load_web_resource(&self, _webview: WebView, load: WebResourceLoad) {
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         if let Some(hook) = &self.1 {
-            hook.intercept(load);
+            // The tab's address is the page of a request whose referrer a referrer policy left
+            // empty.
+            let tab = webview.url().map(|url| url.to_string());
+            hook.intercept(load, tab.as_deref());
         }
     }
 }
