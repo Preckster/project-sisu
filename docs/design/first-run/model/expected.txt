@@ -109,7 +109,7 @@
 | Cookies and site data when you close the browser | Kept | Deleted, except for sites you choose to keep |
 | Pages without encryption | Opened, marked "Not secure" | Tried with encryption first; opened without it only after you agree |
 | Blocking ads and trackers | On | On |
-| Sent to the makers of this browser | Nothing | Nothing |
+| Sent about you to the makers of this browser | Nothing | Nothing |
 
 == Section 3.3: when the screen is shown ==
 | # | The start | The screen shows | Then the welcome page | Why |
@@ -278,7 +278,7 @@
 | `cmp_http_pf` | Tried with encryption first; opened without it only after you agree | The comparison, row 3 |
 | `cmp_blocking` | Blocking ads and trackers | The comparison, row 4 |
 | `cmp_blocking_both` | On | The comparison, row 4, both modes |
-| `cmp_makers` | Sent to the makers of this browser | The comparison, row 5 |
+| `cmp_makers` | Sent about you to the makers of this browser | The comparison, row 5 |
 | `cmp_makers_both` | Nothing | The comparison, row 5, both modes |
 
 == Check ==
