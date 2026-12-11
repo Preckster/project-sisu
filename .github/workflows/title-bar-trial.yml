@@ -27,8 +27,12 @@ concurrency:
 
 jobs:
   probe:
-    name: Title bar trial (throwaway)
-    runs-on: windows-2022
+    name: Title bar trial (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
@@ -46,6 +50,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Make sure a stable Rust is there
+        continue-on-error: true
+        run: rustup toolchain install stable --profile minimal
 
       - name: Show the machine
         run: |
@@ -87,7 +95,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: title-bar-trial
+          name: title-bar-trial-${{ matrix.os }}
           path: |
             title-bar-results
             docs/design/ux/title-bar/probe/target/debug/title-bar-probe.exe
