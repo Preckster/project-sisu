@@ -61,20 +61,39 @@ ignore = [
 # List of explicitly allowed licenses
 # See https://spdx.org/licenses/ for list of possible licenses
 # [possible values: any SPDX 3.11 short identifier (+ optional exception)].
+#
+# This list and `accepted` in `about.toml` (the licence page) are the same
+# list: change both together. A licence other than MIT, Apache-2.0, BSD or ISC
+# has a comment that names the packages that need it. The rule for a new entry
+# is in docs/checks.md, under "Dependencies".
 allow = [
+    # The wasmtime, cranelift and pulley packages, regalloc2 and target-lexicon
+    # (25 packages, all for the WebAssembly engine).
     "Apache-2.0 WITH LLVM-exception",
     "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # clipboard-win and error-code (the clipboard on Windows). Four other
+    # packages (ryu, ryu-js and others) offer it next to another licence.
     "BSL-1.0",
-    "CC0-1.0",
+    # webpki-roots and webpki-root-certs (the list of root certificates).
     "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
+    # The Servo packages (servo-*, stylo*, selectors, webrender*, webdriver and
+    # others), mozjs and its helpers, cssparser, app_units and a few more Mozilla
+    # packages, and our own crates under preck/. This is the licence of the
+    # project itself; more than a hundred packages carry it.
     "MPL-2.0",
+    # epaint_default_fonts (the fonts of egui in servoshell), together with
+    # Ubuntu-font-1.0 below: the one package holds two font families.
     "OFL-1.1",
+    # epaint_default_fonts (as above).
     "Ubuntu-font-1.0",
+    # The ICU4X packages (icu_*, zerovec, tinystr, yoke, litemap and others),
+    # the mozjs_icu_* packages and unicode-ident (38 packages in all).
     "Unicode-3.0",
+    # foldhash and slotmap, which have no other licence.
     "Zlib",
 ]
 # The confidence threshold for detecting a license from license text.
