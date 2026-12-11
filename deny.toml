@@ -253,9 +253,11 @@ github = [
 # so explicitly allow unused allow-org entries to avoid errors.
 [sources]
 unused-allowed-org = "allow"
-# Our fork of Boa. See docs/decisions/0003-boa-and-wasmtime.md.
-# Our fork of ipc-channel. See docs/decisions/0004-windows-transport.md.
+# Our forks of Boa, ipc-channel and WebRender. See
+# docs/decisions/0003-boa-and-wasmtime.md, docs/decisions/0004-windows-transport.md
+# and docs/design/fonts-skrifa.md.
 allow-git = [
     "https://github.com/Preckster/boa",
     "https://github.com/Preckster/ipc-channel",
+    "https://github.com/Preckster/webrender",
 ]

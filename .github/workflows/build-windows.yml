@@ -255,6 +255,9 @@ jobs:
       # is: on the page when the window opens, and then, after UI Automation gives the keyboard to
       # the Reload button, the address bar, the tab and the page in turn, on each of them
       # (`expect-focused`), so that the tree's idea of the keyboard cannot drift from the window's.
+      # Since issue #118 it also works on the address field as a screen reader does: it sets a
+      # value from outside, selects text and puts the caret in it through UI Automation, and asks
+      # after each what the field says (`expect-value`, `expect-caret`, `expect-selection`).
       # `forbid` is the hook for the census rule of
       # issue #72 (no password characters and no hidden text in the tree): the page's tree is not
       # joined to the window yet (issue #119), so for now the words are looked for in the window's
@@ -292,7 +295,21 @@ jobs:
               focus 'New tab' expect-focused TabItem 'New tab' `
               focus Page expect-focused Image Page `
               invoke Reload sleep 1500 `
-              check-tree preck\shell\uia-expected-tree.txt
+              check-tree preck\shell\uia-expected-tree.txt `
+              set-value Address 'https://example.org/set-from-outside' `
+              expect-value Address 'https://example.org/set-from-outside' `
+              expect-caret Address 36 `
+              select-text Address 8 15 `
+              expect-selection Address 8 15 `
+              expect-focused Edit Address `
+              select-text Address 20 20 `
+              expect-caret Address 20 `
+              select-text Address 0 36 `
+              expect-selection Address 0 36 `
+              set-value Address 'about:blank' `
+              expect-value Address 'about:blank' `
+              expect-caret Address 11 `
+              dump
             $code = $LASTEXITCODE
           } finally {
             # /T ends the programs that preck-shell started as well.

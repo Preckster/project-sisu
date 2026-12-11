@@ -10,13 +10,14 @@
 //! image, and is drawn by [`PageView`]. Everything in this file runs on the main thread, where
 //! the engine was made.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use accesskit::{Action as AccessAction, ActionRequest, Rect, TreeId};
+use accesskit::{Action as AccessAction, ActionData, ActionRequest, Rect, TextSelection, TreeId};
 use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
 use iced::advanced::widget::operation::{Outcome, TextInput};
@@ -39,11 +40,13 @@ use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
+use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
 use crate::page_view::{PageEvent, PageView};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::tab::{Content, Tabs};
+use crate::watch::watched;
 use crate::{look, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
@@ -101,12 +104,22 @@ fn surveyed_parts(tabs: usize) -> Vec<(widget::Id, Part)> {
     parts
 }
 
+/// What a look at the window found: where its parts are, and where the caret of the address
+/// field is.
+#[derive(Clone, Debug, Default)]
+struct Surveyed {
+    parts: HashMap<Part, Rect>,
+    /// `None` if the window has no address field to ask (or `watch.rs` did not answer).
+    caret: Option<Caret>,
+}
+
 /// Walks Iced's widgets and notes where each of the parts that have an id is. Iced's own widgets
 /// know their place and say nothing about their name or role, so this is all the accessibility
-/// tree takes from Iced (`docs/design/accessibility-route.md`, section 5.2).
+/// tree takes from Iced (`docs/design/accessibility-route.md`, section 5.2), apart from the
+/// caret of the address field, which `watch.rs` has to read out of the field itself.
 struct Survey {
     wanted: Vec<(widget::Id, Part)>,
-    found: HashMap<Part, Rect>,
+    found: Surveyed,
 }
 
 impl Survey {
@@ -116,7 +129,7 @@ impl Survey {
         };
         for (wanted, part) in &self.wanted {
             if wanted == id {
-                self.found.insert(
+                self.found.parts.insert(
                     *part,
                     Rect {
                         x0: f64::from(bounds.x),
@@ -130,8 +143,8 @@ impl Survey {
     }
 }
 
-impl Operation<HashMap<Part, Rect>> for Survey {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<HashMap<Part, Rect>>)) {
+impl Operation<Surveyed> for Survey {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Surveyed>)) {
         operate(self);
     }
 
@@ -148,8 +161,46 @@ impl Operation<HashMap<Part, Rect>> for Survey {
         self.note(id, bounds);
     }
 
-    fn finish(&self) -> Outcome<HashMap<Part, Rect>> {
+    /// The caret, which `watch.rs` offers after the address field has answered.
+    fn custom(&mut self, id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        if id == Some(&widget::Id::new(ADDRESS_ID)) &&
+            let Some(caret) = state.downcast_ref::<Caret>()
+        {
+            self.found.caret = Some(*caret);
+        }
+    }
+
+    fn finish(&self) -> Outcome<Surveyed> {
         Outcome::Some(self.found.clone())
+    }
+}
+
+/// Moves the caret of the address field, or selects part of its text. Iced lets an operation do
+/// this and not read it back (`watch.rs` does that).
+struct Select {
+    caret: Caret,
+}
+
+impl<T> Operation<T> for Select {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        state: &mut dyn TextInput,
+    ) {
+        if id != Some(&widget::Id::new(ADDRESS_ID)) {
+            return;
+        }
+        if self.caret.is_collapsed() {
+            state.move_cursor_to(self.caret.focus);
+        } else {
+            // The end that stays first, then the end that moves, as Iced's own field keeps them.
+            state.select_range(self.caret.anchor, self.caret.focus);
+        }
     }
 }
 
@@ -162,8 +213,10 @@ struct Access {
     attached: bool,
     /// Where the parts of the window were, the last time they were looked for.
     parts: HashMap<Part, Rect>,
+    /// Where the caret of the address field was, the last time it was looked for.
+    caret: Option<Caret>,
     /// What the window showed when its parts were last looked for. A change of it is the reason
-    /// to look again.
+    /// to look again. It never holds the caret: only a look finds that.
     surveyed: Option<access::State>,
     /// What the tree was last made from.
     published: Option<(access::State, Layout)>,
@@ -213,6 +266,19 @@ fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -
         iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
     )
     .then_some(Message::MousePressed)
+}
+
+/// Reads any press or release of a key or of a mouse button, whatever it was for, so that the
+/// window can look at the address field's caret again: arrow keys, Home, End, Shift with them
+/// and a click all move it, and Iced does not say when.
+fn input_seen(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Keyboard(
+            keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. }
+        ) | iced::Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_))
+    )
+    .then_some(Message::Input)
 }
 
 /// The exit code the program should end with, set by the self-check.
@@ -268,6 +334,9 @@ enum Message {
     MousePressed,
     /// Whether Iced's address field has the keyboard, which is its own doing when it is clicked.
     AddressFocused(bool),
+    /// A key was pressed or released, or a mouse button was: whatever it did to the address
+    /// field's caret, the window looks at it again.
+    Input,
     /// A choice of the welcome page was ticked or cleared.
     Choose(Choice),
     /// "Continue" on the welcome page.
@@ -283,8 +352,8 @@ enum Message {
     /// The adapter was attached to the window (`true`), there is none on this system (`false`),
     /// or attaching it failed.
     AccessAttached(Result<bool, String>),
-    /// Where the parts of the window are.
-    Surveyed(HashMap<Part, Rect>),
+    /// Where the parts of the window are, and the address field's caret.
+    Surveyed(Surveyed),
     /// The system's accessibility interface asked for something.
     Platform(FromPlatform),
 }
@@ -514,6 +583,7 @@ impl App {
             can_go_forward: tab.page.can_go_forward,
             can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
+            caret: self.access.caret,
             not_secure: is_unencrypted(&tab.address),
             status: self.status_text(),
             page_stops: self.page_stops().len(),
@@ -525,10 +595,17 @@ impl App {
     }
 
     /// Gives the keyboard to a control, and says so to Iced's own field: it is given the keyboard
-    /// when it is the address field, and is taken from it for any other control.
+    /// when it is the address field, and is taken from it for any other control. The field's
+    /// caret moves when it takes the keyboard (everything is selected), so it is looked at again
+    /// afterwards.
     fn set_focus(&mut self, focus: Focus) -> Task<Message> {
         self.focus = focus;
-        focus_task(focus)
+        let moved = focus_task(focus);
+        if self.watched() {
+            moved.chain(self.survey())
+        } else {
+            moved
+        }
     }
 
     /// If the control that was meant to have the keyboard has gone (a button that was disabled
@@ -562,20 +639,35 @@ impl App {
         }
     }
 
-    /// Asks Iced where the parts of the window are. The answer comes back as
-    /// [`Message::Surveyed`], and the tree is made again from it.
+    /// Whether the window is being read, by an assistive tool (an adapter is attached) or by its
+    /// own self-check, which reads the tree on every system.
+    fn watched(&self) -> bool {
+        self.access.attached || self.script.is_some()
+    }
+
+    /// What the window shows, as far as a survey is concerned: the same as the tree's, without
+    /// the caret, which only a survey finds out.
+    fn surveyable_state(&self) -> access::State {
+        access::State {
+            caret: None,
+            ..self.access_state()
+        }
+    }
+
+    /// Asks Iced where the parts of the window are, and where the address field's caret is. The
+    /// answer comes back as [`Message::Surveyed`], and the tree is made again from it.
     fn survey(&mut self) -> Task<Message> {
-        self.access.surveyed = Some(self.access_state());
+        self.access.surveyed = Some(self.surveyable_state());
         widget::operate(Survey {
             wanted: surveyed_parts(self.tabs.len()),
-            found: HashMap::new(),
+            found: Surveyed::default(),
         })
         .map(Message::Surveyed)
     }
 
     /// Looks for the parts again, if the window shows something other than it did last time.
     fn survey_if_changed(&mut self) -> Option<Task<Message>> {
-        if !self.access.attached || self.access.surveyed.as_ref() == Some(&self.access_state()) {
+        if !self.watched() || self.access.surveyed.as_ref() == Some(&self.surveyable_state()) {
             return None;
         }
         Some(self.survey())
@@ -604,8 +696,8 @@ impl App {
         }
     }
 
-    /// Does what an assistive tool asked for: pressing a button, and putting the keyboard on a
-    /// control. The address field's caret and its text (piece 4) are other work.
+    /// Does what an assistive tool asked for: pressing a button, putting the keyboard on a
+    /// control, and, in the address field, putting in a new text or moving the caret.
     fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
         if request.target_tree != TreeId::ROOT {
             return Task::none();
@@ -633,8 +725,62 @@ impl App {
                     _ => Task::none(),
                 }
             },
+            AccessAction::SetValue if request.target_node == access::ADDRESS => {
+                match request.data {
+                    Some(ActionData::Value(value)) => self.set_address_from_outside(&value),
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::SetTextSelection if request.target_node == access::ADDRESS => {
+                match request.data {
+                    Some(ActionData::SetTextSelection(selection)) => {
+                        self.select_from_outside(selection)
+                    },
+                    _ => Task::none(),
+                }
+            },
             _ => Task::none(),
         }
+    }
+
+    /// Puts a whole new text in the address field, as a person does by selecting everything and
+    /// typing: the text is the person's to send with Enter (nothing is loaded), the caret is at
+    /// its end, and a line break, which a single line cannot hold, is left out.
+    fn set_address_from_outside(&mut self, value: &str) -> Task<Message> {
+        let value = field::one_line(value);
+        eprintln!(
+            "preck-shell: an assistive tool put a text of {} characters in the address field",
+            field::length(&value)
+        );
+        let tab = self.tabs.active_mut();
+        tab.address = value;
+        tab.address_edited = true;
+        tab.notice = None;
+        operation::move_cursor_to_end(ADDRESS_ID).chain(self.survey())
+    }
+
+    /// Moves the caret of the address field, or selects part of its text, where an assistive
+    /// tool asked, and gives the field the keyboard, which it needs to show a caret. Iced puts the
+    /// caret at the end of the text when a field takes the keyboard, so the keyboard comes first
+    /// and the caret after it.
+    fn select_from_outside(&mut self, selection: TextSelection) -> Task<Message> {
+        let length = field::length(&self.tabs.active().address);
+        let Some(caret) = access::caret_asked(selection, length) else {
+            return Task::none();
+        };
+        eprintln!(
+            "preck-shell: an assistive tool moved the caret of the address field to {}..{}",
+            caret.anchor, caret.focus
+        );
+        let keyboard = if self.focus == Focus::Address {
+            Task::none()
+        } else {
+            self.focus = Focus::Address;
+            operation::focus(ADDRESS_ID)
+        };
+        keyboard
+            .chain(widget::operate(Select { caret }))
+            .chain(self.survey())
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -647,6 +793,7 @@ impl App {
         ];
         subscriptions.push(event::listen_with(shortcut_of));
         subscriptions.push(event::listen_with(left_press));
+        subscriptions.push(event::listen_with(input_seen));
         subscriptions.push(window::open_events().map(Message::Opened));
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
         if self.script.is_some() {
@@ -787,10 +934,18 @@ impl App {
                 self.publish_tree(true);
                 Task::batch([show, self.survey()])
             },
-            Message::Surveyed(parts) => {
-                self.access.parts = parts;
+            Message::Surveyed(surveyed) => {
+                self.access.parts = surveyed.parts;
+                self.access.caret = surveyed.caret;
                 self.publish_tree(false);
                 Task::none()
+            },
+            Message::Input => {
+                if self.watched() {
+                    self.survey()
+                } else {
+                    Task::none()
+                }
             },
             Message::Platform(FromPlatform::Activated) => {
                 eprintln!("preck-shell: an assistive tool asked for the window's tree");
@@ -844,12 +999,15 @@ impl App {
                 focus == Focus::Button(Command::Reload)
             ),
             ring(
-                text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
-                    .id(ADDRESS_ID)
-                    .on_input(Message::AddressEdited)
-                    .on_submit(Message::Command(Command::GoToAddress))
-                    .size(look::TEXT)
-                    .padding(look::GAP),
+                watched(
+                    ADDRESS_ID,
+                    &tab.address,
+                    text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                        .on_input(Message::AddressEdited)
+                        .on_submit(Message::Command(Command::GoToAddress))
+                        .size(look::TEXT)
+                        .padding(look::GAP),
+                ),
                 focus == Focus::Address
             )
             .width(Fill),
@@ -983,6 +1141,7 @@ impl App {
         let Some(script) = self.script.as_mut() else {
             return Task::none();
         };
+        script.see_field(&self.tabs.active().address, self.access.caret);
         match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
             Some(action) => self.perform(action),
             None => Task::none(),
@@ -1004,6 +1163,25 @@ impl App {
                 self.run(Command::FocusAddress)
             },
             Action::Key(shortcut) => self.key(shortcut),
+            Action::AccessSetValue(value) => self.access_action(ActionRequest {
+                action: AccessAction::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: access::ADDRESS,
+                data: Some(ActionData::Value(value.into_boxed_str())),
+            }),
+            Action::AccessSelect(caret) => {
+                // The request is made as the adapter makes it: two places in the field's text.
+                let length = field::length(&self.tabs.active().address);
+                self.access_action(ActionRequest {
+                    action: AccessAction::SetTextSelection,
+                    target_tree: TreeId::ROOT,
+                    target_node: access::ADDRESS,
+                    data: Some(ActionData::SetTextSelection(TextSelection {
+                        anchor: access::text_position(caret.anchor, length),
+                        focus: access::text_position(caret.focus, length),
+                    })),
+                })
+            },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()
