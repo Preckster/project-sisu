@@ -21,7 +21,7 @@ use super::live;
 /// The largest alignment that a DOM object may have. Up to it, `boa_gc` puts the value at the
 /// same place in its allocation whatever its alignment (`Gc::from_ref`, topic `gc-from-ref` of
 /// our fork of Boa).
-const MAX_ALIGN: usize = 16;
+pub const MAX_ALIGN: usize = 16;
 
 /// A reference to a DOM object, for a field of another DOM object.
 ///

@@ -1,0 +1,40 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-dom-check"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "A model of the DOM, written with the real `#[dom_struct]` and `#[derive(JSTraceable)]`, built once with each JavaScript engine."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_dom_check"
+path = "src/lib.rs"
+
+[features]
+# Exactly one of the two. Build with `--no-default-features --features boa` for the second.
+default = ["spidermonkey"]
+spidermonkey = ["preck-js/spidermonkey"]
+boa = ["preck-js/boa", "dep:boa_engine"]
+
+[dependencies]
+boa_engine = { workspace = true, optional = true }
+deny_public_fields = { workspace = true }
+dom_struct = { workspace = true }
+jstraceable_derive = { workspace = true }
+malloc_size_of_derive = { workspace = true }
+# Without its default feature, as the root manifest declares it for the test suite of #39.
+preck-js = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

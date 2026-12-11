@@ -25,11 +25,37 @@ use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 
-use boa_gc::{Finalize, Gc, Trace as BoaTrace, Tracer};
+use boa_gc::Gc;
+pub use boa_gc::Trace;
+// What `js::custom_trace!` and `js::impl_finalize!` name through `$crate::gc`. Not for other code.
+#[doc(hidden)]
+pub use boa_gc::{Finalize, Tracer, custom_trace as __boa_custom_trace};
+
+/// Boa's `Trace`, under the name that Servo's code uses for `mozjs`'s trait (decision D2 of
+/// `docs/design/boa-swap/milestone-2.md`). A type that implements it also implements
+/// [`Finalize`](https://docs.rs/boa_gc/latest/boa_gc/trait.Finalize.html), which
+/// `js::impl_finalize!` writes on Boa.
+///
+/// A `use` of a name brings in everything that has the name, and Boa's `Trace` is a trait and a
+/// derive macro. Servo renames `Traceable` to `JSTraceable` in the files that also write
+/// `#[derive(JSTraceable)]`, where Boa's derive would win over the one in Servo's crates and
+/// would not write the `Finalize` that `#[derive(JSTraceable)]` does. The names of
+/// `boa_traceable` are therefore made of Boa's glob (the trait) and of one explicit macro that
+/// shadows Boa's, which is Servo's own derive: `Traceable` is the trait of Boa and the derive of
+/// Servo, as `mozjs`'s `Traceable` plus `#[macro_use] extern crate jstraceable_derive` is on
+/// SpiderMonkey.
+pub use self::boa_traceable::Trace as Traceable;
+
+mod boa_traceable {
+    // The explicit `use` wins over the glob, in the namespace of macros only: the trait of the
+    // glob stays.
+    pub use boa_gc::*;
+    pub use jstraceable_derive::JSTraceable as Trace;
+}
 
 pub use super::collections::{RootableVec, RootedTraceableBox, RootedVec};
 use super::context::{NoGC, RawJSContext};
-use super::jsapi::{JSObject, JSString, JSTracer};
+use super::jsapi::{JSObject, JSString};
 use super::jsval::JSVal;
 use super::object::{ObjBox, StrBox, object_from_raw, string_from_raw};
 use super::roots;
@@ -88,14 +114,14 @@ impl Finalize for Keep {}
 // SAFETY: a `Keep` holds at most one handle, and each method hands the call on to that handle's
 // own implementation. That is what lets Boa's collector count the handle as owned by its heap
 // when the `Keep` is reached by tracing.
-unsafe impl BoaTrace for Keep {
+unsafe impl Trace for Keep {
     unsafe fn trace(&self, tracer: &mut Tracer) {
         match &self.kept {
             KeepInner::Nothing => {},
             // SAFETY: as for the caller, which is the collector.
-            KeepInner::Object { held } => unsafe { BoaTrace::trace(held, tracer) },
+            KeepInner::Object { held } => unsafe { Trace::trace(held, tracer) },
             // SAFETY: as above.
-            KeepInner::String { held } => unsafe { BoaTrace::trace(held, tracer) },
+            KeepInner::String { held } => unsafe { Trace::trace(held, tracer) },
         }
     }
 
@@ -103,9 +129,9 @@ unsafe impl BoaTrace for Keep {
         match &self.kept {
             KeepInner::Nothing => {},
             // SAFETY: as for the caller, which is the collector.
-            KeepInner::Object { held } => unsafe { BoaTrace::trace_non_roots(held) },
+            KeepInner::Object { held } => unsafe { Trace::trace_non_roots(held) },
             // SAFETY: as above.
-            KeepInner::String { held } => unsafe { BoaTrace::trace_non_roots(held) },
+            KeepInner::String { held } => unsafe { Trace::trace_non_roots(held) },
         }
     }
 
@@ -113,8 +139,8 @@ unsafe impl BoaTrace for Keep {
         Finalize::finalize(self);
         match &self.kept {
             KeepInner::Nothing => {},
-            KeepInner::Object { held } => BoaTrace::run_finalizer(held),
-            KeepInner::String { held } => BoaTrace::run_finalizer(held),
+            KeepInner::Object { held } => Trace::run_finalizer(held),
+            KeepInner::String { held } => Trace::run_finalizer(held),
         }
     }
 }
@@ -190,62 +216,24 @@ impl GCMethods for JSVal {
     }
 }
 
-/// Anything that can say what it points at to the collector. SpiderMonkey's collector calls it
-/// during a collection. Boa's needs no call, because the slots hold counted handles, so on Boa
-/// the method is never called by the engine; it is there so that code written for SpiderMonkey
-/// compiles and can still call it on its fields (see the pull request's list of differences).
-///
-/// This is not Boa's `Trace`. A type that sits in an object of Boa's collector needs that as
-/// well, and `Heap`, `Rooted` and `Keep` have both.
-///
-/// # Safety
-/// An implementation must report everything the value points at, as on SpiderMonkey.
-pub unsafe trait Traceable {
-    /// Report what `self` points at.
-    ///
-    /// # Safety
-    /// `trc` is the tracer that the collector passed in.
-    unsafe fn trace(&self, trc: *mut JSTracer);
-}
-
-/// The name that `js::rust` gives `Traceable`.
-pub use self::Traceable as Trace;
+// `Traceable` is Boa's `Trace`, imported at the top (decision D2 of
+// `docs/design/boa-swap/milestone-2.md`). On SpiderMonkey it is the trait with `trace(&self,
+// *mut JSTracer)`. A type that sits in an object of Boa's collector reports what it holds to
+// the three methods of `Trace`; `Heap`, `Rooted` and `Keep` do, each with the one counted handle
+// they hold. `js::custom_trace!` and `js::impl_finalize!` write the methods and the `Finalize`
+// that the trait needs, from the same text as on SpiderMonkey.
+//
+// The `Traceable` of the first slice, which had the method of SpiderMonkey's signature and which
+// Boa's collector never called, is gone: nothing could hold both, and it left `Traceable` and
+// `Trace` as two traits that code had to implement twice (milestone 2, section 3, item 4).
 
 /// Marks a struct that `rooted!` may hold. Its fields are `Heap`s, which hold their own counted
 /// handles.
 pub trait Rootable: Traceable + Sized {}
 
-// SAFETY: these hold their own handles (a `Heap`) or nothing.
-unsafe impl<T: Rootable> Traceable for Option<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        if let Some(value) = self {
-            // SAFETY: as for the caller.
-            unsafe { value.trace(trc) }
-        }
-    }
-}
-
 impl<T: Rootable> Rootable for Option<T> {}
 
-// SAFETY: as above.
-unsafe impl<T: Traceable> Traceable for Vec<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        for value in self {
-            // SAFETY: as for the caller.
-            unsafe { value.trace(trc) }
-        }
-    }
-}
-
 impl<T: Traceable> Rootable for Vec<T> {}
-
-// SAFETY: as above.
-unsafe impl<T: Traceable> Traceable for Box<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        // SAFETY: as for the caller.
-        unsafe { (**self).trace(trc) }
-    }
-}
 
 impl<T: Traceable> Rootable for Box<T> {}
 
@@ -262,20 +250,20 @@ impl<T: RootKind> Finalize for Rooted<T> {}
 
 // SAFETY: the one handle that a slot holds is in `keep`. `value` is a pointer or a number and
 // keeps nothing alive.
-unsafe impl<T: RootKind> BoaTrace for Rooted<T> {
+unsafe impl<T: RootKind> Trace for Rooted<T> {
     unsafe fn trace(&self, tracer: &mut Tracer) {
         // SAFETY: as for the caller, which is the collector.
-        unsafe { BoaTrace::trace(&self.keep, tracer) }
+        unsafe { Trace::trace(&self.keep, tracer) }
     }
 
     unsafe fn trace_non_roots(&self) {
         // SAFETY: as above.
-        unsafe { BoaTrace::trace_non_roots(&self.keep) }
+        unsafe { Trace::trace_non_roots(&self.keep) }
     }
 
     fn run_finalizer(&self) {
         Finalize::finalize(self);
-        BoaTrace::run_finalizer(&self.keep);
+        Trace::run_finalizer(&self.keep);
     }
 }
 
@@ -577,39 +565,31 @@ impl<T: GCMethods + Copy + PartialEq> PartialEq for Heap<T> {
     }
 }
 
-// SAFETY: Boa's collector never calls this method, and a `Heap` holds its own counted handle, so
-// there is nothing to report through SpiderMonkey's tracer. The handle is reported to Boa's
-// `Trace`, below. This is a no-op on Boa, and says so: it is here so that Servo's code, which
-// calls `Heap::trace` on its fields, compiles.
-unsafe impl<T: GCMethods + Copy> Traceable for Heap<T> {
-    unsafe fn trace(&self, _trc: *mut JSTracer) {}
-}
-
 impl<T: GCMethods + Copy> Finalize for Heap<T> {}
 
 // SAFETY: the one handle that a `Heap` holds is the one in its slot, and it is reported. A `Heap`
 // inside an object of Boa's collector is then not a root: it keeps its target alive only while
 // the object is alive. A `Heap` outside the collector is traced by nothing and is a root.
-unsafe impl<T: GCMethods + Copy> BoaTrace for Heap<T> {
+unsafe impl<T: GCMethods + Copy> Trace for Heap<T> {
     unsafe fn trace(&self, tracer: &mut Tracer) {
         // SAFETY: nothing else borrows the slot while the collector runs; the rest is as for
         // the caller.
-        unsafe { BoaTrace::trace(&*self.slot.get(), tracer) }
+        unsafe { Trace::trace(&*self.slot.get(), tracer) }
     }
 
     unsafe fn trace_non_roots(&self) {
         // SAFETY: as above.
-        unsafe { BoaTrace::trace_non_roots(&*self.slot.get()) }
+        unsafe { Trace::trace_non_roots(&*self.slot.get()) }
     }
 
     fn run_finalizer(&self) {
         Finalize::finalize(self);
         // SAFETY: nothing else borrows the slot while the collector runs.
-        BoaTrace::run_finalizer(unsafe { &*self.slot.get() });
+        Trace::run_finalizer(unsafe { &*self.slot.get() });
     }
 }
 
-impl<T: Traceable + BoaTrace + 'static> Finalize for RootedTraceableBox<T> {}
+impl<T: Trace + 'static> Finalize for RootedTraceableBox<T> {}
 
 // SAFETY: the one thing that a `RootedTraceableBox` owns is its contents, and each method hands the
 // call on to them, as `Box<T>` does in Boa. So a box outside Boa's heap is traced by nothing and
@@ -618,20 +598,20 @@ impl<T: Traceable + BoaTrace + 'static> Finalize for RootedTraceableBox<T> {}
 // goes (`run_finalizer`; without it a handle in a swept object keeps its count, and what it points
 // at is never freed). SpiderMonkey roots the box wherever it is; see the pull request's list of
 // differences.
-unsafe impl<T: Traceable + BoaTrace + 'static> BoaTrace for RootedTraceableBox<T> {
+unsafe impl<T: Trace + 'static> Trace for RootedTraceableBox<T> {
     unsafe fn trace(&self, tracer: &mut Tracer) {
         // SAFETY: as for the caller, which is the collector.
-        unsafe { BoaTrace::trace(&**self, tracer) }
+        unsafe { Trace::trace(&**self, tracer) }
     }
 
     unsafe fn trace_non_roots(&self) {
         // SAFETY: as above.
-        unsafe { BoaTrace::trace_non_roots(&**self) }
+        unsafe { Trace::trace_non_roots(&**self) }
     }
 
     fn run_finalizer(&self) {
         Finalize::finalize(self);
-        BoaTrace::run_finalizer(&**self);
+        Trace::run_finalizer(&**self);
     }
 }
 

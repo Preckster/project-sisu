@@ -12,7 +12,7 @@ use std::ffi::CStr;
 
 use js::context::JSContext;
 use js::gc::RootedTraceableBox;
-use js::jsapi::{GCReason, Heap, JSObject, JSTracer};
+use js::jsapi::{GCReason, Heap, JSObject};
 use js::jsval::{Int32Value, JSVal, ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::Trace;
@@ -36,14 +36,13 @@ impl Holder {
 
 // SAFETY: `trace` reports both fields, which are all that the struct holds.
 unsafe impl Trace for Holder {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        // SAFETY: the tracer is the one the collector passed in.
-        unsafe {
-            self.object.trace(trc);
-            self.value.trace(trc);
-        }
-    }
+    js::custom_trace!(this, mark, {
+        mark(&this.object);
+        mark(&this.value);
+    });
 }
+
+js::impl_finalize!(Holder);
 
 fn collect(cx: &mut JSContext) {
     // SAFETY: what is used afterwards is held by a `RootedTraceableBox` or a `rooted!` slot.

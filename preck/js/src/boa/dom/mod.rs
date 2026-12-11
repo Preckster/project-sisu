@@ -24,7 +24,8 @@
 //! forgets to trace is a leak, never a dangling pointer.
 //!
 //! [`DomStruct`] and [`Inherits`] are the promises that a struct makes for this to be sound.
-//! They are `unsafe` traits, written by `#[dom_struct]` from issue 10 on.
+//! They are `unsafe` traits. `#[dom_struct]` writes the first (issue 10, `macros.rs`); the binding
+//! generator will write the second.
 //!
 //! # A handle is a `Gc<T>`, not a pointer to the value
 //!
@@ -72,16 +73,18 @@
 //!
 //! # What is not here yet
 //!
-//! Wrappers, worlds and the `Reflector` are issue 9. `#[dom_struct]` and `JSTraceable` on Boa's
-//! `Trace` are issue 10. The cells that DOM objects keep handles in (`MutNullableDom`,
-//! `DomRefCell`) and `UnrootedDom` are issue 11, weak references issue 12, `Trusted` issue 13.
+//! Wrappers, worlds and the `Reflector` are issue 9. The cells that DOM objects keep handles in
+//! (`MutNullableDom`, `DomRefCell`) and `UnrootedDom` are issue 11, weak references issue 12,
+//! `Trusted` issue 13. (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`, issue 10, are in
+//! `macros.rs` and in `js::custom_trace!`.)
 
 mod handle;
 mod inherit;
 mod live;
+mod macros;
 mod slice;
 
-pub use self::handle::{Dom, DomRoot};
+pub use self::handle::{Dom, DomRoot, MAX_ALIGN};
 pub use self::inherit::{DomStruct, Inherits};
 pub use self::live::live_objects;
 pub use self::slice::{DomSlice, RefSlice};
