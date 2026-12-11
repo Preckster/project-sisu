@@ -31,7 +31,7 @@ use boa_engine::prelude::{Finalize, Trace};
 use js::dom::{
     DomObject, DomRoot, DomStruct, HasPrototype, Inherits, MaybeUnreflectedDom,
     PrototypeInitializer, Reflector, Trusted, destruct_trusted, live_objects, sweep_trusted,
-    trusted_entries,
+    testing, trusted_entries,
 };
 
 // --- The model ----------------------------------------------------------------------------------
@@ -156,32 +156,19 @@ fn new_sub(name: &str) -> DomRoot<Sub> {
     .into_root()
 }
 
-/// Runs `test` on a thread of its own, and then checks on that thread that nothing it made is
-/// alive and that its table is empty: every test must have dropped its `Trusted` by the time it
-/// returns, and the sweep and a collection that follow free what was left.
+/// Runs `test` on a thread of its own, and then shuts the thread down and checks that nothing it
+/// made is alive and that its table is empty: every test must have dropped its `Trusted` by the
+/// time it returns, and the sweep and a collection that follow free what was left (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce() + Send + 'static) {
-    let result = thread::spawn(move || {
-        assert_eq!(live_objects(), Some(0), "a new thread has no DOM object");
+    let report = testing::on_a_thread_of_its_own(move || {
         assert_eq!(trusted_entries(), 0, "a new thread has an empty table");
         test();
-        sweep_trusted();
-        force_collect();
-        assert_eq!(
-            trusted_entries(),
-            0,
-            "the test leaves an entry in the table"
-        );
-        assert_eq!(
-            live_objects(),
-            Some(0),
-            "the test leaves a DOM object alive"
-        );
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    });
+    assert_eq!(
+        report.trusted_entries, 0,
+        "the test leaves an entry in the table"
+    );
 }
 
 /// The message of a panic that was caught, or an empty string if there was none or it had none.

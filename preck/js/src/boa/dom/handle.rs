@@ -101,6 +101,13 @@ impl<T: DomStruct> Dom<T> {
     where
         C: Inherits<T>,
     {
+        // The guard of `Castable::is` in Servo (`script_bindings/inheritance.rs`), which catches
+        // a `Drop` that interacts with DOM objects while the runtime shuts down and finalizes
+        // what is left. Here it is the thread that shuts down (`shut_down_thread`).
+        debug_assert!(
+            super::thread_is_alive(),
+            "Attempting to interact with DOM objects after the thread has shut down."
+        );
         if !C::is_instance(&this) {
             return None;
         }

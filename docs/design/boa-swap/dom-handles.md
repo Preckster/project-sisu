@@ -128,7 +128,7 @@ It is kept in debug builds, which is what tests are, and in a release build with
 
 **Its cost,** from the same program, built with and without the feature: `Dom::new` of a 40-byte object takes 20.4 to 20.9 ns without the count and 26.9 to 27.1 ns with it, about 6 ns more for each object. Dropping a million objects and collecting them takes 36.7 to 37.2 ns for each without the count and 36.6 to 38.4 ns with it, which is no difference that can be seen. A release build without the feature pays neither.
 
-Every test of `dom_handles.rs` runs on a thread of its own and ends by checking that the count is back at zero. Issue 14 makes that the check of every thread that ends, and names the types that are left.
+Every test of `dom_handles.rs` runs on a thread of its own and ends by checking that the count is back at zero. Since issue 14 that is one function for every test of issues 8 to 13 (`js::dom::testing::on_a_thread_of_its_own`), which shuts the thread down and names the types that are left ([`teardown.md`](teardown.md)).
 
 ## 5. Limits
 
