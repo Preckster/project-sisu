@@ -99,7 +99,7 @@ pub enum Role {
     TextField,
     Tab,
     Status,
-    Image,
+    Group,
 }
 
 /// A control, with the name and role that the accessibility tree is built from (`access.rs`). Iced
@@ -140,7 +140,7 @@ pub const CONTROLS: [Control; 7] = [
     },
     Control {
         name: PAGE,
-        role: Role::Image,
+        role: Role::Group,
     },
 ];
 

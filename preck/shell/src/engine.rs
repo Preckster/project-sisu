@@ -22,13 +22,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use accesskit::{ActionRequest, TreeId, TreeUpdate};
 use dpi::PhysicalSize;
 use euclid::Scale;
 use servo::{
     DeviceIntRect, DeviceIntSize, DevicePoint, EventLoopWaker, InputEvent, LoadStatus, Modifiers,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext, Servo,
-    ServoBuilder, SoftwareRenderingContext, TraversalId, WebView, WebViewBuilder, WebViewDelegate,
-    WheelDelta, WheelEvent, WheelMode,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, PrefValue, RenderingContext,
+    Servo, ServoBuilder, SoftwareRenderingContext, TraversalId, WebView, WebViewBuilder,
+    WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -87,6 +88,11 @@ struct Shared {
     crashed: RefCell<Option<String>>,
     /// Every address the window asked the engine to load, the first one included.
     requested: RefCell<Vec<String>>,
+    /// The trees of the page that the engine has sent and the window has not taken yet. The
+    /// engine sends none until [`Engine::start_page_tree`] has been called.
+    tree_updates: RefCell<Vec<TreeUpdate>>,
+    /// How many tree updates the engine has sent in all, taken or not.
+    tree_updates_sent: Cell<u64>,
 }
 
 impl Shared {
@@ -98,6 +104,13 @@ impl Shared {
 struct Delegate(Rc<Shared>);
 
 impl WebViewDelegate for Delegate {
+    fn notify_accessibility_tree_update(&self, _webview: WebView, update: TreeUpdate) {
+        self.0.tree_updates.borrow_mut().push(update);
+        self.0
+            .tree_updates_sent
+            .set(self.0.tree_updates_sent.get() + 1);
+    }
+
     fn notify_url_changed(&self, _webview: WebView, url: Url) {
         *self.0.url.borrow_mut() = Some(url);
         self.0.changed();
@@ -242,6 +255,42 @@ impl Engine {
     /// Every address the window has asked the engine to load, in order, the first one included.
     pub fn requested(&self) -> Vec<String> {
         self.shared.requested.borrow().clone()
+    }
+
+    /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
+    /// until now (issue #119): this switches the engine's preference `accessibility_enabled` on,
+    /// and then the page's tree. Returns the id that the window's own tree must hang the page's
+    /// tree from, before it hands over anything the engine sends (`take_tree_updates`).
+    ///
+    /// The preference is read by the engine's threads as they need it, so switching it here
+    /// works because the page runs in this process. If the page ever runs in a process of its
+    /// own, the preference has to be passed to it.
+    pub fn start_page_tree(&self) -> Option<TreeId> {
+        self.servo
+            .set_preference("accessibility_enabled", PrefValue::Bool(true));
+        self.webview.set_accessibility_active(true)
+    }
+
+    /// The id of the page's tree, if it is being built.
+    pub fn page_tree_id(&self) -> Option<TreeId> {
+        self.webview.accesskit_tree_id()
+    }
+
+    /// The trees the engine has sent since the last call, in the order it sent them.
+    pub fn take_tree_updates(&self) -> Vec<TreeUpdate> {
+        self.shared.tree_updates.take()
+    }
+
+    /// How many tree updates the engine has sent in all. It is 0 for as long as no assistive
+    /// tool has asked: the page's tree is not built for nobody.
+    pub fn tree_updates_sent(&self) -> u64 {
+        self.shared.tree_updates_sent.get()
+    }
+
+    /// Passes on to the page what an assistive tool asked of a node of its tree: press it, give
+    /// it the keyboard.
+    pub fn forward_page_action(&self, request: ActionRequest) {
+        self.servo.forward_accessibility_action(request);
     }
 
     /// Loads `url`. It becomes a new entry in the history.
