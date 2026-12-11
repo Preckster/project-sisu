@@ -522,6 +522,9 @@ git rm -r -q -f --ignore-unmatch -- $OURS
 git ls-tree -r -z --name-only HEAD -- $OURS | xargs -0 -r git checkout HEAD --
 
 # 7. Resolve what is left by hand, `git add` each file, then build and test (docs/building.md).
+#    The page census (docs/checks.md, "The page census") fails if Servo's tree of a page has
+#    changed: read each changed line of docs/design/accessibility-page-content/census/expected-tree.txt, then
+#    update the file with CENSUS_UPDATE=1; do not regenerate it unread.
 git status
 git diff --name-only --diff-filter=U    # must print nothing before the commit
 
