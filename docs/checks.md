@@ -194,6 +194,26 @@ target/debug/preck-headless smoke --single-process
 cargo test -p preck-js --no-default-features --features boa -- --nocapture
 ```
 
+#### The page census
+
+**What it checks.** What Servo's tree of a page gives to the platform libraries, which is all a screen reader will ever be given of a page (issue #158; the measurement is in [`design/accessibility-page-content.md`](design/accessibility-page-content.md), section 3). The test `census_of_the_accessibility_tree` in `components/servo/tests/accessibility_census.rs` loads a page of ours with one of each kind of content, `docs/design/accessibility-page-content/census/page.html`, with accessibility switched on, collects the tree that Servo sends to its embedder, and does two things with it. It runs in the step `./mach test-unit` of `Linux build and test` (and on Windows, in the unit tests of that job), as one of the tests of the `servo` crate. The file with the test is the only file of this check that is in one of Servo's own directories, and no file of Servo's is changed.
+
+1. **The rule, whatever the expected file says** (the safety rule decided on issue #72). The test fails if the characters of the password on the page (`secret`) appear in any node of the tree, in any property of it, or if the words of the two paragraphs that the page hides (`invisible`, hidden with `visibility: hidden`, and `hidden-aria`, hidden with `aria-hidden`) appear in a node that AccessKit's reader keeps, or in or under a node that offers text. Today the words are in Servo's tree, in text runs that the reader passes over, so the second half holds; it is there to fail on the day Servo or AccessKit starts to offer text to the platform without leaving hidden text out. The test also fails if the page no longer holds the password or the words, so that an edit of the page cannot make the rule empty. Seven more tests in the same file check the check itself, with no engine: five try the rule on small trees made by hand (a password in a name, in a value and in a node the reader passes over; the hidden words in a kept node and under a node that offers text; hidden words in a passed-over run, which is allowed; and a tree that is as it should be), and two try the difference printer.
+2. **The tree a platform adapter walks against an expected file**, `docs/design/accessibility-page-content/census/expected-tree.txt`. One line for each node the reader keeps, with its role, the name the platform would be given, its tag and `id`, and what it can do (`focusable`, `invocable`). The test fails when the tree differs, and prints the difference: `-` for a line the file has and the tree has not, `+` for the reverse, with two lines around each change, and then every node as Servo sent it, marked as kept, passed over or left out. The file's own comment lines (those that start with `#`) are not compared. At the time the check was written, the file was equal to the last part of [`results/census-as-it-is.txt`](design/accessibility-page-content/results/census-as-it-is.txt), which was measured at `71d2d19`: Servo had not moved in a way that this tree can see.
+
+**The monthly merges of Servo.** The check runs on the merge pull request like any other. If Servo's accessibility code has changed what a screen reader would be given, the test fails and prints the lines that differ. **The expected file is to be read and updated, not regenerated unread.** Read each changed line and decide what it means for a user (a role gained, a name gained, a name lost, a node gone); then run the test with `CENSUS_UPDATE=1` to write the new lines, read the difference in `git diff`, and say in the description of the merge pull request what changed and whether the statement of what works needs revising ([`design/accessibility-page-content.md`](design/accessibility-page-content.md), section 8). `CENSUS_UPDATE=1` does not excuse the rule of the first paragraph: a password or a hidden word in the tree fails the test whatever the file says, and that failure is not to be updated away, it is to be understood.
+
+**Run it yourself**, after a build (`./mach build`), on Linux:
+
+```sh
+./mach test-unit -p servo -- -E 'binary(accessibility_census)'               # the check
+./mach test-unit -p servo -- -E 'binary(accessibility_census)' --no-capture  # and print what it found
+CENSUS_UPDATE=1 ./mach test-unit -p servo -- -E 'binary(accessibility_census)'   # write the expected file, then read git diff
+CENSUS_OUT=/tmp/census.txt ./mach test-unit -p servo -- -E 'binary(accessibility_census)'   # the whole census to a file
+```
+
+The page and the expected file are in `design/accessibility-page-content/census/`, beside the program that measured the page (the record of the measurement in `design/accessibility-page-content.md`). The page is therefore not to be edited without reading the rule above. The first run of the servo tests is a build of the engine with the features the tests need, and takes as long as a full build.
+
 ### Windows build and test
 
 **What it does.** The same, on `windows-2022` (Windows Server 2022, 4 processor cores, 16 GB of memory), in PowerShell:
