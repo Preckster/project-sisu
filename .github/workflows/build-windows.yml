@@ -260,7 +260,7 @@ jobs:
             throw "The step left $($left.Count) process(es) running ($(($left | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')); they have been ended."
           }
           if ($code -eq 1) {
-            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If the change to the window is meant, change preck/shell/uia-expected-tree.txt in the same pull request.'
+            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If a control was changed on purpose, change preck/shell/uia-expected-tree.txt in the same pull request. A line that says expect-focused means that the tree and the window disagree about where the keyboard is: see docs/checks.md.'
           }
           if ($code -ne 0) { throw "uia-dump ended with $code" }
 
