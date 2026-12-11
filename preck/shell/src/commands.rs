@@ -224,16 +224,213 @@ impl Shortcut {
 mod tests {
     use super::*;
 
+    /// The page that says what each command is, its keys, and the keys of Firefox and Chrome. It
+    /// is part of the test: the page and the table above cannot differ.
+    const PAGE: &str = include_str!("../../../docs/design/ux/commands.md");
+
+    /// The first key that two entries have, or one entry has twice: the key and the two names.
+    fn first_key_used_twice<T: PartialEq + Copy>(
+        entries: &[(String, Vec<T>)],
+    ) -> Option<(T, String, String)> {
+        let mut seen: Vec<(T, &str)> = Vec::new();
+        for (name, keys) in entries {
+            for key in keys {
+                if let Some((_, other)) = seen.iter().find(|(seen_key, _)| seen_key == key) {
+                    return Some((*key, other.to_string(), name.clone()));
+                }
+                seen.push((*key, name.as_str()));
+            }
+        }
+        None
+    }
+
+    /// How a person writes a key: `Ctrl+L`, `Alt+Left`, `F5`. Modifiers may come in any order.
+    fn parse_shortcut(text: &str) -> Result<Shortcut, String> {
+        let mut parts: Vec<&str> = text.split('+').collect();
+        let key = parts.pop().unwrap_or_default();
+        let mut shortcut = plain(match key {
+            "Left" => Key::Left,
+            "Right" => Key::Right,
+            "Enter" => Key::Enter,
+            "Escape" => Key::Escape,
+            "Tab" => Key::Tab,
+            "Space" => Key::Space,
+            "F5" => Key::F5,
+            "F6" => Key::F6,
+            letter if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_uppercase()) => {
+                Key::Char(letter.to_ascii_lowercase().chars().next().unwrap())
+            },
+            _ => return Err(format!("{text:?} has no key that the window knows")),
+        });
+        for modifier in parts {
+            let held = match modifier {
+                "Ctrl" => &mut shortcut.ctrl,
+                "Alt" => &mut shortcut.alt,
+                "Shift" => &mut shortcut.shift,
+                _ => return Err(format!("{text:?}: {modifier:?} is not a modifier")),
+            };
+            if *held {
+                return Err(format!("{text:?} names {modifier} twice"));
+            }
+            *held = true;
+        }
+        Ok(shortcut)
+    }
+
+    fn parse_shortcuts(cell: &str) -> Result<Vec<Shortcut>, String> {
+        cell.split(", ").map(parse_shortcut).collect()
+    }
+
+    /// The rows of the table in section 2 of the page, each as its cells.
+    fn page_rows() -> Vec<Vec<&'static str>> {
+        let start = PAGE.find("## 2. The table").expect("section 2 of the page");
+        let rows: Vec<Vec<&str>> = PAGE[start..]
+            .lines()
+            .skip(1)
+            .skip_while(|line| !line.starts_with('|'))
+            .take_while(|line| line.starts_with('|'))
+            // The heading of the columns, and the line under it.
+            .skip(2)
+            .map(|line| {
+                line.trim()
+                    .trim_matches('|')
+                    .split('|')
+                    .map(str::trim)
+                    .collect()
+            })
+            .collect();
+        for row in &rows {
+            assert_eq!(row.len(), 7, "a row of the table has 7 cells: {row:?}");
+        }
+        rows
+    }
+
+    fn code_entries() -> Vec<(String, Vec<Shortcut>)> {
+        Command::ALL
+            .into_iter()
+            .map(|command| (command.name().to_string(), command.shortcuts().to_vec()))
+            .collect()
+    }
+
     #[test]
     fn no_two_commands_share_a_key() {
-        let mut seen = Vec::new();
+        if let Some((key, first, second)) = first_key_used_twice(&code_entries()) {
+            panic!("{key:?} is the key of {first} and of {second}");
+        }
+    }
+
+    #[test]
+    fn a_key_used_twice_is_found() {
+        let table = |a: &[Shortcut], b: &[Shortcut]| {
+            vec![
+                ("one".to_string(), a.to_vec()),
+                ("two".to_string(), b.to_vec()),
+            ]
+        };
+        let reload = ctrl(Key::Char('r'));
+        assert_eq!(
+            first_key_used_twice(&table(&[reload], &[plain(Key::F5)])),
+            None
+        );
+        // The same key in two commands, and twice in one.
+        assert_eq!(
+            first_key_used_twice(&table(&[plain(Key::F5), reload], &[reload])),
+            Some((reload, "one".to_string(), "two".to_string()))
+        );
+        assert_eq!(
+            first_key_used_twice(&table(&[reload, reload], &[])),
+            Some((reload, "one".to_string(), "one".to_string()))
+        );
+    }
+
+    #[test]
+    fn every_key_is_written_and_read_the_same_way() {
         for command in Command::ALL {
             for shortcut in command.shortcuts() {
-                assert!(
-                    !seen.contains(shortcut),
-                    "{shortcut:?} is used by two commands"
+                assert_eq!(parse_shortcut(&shortcut.describe()), Ok(*shortcut));
+            }
+        }
+        assert_eq!(parse_shortcut("Alt+Ctrl+L"), parse_shortcut("Ctrl+Alt+L"));
+        for wrong in [
+            "",
+            "Ctrl+",
+            "Ctrl+Ctrl+L",
+            "Super+L",
+            "ctrl+L",
+            "Ctrl+l",
+            "Ctrl+F7",
+        ] {
+            assert!(parse_shortcut(wrong).is_err(), "{wrong:?} was read");
+        }
+    }
+
+    #[test]
+    fn the_page_and_the_code_agree() {
+        let rows = page_rows();
+        let names: Vec<&str> = rows.iter().map(|row| row[0]).collect();
+        let expected: Vec<String> = Command::ALL
+            .iter()
+            .map(|command| format!("`{}`", command.name()))
+            .collect();
+        assert_eq!(
+            names, expected,
+            "the rows of docs/design/ux/commands.md must be the commands of Command::ALL, in order"
+        );
+        for (command, row) in Command::ALL.into_iter().zip(&rows) {
+            let name = command.name();
+            assert_eq!(row[1], command.label(), "{name}: the label");
+            for (column, system) in [(2, "Windows"), (3, "Linux")] {
+                let on_page = parse_shortcuts(row[column])
+                    .unwrap_or_else(|message| panic!("{name}, {system}: {message}"));
+                assert_eq!(
+                    on_page,
+                    command.shortcuts(),
+                    "{name}: the keys on {system}, page against code"
                 );
-                seen.push(*shortcut);
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_rows_of_the_page_share_a_key() {
+        for (column, system) in [(2, "Windows"), (3, "Linux")] {
+            let entries: Vec<(String, Vec<Shortcut>)> = page_rows()
+                .iter()
+                .map(|row| {
+                    let keys = parse_shortcuts(row[column]).expect("keys that can be read");
+                    (row[0].to_string(), keys)
+                })
+                .collect();
+            if let Some((key, first, second)) = first_key_used_twice(&entries) {
+                panic!("on {system}, {key:?} is the key of {first} and of {second}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_cites_firefox_and_chrome() {
+        // Each source is a line "- [n] ..." of section 7.
+        let sources: Vec<&str> = PAGE
+            .lines()
+            .filter_map(|line| line.strip_prefix("- ["))
+            .filter_map(|line| line.split_once(']'))
+            .map(|(number, _)| number)
+            .collect();
+        assert!(sources.len() >= 2, "section 7 has no sources: {sources:?}");
+        for row in page_rows() {
+            for (column, browser) in [(4, "Firefox"), (5, "Chrome")] {
+                let cell = row[column];
+                let number = cell
+                    .rsplit_once('[')
+                    .and_then(|(_, rest)| rest.strip_suffix(']'))
+                    .unwrap_or_else(|| {
+                        panic!("{}: the {browser} cell {cell:?} cites no source", row[0])
+                    });
+                assert!(
+                    sources.contains(&number),
+                    "{}: the {browser} cell cites [{number}], which section 7 does not define",
+                    row[0]
+                );
             }
         }
     }
