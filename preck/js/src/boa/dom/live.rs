@@ -17,6 +17,11 @@
 //! `dom-live-count` of `preck-js`. A release build without the feature keeps none and allocates
 //! the value as it is. The feature exists so that the cost can be measured: build the same
 //! release program with and without it (`preck/js/examples/dom_handles.rs` does).
+//!
+//! A debug build also keeps a registry: the name of the Rust type of each live object, and how
+//! many there are of it, so that [`shut_down_thread`](super::shut_down_thread) can say *which*
+//! objects were left. A release build has the count and no names, so that the cost measured
+//! with the feature is that of the number alone.
 
 use boa_gc::{Gc, Trace};
 
@@ -50,6 +55,21 @@ pub fn live_wrappers() -> Option<usize> {
     #[cfg(not(any(debug_assertions, feature = "dom-live-count")))]
     {
         None
+    }
+}
+
+/// The Rust types of the DOM objects of the calling thread that are alive, with how many there
+/// are of each, in the order of the names. Empty in a build that keeps no names (a release
+/// build, with or without the feature `dom-live-count`), and also when nothing is alive.
+#[must_use]
+pub(super) fn live_types() -> Vec<(&'static str, usize)> {
+    #[cfg(debug_assertions)]
+    {
+        counted::types()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        Vec::new()
     }
 }
 
@@ -88,12 +108,36 @@ pub(super) fn allocate<T: Trace + 'static>(value: T) -> Gc<T> {
 mod counted {
     use std::cell::Cell;
 
+    #[cfg(debug_assertions)]
+    use std::cell::RefCell;
+    #[cfg(debug_assertions)]
+    use std::collections::BTreeMap;
+
     use boa_gc::{Finalize, Trace, Tracer};
 
     // A number with no destructor, so it can be read and written at any point in the life of
     // the thread, also while the collector frees what is left as the thread ends.
     thread_local!(static LIVE: Cell<usize> = const { Cell::new(0) });
     thread_local!(static WRAPPERS: Cell<usize> = const { Cell::new(0) });
+
+    // The registry of type names. Unlike the numbers above it has a destructor, so it can be gone
+    // while the collector frees what is left as the thread ends: every use is `try_with`, and a
+    // registry that is gone has nothing left to say. The number is what counts.
+    #[cfg(debug_assertions)]
+    thread_local!(static TYPES: RefCell<BTreeMap<&'static str, usize>> = const { RefCell::new(BTreeMap::new()) });
+
+    #[cfg(debug_assertions)]
+    pub(super) fn types() -> Vec<(&'static str, usize)> {
+        TYPES
+            .try_with(|types| {
+                types
+                    .borrow()
+                    .iter()
+                    .map(|(&name, &count)| (name, count))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 
     pub(super) fn live() -> usize {
         LIVE.get()
@@ -119,6 +163,13 @@ mod counted {
     impl<T> Counted<T> {
         pub(super) fn new(value: T) -> Counted<T> {
             LIVE.set(LIVE.get() + 1);
+            #[cfg(debug_assertions)]
+            let _ = TYPES.try_with(|types| {
+                *types
+                    .borrow_mut()
+                    .entry(std::any::type_name::<T>())
+                    .or_default() += 1;
+            });
             Counted(value)
         }
     }
@@ -126,6 +177,17 @@ mod counted {
     impl<T> Drop for Counted<T> {
         fn drop(&mut self) {
             LIVE.set(LIVE.get() - 1);
+            #[cfg(debug_assertions)]
+            let _ = TYPES.try_with(|types| {
+                let mut types = types.borrow_mut();
+                let name = std::any::type_name::<T>();
+                if let Some(count) = types.get_mut(name) {
+                    *count -= 1;
+                    if *count == 0 {
+                        types.remove(name);
+                    }
+                }
+            });
         }
     }
 

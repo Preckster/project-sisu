@@ -33,7 +33,7 @@ use std::mem::{align_of, size_of};
 use std::ptr;
 
 use boa_engine::gc::{control, force_collect};
-use js::dom::{Dom, DomRoot, DomStruct, live_objects};
+use js::dom::{Dom, DomRoot, DomStruct, live_objects, testing};
 use preck_dom_check::model::{Document, Element, EventTarget, Node, was_dropped};
 use preck_dom_check::script_bindings::codegen::PrototypeList::ID;
 use preck_dom_check::script_bindings::reflector::HasPrototype;
@@ -53,20 +53,11 @@ fn shut_the_heap_down() {
     unsafe { control::shutdown() };
 }
 
-/// Runs `test` on a thread of its own, and then checks on that thread that nothing it made is
-/// alive.
+/// Runs `test` on a thread of its own, and then shuts the thread down and checks that nothing it
+/// made is alive (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce() + Send + 'static) {
-    let result = std::thread::spawn(move || {
-        assert_eq!(live(), 0, "a new thread has no DOM object");
-        test();
-        force_collect();
-        assert_eq!(live(), 0, "the test leaves a DOM object alive");
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    testing::on_a_thread_of_its_own(test);
 }
 
 fn document(name: &'static str) -> Dom<Node> {
@@ -341,4 +332,64 @@ fn the_traced_field_of_the_event_target_is_the_first_thing_the_derive_reports() 
     is_traceable::<Element>();
     is_traceable::<Document>();
     let _: Option<fn(&Element) -> &Reflector> = Some(|element| element.reflector());
+}
+
+// --- Servo's guard -------------------------------------------------------------------------
+
+/// The text of a file of Servo's, relative to the root of the repository. `script_bindings` does
+/// not build on Boa before milestone 3, so what a test can do about the code that stays in
+/// Servo's files is to read it.
+fn servo_source(path: &str) -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// The guard in `Castable::is` that catches a DOM object being touched from a `Drop` that runs as
+/// the runtime shuts down is Servo's, and stays (issue 14 of the milestone). Boa's counterpart is
+/// in `Dom::downcast` and is tested in `preck/js/tests/dom_teardown.rs`; this checks that the
+/// original is where it was, which a change made for Boa could remove without a compiler or
+/// another test noticing, since the file is not built here.
+#[test]
+fn servos_guard_in_castable_is_is_still_there() {
+    let source = servo_source("components/script_bindings/inheritance.rs");
+    let squeezed = source.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let start = squeezed
+        .find("fn is<T>(&self) -> bool")
+        .expect("`Castable::is` is in the file");
+    let end = squeezed[start..]
+        .find("fn upcast<T>")
+        .expect("`Castable::upcast` follows it")
+        + start;
+    let is = &squeezed[start..end];
+
+    assert!(
+        is.contains(
+            "debug_assert!( runtime_is_alive(), \"Attempting to interact with DOM objects after JS runtime has shut down.\" );"
+        ),
+        "the guard is not in `Castable::is`: {is}"
+    );
+    // It comes before the function looks at the object.
+    assert!(
+        is.find("runtime_is_alive()") < is.find("proto_id()"),
+        "the guard comes after the first use of the object: {is}"
+    );
+    assert!(squeezed.contains("use crate::script_runtime::runtime_is_alive;"));
+}
+
+/// The two ends of the guard: the flag, and the place where the script thread's runtime clears it
+/// once the tables that hold DOM objects are gone.
+#[test]
+fn servos_runtime_is_alive_flag_is_still_set_and_cleared() {
+    let flag = servo_source("components/script_bindings/script_runtime.rs");
+    assert!(flag.contains("pub fn runtime_is_alive() -> bool"));
+    assert!(flag.contains("pub fn mark_runtime_dead()"));
+    assert!(flag.contains("THREAD_ACTIVE.with(|t| t.set(false));"));
+
+    let runtime = servo_source("components/script/runtime/script_runtime.rs");
+    let squeezed = runtime.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        squeezed.contains("LiveDOMReferences::destruct(); mark_runtime_dead(); }"),
+        "`Runtime::drop` no longer marks the runtime dead after emptying the table of `Trusted`"
+    );
 }

@@ -39,7 +39,7 @@ use boa_engine::prelude::{Finalize, Trace};
 use js::context::NoGC;
 use js::dom::{
     Dom, DomOnceCell, DomRefCell, DomRoot, DomStruct, Inherits, MutDom, MutNullableDom,
-    UnrootedDom, live_objects,
+    UnrootedDom, live_objects, testing,
 };
 
 thread_local! {
@@ -170,20 +170,11 @@ fn live() -> usize {
     )
 }
 
-/// Runs `test` on a thread of its own, and then checks on that thread that nothing it made is
-/// alive: every test must have dropped its handles by the time it returns.
+/// Runs `test` on a thread of its own, and then shuts the thread down and checks that nothing it
+/// made is alive: every test must have dropped its handles by the time it returns (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce() + Send + 'static) {
-    let result = std::thread::spawn(move || {
-        assert_eq!(live(), 0, "a new thread has no DOM object");
-        test();
-        force_collect();
-        assert_eq!(live(), 0, "the test leaves a DOM object alive");
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    testing::on_a_thread_of_its_own(test);
 }
 
 /// A token from nothing, for the tests that need an `UnrootedDom` and have no context.

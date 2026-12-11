@@ -102,10 +102,21 @@
 //! the owning thread, holds strong handles, and is swept by a call of the script thread's own
 //! ([`sweep_trusted`]), because Boa has no callback before a collection. The file explains it.
 //!
+//! # Leaving a thread in order (issue 14)
+//!
+//! [`shut_down_thread`] is the one function that a script thread calls before it ends. It drops
+//! the thread's tables, runs a collection, calls `shutdown()` of `collector-control`, and
+//! returns a [`Teardown`]: the count of live DOM objects at that point, and the type of each. A
+//! thread in the test mode ([`set_test_mode`]) fails if the count is above zero, and
+//! [`testing::on_a_thread_of_its_own`] is the helper that every test of this module ends with.
+//! `teardown.rs` has the order, the crash that it prevents, and what the caller must have
+//! dropped.
+//!
 //! # What is not here yet
 //!
-//! The orderly shutdown of a thread and the teardown count are issue 14. (`#[dom_struct]` and
-//! `JSTraceable` on Boa's `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
+//! Nothing of milestone 2's DOM model is left but collecting at every allocation (issue 15).
+//! (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`, issue 10, are in `macros.rs` and in
+//! `js::custom_trace!`.)
 
 mod cell;
 mod handle;
@@ -115,6 +126,7 @@ mod macros;
 mod mutable;
 mod reflector;
 mod slice;
+mod teardown;
 mod trusted;
 mod weak;
 mod world;
@@ -130,6 +142,9 @@ pub use self::reflector::{
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
 };
 pub use self::slice::{DomSlice, RefSlice};
+pub use self::teardown::{
+    LiveType, Teardown, set_test_mode, shut_down_thread, test_mode, testing, thread_is_alive,
+};
 pub use self::trusted::{Trusted, destruct_trusted, sweep_trusted, trusted_entries};
 pub use self::weak::{
     DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
