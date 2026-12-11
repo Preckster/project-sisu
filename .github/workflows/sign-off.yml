@@ -8,9 +8,9 @@
 # Only the pull request's own commits are looked at: commits that are already
 # on the base branch, or on servo-upstream (Servo's own history), are left out.
 # A release pull request (dev into main) is read like a push: merge commits are
-# left out, because GitHub writes them itself. Two squash merges on dev that lost
-# their sign-offs are accepted by id, from etc/ci/sign-off-exceptions.txt, and
-# no other commit is. See docs/checks.md.
+# left out, because GitHub writes them itself. A few squash merges on dev that
+# lost their sign-offs are accepted by id, from etc/ci/sign-off-exceptions.txt,
+# and no other commit is. See docs/checks.md.
 
 name: Sign-off
 
