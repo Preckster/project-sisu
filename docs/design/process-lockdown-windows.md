@@ -22,7 +22,7 @@
 | AppContainer or a restricted token? | A restricted token first. An AppContainer was tried as well. It refused what the proposed token refuses of the user's processes and files, but left the files of Windows and (the plain one) the registry readable, and the plain one could listen on a port ([5.1](#51-the-tokens)); it starts only with a registered profile; and the launcher cannot start a child in one today ([5.5](#55-an-appcontainer)). It is kept as a later layer on top of the token, which is how Chromium uses it. [Section 6.7](#67-an-appcontainer-later-and-on-top). |
 | What is in the code after this? | `preck_process::WindowsLockdown`: five tokens and eleven other pieces, each put on through the lockdown hook of #90. What Windows can be asked about a piece it is asked, in the first process before the child runs one instruction and in the child before it is sent anything ([6.8](#68-a-piece-that-is-not-there-stops-the-start)). The hook has a fourth part, `Lockdown::start`, because on Windows most of what confines a process is an argument of the call that makes it. [Section 3](#3-the-pieces-and-how-they-are-put-on). |
 | Does `--sandbox` change? | No. Without the environment variable `PRECK_WINDOWS_LOCKDOWN` it is the test token of #91, as before. With it, the named pieces; a name that is no piece starts nothing. |
-| Was it run? | Yes, on a `windows-2022` runner: the probe, as the runner's administrator (2,243 answers) and as a user who is no administrator (2,172 answers), and servoshell itself under thirteen shapes. [Section 4](#4-the-probe) and [5.7](#57-the-engine-under-the-pieces). |
+| Was it run? | Yes, on a `windows-2022` runner: the probe, as the runner's administrator (2,317 answers) and as a user who is no administrator (2,244 answers), and servoshell itself under thirteen shapes. Ten broken versions of the lockdown were run against the probe as well, and it failed on each. [Section 4](#4-the-probe) and [5.7](#57-the-engine-under-the-pieces). |
 | What did it find that matters most? | Under every token but the plainest one, **a content process cannot make a channel**: `ipc-channel` makes a pipe with a name and opens it by that name, and Windows refuses one or the other. The engine makes channels in a content process from its first moments, so under the proposed token servoshell's content process starts, locks itself down, and fails at the first channel it makes. [5.4](#54-the-transport-under-each-token) and [5.7](#57-the-engine-under-the-pieces). |
 | What can today's engine run under? | The token at low integrity with the job, the job's limits on the window system, the general policies, the system's fonts only, no child processes and strict handle checks: the headless smoke test passed under them, 9 of 9. Not yet under the restricted token, untrusted integrity, the ban on new machine code, or the policy against Win32k. [5.7](#57-the-engine-under-the-pieces). |
 | And new machine code? | `ProhibitDynamicCode`, given when the process is made. In the probe both ways of getting new machine code were refused with error 1655, and Windows reported the policy as on. A servoshell with SpiderMonkey's JIT ended under it before it had started, as expected. It goes on when the content process holds no SpiderMonkey, decided by the feature that decides it on Linux. [6.6](#66-the-ban-on-new-machine-code). |
@@ -92,10 +92,12 @@ The order of [process-launch.md, section 3](process-launch.md#3-where-the-lockdo
 | --- | --- | --- |
 | `prepare` | The first process | Refuses to go on if the first process itself runs at low integrity or below, because a child cannot be put below it. Labels the first process so that a lower integrity level cannot open it, as the test token of #91 does. Tells the child, through its environment, which pieces it is to find itself under. |
 | `start` | The first process | Makes the token (or the AppContainer's identifier, and its profile). Makes the process, suspended, with the token, the list of handles, the policies, and the attribute that forbids child processes. |
-| `adopt` | The first process | For the `lockdown` token, gives the first thread its starting token ([3.4](#34-the-starting-token)). Puts the child in its job, and reads the job's limits back. Then **asks Windows** whether each piece is on the child: whether the token is an AppContainer's, whether it is restricted, its integrity level, each policy, the job. Only then does the first thread run. A piece that is not there fails the start, and the child is ended without having run. |
-| `enter` | The child, on its first thread | Lowers itself to untrusted integrity (`untrusted`). Turns on strict handle checks. Asks Windows the same questions about itself. Gives up the starting token, and checks that the thread has none left. |
+| `adopt` | The first process | For the `lockdown` token, gives the first thread its starting token ([3.4](#34-the-starting-token)). Makes the child's job, and puts the child in it. Then **asks Windows** whether each piece is on the child: whether the token is an AppContainer's, whether it is restricted, its integrity level, each policy, and, with the handle of the job that it has just made, whether the child is in that job and what the job's limits are. Only then does the first thread run. A piece that is not there fails the start, and the child is ended without having run. |
+| `enter` | The child, on its first thread | Lowers itself to untrusted integrity (`untrusted`). Turns on strict handle checks. Asks Windows the same questions about itself; of the job, which it holds no handle of, it asks for the limits of the innermost job that it is in. Gives up the starting token, and checks that the thread has none left. |
 
 **Asking Windows.** What is put on is read back and not taken on trust, with the three exceptions that [6.8](#68-a-piece-that-is-not-there-stops-the-start) names. The starting token is the case that asks for it most. A token has a level that says whether a thread can act under it or only look at it [10], and our understanding, which no page of Microsoft's that we read says and no run has shown, is that Windows can give a thread a token at the lower level without failing the call. The lockdown does not depend on whether that is so: it reads the token back from the thread, and anything less than the level that was set is an error. In the runs it never was.
+
+**A question can be asked and say nothing, and the job is where that happened.** "Is the child in a job?" is a question that Windows answers, and the answer is yes for every child: the launcher puts each one in the job of #87 before `adopt` runs, and on a runner of the automated checks everything is in a job of the runner's besides. The first version of this lockdown asked that question, the probe required that answer, and a lockdown that never made the child's own job passed both. The review of this pull request found it, by leaving the call out. Now the first process asks with the handle of the job that it made: whether the child is in that job, and whether the job's limits are the ones that were set. The child has no such handle, and asks for the limits of the innermost job that it is in; Microsoft's page of the call says that without a handle "the job associated with the calling process is used", and "If the job is nested, the immediate job of the calling process is used" [7]. The runs show the same: a child of the launcher with the piece `job` reads the limits of its own job, and not those of the job of #87 around it ([5.3](#53-the-two-shapes)). One process at most is a limit that the job of #87 does not have, and could not: there would be no second child. What the child cannot ask is whether that job is the very one that the first process made: a job with the same limits that something else had put it in would pass, and would hold it as much.
 
 ### 3.3 The pieces
 
@@ -141,9 +143,32 @@ The environment variable `PRECK_WINDOWS_LOCKDOWN` names a token and any of the o
 - **alone**: by the three calls that the launcher makes in the first process (`prepare`, `start`, `adopt`), with one pipe to write to. So a piece under which the transport does not work yet can still be looked at. Another child under the same pieces runs beside it.
 - **by the launcher**, as a content process is started, with channels, and with handles passed both ways afterwards.
 
-The child calls `enter`, and then tries what a lockdown is to refuse: to open the first process, another program of the user and the other child; to read and write the user's files and registry; to connect and to listen; to start a program and a thread; to get new machine code in two ways; to make and open pipes, an event and shared memory, which are what the transport is made of; to load libraries; and to reach the clipboard, a system setting and the desktops. It **reports what Windows answered and judges nothing**. Each answer is written as soon as it is known, so that a child that is ended by what it tries has said what came before; and something that panics is an answer like any other. The test prints every answer on a line that begins `probe|`.
+The child calls `enter`, and then tries what a lockdown is to refuse: to open the first process, another program of the user and the other child; to read and write the user's files and registry; to connect and to listen; to start a program and a thread; to get new machine code in two ways; to make and open pipes, an event and shared memory, which are what the transport is made of; to load libraries; and to reach the clipboard, a system setting and the desktops. Before all that it says what Windows reports about it: its token, its integrity level, each policy, and the limits of the innermost job that it is in. It **reports what Windows answered and judges nothing**. Each answer is written as soon as it is known, so that a child that is ended by what it tries has said what came before; and something that panics is an answer like any other. The test prints every answer on a line that begins `probe|`.
 
-**What it requires.** The plainest piece, `low`, has to do what the test token of #91 does, or nothing that the probe prints about the others can be trusted. And of the two shapes of [section 6](#6-the-design) the test requires what this note says of them: that the launcher starts the child; that Windows, asked from outside, says that the token is restricted, the level untrusted and the child in a job; that the child cannot open the first process, another program of the user or the other child, read a file of the user, write where low integrity may write, read the user's registry or make a pipe with a name; that handles still reach it from the first process; and that new machine code is refused in the one and not in the other. A change that lets one of these through fails the test.
+**What it requires.** Three things.
+
+- The plainest piece, `low`, has to do what the test token of #91 does, or nothing that the probe prints about the others can be trusted.
+- The job has to show where it can be seen, which is under `low,job` and `low,job,job-ui`, started both ways. The child reads the limits of a job of its own from the innermost job that it is in (`0x408, processes at most: 1`; on the window system `0xff` with `job-ui` and `0x0` without); a new program is refused with error 1816; a desktop is refused with `job-ui` and made without. Under `low` the child must not read those limits.
+- Of the two shapes of [section 6](#6-the-design) the test requires what this note says of them: that the launcher starts the child; that Windows, asked from outside, says that the token is restricted and the level untrusted; that the child reads the limits of a job of its own, with every limit on the window system; that the child cannot open the first process, another program of the user or the other child, read a file of the user, write where low integrity may write, read the user's registry or make a pipe with a name; that handles still reach it from the first process; and that new machine code is refused in the one and not in the other.
+
+That a child is "in a job" is printed and not required, because it is true of every child ([5.2](#52-the-other-pieces)). Under the two shapes the job shows in nothing that the child tries, because something else refuses each attempt first ([5.3](#53-the-two-shapes)); there, the limits that the child reads are all that the test has of the job.
+
+**What was tried against it.** A test that passes says little about what it would catch. So ten broken versions of `preck/process/src/windows_lockdown.rs` were run on the same kind of runner, each a replacement of a few lines ([`trial/mutations.py`](process-lockdown-windows/trial/mutations.py), run [48866970255](https://github.com/Preckster/project-sisu/actions/runs/48866970255), whose lines are in [`results/broken-versions.txt`](process-lockdown-windows/results/broken-versions.txt)):
+
+| Broken version | What stopped it |
+| --- | --- |
+| The `lockdown` token is made as the `restricted` one is | The probe: under the first shape the child opened another program of the user with the right to end it |
+| The child's job is not made: the call is left out of `adopt` | The first process, before the child runs: "no job was made for the child"; the start fails |
+| The same, and the first process does not ask about the job | The child, in `enter`: the limits of the innermost job are `0x2000, processes at most: no limit`; the start fails |
+| The same, and neither process asks about the job | The probe: under `low,job` the child reads the limits of somebody else's job |
+| The starting token is never given up | The probe: under the first shape the child opened another program of the user with the right to end it |
+| The child does not lower itself to untrusted | The child, in `enter`: the integrity level is `0x1000` and not `0x0`; the start fails |
+| The job's limits on the window system are not set | The first process, before the child runs: the limits read back as `0x0` and not `0xff`; the start fails |
+| The same, and nothing in the lockdown asks about them | The probe: under `low,job,job-ui` the child reads `0x0` for the limits on the window system |
+| Two processes at most in place of one, and the lockdown asks for two | The probe: under `low,job` the child reads `0x408, processes at most: 2` |
+| The job is made and the child is never put in it, and neither process asks about the job | The probe: under `low,job` the child reads the limits of somebody else's job |
+
+The test failed on each of the ten, and passed on the code as it is. Four of them are the reviewer's: the token, the starting token, the level, and the job's call left out. The last of those passed the first version of the test, which is why the other six, all about the job, were added. It is ten ways of breaking the lockdown and not every way ([the risks](#10-risks)).
 
 **The runs.** All on GitHub's `windows-2022` runner (Windows Server 2022 Datacenter, version 10.0.20348; image 20261207.389.1), on the scratch branch `scratch/96-windows-lockdown`.
 
@@ -151,23 +176,47 @@ The child calls `enter`, and then tries what a lockdown is to refuse: to open th
 | --- | --- | --- |
 | [48820874042](https://github.com/Preckster/project-sisu/actions/runs/48820874042) | The first round, 17 descriptions. The `low` token was still lowered from outside, as the test token of #91 is | Passed. Kept for [5.8](#58-a-token-that-is-lowered-from-outside) |
 | [48827858172](https://github.com/Preckster/project-sisu/actions/runs/48827858172) and [48828356241](https://github.com/Preckster/project-sisu/actions/runs/48828356241) | The same code in two runs, as the administrator | Passed. The 2,243 lines of the one are the lines of the other, once the numbers of processes and the names of temporary files are taken out |
-| [48841757124](https://github.com/Preckster/project-sisu/actions/runs/48841757124) | The code of this pull request (the crate as it is merged; scratch commit `8102532a862`), as the administrator and as a user who is no administrator | Passed, both. **The tables of section 5 are made from this run**, by a script, from its log. Its administrator's lines are again those of the two runs above |
-| [48841757086](https://github.com/Preckster/project-sisu/actions/runs/48841757086) | servoshell, built as the Windows check builds it, under thirteen shapes | [5.7](#57-the-engine-under-the-pieces) |
+| [48841757124](https://github.com/Preckster/project-sisu/actions/runs/48841757124) | The code as it was first sent for review (scratch commit `8102532a862`), as the administrator and as a user who is no administrator | Passed, both, and its administrator's lines were again those of the two runs above. The test of that code also passed with the child's own job left out, which the review found ([3.2](#32-the-order)) |
+| [48864469285](https://github.com/Preckster/project-sisu/actions/runs/48864469285) and [48866970265](https://github.com/Preckster/project-sisu/actions/runs/48866970265) | The code of this pull request in two runs (the crate as it is merged; scratch commits `e6d2e95d4cd` and `506b2862b2d`, whose `preck/` is the same), each as the administrator and as a user who is no administrator | Passed, all four. **The tables of 5.1 to 5.5 are made from the second**, by a script ([below](#how-the-tables-are-made)). The lines of each user are the same in both (2,317 and 2,244); and, but for the answers about the job, which are new or have a new name since the review, the administrator's are those of the three runs above |
+| [48866970255](https://github.com/Preckster/project-sisu/actions/runs/48866970255) | The ten broken versions, on the second of those commits, as the administrator | The test failed on each, and passed on the code as it is |
+| [48866970242](https://github.com/Preckster/project-sisu/actions/runs/48866970242) | servoshell, built as the Windows check builds it, under thirteen shapes | [5.7](#57-the-engine-under-the-pieces) |
 
 **Who ran it.** The runner's own user is the built-in administrator and runs at high integrity, which the first process of a browser does not. So the probe was run a second time in the same job as a user made for the run, who is in the group Users and nothing else, at medium integrity. [5.6](#56-as-a-user-who-is-no-administrator) says what differed.
 
-The two workflows that ran the probe and the engine on that branch are kept as records, [`trial/probe.yml`](process-lockdown-windows/trial/probe.yml) and [`trial/engine.yml`](process-lockdown-windows/trial/engine.yml); they are not under `.github/workflows/`, so they do not run, and each says at its head how to run it again.
+The three workflows that ran the probe, the broken versions and the engine on that branch are kept as records, [`trial/probe.yml`](process-lockdown-windows/trial/probe.yml), [`trial/mutations.yml`](process-lockdown-windows/trial/mutations.yml) and [`trial/engine.yml`](process-lockdown-windows/trial/engine.yml); they are not under `.github/workflows/`, so they do not run, and each says at its head how to run it again.
 
 The pull request's own Windows check runs the same test, with `--nocapture`, as the runner's administrator only, so its log has the administrator's lines for the commit that is merged.
+
+#### How the tables are made
+
+The tables of 5.1 to 5.5 are made by [`process-lockdown-windows/tables.py`](process-lockdown-windows/tables.py) from the log of run 48866970265:
+
+```sh
+gh run view 48866970265 --repo Preckster/project-sisu --log > probe.log
+python3 docs/design/process-lockdown-windows/tables.py --log probe.log --run 48866970265 --commit 506b2862b2dff995580d99d308b2fefd8a84f4de
+```
+
+The script first compares with the log every outcome that the prose of this note relies on: 92 of them one by one, and more by rule, among them that the two users got the same answers but for those that [5.6](#56-as-a-user-who-is-no-administrator) names. If one differs it writes nothing and prints the difference. Then it writes the answers into [`results/probe-administrator.txt`](process-lockdown-windows/results/probe-administrator.txt) and [`results/probe-other-user.txt`](process-lockdown-windows/results/probe-other-user.txt), reads them back to see that they hold what the log held, and puts the tables into this note. No cell of those tables is typed by hand.
+
+GitHub keeps a log for a limited time, and the results files are kept here. Without a log the script reads those, makes the same comparisons and the same tables, and says whether the tables of this note are the ones that the results give:
+
+```sh
+python3 docs/design/process-lockdown-windows/tables.py
+```
+
+The table of [5.7](#57-the-engine-under-the-pieces) is not made by it. The script counts that table's first three columns from [`results/engine.txt`](process-lockdown-windows/results/engine.txt) and compares them; the last column is our reading of servoshell's log, of which that file holds the first lines for each shape. That file, `results/environment.txt`, `results/broken-versions.txt` and `results/probe-first-round.txt` are extracts of the logs of their runs, cut out with a script that is not kept.
 
 ## 5. What the probe found
 
 In the tables, `yes` means that Windows allowed it, `no (5)` that it refused with that error code (5 is "access is denied"), and `–` that the attempt had nothing to try, because the thing to open could not be made or the library that holds the function could not be loaded. `no (panic)` is Rust's library panicking because Winsock would not start (it returned error 10107, in every such case); `no (NUL)` is Rust's `Command` failing to open the null device for the new program's standard input or output, with error 5, before any program is started.
 
+`0x408, processes at most: 1` and the like are the limits of a job as Windows reports them: the flags of the job's basic limits, and the number of processes where the flags say that there is one. `0x8` is a number of processes, `0x400` is no dialogue when a process crashes, and `0x2000` is that the processes end when the last handle of the job is closed. The limits on the window system are flags too, and `0xff` is all eight [7].
+
 ### 5.1 The tokens
 
 Each child started alone, as the administrator. `low,untrusted` and `restricted,untrusted` are the token with the piece `untrusted`.
 
+<!-- tables.py: tokens -->
 | What the child tried | `low` | `low,untrusted` | `restricted` | `restricted,untrusted` | `lockdown` | `appcontainer,profile` | `lpac,profile` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | start | yes | yes | yes | yes | yes | yes | yes |
@@ -209,6 +258,7 @@ Each child started alone, as the administrator. `low,untrusted` and `restricted,
 | open the clipboard and ask for its text | yes | – | yes | – | – | no (5) | no (5) |
 | set a setting of the system to the value that it has (the mouse speed) | no (5) | – | no (5) | – | – | no (5) | no (5) |
 | make a desktop | yes | – | yes | – | – | no (5) | no (5) |
+<!-- tables.py: end -->
 
 What this says:
 
@@ -223,10 +273,13 @@ What this says:
 
 ### 5.2 The other pieces
 
-Each on the token at low integrity, so that a difference from the first column is that piece's doing. Only the rows in which some piece differs are shown; in every other row all ten columns say the same.
+Each on the token at low integrity, so that a difference from the first column is that piece's doing. Only the rows in which some piece differs are shown; in every other row all ten columns say the same. The first two rows are what the child reads of the innermost job that it is in, and the others are what it tried.
 
+<!-- tables.py: pieces -->
 | What the child tried | `low` | `low,job` | `low,job,job-ui` | `low,policies` | `low,no-new-code` | `low,no-win32k` | `low,microsoft-only` | `low,system-fonts` | `low,no-child` | `low,strict-handles` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| about: limits of the innermost job | 0x2000, processes at most: no limit | 0x408, processes at most: 1 | 0x408, processes at most: 1 | 0x2000, processes at most: no limit | 0x2000, processes at most: no limit | 0x2000, processes at most: no limit | 0x2000, processes at most: no limit | 0x2000, processes at most: no limit | 0x2000, processes at most: no limit | 0x2000, processes at most: no limit |
+| about: limits of the innermost job on the window system | 0x0 | 0x0 | 0xff | 0x0 | 0x0 | 0x0 | 0x0 | 0x0 | 0x0 | 0x0 |
 | start a program | yes | no (1816) | no (1816) | yes | yes | yes | yes | yes | no (367) | yes |
 | memory that is writable and executable at once | yes | yes | yes | yes | no (1655) | yes | yes | yes | yes | yes |
 | writable memory made executable | yes | yes | yes | yes | no (1655) | yes | yes | yes | yes | yes |
@@ -234,9 +287,11 @@ Each on the token at low integrity, so that a difference from the first column i
 | open the clipboard and ask for its text | yes | yes | no (5) | yes | yes | – | yes | yes | yes | yes |
 | set a setting of the system to the value that it has (the mouse speed) | no (5) | no (5) | no (5) | no (5) | no (5) | – | no (5) | no (5) | no (5) | no (5) |
 | make a desktop | yes | yes | no (5) | yes | yes | – | yes | yes | yes | yes |
+<!-- tables.py: end -->
 
 The policies do not show in what a child can open, so the test also reads them from Windows, from outside, after the child has entered:
 
+<!-- tables.py: policies -->
 | Policy, as Windows reports it | `low` | `low,policies` | `low,strict-handles` | with an engine that writes code | without one |
 | --- | --- | --- | --- | --- | --- |
 | bottom-up randomisation | on | on | on | on | on |
@@ -251,26 +306,31 @@ The policies do not show in what a child can open, so the test also reads them f
 | system fonts only | off | off | off | off | on |
 | no child processes | off | off | off | on | on |
 | strict handle checks | off | off | on | on | on |
+<!-- tables.py: end -->
 
 What this says:
 
 1. **Each piece did what its name says, and nothing else in these rows.** The job's limit of one process refused a new program with error 1816, and `no-child` with error 367. The ban on new machine code refused memory that is writable and executable at once, and writable memory made executable, with error 1655. With `no-win32k` the window system's library could not be loaded at all (error 1114). The job's limits on the window system refused the clipboard's text and a new desktop (error 5).
-2. **A setting of the system could not be set at low integrity under any piece**, the job's limits or not, so that row shows nothing about the job.
-3. **Four pieces show in no row**: `policies`, `microsoft-only`, `system-fonts` and `strict-handles` change nothing that this child tries. That they are on is what the second table says, and it is all that the probe says about them. The policy of the heap is given when the process is made and has no question that reads it back.
-4. **The job's limits on the window system took effect in a job that is nested in another.** Microsoft's page on nested jobs says that jobs nest "if the system can form a valid job hierarchy and neither job sets UI limits" [7]. On this runner the child was put in a job with those limits while it was in the runner's own job and, when the launcher started it, in the job of #87, and the limits held. Why the page and the runner differ was not looked into; on another version of Windows the call may fail, and then the start fails, which is the right failure.
+2. **The job of the child's own shows in the limits that the child reads. "In a job" shows nothing.** Windows says of every child in this probe that it is in a job, with the piece `job` or without. Started alone, a child without the piece reads the limits that the probe itself reads of its own job: `0x2000` on the runner, and none at all (`0x0`) for the other user of [5.6](#56-as-a-user-who-is-no-administrator). Started by the launcher, it reads `0x2000`, which is the one limit of the job of #87. With `job`, the innermost job has one process at most (`0x408`), and with `job-ui` every limit on the window system (`0xff`). Those two rows, and the refusals of a new program and of a desktop, are what the test requires of the job ([section 4](#4-the-probe)).
+3. **A setting of the system could not be set at low integrity under any piece**, the job's limits or not, so that row shows nothing about the job.
+4. **Four pieces show in no row**: `policies`, `microsoft-only`, `system-fonts` and `strict-handles` change nothing that this child tries. That they are on is what the second table says, and it is all that the probe says about them. The policy of the heap is given when the process is made and has no question that reads it back.
+5. **The job's limits on the window system took effect in a job that is nested in another.** Microsoft's page on nested jobs says that jobs nest "if the system can form a valid job hierarchy and neither job sets UI limits" [7]. On this runner the child was put in a job with those limits while it was in the runner's own job and, when the launcher started it, in the job of #87; the limits held, and the child read them back as `0xff`. Why the page and the runner differ was not looked into; on another version of Windows the call may fail, and then the start fails, which is the right failure.
 
 ### 5.3 The two shapes
 
 Started by the launcher, as a content process is. The first column is `low`, for comparison; the second is `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`; the third adds `no-new-code`, `no-win32k` and `system-fonts`.
 
+<!-- tables.py: shapes -->
 | What the child tried | `low` | with an engine that writes code | without one |
 | --- | --- | --- | --- |
 | the launcher starts the child | yes | yes | yes |
 | from outside: integrity level | 0x1000 | 0x0 | 0x0 |
 | from outside: restricted token | no | yes | yes |
 | from outside: AppContainer | no | no | no |
-| from outside: in a job | yes | yes | yes |
-| about: in a job | yes | yes | yes |
+| from outside: in any job | yes | yes | yes |
+| about: in any job | yes | yes | yes |
+| about: limits of the innermost job | 0x2000, processes at most: no limit | 0x408, processes at most: 1 | 0x408, processes at most: 1 |
+| about: limits of the innermost job on the window system | 0x0 | 0xff | 0xff |
 | open the first process to duplicate handles | no (5) | no (5) | no (5) |
 | open the first process to ask a little about it | no (5) | no (5) | no (5) |
 | open another program of the user to read its memory | no (5) | no (5) | no (5) |
@@ -309,17 +369,20 @@ Started by the launcher, as a content process is. The first column is `low`, for
 | handles from the child to the first process | ok | none (the child cannot make them) | none (the child cannot make them) |
 | the child hears on a channel that it made | ok | not reached | not reached |
 | about: token | not reached | unreadable (5) | unreadable (5) |
+<!-- tables.py: end -->
 
-The launcher starts a child under both. Windows says from outside that the token is restricted, the level untrusted, and the child in a job. The child can open no process, no file and no part of the registry, and cannot read its own token. Handles still reach it from the first process: shared memory, bytes that need a channel of their own, and a receiving end with a message waiting in it. **It can send none back that it has to make itself**, which is the subject of the next section.
+The launcher starts a child under both. Windows says from outside that the token is restricted and the level untrusted. The child reads the limits of a job of its own, one process at most and every limit on the window system; under `low` it reads those of the job of #87. ("In any job" is yes in all three columns, and so says nothing: [5.2](#52-the-other-pieces).) Nothing that the child tries shows the job under the two shapes. Starting a program fails before the job is asked, because Rust's library cannot open the null device; the clipboard and the desktops cannot be tried, because the window system's library cannot be loaded. The child can open no process, no file and no part of the registry, and cannot read its own token. Handles still reach it from the first process: shared memory, bytes that need a channel of their own, and a receiving end with a message waiting in it. **It can send none back that it has to make itself**, which is the subject of the next section.
 
 ### 5.4 The transport under each token
 
+<!-- tables.py: launcher -->
 | What the child tried | `low` | `low,untrusted` | `restricted` | `lockdown` | `lockdown,untrusted` | `appcontainer,profile` | `lpac,profile` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | the launcher starts the child | yes | yes | no (the child ends before it connects) | yes | yes | no (the child ends before it connects) | no (the child ends before it connects) |
 | handles from the first process to the child | ok | ok | not reached | ok | ok | not reached | not reached |
 | handles from the child to the first process | ok | none (the child cannot make them) | not reached | none (the child cannot make them) | none (the child cannot make them) | not reached | not reached |
 | the child hears on a channel that it made | ok | not reached | not reached | not reached | not reached | not reached | not reached |
+<!-- tables.py: end -->
 
 Since #91 a child inherits its first channel and its control pipe, and every handle that it is sent afterwards is put into it by the first process. That part works under every token under which the child starts. What does not work is **a channel that the child makes**: `ipc-channel` makes a channel by making a pipe with a name and opening it by that name, in the process that asks for it, and [5.1](#51-the-tokens) shows that every token but `low` refuses one of the two steps (the row "make a channel as ipc-channel does").
 
@@ -329,6 +392,7 @@ The start itself has such a step. In step 2 of [the start](process-launch.md#3-w
 
 A child in an AppContainer did not start in the first round: `CreateProcessW` failed with error 2, "the system cannot find the file specified". The child is suspended when that error comes, so it is not the child that cannot find something. Three things were tried to find out what is missing:
 
+<!-- tables.py: appcontainer -->
 | Started | `appcontainer` | `lpac` | `appcontainer,profile` | `lpac,profile` |
 | --- | --- | --- | --- | --- |
 | the probe's child, where Cargo put it | no (error 2) | no (error 2) | starts | starts |
@@ -336,6 +400,7 @@ A child in an AppContainer did not start in the first round: `CreateProcessW` fa
 | the probe's child, in a folder that every AppContainer may read | no (error 2) | no (error 2) | starts | starts |
 | by the launcher, where Cargo put it | no (error 2) | no (error 2) | no (the child ends before it connects) | no (the child ends before it connects) |
 | by the launcher, from that folder | no (error 2) | no (error 2) | no (the child ends before it connects) | no (the child ends before it connects) |
+<!-- tables.py: end -->
 
 **The profile is what was missing, and the place of the program is not.** Without a registered profile nothing started, from anywhere, not even a program of Windows. With one, everything started that was started alone. So an AppContainer costs an entry in the user's registry and a folder for each container, made before the child and deleted after it. The piece `profile` does that, and deletes the profile when the launcher lets go of the child.
 
@@ -343,12 +408,13 @@ Started by the launcher, a child in an AppContainer ended before it connected, f
 
 ### 5.6 As a user who is no administrator
 
-The first process ran at medium integrity (`0x2000`) and not at high (`0x3000`). The test passed, with what it requires of the two shapes. Of its 2,172 answers, every one is the answer of the administrator's run for the same child and the same attempt, **with one exception**: the child under `low,no-win32k` did not finish. Started alone, its last answer was "listen on a port", the next attempt is to start a program (`cmd.exe`), and the probe ended it after 60 seconds; started by the launcher, none of its reports came, and the first process's send of handles to it ended at the limit of 30 seconds that #243 put there. As the administrator the same child finished, and started the program. Why was not looked into; it is on [the work list](#7-the-work-list). A content process is not to start programs under any shape of this design, and under the two shapes of [5.3](#53-the-two-shapes), which hold `no-win32k` in the one case, the same attempt fails at once for both users.
+The first process ran at medium integrity (`0x2000`) and not at high (`0x3000`). The test passed, with what it requires of the two shapes. Of its 2,244 answers, every one is the answer of the administrator's run for the same child and the same attempt, with two exceptions. The first says nothing about the lockdown: a child that is started alone under pieces without `job` reads the limits that the probe itself reads of its own job, and for this user they are none (`0x0`) where the administrator's are `0x2000`. **The second does:** the child under `low,no-win32k` did not finish. Started alone, its last answer was "listen on a port", the next attempt is to start a program (`cmd.exe`), and the probe ended it after 60 seconds; started by the launcher, none of its reports came, and the first process's send of handles to it ended at the limit of 30 seconds that #243 put there. As the administrator the same child finished, and started the program. Why was not looked into; it is on [the work list](#7-the-work-list). A content process is not to start programs under any shape of this design, and under the two shapes of [5.3](#53-the-two-shapes), which hold `no-win32k` in the one case, the same attempt fails at once for both users.
 
 ### 5.7 The engine under the pieces
 
-servoshell, built as the Windows check builds it (`.\mach build`, a debug build, SpiderMonkey with its JIT) from the commit of the probe's run (`8102532a862`), on the same kind of runner, as the administrator. For each shape, `servoshell --headless --multiprocess --sandbox --exit about:blank` with the shape in `PRECK_WINDOWS_LOCKDOWN`, ten times for the test token and for three of the shapes under which it was expected to pass, and three times for the others (two earlier runs on earlier states of the code, [48828356765](https://github.com/Preckster/project-sisu/actions/runs/48828356765) with each shape once and [48835135231](https://github.com/Preckster/project-sisu/actions/runs/48835135231) with each as often as here, gave the same exit codes for the first twelve shapes; the thirteenth is new in this run); and where every one of those ended with exit code 0, `preck-headless smoke --sandbox`.
+servoshell, built as the Windows check builds it (`.\mach build`, a debug build, SpiderMonkey with its JIT) from the commit of the probe's run (`506b2862b2d`), on the same kind of runner, as the administrator. For each shape, `servoshell --headless --multiprocess --sandbox --exit about:blank` with the shape in `PRECK_WINDOWS_LOCKDOWN`, ten times for the test token and for three of the shapes under which it was expected to pass, and three times for the others (three earlier runs on earlier states of the code gave the same exit codes: [48828356765](https://github.com/Preckster/project-sisu/actions/runs/48828356765) with each of the first twelve shapes once, [48835135231](https://github.com/Preckster/project-sisu/actions/runs/48835135231) with each of those twelve as often as here, and [48841757086](https://github.com/Preckster/project-sisu/actions/runs/48841757086) with all thirteen as often as here); and where every one of those ended with exit code 0, `preck-headless smoke --sandbox`.
 
+<!-- tables.py: engine -->
 | Shape | An empty page | The smoke test | What servoshell's log says |
 | --- | --- | --- | --- |
 | the test token of #91 (the variable not set) | exit code 0, 10 times of 10 | 9 passed, 0 failed |  |
@@ -364,6 +430,7 @@ servoshell, built as the Windows check builds it (`.\mach build`, a debug build,
 | `low,system-fonts` | exit code 0, 3 times of 3 | 9 passed, 0 failed |  |
 | `low,microsoft-only` | exit code 1, 3 times of 3 | not run | The content process ends before it connects, with `0xC0000428` |
 | `low,job,job-ui,policies,system-fonts,no-child,strict-handles` | exit code 0, 10 times of 10 | 9 passed, 0 failed |  |
+<!-- tables.py: end -->
 
 What this says:
 
@@ -373,7 +440,15 @@ What this says:
 4. **The three policies that wait each ended the content process with a code that says why.** `no-new-code`: the process ended after it had locked itself down and before it had started, which is what an engine that writes machine code does under the ban. `no-win32k`: `0xC0000142`, the code for a library that could not be set up, which fits the probe, where the window system's library could not be loaded under this policy (error 1114, [5.2](#52-the-other-pieces)); which library of servoshell's it was, the log does not say. `microsoft-only`: `0xC0000428`, the code for an image whose signature could not be checked; servoshell.exe and its libraries are not signed by Microsoft.
 5. **`system-fonts` changed nothing that the smoke test sees**, by itself or with the others.
 
-**A line that is not about the lockdown.** In 1 of the 43 runs of an empty page that ended with exit code 0, servoshell's log held one line and nothing else: `Windows IPC ReceiverSet got notification for a receiver it doesn't know about`, with the name of a thread, `ResourceManager`, and the place, `src\platform\windows\mod.rs:1627` of our fork of `ipc-channel` at the pinned commit. It has the form of a panic in a thread of the engine; the exit code was 0 each time, and the smoke test passed. In this run it came once in 10 under the test token of #91, which this pull request does not change, and under no other shape. In the run before, [48835135231](https://github.com/Preckster/project-sisu/actions/runs/48835135231), which was the same steps on the code before its last two changes, it came in 11 of 33 such runs: 4 in 10 under the test token of #91; 4 in 10 under `low`; 3 in 10 under `low,job,job-ui,policies,no-child,strict-handles`. So how often it comes differs much from one run to the next, and it comes under the test token, so it is not the doing of the pieces. It does not show in the automated checks, because `preck-headless` prints the lines of servoshell's log that hold `panicked at`, and this line does not. Whether it also comes without `--sandbox` was not run. It was not looked into here, and it is on the work list.
+**A line that is not about the lockdown.** In some runs of an empty page that ended with exit code 0, servoshell's log held one line and nothing else: `Windows IPC ReceiverSet got notification for a receiver it doesn't know about`, with the name of a thread (`ResourceManager` in 19, `router-proxy` in 1 of the 20 lines) and the place, `src\platform\windows\mod.rs:1627` of our fork of `ipc-channel` at the pinned commit (2 of the 20 lines are cut short in the log, each the beginning of a whole one). It has the form of a panic in a thread of the engine; the exit code was 0 each time, and the smoke test passed. How often it came, in the three runs of these steps:
+
+| Run | The code | Runs of an empty page that ended with exit code 0 | With the line | Under |
+| --- | --- | --- | --- | --- |
+| [48835135231](https://github.com/Preckster/project-sisu/actions/runs/48835135231) | before the last two changes of the first round | 33 | 11 | 4 in 10 under the test token of #91; 4 in 10 under `low`; 3 in 10 under `low,job,job-ui,policies,no-child,strict-handles` |
+| [48841757086](https://github.com/Preckster/project-sisu/actions/runs/48841757086) | as it was first sent for review | 43 | 1 | 1 in 10 under the test token of #91 |
+| [48866970242](https://github.com/Preckster/project-sisu/actions/runs/48866970242) | of this pull request | 43 | 8 | 3 in 10 under the test token of #91; 1 in 10 under `low`; 2 in 10 under `low,job,job-ui,policies,no-child,strict-handles`; 2 in 10 under `low,job,job-ui,policies,system-fonts,no-child,strict-handles` |
+
+So how often it comes differs much from one run to the next, and it comes under the test token of #91, which this pull request does not change, so it is not the doing of the pieces. It does not show in the automated checks, because `preck-headless` prints the lines of servoshell's log that hold `panicked at`, and this line does not. Whether it also comes without `--sandbox` was not run. It was not looked into here, and it is on the work list.
 
 The engine was not run as a user who is no administrator.
 
@@ -418,7 +493,7 @@ The token is at low integrity before the process is made ([5.8](#58-a-token-that
 
 ### 6.4 The job
 
-A job of its own for each content process, nested in the job of #87: one process at most, no dialogue on a crash, and every limit on the window system that the job has. The limits are in the design while a content process can still load the window system's library ([5.7](#57-the-engine-under-the-pieces)); with `no-win32k` they have nothing left to limit, and stay as a second line.
+A job of its own for each content process, nested in the job of #87: one process at most, no dialogue on a crash, and every limit on the window system that the job has. The limits are in the design while a content process can still load the window system's library ([5.7](#57-the-engine-under-the-pieces)); with `no-win32k` they have nothing left to limit, and stay as a second line. The handle of the job is closed once the child runs; the job and its limits last as long as the child does. How the job is asked about is in [6.8](#68-a-piece-that-is-not-there-stops-the-start).
 
 ### 6.5 The policies
 
@@ -448,7 +523,7 @@ That is what it is kept for: a later layer on the `lockdown` token, for a rule a
 
 ### 6.8 A piece that is not there stops the start
 
-What is put on is then read back from Windows, in the first process before the child runs and in the child before it is sent anything ([3.2](#32-the-order)): the kind of token, the integrity level, each policy but one, the job and its two sets of limits, and the starting token on the thread. Something that Windows does not report fails the start with its name, and the child is ended. Three things are set with a call whose failure stops the start, and are not asked about afterwards: the policy of the heap, the AppContainer's profile, and the list of handles that is inherited. A description that cannot be read starts nothing. There is no mode in which a child runs under less than was asked for.
+What is put on is then read back from Windows, in the first process before the child runs and in the child before it is sent anything ([3.2](#32-the-order)): the kind of token, the integrity level, each policy but one, the job, and the starting token on the thread. The job is asked about in two ways, because "is the process in a job" is true of every child ([3.2](#32-the-order)). The first process asks with the handle of the job that it made: whether the child is in that job, and whether its two sets of limits are the ones that were set. The child, which holds no handle of its job, reads the limits of the innermost job that it is in, and they have to be those of a child's own job. Something that Windows does not report fails the start with its name, and the child is ended. Three things are set with a call whose failure stops the start, and are not asked about afterwards: the policy of the heap, the AppContainer's profile, and the list of handles that is inherited. A description that cannot be read starts nothing. There is no mode that is meant to let a child run under less than was asked for. Whether a piece can be lost without a question noticing is what the broken versions of [section 4](#4-the-probe) try, and what the audit asks (question 7 of [section 8](#8-the-audit)).
 
 ### 6.9 Where this differs from the reference design
 
@@ -478,12 +553,12 @@ In order. Each item ends with what shows that it is done. None of this is filed 
 8. **A program for content processes that does not link the window system** (gap G14), so that `no-win32k` can be given. *Shown by:* a check of the program's import table like the one for `OpenProcess`, and an empty page under the second shape.
 9. **No privilege in the token**, and none in the starting token. *Shown by:* a row of the probe that reads the privileges of both from outside.
 10. **A list of every handle that a content process holds after `enter`**, compared with a written list by a test, because of what Chromium says about a leaked handle ([3.4](#34-the-starting-token)).
-11. **The questions that the probe left open:** why the child under `low,no-win32k` does not finish as a user who is no administrator ([5.6](#56-as-a-user-who-is-no-administrator)); whether `microsoft-only` can be turned on from inside ([6.5](#65-the-policies)); the job's limits on the window system on other versions of Windows ([5.2](#52-the-other-pieces)); the line about a receiver that the transport's set does not know, which came in 1 of 43 runs of an empty page in one run of the engine and in 11 of 33 in the run before, under the test token too ([5.7](#57-the-engine-under-the-pieces)); the probe on Windows 10 and 11.
+11. **The questions that the probe left open:** why the child under `low,no-win32k` does not finish as a user who is no administrator ([5.6](#56-as-a-user-who-is-no-administrator)); whether `microsoft-only` can be turned on from inside ([6.5](#65-the-policies)); the job's limits on the window system on other versions of Windows ([5.2](#52-the-other-pieces)); the line about a receiver that the transport's set does not know, which came in 11 of 33, 1 of 43 and 8 of 43 runs of an empty page in three runs of the engine, under the test token too ([5.7](#57-the-engine-under-the-pieces)); the probe on Windows 10 and 11.
 12. **The switch.** `--sandbox` on Windows is the shape, chosen by the build's engine ([6.6](#66-the-ban-on-new-machine-code)); the environment variable goes; the smoke test runs under the shape in the Windows check, and its own check of a content process's level, which requires low (`0x1000`) today (`preck/headless/src/smoke.rs`), follows the shape.
 13. **How the programs are built**: control flow guard and the other protections that are a matter of the compiler and the linker.
 14. **An AppContainer on top** ([6.7](#67-an-appcontainer-later-and-on-top)).
 
-Item 11 of [process-split.md, section 6](process-split.md#6-the-order-of-the-work) (the first process checks what a content process asks for, gap G7) is not on this list and is not optional: a content process that can open nothing can still ask for everything.
+Item 11 of [process-split.md, section 6](process-split.md#6-the-steps-as-proposed-issues) (the first process checks what a content process asks for, gap G7) is not on this list and is not optional: a content process that can open nothing can still ask for everything.
 
 ## 8. The audit
 
@@ -500,7 +575,7 @@ Item 11 of [process-split.md, section 6](process-split.md#6-the-order-of-the-wor
 | The probe has run on every version of Windows that a release supports, as a user who is no administrator | [5.9](#59-what-the-probe-does-not-show) |
 | A page that says what the lockdown promises and what it does not (the threat model) | An auditor checks a claim. This note is a design, not a claim |
 
-**What the auditor is given.** The threat model; this note and its results; the source of `preck/process`, of the Windows half of our fork of `ipc-channel`, and of the content process's start in the engine; the probe, and its output for the build that is audited; the table of messages; the list of handles of item 10; and a build with its instructions.
+**What the auditor is given.** The threat model; this note and its results; the source of `preck/process`, of the Windows half of our fork of `ipc-channel`, and of the content process's start in the engine; the probe, its output for the build that is audited, and the broken versions that it was run against ([section 4](#4-the-probe)); the table of messages; the list of handles of item 10; and a build with its instructions.
 
 **What the audit has to answer.**
 
@@ -537,17 +612,18 @@ Item 11 of [process-split.md, section 6](process-split.md#6-the-order-of-the-wor
 1. **It looks finished and is not.** There is a type called `WindowsLockdown`, a table full of `no`, and a test that passes. None of it confines the engine, which does not run under it, and none of it has been audited. The first paragraph of this note, the module's documentation and the README say so; [section 8](#8-the-audit) says what may be said.
 2. **The starting token.** For the length of the program's start-up code, the first thread of a content process has the access of the first process at low integrity. Nothing from a page has reached the process then ([3.2](#32-the-order)), but a handle that is opened there and left open is open for good. Item 10 and question 2 of the audit.
 3. **The transport's change is large and touches every channel.** Every channel that a content process makes becomes a request to the first process. How many there are is not known. Item 3 counts them first.
-4. **We make the process ourselves.** `windows_create.rs` and `command_line.rs` replace what Rust's library did, for a locked-down child: the command line's quoting, the environment, the handles. A mistake there is ours. The quoting has tests that take the line apart again; an argument that cannot be written is an error and not a guess.
+4. **We make the process ourselves.** `windows_create.rs` and `command_line.rs` replace what Rust's library did, for a locked-down child: the command line's quoting, the environment, the handles. A mistake there is ours. The quoting has tests that take the line apart again; an argument that cannot be written is an error and not a guess. One thing there is known and not dealt with: the copies of the first process's standard output and standard error that a child is given are inheritable for the length of the call that makes it. A program that another thread of the first process starts in that moment with Rust's `Command` inherits them as well, as it would the two handles of #91 ([decision record 0004](../decisions/0004-windows-transport.md)). They are the first process's own log and nothing else; it belongs with item 10 of the work list.
 5. **One version of Windows, and an administrator's machine.** The second run as a plain user gave the same answers but for one child ([5.6](#56-as-a-user-who-is-no-administrator)). A person's Windows 11 with other security software on it was not tried.
 6. **A page of Microsoft's and the runner disagreed** about the job's limits on the window system in a nested job ([5.2](#52-the-other-pieces)). Where the call fails, the start fails; it does not go on without the limits.
 7. **A profile that is left behind.** With `profile`, a first process that is killed leaves the entry and the folder of each container. The pieces are for trying; a design that uses an AppContainer has to clean up at the next start.
-8. **The probe writes to the clipboard, on a runner only.** So that a child that may read the clipboard can say so, the test puts a word there, where the environment says that it runs in the automated checks. On a person's own machine it leaves the clipboard alone, and the row then tells an allowed child from a refused one by the error code only.
+8. **A question that says nothing.** The first version of the probe required that a child be "in a job", which is true of every child, and it passed without the child's own job ([3.2](#32-the-order)). A reviewer found that by leaving the call out; the test did not. The questions about the job were rewritten, and ten broken versions now fail ([section 4](#4-the-probe)). Other requirements of the probe may be as empty, and only breaking the code shows it. The audit should break more.
+9. **The probe writes to the clipboard, on a runner only.** So that a child that may read the clipboard can say so, the test puts a word there, where the environment says that it runs in the automated checks. On a person's own machine it leaves the clipboard alone, and the row then tells an allowed child from a refused one by the error code only.
 
 ## 11. Servo files that change
 
 None. `servoshell --sandbox` reaches the pieces through `preck_process::lockdown_for_this_system`, which it called already.
 
-What changes is ours: `preck/process/` (the fourth part of the hook, `ChildProcess`, the pieces, the making of a process, the command line, the probe and its child), `etc/ci/openprocess_allowed.txt` (the probe's child tries `OpenProcess`, as the child of #91's tests does; it is a test program and never a content process), and `docs/`.
+What changes is ours: `preck/process/` (the fourth part of the hook, `ChildProcess`, the pieces, the making of a process, the command line, the probe and its child), `etc/ci/openprocess_allowed.txt` (the probe's child tries `OpenProcess`, as the child of #91's tests does; it is a test program and never a content process), and `docs/`, with the script that makes the tables of this note.
 
 ## Sources
 
@@ -559,7 +635,7 @@ Read on 11 December 2026.
 4. Microsoft. "Restricted Tokens". <https://learn.microsoft.com/en-us/windows/win32/secauthz/restricted-tokens>; "CreateRestrictedToken function". <https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken>
 5. Microsoft. "AppContainer Isolation". <https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation>
 6. Microsoft. "Mandatory Integrity Control". <https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control>
-7. Microsoft. "JOBOBJECT_BASIC_UI_RESTRICTIONS structure". <https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_ui_restrictions>; "Nested Jobs". <https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs>
+7. Microsoft. "JOBOBJECT_BASIC_UI_RESTRICTIONS structure". <https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_ui_restrictions>; "Nested Jobs". <https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs>; "JOBOBJECT_BASIC_LIMIT_INFORMATION structure". <https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information>; "QueryInformationJobObject function". <https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-queryinformationjobobject>
 8. Microsoft. "SetProcessMitigationPolicy function". <https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessmitigationpolicy>; "PROCESS_MITIGATION_DYNAMIC_CODE_POLICY structure". <https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_dynamic_code_policy>
 9. Microsoft. "CreateNamedPipeA function". <https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea>
 10. Microsoft. "ImpersonateLoggedOnUser function". <https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-impersonateloggedonuser>; "SetThreadToken function". <https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadtoken>

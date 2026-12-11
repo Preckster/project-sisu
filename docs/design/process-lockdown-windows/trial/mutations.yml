@@ -1,0 +1,55 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# A RECORD, NOT A WORKFLOW. GitHub runs only the files in .github/workflows/, so nothing
+# here runs. This is the workflow that ran the probe on ten broken versions of the Windows
+# lockdown (run 48866970255 of docs/design/process-lockdown-windows.md, section 4), as it
+# stood on the scratch branch scratch/96-windows-lockdown, which was never merged. To run it
+# again: copy it into .github/workflows/ on a branch of that name that will not be merged,
+# copy mutations.py, which is beside this file, to scratch-96/mutations.py on that branch,
+# and push with the word mutations in the message of the commit.
+#
+# Broken versions of the Windows lockdown, each of which the probe has to fail on.
+
+name: Scratch 96 mutations
+
+on:
+  push:
+    branches: [scratch/96-windows-lockdown]
+
+permissions:
+  contents: read
+
+jobs:
+  mutate:
+    name: Broken versions of the Windows lockdown
+    if: ${{ contains(github.event.head_commit.message, 'mutations') }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: |
+          $channel = [regex]::Match((Get-Content rust-toolchain.toml -Raw), 'channel = "([^"]+)"').Groups[1].Value
+          if (-not $channel) { throw 'no channel in rust-toolchain.toml' }
+          rustup toolchain install $channel --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          "RUSTUP_TOOLCHAIN=$channel" | Add-Content -Path $env:GITHUB_ENV
+      - name: The broken versions
+        run: |
+          python scratch-96/mutations.py
+          "ended with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'a broken version passed the probe, or the restored one failed' }

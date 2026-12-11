@@ -57,13 +57,20 @@
 //! 2. [`Lockdown::start`]: the child is made here and not by Rust's `Command`, suspended, with
 //!    its token, the exact list of handles that it inherits, and the policies.
 //! 3. [`Lockdown::adopt`]: for `lockdown`, the token that the first thread starts under; then
-//!    the job, whose limits are read back. Then the first process **asks Windows** about the
-//!    child (its token, its integrity level, each policy, the job), and only then lets its
+//!    the job. Then the first process **asks Windows** about the child (its token, its
+//!    integrity level, each policy, and, with the handle of the job that it has just made,
+//!    whether the child is in that job and what the job's limits are), and only then lets its
 //!    first thread run. A piece that is not there fails the start, and the child is ended
 //!    without having run.
 //! 4. [`Lockdown::enter`], in the child, on its first thread: `untrusted`, `strict-handles`,
 //!    then the child asks Windows the same questions about itself, and last it gives up the
-//!    starting token.
+//!    starting token. The child has no handle of its job, so it asks for the limits of the
+//!    innermost job that it is in, and they have to be those of a child's own job.
+//!
+//! "Is the process in a job" is not one of the questions. The answer is yes for every child
+//! that the launcher starts, whatever this module does, because the launcher has put it in the
+//! job of issue #87 before; and it is yes for everything that runs inside another program's
+//! job, as on a runner of the automated checks.
 //!
 //! Three things are set with a call whose failure stops the start, and are not asked about
 //! afterwards: the policy of the heap, the AppContainer's profile, and the list of handles
@@ -128,6 +135,21 @@ const LOGON_GROUP: u32 = 0xC000_0000;
 
 /// The untrusted integrity level (`SECURITY_MANDATORY_UNTRUSTED_RID`).
 const UNTRUSTED: u32 = 0;
+
+/// The limits of the job that a child gets for itself (`job`): one process at most, and no
+/// dialogue when it crashes.
+const LIMITS_OF_A_CHILDS_JOB: u32 =
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+
+/// The limits of that job on the window system (`job-ui`): every one that a job has.
+const LIMITS_ON_THE_WINDOW_SYSTEM: u32 = JOB_OBJECT_UILIMIT_DESKTOP |
+    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+    JOB_OBJECT_UILIMIT_EXITWINDOWS |
+    JOB_OBJECT_UILIMIT_GLOBALATOMS |
+    JOB_OBJECT_UILIMIT_HANDLES |
+    JOB_OBJECT_UILIMIT_READCLIPBOARD |
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+    JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
 
 /// The token that a child runs under.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -394,18 +416,41 @@ impl WindowsLockdown {
     }
 
     /// What Windows says about the process that calls this: its integrity level, whether its
-    /// token is restricted or an AppContainer, whether it is in a job, and which mitigation
-    /// policies are on. Each is a name and an answer in words. An answer that cannot be had says
-    /// so, with Windows' error code: a process under the `lockdown` token cannot open its own
-    /// token.
+    /// token is restricted or an AppContainer, whether it is in any job, which mitigation
+    /// policies are on, and the limits of the innermost job that it is in. Each is a name and
+    /// an answer in words. An answer that cannot be had says so, with Windows' error code: a
+    /// process under the `lockdown` token cannot open its own token.
+    ///
+    /// "In any job" says little: a child of the launcher is always in the job of issue #87.
+    /// The limits are what tells a job of the child's own (`job`) from that one: a child's own
+    /// job has one process at most, and on the window system (`job-ui`) every limit that a job
+    /// has.
     pub fn about_this_process() -> Vec<(String, String)> {
         // SAFETY: `GetCurrentProcess` returns a number that always means this process.
         #[allow(unsafe_code)]
         let this_process = unsafe { GetCurrentProcess() };
-        about(this_process)
+        let mut facts = about(this_process);
+        let limits = JobLimits::of(ptr::null_mut());
+        facts.push((
+            "limits of the innermost job".to_owned(),
+            match &limits {
+                Ok(limits) => limits.in_words(),
+                Err(error) => unreadable(error),
+            },
+        ));
+        facts.push((
+            "limits of the innermost job on the window system".to_owned(),
+            match &limits {
+                Ok(limits) => format!("{:#x}", limits.window_system),
+                Err(error) => unreadable(error),
+            },
+        ));
+        facts
     }
 
-    /// The same about a child, asked from outside.
+    /// The same about a child, asked from outside, but for the limits of its job: Windows
+    /// gives those to the process itself or to whoever holds the job's handle, and this
+    /// lockdown lets go of that handle once it has let the child run.
     pub fn about_child(child: &ChildProcess) -> Vec<(String, String)> {
         about(child.as_raw_handle())
     }
@@ -452,8 +497,16 @@ impl WindowsLockdown {
 
     /// Ask Windows whether what was asked for is on `process`: an error names the first thing
     /// that is not. `entered` says whether the child's own part has run, which is when the
-    /// pieces that the child puts on itself can be expected.
-    fn check(&self, process: RawHandle, token: &OwnedHandle, entered: bool) -> io::Result<()> {
+    /// pieces that the child puts on itself can be expected; then `process` is the process
+    /// that calls this. Before that, in the first process, `job` is the job that was made for
+    /// the child, if one was.
+    fn check(
+        &self,
+        process: RawHandle,
+        token: &OwnedHandle,
+        entered: bool,
+        job: Option<&OwnedHandle>,
+    ) -> io::Result<()> {
         let missing = |what: String| io::Error::other(format!("Windows says that {what}"));
 
         let in_container = token_number(token, TokenIsAppContainer)? != 0;
@@ -493,8 +546,37 @@ impl WindowsLockdown {
                 }
             }
         }
-        if self.has(Piece::Job) && !in_a_job(process, ptr::null_mut())? {
-            return Err(missing("the process is in no job".to_owned()));
+        if self.has(Piece::Job) {
+            // Not "is the process in a job": under the launcher that is always so, because of
+            // the job of issue #87. The question is about the job of the child's own.
+            let limits = if entered {
+                // The child holds no handle of its job. It asks for the limits of the
+                // innermost job that it is in, which is its own if the first process made one
+                // and put it in: that happens after the launcher has put it in the job of
+                // issue #87. One process at most is a limit that only its own job has.
+                step(
+                    "the limits of the innermost job of this process could not be read",
+                    JobLimits::of(ptr::null_mut()),
+                )?
+            } else {
+                let Some(job) = job else {
+                    return Err(io::Error::other(
+                        "no job was made for the child, though the lockdown has the piece `job`",
+                    ));
+                };
+                if !in_a_job(process, job.as_raw_handle())? {
+                    return Err(missing(
+                        "the child is not in the job that was made for it".to_owned(),
+                    ));
+                }
+                step(
+                    "the limits of the child's job could not be read",
+                    JobLimits::of(job.as_raw_handle()),
+                )?
+            };
+            limits
+                .must_be_those_of_a_childs_job(self.has(Piece::JobUi))
+                .map_err(missing)?;
         }
         Ok(())
     }
@@ -569,12 +651,15 @@ impl Lockdown for WindowsLockdown {
                 start_under_the_access_of_this_process(first_thread),
             )?;
         }
-        if self.has(Piece::Job) {
-            put_in_a_job(process, self.has(Piece::JobUi))?;
-        }
+        let job = if self.has(Piece::Job) {
+            Some(put_in_a_job(process, self.has(Piece::JobUi))?)
+        } else {
+            None
+        };
         // Everything that the launcher puts on is on now. Ask Windows, and only then let the
-        // child run.
-        self.check(process, &token, false)?;
+        // child run. The job's handle is closed when this returns; the job and its limits
+        // last as long as the child.
+        self.check(process, &token, false, job.as_ref())?;
         // SAFETY: the handle is that of the child's first thread, which this lockdown made
         // suspended.
         #[allow(unsafe_code)]
@@ -612,7 +697,7 @@ impl Lockdown for WindowsLockdown {
                 turn_on_strict_handle_checks(),
             )?;
         }
-        self.check(this_process, &token, true)?;
+        self.check(this_process, &token, true, None)?;
         drop(token);
 
         if self.token == Token::Lockdown {
@@ -658,12 +743,17 @@ fn step<T>(what: &str, result: io::Result<T>) -> io::Result<T> {
     result.map_err(|error| io::Error::new(error.kind(), format!("{what}: {error}")))
 }
 
-/// What Windows says about `process`, in words. See [`WindowsLockdown::about_this_process`].
-fn about(process: RawHandle) -> Vec<(String, String)> {
-    let unreadable = |error: io::Error| match error.raw_os_error() {
+/// An answer that could not be had, with Windows' error code.
+fn unreadable(error: &io::Error) -> String {
+    match error.raw_os_error() {
         Some(code) => format!("cannot be read (error {code})"),
         None => format!("cannot be read ({error})"),
-    };
+    }
+}
+
+/// What Windows says about `process`, in words. See [`WindowsLockdown::about_this_process`].
+fn about(process: RawHandle) -> Vec<(String, String)> {
+    let unreadable = |error: io::Error| unreadable(&error);
     let yes_or_no = |answer: bool| if answer { "yes" } else { "no" }.to_owned();
     let mut facts = Vec::new();
     let mut fact = |name: &str, answer: String| facts.push((name.to_owned(), answer));
@@ -684,7 +774,7 @@ fn about(process: RawHandle) -> Vec<(String, String)> {
         Err(error) => fact("token", unreadable(error)),
     }
     fact(
-        "in a job",
+        "in any job",
         in_a_job(process, ptr::null_mut()).map_or_else(unreadable, yes_or_no),
     );
     for policy in &POLICIES {
@@ -716,6 +806,89 @@ fn policy_flags(process: RawHandle, class: PROCESS_MITIGATION_POLICY) -> io::Res
         return Err(io::Error::last_os_error());
     }
     Ok(flags)
+}
+
+/// The limits of a job, as Windows reports them.
+struct JobLimits {
+    /// Which limits are on (`JOB_OBJECT_LIMIT_*`).
+    flags: u32,
+    /// How many processes the job may hold at once. It means something only where `flags` has
+    /// `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`.
+    processes: u32,
+    /// The limits on the window system (`JOB_OBJECT_UILIMIT_*`).
+    window_system: u32,
+}
+
+impl JobLimits {
+    /// The limits of `job`, read from Windows. With no job, those of the job of the process
+    /// that calls this, and Microsoft's page of the call says which one that is: "If the job is
+    /// nested, the immediate job of the calling process is used."
+    fn of(job: RawHandle) -> io::Result<JobLimits> {
+        // SAFETY: `job` is a job handle that is valid for the length of the calls, or nothing.
+        // Each structure is the one that its class takes, with its size, and all zero is a
+        // valid value of the first.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
+            if QueryInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                ptr::addr_of_mut!(limits).cast(),
+                mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ptr::null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let mut window_system = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: 0,
+            };
+            if QueryInformationJobObject(
+                job,
+                JobObjectBasicUIRestrictions,
+                ptr::addr_of_mut!(window_system).cast(),
+                mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+                ptr::null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(JobLimits {
+                flags: limits.BasicLimitInformation.LimitFlags,
+                processes: limits.BasicLimitInformation.ActiveProcessLimit,
+                window_system: window_system.UIRestrictionsClass,
+            })
+        }
+    }
+
+    /// The limits but for those on the window system, in words.
+    fn in_words(&self) -> String {
+        if self.flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS != 0 {
+            format!("{:#x}, processes at most: {}", self.flags, self.processes)
+        } else {
+            format!("{:#x}, processes at most: no limit", self.flags)
+        }
+    }
+
+    /// Whether these are the limits that [`put_in_a_job`] gives the job of a child, with those
+    /// on the window system or without. If not, what they are, in words.
+    fn must_be_those_of_a_childs_job(&self, window_system: bool) -> Result<(), String> {
+        if self.flags & LIMITS_OF_A_CHILDS_JOB != LIMITS_OF_A_CHILDS_JOB || self.processes != 1 {
+            return Err(format!(
+                "the job's limits are \"{}\", and not {LIMITS_OF_A_CHILDS_JOB:#x} with one \
+                 process at most",
+                self.in_words()
+            ));
+        }
+        if window_system && self.window_system != LIMITS_ON_THE_WINDOW_SYSTEM {
+            return Err(format!(
+                "the job's limits on the window system are {:#x} and not \
+                 {LIMITS_ON_THE_WINDOW_SYSTEM:#x}",
+                self.window_system
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Whether `process` is in `job`, or, with no job, in any job.
@@ -1242,17 +1415,19 @@ fn turn_on_strict_handle_checks() -> io::Result<()> {
 }
 
 /// Put `process` into a new job of its own: one process at most, and no dialogue when it
-/// crashes; with `window_system`, the job's limits on the window system as well. Each set of
-/// limits is read back from the job, and anything else than what was set is an error.
+/// crashes; with `window_system`, the job's limits on the window system as well. The limits
+/// are read back from the job, and anything else than what was set is an error; so is a child
+/// that Windows does not report as being in this job afterwards.
 ///
 /// The job is nested in the one that ends the children with the first process (issue #87),
-/// which the launcher has put the child in before. Its handle is closed here; the job and its
-/// limits last as long as the process.
-fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<()> {
+/// which the launcher has put the child in before. The job's handle is returned, for the
+/// questions that are asked before the child runs; the job and its limits last as long as the
+/// process, whoever closes the handle.
+fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<OwnedHandle> {
     // SAFETY: plain calls into the Windows API. The job has no name and its handle cannot be
     // inherited; each structure is the one that its class takes, with its size.
     #[allow(unsafe_code)]
-    unsafe {
+    let job = unsafe {
         let job = CreateJobObjectW(ptr::null(), ptr::null());
         if job.is_null() {
             return step("a job could not be made", Err(io::Error::last_os_error()));
@@ -1260,8 +1435,7 @@ fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<()> {
         let job = owned(job);
 
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
-        limits.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        limits.BasicLimitInformation.LimitFlags = LIMITS_OF_A_CHILDS_JOB;
         limits.BasicLimitInformation.ActiveProcessLimit = 1;
         if SetInformationJobObject(
             job.as_raw_handle(),
@@ -1275,42 +1449,9 @@ fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<()> {
                 Err(io::Error::last_os_error()),
             );
         }
-        let mut now: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
-        if QueryInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            ptr::addr_of_mut!(now).cast(),
-            mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            ptr::null_mut(),
-        ) == 0
-        {
-            return step(
-                "the job's limits could not be read back",
-                Err(io::Error::last_os_error()),
-            );
-        }
-        let wanted = limits.BasicLimitInformation.LimitFlags;
-        let (flags, processes) = (
-            now.BasicLimitInformation.LimitFlags,
-            now.BasicLimitInformation.ActiveProcessLimit,
-        );
-        if flags & wanted != wanted || processes != 1 {
-            return Err(io::Error::other(format!(
-                "Windows says that the job's limits are {flags:#x}, with {processes} processes \
-                 at most, and not {wanted:#x} with 1"
-            )));
-        }
-
         if window_system {
             let limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
-                UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP |
-                    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
-                    JOB_OBJECT_UILIMIT_EXITWINDOWS |
-                    JOB_OBJECT_UILIMIT_GLOBALATOMS |
-                    JOB_OBJECT_UILIMIT_HANDLES |
-                    JOB_OBJECT_UILIMIT_READCLIPBOARD |
-                    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
-                    JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+                UIRestrictionsClass: LIMITS_ON_THE_WINDOW_SYSTEM,
             };
             if SetInformationJobObject(
                 job.as_raw_handle(),
@@ -1324,44 +1465,31 @@ fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<()> {
                     Err(io::Error::last_os_error()),
                 );
             }
-            let mut now = JOBOBJECT_BASIC_UI_RESTRICTIONS {
-                UIRestrictionsClass: 0,
-            };
-            if QueryInformationJobObject(
-                job.as_raw_handle(),
-                JobObjectBasicUIRestrictions,
-                ptr::addr_of_mut!(now).cast(),
-                mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
-                ptr::null_mut(),
-            ) == 0
-            {
-                return step(
-                    "the job's limits on the window system could not be read back",
-                    Err(io::Error::last_os_error()),
-                );
-            }
-            if now.UIRestrictionsClass != limits.UIRestrictionsClass {
-                return Err(io::Error::other(format!(
-                    "Windows says that the job's limits on the window system are {:#x} and not \
-                     {:#x}",
-                    now.UIRestrictionsClass, limits.UIRestrictionsClass
-                )));
-            }
         }
+        job
+    };
+    step(
+        "the job's limits could not be read back",
+        JobLimits::of(job.as_raw_handle()),
+    )?
+    .must_be_those_of_a_childs_job(window_system)
+    .map_err(|what| io::Error::other(format!("Windows says that {what}")))?;
 
-        if AssignProcessToJobObject(job.as_raw_handle(), process) == 0 {
-            return step(
-                "the child could not be put in its job",
-                Err(io::Error::last_os_error()),
-            );
-        }
-        if !in_a_job(process, job.as_raw_handle())? {
-            return Err(io::Error::other(
-                "Windows says that the child is not in the job that it was put in",
-            ));
-        }
+    // SAFETY: both handles are valid for the length of the call.
+    #[allow(unsafe_code)]
+    let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) };
+    if assigned == 0 {
+        return step(
+            "the child could not be put in its job",
+            Err(io::Error::last_os_error()),
+        );
     }
-    Ok(())
+    if !in_a_job(process, job.as_raw_handle())? {
+        return Err(io::Error::other(
+            "Windows says that the child is not in the job that it was put in",
+        ));
+    }
+    Ok(job)
 }
 
 #[cfg(test)]

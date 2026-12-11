@@ -1,5 +1,5 @@
 servoshell under pieces of the Windows lockdown, as the runner's administrator.
-Run https://github.com/Preckster/project-sisu/actions/runs/48841757086, step "The engine under pieces of the lockdown".
+Run https://github.com/Preckster/project-sisu/actions/runs/48866970242, step "The engine under pieces of the lockdown", commit 506b2862b2dff995580d99d308b2fefd8a84f4de.
 For each shape: `servoshell --headless --multiprocess --sandbox --exit about:blank` with the shape in
 PRECK_WINDOWS_LOCKDOWN, several times; then, where every one of those ended with exit code 0,
 `preck-headless smoke --sandbox --timeout 30`. The first lines of servoshell's log of the first time
@@ -7,86 +7,93 @@ are given for each shape under which it failed.
 
 == (the test token)
    an empty page, 10 times: exit codes: 0 0 0 0 0 0 0 0 0 0
-   lines about a receiver that the set does not know, in 10 runs: 1
+   lines about a receiver that the set does not know, in 10 runs: 3
    the smoke test: exit code 0
    smoke: smoke: 9 passed, 0 failed
-   log (run 10): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
+   log (run 3): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:
+   log (run 4): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
+   log (run 8): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
 
 == low
    an empty page, 10 times: exit codes: 0 0 0 0 0 0 0 0 0 0
-   lines about a receiver that the set does not know, in 10 runs: 0
+   lines about a receiver that the set does not know, in 10 runs: 1
    the smoke test: exit code 0
    smoke: smoke: 9 passed, 0 failed
+   log (run 6): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
 
 == low,job,job-ui,policies,no-child,strict-handles
    an empty page, 10 times: exit codes: 0 0 0 0 0 0 0 0 0 0
-   lines about a receiver that the set does not know, in 10 runs: 0
+   lines about a receiver that the set does not know, in 10 runs: 2
    the smoke test: exit code 0
    smoke: smoke: 9 passed, 0 failed
+   log (run 5): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
+   log (run 7): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
 
 == low,untrusted
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
-   log: [2026-12-11T18:18:33Z ERROR servo_base::generic_channel] IO Error in IPC Os { code: -2147024891, kind: Uncategorized, message: "Access is denied." }
+   log: [2026-12-11T20:37:27Z ERROR servo_base::generic_channel] IO Error in IPC Os { code: -2147024891, kind: Uncategorized, message: "Access is denied." }
    log: Could not create memory reporter callback: Disconnected (thread main, at components\servo\servo.rs:1578)
-   log: [2026-12-11T18:18:33Z ERROR servoshell::panic_hook] Could not create memory reporter callback: Disconnected
-   log: [2026-12-11T18:18:34Z ERROR servoshell::running_app_state] The page could not be shown: The content process of this page ended unexpectedly
+   log: [2026-12-11T20:37:27Z ERROR servoshell::panic_hook] Could not create memory reporter callback: Disconnected
+   log: [2026-12-11T20:37:28Z ERROR servoshell::running_app_state] The page could not be shown: The content process of this page ended unexpectedly
+   log: [2026-12-11T20:37:28Z ERROR servo_constellation::event_loop] Could not send message (Exit) to BHM: SerializationError("Error in IO: The pipe is being closed. (os error -2147024664).")
 
 == restricted
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
    log: Failed to start this process as a content process.: Os { code: -2147024891, kind: Uncategorized, message: "Access is denied." } (thread main, at components\servo\servo.rs:1441)
-   log: [2026-12-11T18:18:35Z ERROR preck_process::error] Could not start a content process: process N did not connect (Ipc Disconnected.)
-   log: [2026-12-11T18:18:35Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N did not connect (Ipc Disconnected.)" }
-   log: [2026-12-11T18:18:35Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
-   log: [2026-12-11T18:18:35Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
+   log: [2026-12-11T20:37:29Z ERROR preck_process::error] Could not start a content process: process N did not connect (Ipc Disconnected.)
+   log: [2026-12-11T20:37:29Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N did not connect (Ipc Disconnected.)" }
+   log: [2026-12-11T20:37:29Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
+   log: [2026-12-11T20:37:29Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
 
 == lockdown
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
-   log: [2026-12-11T18:18:38Z ERROR servo_base::generic_channel] IO Error in IPC Os { code: -2147024891, kind: Uncategorized, message: "OS Error -2147024891 (FormatMessageW() returned error 15100)" }
+   log: [2026-12-11T20:37:32Z ERROR servo_base::generic_channel] IO Error in IPC Os { code: -2147024891, kind: Uncategorized, message: "OS Error -2147024891 (FormatMessageW() returned error 15100)" }
    log: Could not create memory reporter callback: Disconnected (thread main, at components\servo\servo.rs:1578)
-   log: [2026-12-11T18:18:38Z ERROR servoshell::panic_hook] Could not create memory reporter callback: Disconnected
-   log: [2026-12-11T18:18:38Z ERROR servoshell::running_app_state] The page could not be shown: The content process of this page ended unexpectedly
+   log: [2026-12-11T20:37:32Z ERROR servoshell::panic_hook] Could not create memory reporter callback: Disconnected
+   log: [2026-12-11T20:37:32Z ERROR servoshell::running_app_state] The page could not be shown: The content process of this page ended unexpectedly
 
 == lockdown,untrusted,job,job-ui,policies,no-child,strict-handles
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
-   log: [2026-12-11T18:18:38Z ERROR servo_base::generic_channel] IO Error in IPC Os { code: -2147024891, kind: Uncategorized, message: "OS Error -2147024891 (FormatMessageW() returned error 15100)" }
+   log: [2026-12-11T20:37:32Z ERROR servo_base::generic_channel] IO Error in IPC Os { code: -2147024891, kind: Uncategorized, message: "OS Error -2147024891 (FormatMessageW() returned error 15100)" }
    log: Could not create memory reporter callback: Disconnected (thread main, at components\servo\servo.rs:1578)
-   log: [2026-12-11T18:18:39Z ERROR servoshell::panic_hook] Could not create memory reporter callback: Disconnected
-   log: [2026-12-11T18:18:39Z ERROR servoshell::running_app_state] The page could not be shown: The content process of this page ended unexpectedly
+   log: [2026-12-11T20:37:33Z ERROR servoshell::panic_hook] Could not create memory reporter callback: Disconnected
+   log: [2026-12-11T20:37:33Z ERROR servoshell::running_app_state] The page could not be shown: The content process of this page ended unexpectedly
+   log: [2026-12-11T20:37:33Z ERROR servo_constellation::event_loop] Could not send message (Exit) to BHM: SerializationError("Error in IO: The pipe is being closed. (os error -2147024664).")
 
 == appcontainer,profile
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
-   log: [2026-12-11T18:18:39Z ERROR preck_process::error] Could not start a content process: process N ended before it could connect (exit code: 0xc0000135)
-   log: [2026-12-11T18:18:39Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could connect (exit code: 0xc0000135)" }
-   log: [2026-12-11T18:18:39Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
-   log: [2026-12-11T18:18:39Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
+   log: [2026-12-11T20:37:33Z ERROR preck_process::error] Could not start a content process: process N ended before it could connect (exit code: 0xc0000135)
+   log: [2026-12-11T20:37:33Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could connect (exit code: 0xc0000135)" }
+   log: [2026-12-11T20:37:33Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
+   log: [2026-12-11T20:37:33Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
 
 == low,no-new-code
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
-   log: [2026-12-11T18:18:40Z ERROR preck_process::error] Could not start a content process: process N ended before it could start (Ipc Disconnected.)
-   log: [2026-12-11T18:18:40Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could start (Ipc Disconnected.)" }
-   log: [2026-12-11T18:18:40Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
-   log: [2026-12-11T18:18:40Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
+   log: [2026-12-11T20:37:34Z ERROR preck_process::error] Could not start a content process: process N ended before it could start (Ipc Disconnected.)
+   log: [2026-12-11T20:37:34Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could start (Ipc Disconnected.)" }
+   log: [2026-12-11T20:37:34Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
+   log: [2026-12-11T20:37:34Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
 
 == low,no-win32k
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
-   log: [2026-12-11T18:18:40Z ERROR preck_process::error] Could not start a content process: process N ended before it could connect (exit code: 0xc0000142)
-   log: [2026-12-11T18:18:40Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could connect (exit code: 0xc0000142)" }
-   log: [2026-12-11T18:18:40Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
-   log: [2026-12-11T18:18:40Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
+   log: [2026-12-11T20:37:34Z ERROR preck_process::error] Could not start a content process: process N ended before it could connect (exit code: 0xc0000142)
+   log: [2026-12-11T20:37:34Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could connect (exit code: 0xc0000142)" }
+   log: [2026-12-11T20:37:34Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
+   log: [2026-12-11T20:37:34Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
 
 == low,system-fonts
    an empty page, 3 times: exit codes: 0 0 0
@@ -98,18 +105,21 @@ are given for each shape under which it failed.
    an empty page, 3 times: exit codes: 1 1 1
    lines about a receiver that the set does not know, in 3 runs: 0
    the smoke test: not run
-   log: [2026-12-11T18:18:58Z ERROR preck_process::error] Could not start a content process: process N ended before it could connect (exit code: 0xc0000428)
-   log: [2026-12-11T18:18:58Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could connect (exit code: 0xc0000428)" }
-   log: [2026-12-11T18:18:58Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
-   log: [2026-12-11T18:18:58Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
+   log: [2026-12-11T20:37:53Z ERROR preck_process::error] Could not start a content process: process N ended before it could connect (exit code: 0xc0000428)
+   log: [2026-12-11T20:37:53Z ERROR servo_base::generic_channel] IO Error in ipc Custom { kind: ConnectionAborted, error: "Could not start a content process: process N ended before it could connect (exit code: 0xc0000428)" }
+   log: [2026-12-11T20:37:53Z ERROR servo_constellation::constellation] Could not start an event loop for WebViewId(PainterId(1), (0,1)): Disconnected
+   log: [2026-12-11T20:37:53Z ERROR servoshell::running_app_state] The page could not be shown: Could not start a content process (Disconnected)
 
 == low,job,job-ui,policies,system-fonts,no-child,strict-handles
    an empty page, 10 times: exit codes: 0 0 0 0 0 0 0 0 0 0
-   lines about a receiver that the set does not know, in 10 runs: 0
+   lines about a receiver that the set does not know, in 10 runs: 2
    the smoke test: exit code 0
    smoke: smoke: 9 passed, 0 failed
+   log (run 2): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
+   log (run 8): Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
 
-The line about a receiver, in the run before this one (run 48835135231, the same steps for the first
-twelve shapes, on the code before its last two changes): in 11 of 33 runs that ended with exit code 0;
-by shape: (the test token): 4 in 10; low: 4 in 10; low,job,job-ui,policies,no-child,strict-handles: 3 in 10.
+The line about a receiver that the set does not know, in the runs of these steps before this one, counted
+in the runs of an empty page that ended with exit code 0:
+run 48835135231 (the code before the last two changes of the first round): 11 of 33; 4 in 10 under the test token of #91; 4 in 10 under low; 3 in 10 under low,job,job-ui,policies,no-child,strict-handles.
+run 48841757086 (the code as it was first sent for review): 1 of 43; 1 in 10 under the test token of #91.
 

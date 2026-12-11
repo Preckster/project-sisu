@@ -1,5 +1,5 @@
-run:        https://github.com/Preckster/project-sisu/actions/runs/48841757124
-commit:     8102532a8623799ee2ac05319ce0655773aa5fe1
+run:        https://github.com/Preckster/project-sisu/actions/runs/48866970265
+commit:     506b2862b2dff995580d99d308b2fefd8a84f4de
 runner:     windows-2022, image 20261207.389.1
 system:     Microsoft Windows Server 2022 Datacenter, version 10.0.20348
 

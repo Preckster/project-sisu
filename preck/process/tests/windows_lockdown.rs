@@ -54,6 +54,19 @@ const WITHOUT_ONE: &str = concat!(
     "strict-handles"
 );
 
+/// What a child under `job` says of the innermost job that it is in: the two limits of
+/// `put_in_a_job` (`0x8`, a number of processes, and `0x400`, no dialogue when it crashes), and
+/// the number. Only a job of the child's own says this: the job that the launcher puts every
+/// child in (issue #87) has no such number, or there could be no second child.
+const THE_LIMITS_OF_ITS_OWN_JOB: &str = "0x408, processes at most: 1";
+
+/// What a child under `job-ui` says of that job's limits on the window system: all eight.
+const EVERY_LIMIT_ON_THE_WINDOW_SYSTEM: &str = "0xff";
+
+/// The names of those two answers.
+const LIMITS: &str = "about: limits of the innermost job";
+const LIMITS_ON_THE_WINDOW_SYSTEM: &str = "about: limits of the innermost job on the window system";
+
 /// What is tried: each token by itself, then each other piece on the plainest token, so that a
 /// difference in the answers is that piece's doing, and then the two shapes of the design.
 const DESCRIPTIONS: [&str; 21] = [
@@ -588,9 +601,60 @@ fn what_a_child_can_still_do_under_each_piece() {
         Some("ok")
     );
 
+    // The job by itself, on the plainest token, where what it does can be seen. A child that
+    // the launcher starts is in a job whatever the lockdown does (issue #87), and so is
+    // everything on a runner, so "in a job" says nothing about the job of the child's own.
+    // What is required is what only that job gives: its limits, as the child reads them from
+    // the innermost job that it is in, and what the limits refuse. Under `low,job` a new
+    // program is refused by the number of processes (error 1816) and a desktop can be made;
+    // with `job-ui` a desktop cannot be made either.
+    let refused = "refused (error 5)";
+    for (description, by_itself, launched) in &all {
+        let (limits, on_the_window_system, a_program, a_desktop) = match *description {
+            "low" => (None, None, "works", "works"),
+            "low,job" => (
+                Some(THE_LIMITS_OF_ITS_OWN_JOB),
+                Some("0x0"),
+                "refused (error 1816)",
+                "works",
+            ),
+            "low,job,job-ui" => (
+                Some(THE_LIMITS_OF_ITS_OWN_JOB),
+                Some(EVERY_LIMIT_ON_THE_WINDOW_SYSTEM),
+                "refused (error 1816)",
+                refused,
+            ),
+            _ => continue,
+        };
+        for (how, findings) in [("alone", by_itself), ("launcher", launched)] {
+            match limits {
+                Some(limits) => require(findings, how, description, LIMITS, limits),
+                // Without the piece, the innermost job is somebody else's, and it does not
+                // have the limits of a child's own.
+                None => assert_ne!(
+                    finding(findings, LIMITS),
+                    Some(THE_LIMITS_OF_ITS_OWN_JOB),
+                    "{how}, under {description}: {LIMITS}"
+                ),
+            }
+            if let Some(expected) = on_the_window_system {
+                require(
+                    findings,
+                    how,
+                    description,
+                    LIMITS_ON_THE_WINDOW_SYSTEM,
+                    expected,
+                );
+            }
+            require(findings, how, description, "start a program", a_program);
+            require(findings, how, description, "make a desktop", a_desktop);
+        }
+    }
+
     // The two shapes of the design. What the design document says that they refuse is required
     // of them, so that a change that lets one of these through fails here and not in an audit.
-    let refused = "refused (error 5)";
+    // Under them nothing shows what the job refuses, because the token refuses it first; so
+    // the job's limits are required as the child reads them.
     for (description, by_itself, launched) in &all {
         if ![WITH_AN_ENGINE_THAT_WRITES_CODE, WITHOUT_ONE].contains(description) {
             continue;
@@ -599,7 +663,11 @@ fn what_a_child_can_still_do_under_each_piece() {
             ("the launcher starts the child", "yes"),
             ("from outside: restricted token", "yes"),
             ("from outside: integrity level", "0x0"),
-            ("from outside: in a job", "yes"),
+            (LIMITS, THE_LIMITS_OF_ITS_OWN_JOB),
+            (
+                LIMITS_ON_THE_WINDOW_SYSTEM,
+                EVERY_LIMIT_ON_THE_WINDOW_SYSTEM,
+            ),
             ("open the first process to duplicate handles", refused),
             ("open the first process to ask a little about it", refused),
             (

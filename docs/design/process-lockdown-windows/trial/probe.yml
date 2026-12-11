@@ -6,7 +6,7 @@
 
 # A RECORD, NOT A WORKFLOW. GitHub runs only the files in .github/workflows/, so nothing
 # here runs. This is the workflow that ran the probe of the Windows lockdown as the runner's
-# administrator and as a user who is no administrator (run 48841757124 of
+# administrator and as a user who is no administrator (run 48866970265 of
 # docs/design/process-lockdown-windows.md, section 4), as it stood on the scratch branch
 # scratch/96-windows-lockdown, which was never merged. To run it again: copy it into
 # .github/workflows/ on a branch of that name that will not be merged, and push.

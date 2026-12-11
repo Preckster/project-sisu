@@ -6,7 +6,7 @@
 
 # A RECORD, NOT A WORKFLOW. GitHub runs only the files in .github/workflows/, so nothing
 # here runs. This is the workflow that ran servoshell under thirteen shapes of pieces (run
-# 48841757086 of docs/design/process-lockdown-windows.md, section 5.7), as it stood on the
+# 48866970242 of docs/design/process-lockdown-windows.md, section 5.7), as it stood on the
 # scratch branch scratch/96-windows-lockdown, which was never merged. Its build steps were
 # copied from build-windows.yml as that file stood then. To run it again: copy it into
 # .github/workflows/ on a branch of that name that will not be merged, and push with the
