@@ -68,6 +68,9 @@ pub struct TokenProbe {
     pub from_peer: Option<IpcReceiver<PeerMessage>>,
     /// How many messages the child is to send for [`Report::Burst`]; none if zero.
     pub burst: u32,
+    /// Set for a child that, once it has sent its handles, is to keep the receiving end of its
+    /// answer channel and read nothing from it (issue #243).
+    pub never_reads: bool,
 }
 
 /// What the child reports, in this order.

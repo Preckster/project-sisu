@@ -83,11 +83,14 @@ mod system {
     use std::sync::Mutex;
 
     use ipc_channel::ipc;
-    use ipc_channel::platform::broker::{ChildLink, enter_child};
+    use ipc_channel::platform::broker::{
+        ChildLink, enter_child, large_send_limit, set_large_send_limit,
+    };
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
 
     use super::*;
+    use crate::launcher::LARGE_SEND_LIMIT;
 
     /// What a token begins with, so that a child that is given something else says so.
     const PREFIX: &str = "inherited:";
@@ -109,6 +112,12 @@ mod system {
 
     impl<P: Payload> Meeting<P> {
         pub(crate) fn new() -> io::Result<Meeting<P>> {
+            // A process that starts a child is a first process: from here on a child that takes
+            // nothing must not hold one of its threads in `send` for ever (issue #243). A limit
+            // that the program has set itself is left as it is.
+            if large_send_limit().is_none() {
+                set_large_send_limit(Some(LARGE_SEND_LIMIT));
+            }
             let link = ChildLink::new()?;
             let (sender, receiver) = ipc::channel::<FromChild<P>>()?;
             let for_child = OwnedHandle::from(sender);
