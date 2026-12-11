@@ -409,7 +409,7 @@ Changes to `ipc-channel`, carried as decision record 0003 carries Boa, or anothe
 - [ ] No call to `OpenProcess` is reachable from a content process; a check in the tree fails if one appears.
 - [ ] The first channel reaches the child as an inherited handle.
 
-**8. A test lockdown on Linux.**
+**8. A test lockdown on Linux.** (Done in issue #92: [process-lockdown-linux.md](process-lockdown-linux.md); the work list for steps 9 and 10 is its [section 5](process-lockdown-linux.md#5-the-work-list-for-93-and-94).)
 Not a security boundary: a tool to make the gaps below testable where we can iterate fast. A system call filter that makes opening files, making sockets and starting programs fail with an error, and the ban on new machine code where the engine allows it, applied through the hook of issue 6 by an option.
 - [ ] With the option, a content process that opens a file gets an error and the run's log names the path; nothing is killed.
 - [ ] The smoke test is run with it and the failures are recorded as the work list for issues 9 and 10.

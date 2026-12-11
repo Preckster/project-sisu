@@ -43,6 +43,7 @@ default_base = [
     "default_tooling",
     "jemalloc",
     "harfrust",
+    "skrifa_backend",
     "max_log_level",
     "multiprocess",
     "js_jit",
@@ -65,6 +66,7 @@ devtools = ["servo/devtools"]
 gamepad = ["servo/gamepad"]
 harfrust = ["servo/harfrust"]
 skrifa_backend = ["servo/skrifa_backend"]
+freetype_backend = ["servo/freetype_backend"]
 jitspew = ["servo/jitspew"]
 js_backtrace = ["servo/js_backtrace"]
 js_jit = ["servo/js_jit"]

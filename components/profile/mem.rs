@@ -94,11 +94,15 @@ impl Profiler {
 
             ProfilerMsg::UnregisterReporter(name) => {
                 debug!("Unregistering memory reporter: {}", name);
-                // Panic if it hasn't previously been registered.
-                match self.reporters.remove(&name) {
-                    Some(_) => true,
-                    None => panic!("UnregisterReporter: '{}' name is unknown", name),
+                // A name that is not known is not an error. The constellation unregisters the
+                // reporter of every child process that ends, but a child registers its reporter
+                // itself and only some kinds of child do (a script event loop does, a worker does
+                // not), and one that ended before it got that far did not either. A panic here
+                // would end this thread, and with it all memory reporting.
+                if self.reporters.remove(&name).is_none() {
+                    debug!("No memory reporter named '{}' to unregister", name);
                 }
+                true
             },
 
             ProfilerMsg::Report(sender) => {

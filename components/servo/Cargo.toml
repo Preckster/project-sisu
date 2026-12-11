@@ -18,7 +18,7 @@ crate-type = ["rlib"]
 [features]
 # Note: Servoshell does not use the default features of servo, so you also
 # need to add feature-groups that should be default to ports/servoshell/Cargo.toml
-default = ["aws-lc-rs", "bundled", "clipboard", "default_tooling", "js_jit", "multiprocess", "harfrust"]
+default = ["aws-lc-rs", "bundled", "clipboard", "default_tooling", "js_jit", "multiprocess", "harfrust", "skrifa_backend"]
 
 ## Convenience feature groups, to select multiple related features for a sensible
 #  configuration with `--no-default-features` build
@@ -53,8 +53,12 @@ brotli-compression-stream = ["script/brotli-compression-stream"]
 # Shaping backend (HarfRust is the only one)
 harfrust = ["fonts/harfrust"]
 
-# Read fonts with Skrifa instead of FreeType on Linux. Off by default.
+# Read fonts with Skrifa instead of FreeType on Linux. On by default since step 3 of
+# docs/design/fonts-skrifa.md.
 skrifa_backend = ["fonts/skrifa_backend"]
+# The fall-back for one release: read fonts with FreeType on Linux, as before step 3. It wins
+# over `skrifa_backend`, which stays on by default.
+freetype_backend = ["fonts/freetype_backend"]
 
 # This is slightly magical, but this will also work on ohos, where `servo-default-resource` is not added,
 # which makes `baked-in-resources a no-op (as intended) on ohos (and perhaps other platforms in the future).
@@ -87,7 +91,7 @@ gamepad = [
 geolocation = ["dep:futures", "dep:zbus"]
 jitspew = ["script/jitspew"]
 js_backtrace = ["script/js_backtrace"]
-js_jit = ["script/js_jit"]
+js_jit = ["script/js_jit", "preck-process?/engine-makes-machine-code"]
 # The `dep:` prefixes here mean that these do nothing on Android and OHOS, where these
 # dependencies aren't declared.
 media-gstreamer = ["dep:servo-media-gstreamer", "dep:gstreamer"]

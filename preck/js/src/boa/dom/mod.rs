@@ -1,0 +1,112 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `js::dom`: DOM objects in Boa's collector. Part 1, the handles.
+//!
+//! This is issue 8 of `docs/design/boa-swap/milestone-2.md`, and the start of the memory model
+//! that the plan describes (`docs/design/boa-swap.md`, 4.1). On SpiderMonkey the model is in
+//! `script_bindings` (`root.rs` for what is here). That crate does not build on Boa before
+//! milestone 3, so the model is written here, where it can be tested, and `script_bindings`
+//! gets thin versions over it later (decision D1). Nothing here has a counterpart under the
+//! feature `spidermonkey`.
+//!
+//! # The model
+//!
+//! A DOM object is a Rust struct in an allocation of Boa's collector, put there by
+//! [`Dom::new`]. A derived struct starts with its parent, as in Servo. [`Dom<T>`] and
+//! [`DomRoot<T>`] are two names for one thing, a counted handle to the allocation (decision
+//! D3). Boa finds its roots by counting: a handle is a root unless the `Trace` of an object in
+//! the collector reports it. So a handle on the stack is a root, a handle in a traced field
+//! keeps its target alive only while its owner is alive, and a handle in a field that a struct
+//! forgets to trace is a leak, never a dangling pointer.
+//!
+//! [`DomStruct`] and [`Inherits`] are the promises that a struct makes for this to be sound.
+//! They are `unsafe` traits, written by `#[dom_struct]` from issue 10 on.
+//!
+//! # A handle is a `Gc<T>`, not a pointer to the value
+//!
+//! Milestone 2 left this open (section 3, last item): a handle could point at the value, as a
+//! `Dom<T>` does on SpiderMonkey, with the handle of the collector made again from that pointer
+//! (`Gc::from_ref`) whenever the count has to change or the collector asks. That would keep
+//! `DomSlice::as_ref_slice` as it is. It was measured, with
+//! `preck/js/examples/dom_handles.rs`, which has the other representation in it and prints both
+//! side by side:
+//!
+//! ```sh
+//! cargo run --release -p preck-js --no-default-features --features boa --example dom_handles
+//! ```
+//!
+//! The figures are in `docs/design/boa-swap/dom-handles.md`. In short, in a release build: a
+//! clone-and-drop pair costs about 2 ns with a `Gc<T>` and about 3 ns with the pointer; a
+//! dereference costs the same with both, and next to nothing more than through a bare pointer;
+//! a collection takes a sixth to a half longer with the pointer, because tracing a handle then
+//! counts it up and down again; and `as_ref_slice` on eight handles costs about 10 ns here
+//! against 2 ns there.
+//!
+//! So the handle is a `Gc<T>`:
+//!
+//! - Cloning, dropping, tracing and finalizing are Boa's own code for its own handle. The other
+//!   representation does address arithmetic of ours in each of them, and is slower in each.
+//! - A debug build refuses to dereference a handle while the collector is freeing objects,
+//!   because `Gc` asserts it. A `Drop` of a DOM object that reads another one through a handle
+//!   is found there, where a pointer would read freed memory without a word.
+//! - `as_ref_slice` has a counterpart that allocates ([`DomSlice`]). It has 17 callers in
+//!   Servo: where touch, pointer, gamepad and XR input events are made, in `execCommand`, and
+//!   where children are inserted and replaced.
+//!
+//! # Not in a `Drop`
+//!
+//! The collector frees the objects of a collection in no promised order, so when the `Drop` of
+//! a DOM object runs, what its handles point at may be freed already. A `Drop` must not
+//! dereference a handle, clone it, or make one with `from_ref`. In a debug build Boa's handle
+//! asserts that. Servo has a guard of the same kind for the objects that are finalized when a
+//! runtime ends (`script_bindings/inheritance.rs`, in `Castable::is`).
+//!
+//! # 64-bit targets only
+//!
+//! `Gc::from_ref` exists on 64-bit targets only (on a 32-bit target the place of the value in
+//! its allocation depends on its alignment), and so does this module.
+//!
+//! # Wrappers, worlds and the reflector (issue 9)
+//!
+//! A DOM object starts with a [`Reflector`], which holds the object's wrappers: the page world's
+//! in a slot of its own, made when the object is reflected ([`MaybeUnreflectedDom`], decision
+//! D4), and the other worlds' in a small table, made when a script in that world first asks.
+//! A world is a realm with a number and a table of prototypes in its host data
+//! ([`install_world`]); [`wrap`] gives the wrapper for the world of the current realm. A wrapper
+//! holds a handle to the DOM object and the realm it was made in; the DOM object holds its
+//! wrappers. The design is in `docs/design/boa-swap/dom-wrappers.md`.
+//!
+//! # What is not here yet
+//!
+//! `#[dom_struct]` and `JSTraceable` on Boa's `Trace` are issue 10. The cells that DOM objects
+//! keep handles in (`MutNullableDom`, `DomRefCell`) and `UnrootedDom` are issue 11, weak
+//! references issue 12, `Trusted` issue 13.
+
+mod handle;
+mod inherit;
+mod live;
+mod reflector;
+mod slice;
+mod world;
+mod wrap;
+
+pub use self::handle::{Dom, DomRoot};
+pub use self::inherit::{DomStruct, Inherits};
+pub use self::live::{live_objects, live_wrappers};
+pub use self::reflector::{
+    AssociatedMemory, AssociatedMemorySize, DomObject, HasPrototype, PAGE_WORLD,
+    PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
+};
+pub use self::slice::{DomSlice, RefSlice};
+pub use self::world::{
+    ContextAccess, install_world, set_world_document, set_world_prototype, world_document,
+    world_number, world_prototype,
+};
+pub use self::wrap::{
+    MaybeUnreflectedDom, reflect_dom_object, unwrap_dom, unwrap_dom_value, wrap, wrap_object,
+    wrapper_realm, wrapper_world,
+};

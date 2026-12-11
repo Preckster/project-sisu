@@ -199,6 +199,71 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
+      # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
+      # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
+      # of its controls with preck/shell/uia-expected-tree.txt, and fails, saying which control
+      # differs, if one lost its name or its type. Since issue #117 it also asks where the keyboard
+      # is: on the page when the window opens, and then, after UI Automation gives the keyboard to
+      # the Reload button, the address bar, the tab and the page in turn, on each of them
+      # (`expect-focused`), so that the tree's idea of the keyboard cannot drift from the window's.
+      # `forbid` is the hook for the census rule of
+      # issue #72 (no password characters and no hidden text in the tree): the page's tree is not
+      # joined to the window yet (issue #119), so for now the words are looked for in the window's
+      # own tree, and the page's address goes here when it is. The program and anything it started
+      # are ended whatever happens, so that the steps after this one find nothing running. There
+      # is no continue-on-error: a red step here is a red job. See docs/checks.md.
+      - name: Read the window through UI Automation (uia-dump)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        timeout-minutes: 10
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked -p preck-uia-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build -p preck-uia-check failed' }
+
+          $log = Join-Path $env:RUNNER_TEMP 'uia-shell.out'
+          $err = Join-Path $env:RUNNER_TEMP 'uia-shell.err'
+          $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
+            -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+          "preck-shell process: $($shell.Id)"
+          $code = 2
+          try {
+            target\debug\uia-dump.exe --pid $shell.Id --wait 120 `
+              dump `
+              check-tree preck\shell\uia-expected-tree.txt `
+              forbid secret forbid invisible forbid hidden-aria `
+              expect-focused Image Page `
+              focus Reload expect-focused Button Reload `
+              focus Address expect-focused Edit Address `
+              focus 'New tab' expect-focused TabItem 'New tab' `
+              focus Page expect-focused Image Page `
+              invoke Reload sleep 1500 `
+              check-tree preck\shell\uia-expected-tree.txt
+            $code = $LASTEXITCODE
+          } finally {
+            # /T ends the programs that preck-shell started as well.
+            & taskkill.exe /PID $shell.Id /T /F 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+            Start-Sleep -Seconds 2
+          }
+
+          '--- what preck-shell printed'
+          Get-Content $log -ErrorAction SilentlyContinue
+          '--- what preck-shell printed as errors'
+          Get-Content $err -ErrorAction SilentlyContinue
+
+          $left = @(Get-Process -Name preck-shell, servoshell -ErrorAction SilentlyContinue)
+          if ($left.Count -gt 0) {
+            $left | Stop-Process -Force
+            throw "The step left $($left.Count) process(es) running ($(($left | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')); they have been ended."
+          }
+          if ($code -eq 1) {
+            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If a control was changed on purpose, change preck/shell/uia-expected-tree.txt in the same pull request. A line that says expect-focused means that the tree and the window disagree about where the keyboard is: see docs/checks.md.'
+          }
+          if ($code -ne 0) { throw "uia-dump ended with $code" }
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
@@ -242,6 +307,17 @@ jobs:
         run: |
           cargo test --locked -p preck-shell --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
+
+      # The comparison of `uia-dump` (the step "Read the window through UI Automation" above) is
+      # ordinary code, and is tested as such: the file of expected controls is read, and a
+      # control that lost its name or its type is named. It needs no window.
+      - name: Unit tests of preck-uia-check (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-uia-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-uia-check failed' }
 
       # The test build that a person can download (issue #122, docs/shell.md). It is made only
       # for a push to dev, and only when every step above has passed, so that what is offered

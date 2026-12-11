@@ -26,7 +26,8 @@ use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::{Stack, button, column, container, operation, row, text, text_input, tooltip};
 use iced::window::{self, Screenshot};
 use iced::{
-    Element, Fill, Rectangle, Size, Subscription, Task, Theme, event, exit, keyboard, mouse,
+    Border, Color, Element, Fill, Rectangle, Size, Subscription, Task, Theme, event, exit,
+    keyboard, mouse,
 };
 use tempfile::TempDir;
 use url::Url;
@@ -38,6 +39,7 @@ use crate::check::{Action, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
+use crate::focus::{self, Focus};
 use crate::page_view::{PageEvent, PageView};
 use crate::stats::Stats;
 use crate::tab::Tabs;
@@ -180,6 +182,8 @@ fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) 
         keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Key::Right,
         keyboard::Key::Named(keyboard::key::Named::Enter) => Key::Enter,
         keyboard::Key::Named(keyboard::key::Named::Escape) => Key::Escape,
+        keyboard::Key::Named(keyboard::key::Named::Tab) => Key::Tab,
+        keyboard::Key::Named(keyboard::key::Named::Space) => Key::Space,
         keyboard::Key::Named(keyboard::key::Named::F5) => Key::F5,
         keyboard::Key::Named(keyboard::key::Named::F6) => Key::F6,
         keyboard::Key::Character(text) => {
@@ -194,8 +198,20 @@ fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) 
     Some(Message::Key(Shortcut {
         ctrl: modifiers.control(),
         alt: modifiers.alt(),
+        shift: modifiers.shift(),
         key,
     }))
+}
+
+/// Reads a press of the left mouse button, whatever it was pressed on, so that the window can ask
+/// whether the address field has the keyboard now (it takes it from a click on itself, and gives
+/// it up on a click anywhere else).
+fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    )
+    .then_some(Message::MousePressed)
 }
 
 /// The exit code the program should end with, set by the self-check.
@@ -243,8 +259,14 @@ enum Message {
     AddressEdited(String),
     /// A button, a key or the self-check asks for a command.
     Command(Command),
+    /// A button was clicked: the keyboard goes to it, and its command is run.
+    Pressed(Command),
     /// A key was pressed that may be a shortcut.
     Key(Shortcut),
+    /// The left mouse button was pressed somewhere in the window.
+    MousePressed,
+    /// Whether Iced's address field has the keyboard, which is its own doing when it is clicked.
+    AddressFocused(bool),
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
@@ -280,6 +302,9 @@ struct App {
     page_size: Option<Size>,
     /// What the window tells screen readers.
     access: Access,
+    /// The control that has the keyboard (`focus.rs`). It may name a control that has just gone;
+    /// [`App::access_state`] gives the one that really has it.
+    focus: Focus,
     script: Option<Script>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
@@ -327,6 +352,7 @@ impl App {
             scale: 1.0,
             page_size: None,
             access: Access::default(),
+            focus: Focus::default(),
             script: None,
             screenshot_path: None,
             bench: None,
@@ -434,7 +460,7 @@ impl App {
     /// this, and so is its accessibility tree, so that the two cannot disagree about it.
     fn access_state(&self) -> access::State {
         let tab = self.tabs.active();
-        access::State {
+        let mut state = access::State {
             title: self.title(),
             tabs: self
                 .tabs
@@ -448,6 +474,47 @@ impl App {
             address: tab.address.clone(),
             not_secure: is_unencrypted(&tab.address),
             status: self.status_text(),
+            focus: Focus::default(),
+        };
+        // The control that has the keyboard, or the one that took its place if it has gone.
+        state.focus = self.focus.settled(&state);
+        state
+    }
+
+    /// Gives the keyboard to a control, and says so to Iced's own field: it is given the keyboard
+    /// when it is the address field, and is taken from it for any other control.
+    fn set_focus(&mut self, focus: Focus) -> Task<Message> {
+        self.focus = focus;
+        focus_task(focus)
+    }
+
+    /// If the control that was meant to have the keyboard has gone (a button that was disabled
+    /// while it had it), moves it to the one that took its place.
+    fn settle_focus(&mut self) -> Option<Task<Message>> {
+        let settled = self.access_state().focus;
+        (settled != self.focus).then(|| self.set_focus(settled))
+    }
+
+    /// Presses the button of a command, if it can be pressed now.
+    fn press(&mut self, command: Command) -> Task<Message> {
+        if self.access_state().enabled(command) {
+            self.run(command)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Does what a key press asks, if it is one the window knows.
+    fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
+        match Command::for_shortcut(shortcut) {
+            None => Task::none(),
+            // Enter belongs to the address field, which sends the command itself when it has the
+            // keyboard. On a button it presses the button, and elsewhere it does nothing.
+            Some(Command::GoToAddress) => match self.access_state().focus.button() {
+                Some(command) => self.press(command),
+                None => Task::none(),
+            },
+            Some(command) => self.run(command),
         }
     }
 
@@ -493,19 +560,34 @@ impl App {
         }
     }
 
-    /// Does what an assistive tool asked for. Only pressing a button is understood for now:
-    /// keyboard focus (piece 3) and the address field (piece 4) are other work.
+    /// Does what an assistive tool asked for: pressing a button, and putting the keyboard on a
+    /// control. The address field's caret and its text (piece 4) are other work.
     fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
-        if request.target_tree != TreeId::ROOT || request.action != AccessAction::Click {
+        if request.target_tree != TreeId::ROOT {
             return Task::none();
         }
-        match access::command_of(request.target_node) {
-            Some(command) if self.access_state().enabled(command) => {
-                eprintln!(
-                    "preck-shell: an assistive tool pressed {:?}",
-                    command.name()
-                );
-                self.run(command)
+        match request.action {
+            AccessAction::Click => match access::command_of(request.target_node) {
+                Some(command) if self.access_state().enabled(command) => {
+                    eprintln!(
+                        "preck-shell: an assistive tool pressed {:?}",
+                        command.name()
+                    );
+                    self.run(command)
+                },
+                _ => Task::none(),
+            },
+            AccessAction::Focus => {
+                let state = self.access_state();
+                match access::focus_of(request.target_node, state.tabs.len()) {
+                    // A control that Tab would skip (a disabled button) cannot be given the
+                    // keyboard from outside either.
+                    Some(focus) if Focus::order(&state).contains(&focus) => {
+                        eprintln!("preck-shell: an assistive tool moved the keyboard to {focus:?}");
+                        self.set_focus(focus)
+                    },
+                    _ => Task::none(),
+                }
             },
             _ => Task::none(),
         }
@@ -520,6 +602,7 @@ impl App {
             }),
         ];
         subscriptions.push(event::listen_with(shortcut_of));
+        subscriptions.push(event::listen_with(left_press));
         subscriptions.push(window::open_events().map(Message::Opened));
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
         if self.script.is_some() {
@@ -532,6 +615,11 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        // A control that had the keyboard may have gone (a button that was disabled).
+        let task = match self.settle_focus() {
+            Some(moved) => Task::batch([task, moved]),
+            None => task,
+        };
         // Whatever the message did, the window may now show something else. If it does, its
         // parts are looked for again, and the tree is made again from what is found.
         match self.survey_if_changed() {
@@ -559,11 +647,23 @@ impl App {
                 Task::none()
             },
             Message::Command(command) => self.run(command),
-            Message::Key(shortcut) => match Command::for_shortcut(shortcut) {
-                // Enter is the address field's own: it sends the command when the field has the
-                // focus, and does nothing anywhere else.
-                Some(Command::GoToAddress) | None => Task::none(),
-                Some(command) => self.run(command),
+            Message::Pressed(command) => {
+                // A click puts the keyboard on the button, and presses it.
+                let moved = self.set_focus(Focus::Button(command));
+                Task::batch([moved, self.run(command)])
+            },
+            Message::Key(shortcut) => self.key(shortcut),
+            Message::MousePressed => operation::is_focused(ADDRESS_ID).map(Message::AddressFocused),
+            Message::AddressFocused(focused) => {
+                // Iced's field takes the keyboard from a click on itself, and gives it up on a
+                // click anywhere else. The window's own idea of it follows. A click on a button
+                // or on the page says so itself, and comes to the same.
+                if focused {
+                    self.focus = Focus::Address;
+                } else if self.focus == Focus::Address {
+                    self.focus = Focus::Page;
+                }
+                Task::none()
             },
             Message::Page(event) => {
                 let resized = matches!(event, PageEvent::Resized(_));
@@ -595,7 +695,10 @@ impl App {
                     return Task::none();
                 };
                 let action = script.screenshot_taken(result);
-                self.perform(action)
+                match action {
+                    Some(action) => self.perform(action),
+                    None => Task::none(),
+                }
             },
             Message::Opened(id) => {
                 self.access.window = Some(id);
@@ -649,30 +752,50 @@ impl App {
 
         // The row where tabs will go. It is its own part of the layout, so that moving it into the
         // title bar later is a change to this one row. It shows the one tab there is.
+        let focus = state.focus;
         let tab_row =
             row(state
                 .tabs
                 .iter()
                 .enumerate()
                 .map(|(index, label)| -> Element<'_, Message> {
-                    container(text(label.clone()).size(look::SMALL_TEXT))
-                        .padding([4.0, look::GAP * 2.0])
-                        .style(container::bordered_box)
-                        .id(tab_id(index))
-                        .into()
+                    ring(
+                        container(text(label.clone()).size(look::SMALL_TEXT))
+                            .padding([4.0, look::GAP * 2.0])
+                            .style(container::bordered_box)
+                            .id(tab_id(index)),
+                        focus == Focus::Tab(index),
+                    )
+                    .into()
                 }))
             .spacing(look::GAP);
 
         let toolbar = row![
-            command_button(Command::Back, state.enabled(Command::Back)),
-            command_button(Command::Forward, state.enabled(Command::Forward)),
-            command_button(Command::Reload, state.enabled(Command::Reload)),
-            text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
-                .id(ADDRESS_ID)
-                .on_input(Message::AddressEdited)
-                .on_submit(Message::Command(Command::GoToAddress))
-                .size(look::TEXT)
-                .padding(look::GAP),
+            command_button(
+                Command::Back,
+                state.enabled(Command::Back),
+                focus == Focus::Button(Command::Back)
+            ),
+            command_button(
+                Command::Forward,
+                state.enabled(Command::Forward),
+                focus == Focus::Button(Command::Forward)
+            ),
+            command_button(
+                Command::Reload,
+                state.enabled(Command::Reload),
+                focus == Focus::Button(Command::Reload)
+            ),
+            ring(
+                text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                    .id(ADDRESS_ID)
+                    .on_input(Message::AddressEdited)
+                    .on_submit(Message::Command(Command::GoToAddress))
+                    .size(look::TEXT)
+                    .padding(look::GAP),
+                focus == Focus::Address
+            )
+            .width(Fill),
         ]
         .spacing(look::GAP)
         .align_y(iced::Center);
@@ -708,10 +831,15 @@ impl App {
                 .align_bottom(Fill),
             );
         }
-        let page = container(page)
-            .id(widget::Id::new(PAGE_ID))
-            .width(Fill)
-            .height(Fill);
+        let page = ring(
+            container(page)
+                .id(widget::Id::new(PAGE_ID))
+                .width(Fill)
+                .height(Fill),
+            focus == Focus::Page,
+        )
+        .width(Fill)
+        .height(Fill);
 
         column![tab_row, toolbar, page]
             .spacing(look::GAP)
@@ -754,10 +882,11 @@ impl App {
                 CHECK_TIMEOUT.as_secs()
             ))));
         }
+        let focus = self.access_state().focus;
         let Some(script) = self.script.as_mut() else {
             return Task::none();
         };
-        match script.poll(&self.tabs.active().page, self.frames, self.redraws) {
+        match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
             Some(action) => self.perform(action),
             None => Task::none(),
         }
@@ -777,6 +906,7 @@ impl App {
                 self.demo_panel = true;
                 self.run(Command::FocusAddress)
             },
+            Action::Key(shortcut) => self.key(shortcut),
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()
@@ -862,11 +992,19 @@ impl App {
                 }
             },
             Command::GoToAddress => self.submit_address(),
-            Command::FocusAddress => {
-                return Task::batch([
-                    operation::focus(ADDRESS_ID),
-                    operation::select_all(ADDRESS_ID),
-                ]);
+            Command::FocusAddress |
+            Command::NextControl |
+            Command::PreviousControl |
+            Command::SwitchPane => {
+                // These move the keyboard. Where it goes is `focus.rs`' to say.
+                if let Some(next) = focus::after(command, &self.access_state()) {
+                    return self.set_focus(next);
+                }
+            },
+            Command::PressFocused => {
+                if let Some(button) = self.access_state().focus.button() {
+                    return self.press(button);
+                }
             },
             Command::Cancel => {
                 let tab = self.tabs.active_mut();
@@ -918,6 +1056,12 @@ impl App {
                 pressed,
                 point,
             } => {
+                let mut moved = Task::none();
+                if pressed {
+                    // A click on the page takes the keyboard to the page, out of the address
+                    // field if it was there.
+                    moved = self.set_focus(Focus::Page);
+                }
                 let button = match button {
                     mouse::Button::Left => Some(PageButton::Left),
                     mouse::Button::Middle => Some(PageButton::Middle),
@@ -929,6 +1073,7 @@ impl App {
                 if let (Some(engine), Some(button)) = (&self.engine, button) {
                     engine.mouse_button(pressed, button, point.x * scale, point.y * scale);
                 }
+                return moved;
             },
             PageEvent::Wheel { delta, point } => {
                 let wheel = match delta {
@@ -963,19 +1108,62 @@ impl App {
 
 /// A button that sends a command, with the command's label and key in its tooltip. The container
 /// around it has the id that the accessibility tree finds the button's place by: Iced's button
-/// passes none of its own on.
-fn command_button(command: Command, enabled: bool) -> Element<'static, Message> {
-    container(tooltip(
-        button(text(command.label()).size(look::TEXT))
-            .height(look::TARGET)
-            .on_press_maybe(enabled.then_some(Message::Command(command))),
-        container(text(command.hint()).size(look::SMALL_TEXT))
-            .padding(look::GAP)
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    ))
-    .id(widget::Id::new(command.name()))
+/// passes none of its own on. A click sends [`Message::Pressed`], which also takes the keyboard
+/// to the button.
+fn command_button(command: Command, enabled: bool, focused: bool) -> Element<'static, Message> {
+    ring(
+        container(tooltip(
+            button(text(command.label()).size(look::TEXT))
+                .height(look::TARGET)
+                .on_press_maybe(enabled.then_some(Message::Pressed(command))),
+            container(text(command.hint()).size(look::SMALL_TEXT))
+                .padding(look::GAP)
+                .style(container::rounded_box),
+            tooltip::Position::Bottom,
+        ))
+        .id(widget::Id::new(command.name())),
+        focused,
+    )
     .into()
+}
+
+/// Draws a ring round a control if it has the keyboard. The space for the ring is always there
+/// (and is empty when the control does not have the keyboard), so that nothing moves when the
+/// keyboard does.
+fn ring<'a>(
+    control: impl Into<Element<'a, Message>>,
+    focused: bool,
+) -> iced::widget::Container<'a, Message> {
+    let [red, green, blue] = look::RING_COLOUR;
+    container(control)
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(move |_theme: &Theme| container::Style {
+            border: Border {
+                color: if focused {
+                    Color::from_rgb8(red, green, blue)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: look::RING_WIDTH,
+                radius: look::RING_RADIUS.into(),
+            },
+            ..container::Style::default()
+        })
+}
+
+/// What Iced has to do when the keyboard goes to a control: the address field is Iced's own and
+/// is given the keyboard (with all its text selected, as in a browser), and from any other control
+/// the keyboard is taken from it, so that typing goes nowhere it should not.
+fn focus_task(focus: Focus) -> Task<Message> {
+    match focus {
+        Focus::Address => Task::batch([
+            operation::focus(ADDRESS_ID),
+            operation::select_all(ADDRESS_ID),
+        ]),
+        Focus::Tab(_) | Focus::Button(_) | Focus::Page => {
+            widget::operate(widget::operation::focusable::unfocus::<Message>())
+        },
+    }
 }
 
 impl Drop for App {

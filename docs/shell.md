@@ -6,7 +6,7 @@ This page says how to build and run it, how the engine's picture gets into the w
 
 ![The window after the self-check: the tab row, Back, Forward and Reload, the address bar with its text selected and the focus in it, the second test page, and a panel drawn by the window over the page.](images/shell-window.png)
 
-*The window after its self-check (see [The self-check](#the-self-check-and-the-screenshot)), taken in a virtual display on Linux. The address bar has the focus (a thin dark border and all its text selected, as after Ctrl+L). The grey panel in the bottom left corner is drawn by the window over the page; the check shows it on purpose.*
+*The window after its self-check (see [The self-check](#the-self-check-and-the-screenshot)), taken in a virtual display on Linux. The address bar has the keyboard (a blue ring round it, and all its text selected, as after Ctrl+L). The grey panel in the bottom left corner is drawn by the window over the page; the check shows it on purpose.*
 
 ## What it is
 
@@ -119,10 +119,36 @@ Every button and key sends one of the window's commands (`preck/shell/src/comman
 | Forward | Alt+Right | |
 | Reload | F5, Ctrl+R | |
 | Go to the typed address | Enter | In the address bar. |
-| Go to the address | Ctrl+L, Alt+D, F6 | Puts the cursor in the address bar and selects all of it. |
+| Go to the address | Ctrl+L, Alt+D | Puts the cursor in the address bar and selects all of it. |
 | Put back the address | Escape | If the address bar was edited, or shows a message, the address of the page comes back. Browsers also stop loading on Escape. **Stopping a load is not there:** Servo's embedding API has no call for it. |
+| Go to the next control | Tab | See [Keyboard focus](#keyboard-focus). |
+| Go to the previous control | Shift+Tab | |
+| Switch between the interface and the page | F6 | From the interface to the page; from the page to the address bar, with all of it selected. |
+| Press the button that has the keyboard | Space, Enter | Only when a button has the keyboard. In the address bar, Enter goes to the typed address, as above, and Space is a space. |
 
-The keys work while the cursor is in the address bar as well as outside it. Alt+Left in the address bar also moves the cursor, which is Iced's text field's own doing.
+The keys work while the cursor is in the address bar as well as outside it. Alt+Left in the address bar also moves the cursor, which is Iced's text field's own doing. A key is taken only with the modifiers it is listed with: Ctrl+Shift+L is not Ctrl+L.
+
+### Keyboard focus
+
+Every control of the window can hold the keyboard, and a ring shows which one does (issue #117, piece 3 of section 5.3 of [`design/accessibility-route.md`](design/accessibility-route.md); the order is that of [`design/ux-direction.md`](design/ux-direction.md), section 8, item 6).
+
+- **The order.** Tab goes through the tabs, then Back, Forward and Reload, then the address bar, then the page, and from the page comes round to the first tab. Shift+Tab goes the other way. **A button that cannot be pressed is skipped** (Back and Forward when there is nowhere to go), as browsers skip a disabled button; if a button loses the keyboard because it has just been disabled, the keyboard moves to the address bar. A window opens with the keyboard on the page.
+- **F6** jumps between the two halves: from any control of the interface to the page, and from the page to the address bar (as in Firefox and Chrome), where it selects all of the text, as Ctrl+L does.
+- **The ring** is two pixels wide, dark blue (`look::RING_COLOUR`, about 6.4 to 1 against white), with two pixels of clear space between it and the control, so that it stands out from a coloured button. It is drawn on the control that has the keyboard: a tab, a button, the address bar, the page. The room for it is round every control all the time, so nothing moves when it moves. The address bar also keeps Iced's own look for a field that has the cursor.
+- **Pressing.** Space or Enter presses the button that has the keyboard. Clicking a button puts the keyboard on it; clicking the page, or anywhere that is not a control, takes it out of the address bar (to the page); clicking the address bar puts it there.
+- **Why the window keeps its own idea of it.** Iced 0.14 can give the keyboard to a text field and to nothing else (`design/accessibility-route.md`, section 5.2), so `preck/shell/src/focus.rs` says where the keyboard is, `app.rs` draws the ring there and hands it to Iced's field when it is the address bar, and Iced is not patched. `focus.rs` knows nothing of Iced, so its tests press the keys themselves.
+- **The accessibility tree follows.** The node of the control that has the keyboard is the one the tree reports as focused (`State::focus`, `access::node_of`), so UI Automation says the same as the ring shows. Every control that Tab stops at says it can take the keyboard (the action `Focus`), and an assistive tool that asks for the keyboard to be put on one gets it.
+- **Not there:** the keys do not reach the page, because the window passes no keyboard to the engine yet (see [What is there and what is not](#what-is-there-and-what-is-not)). Tab from the page therefore always leaves it, and a page with its own links and fields cannot be tabbed through. The row of tabs stops at every tab; one stop for the whole row, with the arrow keys inside it, is for when there are tabs to choose between.
+
+The ring on each control, as the self-check saw it (one picture for each stop of Tab, taken in a virtual display on Linux; the picture of the address bar has all of its text selected, as F6 and Ctrl+L leave it):
+
+| Tab | Back | Forward |
+| --- | --- | --- |
+| ![The tab has a blue ring round it.](images/shell-focus-tab.png) | ![Back has a blue ring round it.](images/shell-focus-back.png) | ![Forward has a blue ring round it.](images/shell-focus-forward.png) |
+
+| Reload | Address bar | Page |
+| --- | --- | --- |
+| ![Reload has a blue ring round it.](images/shell-focus-reload.png) | ![The address bar has a blue ring round it.](images/shell-focus-address.png) | ![The page has a blue ring round it.](images/shell-focus-page.png) |
 
 ### The self-check and the screenshot
 
@@ -130,7 +156,9 @@ The keys work while the cursor is in the address bar as well as outside it. Alt+
 target/debug/preck-shell --check --screenshot shell.png
 ```
 
-`--check` opens the window and does what a person would: it waits for the first of two test pages (`preck/shell/tests/pages/`), puts the address of the second in the address bar and submits it, goes back, goes forward and reloads, and then does what Ctrl+L does, so that the address bar has the focus. After each step it compares what the engine reports with what the step should have caused (the address, that Back and Forward are possible, that a reload ran the page again: each test page puts a new random number in its title every time it runs). It prints one line per step, and the exit code is 0 when every step did what it should, 1 otherwise (also after 120 seconds). `--screenshot FILE` saves a PNG of the window when the check has finished (with the focus in the address bar, and the panel over the page, because the check asks for both just before), and without `--check` it saves one once the page given has loaded.
+`--check` opens the window and does what a person would: it waits for the first of two test pages (`preck/shell/tests/pages/`), puts the address of the second in the address bar and submits it, goes back, goes forward and reloads. It then types the address of the first page again, so that the history has three pages and the second one has both Back and Forward, and goes back to it. Then it presses **Tab** through every control, from the page round to the page, then Shift+Tab once and F6 twice, and finally does what Ctrl+L does, so that the address bar has the keyboard. After each step it compares what the engine reports, or where the window says the keyboard is, with what the step should have caused (the address, that Back and Forward are possible, that a reload ran the page again: each test page puts a new random number in its title every time it runs; that Tab went to the control it should). It prints one line per step, and the exit code is 0 when every step did what it should, 1 otherwise (also after 120 seconds).
+
+`--screenshot FILE` saves a PNG of the window when the check has finished (with the keyboard in the address bar, and the panel over the page, because the check asks for both just before), and without `--check` it saves one once the page given has loaded. With `--check` it also saves **one PNG for each control that Tab stops at**, named for it, so that the ring is on record on every control: `shell.png` gives `shell-tab.png`, `shell-back.png`, `shell-forward.png`, `shell-reload.png`, `shell-address.png` and `shell-page.png`. They are the pictures under [Keyboard focus](#keyboard-focus).
 
 On a machine with no screen, use a virtual display:
 
@@ -140,17 +168,34 @@ xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --scree
 
 ```console
 $ xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot shell.png
-ok: the first page loaded: Page one 0.913517
-ok: the typed address loaded: Page two 0.222825
+ok: the first page loaded: Page one 0.100476
+ok: the typed address loaded: Page two 0.032207
 ok: back returned to the first page
 ok: forward returned to the second page
-ok: reload ran the page again: Page two 0.897433
-ok: the accessibility tree has a node for each of the 7 controls
+ok: reload ran the page again: Page two 0.511560
+ok: the first page's address, typed again, loaded
+ok: back from the third page: both Back and Forward are possible
+ok: Tab moved the keyboard to the tab
+ok: a screenshot of the window, 1100x800 pixels, is in shell-tab.png
+ok: Tab moved the keyboard to the Back button
+ok: a screenshot of the window, 1100x800 pixels, is in shell-back.png
+ok: Tab moved the keyboard to the Forward button
+ok: a screenshot of the window, 1100x800 pixels, is in shell-forward.png
+ok: Tab moved the keyboard to the Reload button
+ok: a screenshot of the window, 1100x800 pixels, is in shell-reload.png
+ok: Tab moved the keyboard to the address field
+ok: a screenshot of the window, 1100x800 pixels, is in shell-address.png
+ok: Tab moved the keyboard to the page
+ok: a screenshot of the window, 1100x800 pixels, is in shell-page.png
+ok: Shift+Tab moved the keyboard to the address field
+ok: F6 moved the keyboard to the page
+ok: F6 moved the keyboard to the address field
 ok: a screenshot of the window, 1100x800 pixels, is in shell.png
+ok: the accessibility tree has a node for each of the 7 controls
 preck-shell: the check passed
 ```
 
-The check sends the same commands that the address bar's Enter key, the three buttons and the keys send. It does not click. A real mouse and keyboard were also tried, once, in the virtual display with `xdotool`: see [Where it was tested](#where-it-was-tested).
+The check sends the same commands that the address bar's Enter key, the three buttons and the keys send, and presses Tab, Shift+Tab and F6 in the window's own handling of keys. It does not click. A real mouse and keyboard were also tried, once, in the virtual display with `xdotool`: see [Where it was tested](#where-it-was-tested).
 
 The automated checks run it, in the Linux job in a virtual display.
 
@@ -183,36 +228,44 @@ What the tree holds, for the window as it opens (the control types are those of 
 | The page | Page | Image | Image | a picture, which is all the window knows of it |
 | The panel over the page | Status | Status | StatusBar | a polite live region; its text is a child, and is there only while the panel is shown |
 
-**What is checked.** The tests of `access.rs` read the tree back with AccessKit's own reader, the library every adapter reads a tree with. They fail when a control of `strings::CONTROLS` has no node with its role (and, except for a tab, its name), when a button has no node, when a node that a person meets has no name, or when a command has neither a button nor a note that it has none. `preck-shell --check` makes the tree from the live window at its end and fails if a control has no node. On Windows, `uia-dump` (the UI Automation client of the trial, `design/accessibility-route/probe/src/bin/uia-dump.rs`) reads what UI Automation sees: see [the dump](#the-dump-from-the-windows-runner).
+**What is checked.** The tests of `access.rs` read the tree back with AccessKit's own reader, the library every adapter reads a tree with. They fail when a control of `strings::CONTROLS` has no node with its role (and, except for a tab, its name), when a button has no node, when a node that a person meets has no name, or when a command has neither a button nor a note that it has none. The tests of `focus.rs` press Tab, Shift+Tab, F6 and Ctrl+L as the window receives them and follow where the keyboard goes, and those of `access.rs` read the tree back to see that the node it calls focused is the control that has the keyboard, and that every control Tab stops at offers the focus action. `preck-shell --check` makes the tree from the live window at its end and fails if a control has no node, and, before that, presses Tab through every control of the live window and fails if the keyboard is not where it should be (see [the self-check](#the-self-check-and-the-screenshot)). On Windows, `uia-dump` (the UI Automation client, `preck/uia-check`, which began as the trial's `design/accessibility-route/probe/src/bin/uia-dump.rs`) reads what UI Automation sees, in every pull request: the step "Read the window through UI Automation" of the Windows check compares the names and types of the window's controls with `preck/shell/uia-expected-tree.txt` and fails, naming the control, if one lost its name or its type (issue #120, [`checks.md`](checks.md#the-windows-tree-of-the-browser-window)). Since issue #117 it also moves the keyboard from outside and fails if the tree does not say it is where the window put it. If you change a name or a role on purpose, change that file in the same pull request. See also [the dump](#the-dump-from-the-windows-runner).
 
-**What is not there yet,** because each is another piece of work in `design/accessibility-route.md` (section 5.3):
+**What is not there yet,** because each is another piece of work in `design/accessibility-route.md` (section 5.3). (Piece 3, keyboard focus, is done: [Keyboard focus](#keyboard-focus).)
 
-- Keyboard focus for every control (piece 3). The tree says the window has the keyboard, in one place (`access::FOCUS`), and the buttons offer no focus action.
 - The address bar's caret and selection, and typing into it from outside (piece 4). The tree holds its text and its value, nothing more.
 - The page (piece 5). The node named Page is where Servo's tree of the page will hang, and `bridge::publish` takes a list of updates so that the page's trees can follow the window's.
-- A check that stays (piece 6, issue #120). The dump below is from a run on a branch, not from a step of the checks.
+- The check that the tree stays right is a step of the Windows check now (piece 6, issue #120). What it does not cover is the page: the census rule (no password characters, no hidden text) has its hook there, and is run on the window only until the page's tree is joined on (piece 5). The dump below is the one from the trial run on a branch.
 - Nobody has listened to a screen reader read this. What the dump shows is what UI Automation offers, not what NVDA or Narrator say ([section 8 of the route](design/accessibility-route.md#8-what-a-person-has-to-try-by-hand)).
 
 ### The dump from the Windows runner
 
-The trial of the route has a UI Automation client, `uia-dump`, that reads a window as a screen reader would. This is what it found in the window of `preck-shell` on GitHub's `windows-2022` runner (run [48668227152](https://github.com/Preckster/project-sisu/actions/runs/48668227152), a throwaway branch that is the code of this change plus one step that reads the window; the whole output is [`design/accessibility-route/results/shell-uia.txt`](design/accessibility-route/results/shell-uia.txt)). The system's own title bar is left out; the window opened on `about:blank`, so Back and Forward have nowhere to go. Positions and sizes are cut from the lines.
+The trial of the route has a UI Automation client, `uia-dump`, that reads a window as a screen reader would. This is what it found in the window of `preck-shell` on GitHub's `windows-2022` runner (run [48702288840](https://github.com/Preckster/project-sisu/actions/runs/48702288840), a throwaway branch that is the code of the change for issue #117 plus one step that reads the window; the whole output is [`design/accessibility-route/results/shell-uia.txt`](design/accessibility-route/results/shell-uia.txt), which replaces the dump of issue #116). The system's own title bar is left out; the window opened on `about:blank`, so Back and Forward have nowhere to go. Positions and sizes are cut from the lines.
 
 ```text
-Window "Preck" said-as="region" aria-role="region" focusable HAS-KEYBOARD
+Window "Preck" said-as="region" aria-role="region"
   Tab "Tabs" said-as="tab" aria-role="tablist"
-    TabItem "New tab" said-as="tab item" aria-role="tab" patterns=[SelectionItem=true]
+    TabItem "New tab" said-as="tab item" aria-role="tab" focusable patterns=[SelectionItem=true]
   ToolBar "Navigation" said-as="tool bar" aria-role="toolbar"
     Button "Back" said-as="button" aria-role="button" disabled
     Button "Forward" said-as="button" aria-role="button" disabled
-    Button "Reload" said-as="button" aria-role="button" patterns=[Invoke]
-    Edit "Address" said-as="edit" aria-role="textbox" patterns=[Value="about:blank", Text text="about:blank"]
-  Image "Page" said-as="image" aria-role="img"
+    Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke]
+    Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="about:blank", Text text="about:blank"]
+  Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD
   StatusBar "Status" said-as="status" aria-role="status" live=polite
 ```
 
-The client then checked nine things, and all passed: a `Tab` named "Tabs", a `TabItem` named "New tab", a `ToolBar` named "Navigation", a `Button` named "Back", "Forward" and "Reload", an `Edit` named "Address", an `Image` named "Page" and a `StatusBar` named "Status". Each is a name and a type as a screen reader pairs them: "Back, button", "Address, edit". It also pressed Reload through the Invoke pattern, and the window logged `an assistive tool pressed "navigation.reload"`, so a request from outside reaches the window's own command. Iced is Iced 0.14.0 from crates.io, as in `Cargo.lock`, with no `[patch]` entry.
+The client then checked nine things, and all passed: a `Tab` named "Tabs", a `TabItem` named "New tab", a `ToolBar` named "Navigation", a `Button` named "Back", "Forward" and "Reload", an `Edit` named "Address", an `Image` named "Page" and a `StatusBar` named "Status". Each is a name and a type as a screen reader pairs them: "Back, button", "Address, edit". Iced is Iced 0.14.0 from crates.io, as in `Cargo.lock`, with no `[patch]` entry.
 
-Two things in it are not the window's doing. The window itself comes out as a "region", as it did for the trial's probe and for servoshell: AccessKit's Windows adapter gives a window that role. And the page is an image because nothing is joined on yet (piece 5).
+**Where the keyboard is** (issue #117). `HAS-KEYBOARD` is on the page, because a window opens with the keyboard there. Every control that Tab stops at is `focusable`; the two buttons that cannot be pressed on a blank page are not, and Tab skips them. The client then moved the keyboard and asked UI Automation where it was each time, in two ways:
+
+| What moved the keyboard | Where UI Automation said it was |
+| --- | --- |
+| `uia-dump focus` (UI Automation's `SetFocus`, which AccessKit turns into the action `Focus`, and the window logged `an assistive tool moved the keyboard to …`) | Reload, then Address, then the tab "New tab", then Page |
+| Real key presses sent to the runner's desktop (`SendKeys`), starting with the keyboard on Reload | Tab: Address. Tab: Page (the end, and Back and Forward are skipped). Shift+Tab: Address. F6: Page |
+
+So the node that the tree calls focused followed the keyboard every time, with real keys as well as with the request of an assistive tool. A screen reader's own announcement of the move is not tested: nobody has listened to one.
+
+Two things in the dump are not the window's doing. The window itself comes out as a "region", as it did for the trial's probe and for servoshell: AccessKit's Windows adapter gives a window that role. And the page is an image because nothing is joined on yet (piece 5).
 
 ## How the page gets into the window
 
@@ -267,7 +320,7 @@ On a machine with a graphics card the engine's side of the copy would be a GPU r
 | | |
 | --- | --- |
 | **There** | A window with an address bar, Back, Forward and Reload. Loading an address typed in the bar. The page's title in the window's title bar. The address bar follows links and redirects. Pointer movement, clicks and the wheel on the page. The page is resized with the window. The window's scale factor (HiDPI) is passed to the engine. A self-check and a screenshot (`--check`, `--screenshot`), a report of the copy's cost (`--stats`). Commands with the keys of the table above. A list of tabs, one long, with the page, address and title in the tab. A panel drawn over the page. The words "Not secure" for an `http:` address. |
-| **Not there: input** | The keyboard on the page (typing into forms, shortcuts), IME and composition, the clipboard, drag and drop, touch, gamepads (the engine has them; the window does not pass them on). Moving the focus with Tab between the buttons, the address bar and the page, and F6 between the interface and the page (F6 puts the cursor in the address bar, and no key moves it into the page); clicking the page does not take the focus out of the address bar. |
+| **Not there: input** | The keyboard on the page (typing into forms, shortcuts), IME and composition, the clipboard, drag and drop, touch, gamepads (the engine has them; the window does not pass them on). Tab and F6 move the keyboard between the controls of the window and the page (see [Keyboard focus](#keyboard-focus)), but no key reaches the page itself. |
 | **Not there: windows and parts** | More than one tab (the list is there, and holds one), more than one window, and pages that ask for a new window (`target="_blank"`, `window.open`; they are ignored). Dialogs (`alert`, `confirm`, file pickers, colour pickers, the `<select>` drop-down, context menus, permission prompts, sign-in prompts). Downloads, bookmarks, history list, settings, find in page, zoom, fullscreen. |
 | **Not there: feedback** | A stop button (the engine has no call for it) and a loading indicator that moves: only the words "Loading..." in the panel. The pointer's shape over links and text. The page's icon. A message for a page that failed to load (the engine's own error page is shown). |
 | **Not there: search** | A word that is not an address is refused. There is no search engine, and choosing one is the owner's decision. |
@@ -287,7 +340,7 @@ Some small things were done now so that the interface that follows does not have
 - **Sizes in one place** (`look.rs`).
 - **The interface sends nothing.** The only network requests the program makes are those the engine makes for the page that was asked for: the address typed, the one given on the command line, and what that page loads. The window has no icon service, no suggestions, no search and no check for updates; the package has no HTTP client of its own (its dependencies are Iced, the engine, and image, url, dpi and tempfile). `preck-shell` with no address opens `about:blank`.
 - **The address bar** selects all of its text when it gets the focus from a command, says "Not secure" for `http:` and refuses a word that is not an address with a message (no search).
-- **Not done:** the input method (IME) in the address bar was not tried, and Iced's support for it is new; the focus order between the controls and the page; light and dark themes; a custom title bar was left out on purpose.
+- **Not done:** the input method (IME) in the address bar was not tried, and Iced's support for it is new; keys on the page (so Tab cannot go through a page's own links); light and dark themes; a custom title bar was left out on purpose.
 
 ## Where it was tested
 
@@ -301,7 +354,8 @@ Some small things were done now so that the interface that follows does not have
 | Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request (on every commit of the pull request; the last one before the merge with `dev` of 10 December 2026 was run 48535463032 for Linux and 48535462987 for Windows, and each later commit has its own runs) | All six checks passed. `preck-shell` built on both (without `--use-crown`, see [Building](#linux)), and its unit tests passed on both. |
 | The self-check | The Linux check (in `xvfb-run`) and the Windows check (on the runner's own desktop session, with no virtual display) | Passed on both: the five steps and the screenshot, 1100x800. **So the window opened, loaded pages and went back, forward and reloaded on Windows, with the engine drawing in software.** What the Windows run does not show is a person's mouse and keyboard, and a real graphics card. |
 | The Windows download (issue #122) | Two trial runs of the Windows check on a branch (run 48628292808, and run 48647563265 for the licence files), with the upload switched on for that branch | Both programs ran from the collected copy, with a bare `PATH`: `servoshell.exe` exited with code 0 on the self-closing page and `preck-shell.exe --check` passed. The first artefact was 223,196,299 bytes (123 files); the one with the licence files is 223,353,720 bytes, and 699,941,136 bytes unpacked in 147 files. A push to `dev` itself could not be tried before the merge. |
-| The accessibility tree (issue #116): the window's controls as UI Automation sees them | A Windows run (48668227152) of a throwaway branch: the code of this change plus a step that starts `preck-shell.exe` and reads its window with `uia-dump` | Every control was found by name and type, and pressing Reload from outside reached the window ([the dump](#the-dump-from-the-windows-runner)). On Linux, the self-check makes the tree from the live window and finds a node for each control. **Not tested:** what NVDA or Narrator say, and anything that needs the keyboard focus, the address bar's caret or the page (pieces 3 to 5). |
+| The accessibility tree (issue #116): the window's controls as UI Automation sees them | A Windows run (48668227152) of a throwaway branch: the code of this change plus a step that starts `preck-shell.exe` and reads its window with `uia-dump` | Every control was found by name and type, and pressing Reload from outside reached the window. On Linux, the self-check makes the tree from the live window and finds a node for each control. **Not tested:** what NVDA or Narrator say, and anything that needs the address bar's caret or the page (pieces 4 and 5). |
+| Keyboard focus (issue #117): Tab, Shift+Tab and F6 through every control, a ring on each, and the tree's focused node | 21 more unit tests of `cargo test -p preck-shell --no-default-features` (68 in all), which press the keys and read the tree back; the self-check in a virtual display on Debian 13, which presses Tab through the live window and takes a picture at each stop ([Keyboard focus](#keyboard-focus)); a real mouse and keyboard (`xdotool`) on the window in the same virtual display, with a picture after each step; a Windows run (48702288840) of a throwaway branch, which moved the keyboard with UI Automation and with real key presses ([the dump](#the-dump-from-the-windows-runner)) | The unit tests pass, and fail when the order is changed, when F6 does nothing or when the tree always names the page (each tried once). The self-check passed on Linux and on Windows, with the ring on all six controls in the Linux pictures. With `xdotool`: a click on the address bar put the ring and the cursor there, and typing (a space too) went into it; Tab left it for the page and typed nothing; a click on Reload put the ring on Reload; a click on the page, and a click on an empty part of the window while the address bar had the keyboard, put the ring on the page; Shift+Tab then went to the address bar (all its text selected) and F6 to the page. On Windows, UI Automation reported the keyboard on the control the ring is on after each move, from outside and with Tab, Shift+Tab and F6. **Not tested:** what a screen reader says when the keyboard moves, the ring on a high-contrast theme, at a scale above 1 or on Wayland, and Windows with a mouse. |
 | **Not tested** | A real screen, a graphics card, Wayland, a HiDPI display, macOS, Windows by hand, and the download on a real Windows machine (SmartScreen, an unpacked folder double-clicked). | |
 
 ## Changes outside `preck/shell`
@@ -327,7 +381,7 @@ None has been opened. They are in the order that I would do them.
 5. **Measure the copy in a release build, on real hardware**, at 1080p and 4K, and put the figures in this page.
 6. **HiDPI, zoom and the pointer's shape**, tested on a screen with a scale factor above 1.
 7. **Loading feedback**: stop, a progress indicator, the page's icon, a message for failed loads.
-8. **The address bar up to the address-field specification** ([`design/ux/address-field.md`](design/ux/address-field.md), issue #74): the differences are listed under [Using it](#using-it). Then, with it, **focus handling**: Tab and F6 moving the focus between the buttons, the address bar and the page, a focus ring on the buttons, and a click on the page taking the focus out of the address bar. (The keys Ctrl+L, Ctrl+R, F5, Alt+Left and Alt+Right are already there.)
+8. **The address bar up to the address-field specification** ([`design/ux/address-field.md`](design/ux/address-field.md), issue #74): the differences are listed under [Using it](#using-it). (Focus handling, which was listed here, is done: [Keyboard focus](#keyboard-focus).)
 9. **Run the self-check on Wayland and macOS.** (It runs on X11 and on Windows in the checks.)
 10. **Remove the five `deny.toml` entries** as Iced and Servo come to the same versions (the HarfBuzz to HarfRust swap, issue #53, touches `harfrust` and `font-types`).
 

@@ -28,6 +28,16 @@ pub enum Command {
     /// Browsers also stop loading on this key. Servo's embedding API has no call to stop a load,
     /// so that half is not there (`docs/shell.md`).
     Cancel,
+    /// Move the keyboard to the next control of the window (Tab), after the last one to the
+    /// first.
+    NextControl,
+    /// Move the keyboard to the previous control (Shift+Tab).
+    PreviousControl,
+    /// Move the keyboard between the interface and the page (F6).
+    SwitchPane,
+    /// Press the button that has the keyboard (Space; Enter does the same, and is also
+    /// [`Command::GoToAddress`] in the address field).
+    PressFocused,
 }
 
 /// A key that is not a letter or a digit.
@@ -39,15 +49,19 @@ pub enum Key {
     Right,
     Enter,
     Escape,
+    Tab,
+    Space,
     F5,
     F6,
 }
 
-/// A key with the modifiers that must be held down with it.
+/// A key with the modifiers that must be held down with it, and only those: Ctrl+L is not
+/// Ctrl+Shift+L.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shortcut {
     pub ctrl: bool,
     pub alt: bool,
+    pub shift: bool,
     pub key: Key,
 }
 
@@ -55,6 +69,7 @@ const fn plain(key: Key) -> Shortcut {
     Shortcut {
         ctrl: false,
         alt: false,
+        shift: false,
         key,
     }
 }
@@ -63,6 +78,7 @@ const fn ctrl(key: Key) -> Shortcut {
     Shortcut {
         ctrl: true,
         alt: false,
+        shift: false,
         key,
     }
 }
@@ -71,6 +87,16 @@ const fn alt(key: Key) -> Shortcut {
     Shortcut {
         ctrl: false,
         alt: true,
+        shift: false,
+        key,
+    }
+}
+
+const fn shift(key: Key) -> Shortcut {
+    Shortcut {
+        ctrl: false,
+        alt: false,
+        shift: true,
         key,
     }
 }
@@ -79,18 +105,26 @@ const BACK_KEYS: [Shortcut; 1] = [alt(Key::Left)];
 const FORWARD_KEYS: [Shortcut; 1] = [alt(Key::Right)];
 const RELOAD_KEYS: [Shortcut; 2] = [plain(Key::F5), ctrl(Key::Char('r'))];
 const GO_KEYS: [Shortcut; 1] = [plain(Key::Enter)];
-const FOCUS_KEYS: [Shortcut; 3] = [ctrl(Key::Char('l')), alt(Key::Char('d')), plain(Key::F6)];
+const FOCUS_KEYS: [Shortcut; 2] = [ctrl(Key::Char('l')), alt(Key::Char('d'))];
 const CANCEL_KEYS: [Shortcut; 1] = [plain(Key::Escape)];
+const NEXT_KEYS: [Shortcut; 1] = [plain(Key::Tab)];
+const PREVIOUS_KEYS: [Shortcut; 1] = [shift(Key::Tab)];
+const SWITCH_KEYS: [Shortcut; 1] = [plain(Key::F6)];
+const PRESS_KEYS: [Shortcut; 1] = [plain(Key::Space)];
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 6] = [
+    pub const ALL: [Command; 10] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
         Command::GoToAddress,
         Command::FocusAddress,
         Command::Cancel,
+        Command::NextControl,
+        Command::PreviousControl,
+        Command::SwitchPane,
+        Command::PressFocused,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -102,6 +136,10 @@ impl Command {
             Command::GoToAddress => "address.go",
             Command::FocusAddress => "address.focus",
             Command::Cancel => "address.cancel",
+            Command::NextControl => "focus.next",
+            Command::PreviousControl => "focus.previous",
+            Command::SwitchPane => "focus.switch",
+            Command::PressFocused => "focus.press",
         }
     }
 
@@ -114,6 +152,10 @@ impl Command {
             Command::GoToAddress => strings::GO,
             Command::FocusAddress => strings::FOCUS_ADDRESS,
             Command::Cancel => strings::CANCEL,
+            Command::NextControl => strings::NEXT_CONTROL,
+            Command::PreviousControl => strings::PREVIOUS_CONTROL,
+            Command::SwitchPane => strings::SWITCH_PANE,
+            Command::PressFocused => strings::PRESS_FOCUSED,
         }
     }
 
@@ -126,6 +168,10 @@ impl Command {
             Command::GoToAddress => &GO_KEYS,
             Command::FocusAddress => &FOCUS_KEYS,
             Command::Cancel => &CANCEL_KEYS,
+            Command::NextControl => &NEXT_KEYS,
+            Command::PreviousControl => &PREVIOUS_KEYS,
+            Command::SwitchPane => &SWITCH_KEYS,
+            Command::PressFocused => &PRESS_KEYS,
         }
     }
 
@@ -154,6 +200,8 @@ impl Shortcut {
             Key::Right => "Right".to_string(),
             Key::Enter => "Enter".to_string(),
             Key::Escape => "Escape".to_string(),
+            Key::Tab => "Tab".to_string(),
+            Key::Space => "Space".to_string(),
             Key::F5 => "F5".to_string(),
             Key::F6 => "F6".to_string(),
         };
@@ -163,6 +211,9 @@ impl Shortcut {
         }
         if self.alt {
             text.push_str("Alt+");
+        }
+        if self.shift {
+            text.push_str("Shift+");
         }
         text.push_str(&key);
         text
@@ -198,7 +249,14 @@ mod tests {
 
     #[test]
     fn the_keys_of_firefox_and_chrome_are_there() {
-        let find = |ctrl, alt, key| Command::for_shortcut(Shortcut { ctrl, alt, key });
+        let find = |ctrl, alt, key| {
+            Command::for_shortcut(Shortcut {
+                ctrl,
+                alt,
+                shift: false,
+                key,
+            })
+        };
         assert_eq!(
             find(true, false, Key::Char('l')),
             Some(Command::FocusAddress)
@@ -207,14 +265,40 @@ mod tests {
             find(false, true, Key::Char('d')),
             Some(Command::FocusAddress)
         );
-        assert_eq!(find(false, false, Key::F6), Some(Command::FocusAddress));
+        assert_eq!(find(false, false, Key::F6), Some(Command::SwitchPane));
         assert_eq!(find(false, true, Key::Left), Some(Command::Back));
         assert_eq!(find(false, true, Key::Right), Some(Command::Forward));
         assert_eq!(find(false, false, Key::F5), Some(Command::Reload));
         assert_eq!(find(true, false, Key::Char('r')), Some(Command::Reload));
         assert_eq!(find(false, false, Key::Escape), Some(Command::Cancel));
         assert_eq!(find(false, false, Key::Enter), Some(Command::GoToAddress));
+        assert_eq!(find(false, false, Key::Tab), Some(Command::NextControl));
+        assert_eq!(find(false, false, Key::Space), Some(Command::PressFocused));
         assert_eq!(find(false, false, Key::Char('x')), None);
+    }
+
+    #[test]
+    fn shift_tab_is_the_other_way_and_shift_changes_no_other_key() {
+        let with_shift = |key| {
+            Command::for_shortcut(Shortcut {
+                ctrl: false,
+                alt: false,
+                shift: true,
+                key,
+            })
+        };
+        assert_eq!(with_shift(Key::Tab), Some(Command::PreviousControl));
+        // Ctrl+Shift+L is not Ctrl+L, and Shift+F6 is not F6.
+        assert_eq!(with_shift(Key::F6), None);
+        assert_eq!(
+            Command::for_shortcut(Shortcut {
+                ctrl: true,
+                alt: false,
+                shift: true,
+                key: Key::Char('l'),
+            }),
+            None
+        );
     }
 
     #[test]
@@ -233,5 +317,9 @@ mod tests {
         assert_eq!(Command::Back.hint(), "Back (Alt+Left)");
         assert_eq!(Command::Reload.hint(), "Reload (F5)");
         assert_eq!(Command::FocusAddress.hint(), "Go to the address (Ctrl+L)");
+        assert_eq!(
+            Command::PreviousControl.hint(),
+            "Go to the previous control (Shift+Tab)"
+        );
     }
 }
