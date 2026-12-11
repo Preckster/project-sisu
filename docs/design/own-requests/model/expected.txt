@@ -2,7 +2,7 @@
 == Section 3.2: the three requests ==
 | # | Name | What is fetched | Address | When | Made only with |
 | --- | --- | --- | --- | --- | --- |
-| O1 | The index | One small signed file that says which version of the browser and which lists file are the newest. It is the same file for everybody | `https://updates.example.org/v1/index` | About once a day while the browser runs, at a moment drawn at random: not within 24 hours of a check that worked, and at most four tries in 24 hours (UW2 to UW5); and when the person presses "Check now" | either switch on, or "Check now" |
+| O1 | The index | One small signed file that says which version of the browser and which lists file are the newest. It is the same file for everybody | `https://updates.example.org/v1/index` | About once a day while the browser runs, at a moment drawn at random: not within 24 hours of a check that worked, and at most four tries of its own in 24 hours (UW2 to UW5); and when the person presses "Check now" | either switch on, or "Check now" |
 | O2 | The lists file | One file that holds all the blocker's lists, built by the makers | `https://updates.example.org/v1/lists/{SHA-256 of the file}` | Straight after the index, if the index names a lists file other than the one the browser holds | `blocking.update_lists` on |
 | O3 | The package | The newer version of the browser, for this kind of computer | `https://updates.example.org/v1/packages/{name of the file}` | Straight after the index, if the index names a version newer than the one that is running | `updates.automatic` on, or "Check now" |
 
@@ -95,21 +95,26 @@ Connection: close
 | 10 | A package that is shorter than the index says | no | Its length is not the one the index names (UV5) |
 
 == Section 7.2: worked days ==
-| # | What happens | Last check that worked | The next request for the index | Why |
-| --- | --- | --- | --- | --- |
-| 1 | The first-run screen has been open for two hours | never | none | The first-run screen is not finished: no request of any kind (UR5) |
-| 2 | The screen is finished on Monday at 09:00; the browser has never checked | never | Mon 09:40 | A check is due: 10 to 70 minutes after the start, never at that moment itself (UW3) |
-| 3 | That check worked, and the browser stays open | Mon 09:40 | Tue 11:10 | 24 hours after a check that worked, plus up to 6 hours drawn at random (UW2) |
-| 4 | The browser was closed on Monday evening and is started on Tuesday at 08:00 | Mon 09:40 | Tue 12:40 | Less than 24 hours since the last check: the next is 24 hours after it, plus up to 6 hours (UW2) |
-| 5 | It is started on Wednesday at 08:00, and has not checked since Monday | Mon 09:40 | Wed 08:16 | A check is due: 10 to 70 minutes after the start, never at that moment itself (UW3) |
-| 6 | It is started on Friday at 18:00 for a few minutes, and has not checked since Monday | Mon 09:40 | Fri 18:03 | No check for more than 72 hours: 1 to 5 minutes after the start (UW4) |
-| 7 | The check of Wednesday 08:16 fails: there is no network | Mon 09:40 | Wed 09:46 | A failed check is tried again 1 to 2 hours later (UW5) |
-| 8 | The fourth try of that day fails as well, at 13:10 | Mon 09:40 | Thu 13:10 | Four tries in 24 hours failed: the next is a day later (UW5) |
-| 9 | Both switches are off, and the browser runs all week | Mon 09:40 | none | Both switches are off: no own request at all (UO4) |
-| 10 | The person presses "Check now" on Tuesday at 15:00 | Tue 11:10 | Tue 15:00 | The person asked: the same request, at once (UW6) |
-| 11 | The computer wakes on Thursday at 07:00 with the browser open; the last check was on Tuesday | Tue 15:00 | Thu 08:04 | A check is due: 10 to 70 minutes after the computer wakes, never at that moment itself (UW3) |
-| 12 | Both switches were off; the person turns one on, on Saturday at 10:00 | never | Sat 10:10 | A check is due: 10 to 70 minutes after the switch is turned on, never at that moment itself (UW3) |
-| 13 | The host cannot be reached all Wednesday, four tries have failed, and the browser is started again at 16:00 | Mon 09:40 | Thu 08:46 | Four tries were made in the last 24 hours: the next waits until the oldest of them is a day old (UW5) |
+| # | What happens | Last check that worked | Draw | The next request for the index | Why |
+| --- | --- | --- | --- | --- | --- |
+| 1 | The first-run screen has been open for two hours | never | 0.5 | none | The first-run screen is not finished: no request of any kind (UR5) |
+| 2 | The screen is finished on Monday at 09:00; the browser has never checked | never | 0.5 | Mon 09:40 | A check is due: 10 to 70 minutes after the first-run screen is finished, never at that moment itself (UW3) |
+| 3 | That check worked, and the browser stays open | Mon 09:40 | 0.25 | Tue 11:10 | 24 hours after a check that worked, plus up to 6 hours drawn at random (UW2) |
+| 4 | The browser was closed on Monday evening and is started on Tuesday at 08:00 | Mon 09:40 | 0.5 | Tue 12:40 | Less than 24 hours since the last check that worked: the next is 24 hours after it, plus up to 6 hours (UW2) |
+| 5 | It is started on Wednesday at 08:00, and has not checked since Monday | Mon 09:40 | 0.1 | Wed 08:16 | A check is due: 10 to 70 minutes after the start, never at that moment itself (UW3) |
+| 6 | It is started on Friday at 18:00 for a few minutes, and has not checked since Monday | Mon 09:40 | 0.5 | Fri 18:03 | No check for more than 72 hours: 1 to 5 minutes after the start (UW4) |
+| 7 | The check of Wednesday 08:16 fails: there is no network | Mon 09:40 | 0.5 | Wed 09:46 | A failed check is tried again 1 to 2 hours later (UW5) |
+| 8 | The fourth try of that day fails as well, at 13:10, and the browser stays open | Mon 09:40 | 0.5 | Thu 08:46 | The oldest of the last four tries is not yet a day old: the next waits until it is, plus up to an hour (UW5) |
+| 9 | Both switches are off, and the browser runs all week | Mon 09:40 | 0.5 | none | Both switches are off: no own request at all (UO4) |
+| 10 | The person presses "Check now" on Tuesday at 15:00 | Tue 11:10 | 0.5 | Tue 15:00 | The person asked: the same request, at once (UW6) |
+| 11 | The computer wakes on Thursday at 07:00 with the browser open; the last check was on Tuesday | Tue 15:00 | 0.9 | Thu 08:04 | A check is due: 10 to 70 minutes after the computer wakes, never at that moment itself (UW3) |
+| 12 | Both switches were off, and no check has ever worked; in a later run than that of the first-run screen the person turns one on, on Saturday at 10:00 | never | 0 | Sat 10:01 | No check has ever worked: 1 to 5 minutes after the switch is turned on (UW4) |
+| 13 | The same four tries have failed, and the browser is closed and started again on Wednesday at 16:00 | Mon 09:40 | 0.5 | Thu 08:46 | The oldest of the last four tries is not yet a day old: the next waits until it is, plus up to an hour (UW5) |
+| 14 | The screen was finished on Monday at 09:00 and the browser closed five minutes later; it is started again at 14:00, and has never checked | never | 0.5 | Mon 14:03 | No check has ever worked: 1 to 5 minutes after the start (UW4) |
+| 15 | The check of Wednesday 08:16 has failed, and the browser is closed and started again at 08:30 | Mon 09:40 | 0.5 | Wed 09:46 | The last try failed: the next is 1 to 2 hours after it, whether or not the browser was started again (UW5) |
+| 16 | The last check worked on Tuesday at 11:10; "Check now" is pressed at 15:00 with no network, and fails | Tue 11:10 | 0.25 | Wed 12:40 | Less than 24 hours since the last check that worked: the next is 24 hours after it, plus up to 6 hours (UW2) |
+| 17 | The computer's clock has been put back: it shows Monday 12:00, and the kept time of the last check is the Thursday after | Thu 10:00 | 0.5 | Tue 15:00 | The kept time of the last check lies later than the clock, and is taken as the present moment: the next is 24 hours later, plus up to 6 hours (UW8) |
+| 18 | The last check worked on Monday at 09:40, and the browser is started on Tuesday at 09:39, a minute before a check may be made again | Mon 09:40 | 0 | Tue 09:49 | The 24 hours since the last check that worked end within the wait after the start: the check waits those 10 to 70 minutes (UW2, UW3) |
 
 == Section 9.2: the switches ==
 | Automatic updates | Updating the lists | Nothing is newer | The lists are newer | The browser is newer | Both are newer |
@@ -175,7 +180,7 @@ Connection: close
 | # | Fact | Rules | Shown by |
 | --- | --- | --- | --- |
 | N1 | The browser makes three kinds of request on its own, all to one host of its makers: for the index, for the lists file and for a newer version. It makes no other request that neither a page nor the person asked for | UR1, UR3 | UT1, UT7 |
-| N2 | It asks for the index about once a day while it is running, at a moment drawn at random and never at the moment it starts. After a check that worked it does not ask again for 24 hours, unless the person presses "Check now". A check that failed is tried again, with at most four tries in 24 hours | UW2, UW3, UW5, UW6 | UT6 |
+| N2 | It asks for the index about once a day while it is running, at a moment drawn at random and never at the moment it starts. After a check that worked it does not ask again for 24 hours, unless the person presses "Check now". A check that failed is tried again, with at most four tries of its own in 24 hours | UW2, UW3, UW5, UW6 | UT6 |
 | N3 | The requests for the index and for the lists file are the same from every copy of the browser. The request for a newer version is the same from every copy on the same kind of computer. None holds an identifier, the version that is running, a language, a date, a setting, or anything else read from the profile | UC1, UC2, UC3 | UT1, UT2 |
 | N4 | No cookie is sent or kept. Nothing the host sends is kept, except the files themselves once they have been checked | UC4, UC6, UV2, UV5 | UT3, UT4 |
 | N5 | The host sees the internet (IP) address that each request comes from, and the time, as every server does | Section 8.1 | none: it is how the network works |
@@ -214,7 +219,8 @@ Connection: close
 == Check ==
 own requests: 3; header fields in each: 4; host: updates.example.org; user agent: {application}
 things that are never in a request: 19; found by the checker when put in on purpose: 19
-answers and files worked: 10; worked days: 13; cases of a start and a draw tried: 110
+answers and files worked: 10; worked days: 18; cases of a start and a draw tried: 198
+cases of a browser started again after failed tries: 158400; runs of three days with the host out of reach: 60, with 597 unasked tries in all
 switches: 56 combinations of mode, switches and situation, the same in both modes
 strings: 14; facts for the notice: 14; copies compared: 4
 all checks passed

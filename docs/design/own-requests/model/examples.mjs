@@ -30,6 +30,7 @@ import {
   parsed,
   rebuild,
   requestsOfOneCheck,
+  settle,
   text,
   throughPageLoading,
   wrap,
@@ -128,74 +129,196 @@ files.forEach(([what, file, named, expected], i) => {
 
 // ---------------------------------------------------------------------------
 section("Section 7.2: worked days");
-head("#", "What happens", "Last check that worked", "The next request for the index", "Why");
+head("#", "What happens", "Last check that worked", "Draw", "The next request for the index", "Why");
 const on = { "updates.automatic": "on", "blocking.update_lists": "on" };
 const off = { "updates.automatic": "off", "blocking.update_lists": "off" };
-const base = { screenFinished: true, settings: on, lastSuccess: null, tries: [] };
+const base = { screenFinished: true, firstRun: false, settings: on, lastSuccess: null, tries: [] };
+// The four tries of a Wednesday on which the host cannot be reached (rows 7, 8, 13 and 15).
+const WEDNESDAY = [at("Wed", 8, 16), at("Wed", 9, 46), at("Wed", 11, 20), at("Wed", 13, 10)];
+const monday = { ...base, lastSuccess: at("Mon", 9, 40) };
 const days = [
   ["The first-run screen has been open for two hours", { ...base, screenFinished: false }, "start", at("Mon", 9), 0.5, null],
-  ["The screen is finished on Monday at 09:00; the browser has never checked", base, "start", at("Mon", 9), 0.5, at("Mon", 9, 40)],
-  ["That check worked, and the browser stays open", { ...base, lastSuccess: at("Mon", 9, 40) }, "success", at("Mon", 9, 40), 0.25, at("Tue", 11, 10)],
-  ["The browser was closed on Monday evening and is started on Tuesday at 08:00", { ...base, lastSuccess: at("Mon", 9, 40) }, "start", at("Tue", 8), 0.5, at("Tue", 12, 40)],
-  ["It is started on Wednesday at 08:00, and has not checked since Monday", { ...base, lastSuccess: at("Mon", 9, 40) }, "start", at("Wed", 8), 0.1, at("Wed", 8, 16)],
-  ["It is started on Friday at 18:00 for a few minutes, and has not checked since Monday", { ...base, lastSuccess: at("Mon", 9, 40) }, "start", at("Fri", 18), 0.5, at("Fri", 18, 3)],
-  ["The check of Wednesday 08:16 fails: there is no network", { ...base, lastSuccess: at("Mon", 9, 40), tries: [at("Wed", 8, 16)] }, "failure", at("Wed", 8, 16), 0.5, at("Wed", 9, 46)],
-  [
-    "The fourth try of that day fails as well, at 13:10",
-    { ...base, lastSuccess: at("Mon", 9, 40), tries: [at("Wed", 8, 16), at("Wed", 9, 46), at("Wed", 11, 20), at("Wed", 13, 10)] },
-    "failure",
-    at("Wed", 13, 10),
-    0,
-    at("Thu", 13, 10),
-  ],
-  ["Both switches are off, and the browser runs all week", { ...base, settings: off, lastSuccess: at("Mon", 9, 40) }, "start", at("Tue", 8), 0.5, null],
+  ["The screen is finished on Monday at 09:00; the browser has never checked", base, "screen-finished", at("Mon", 9), 0.5, at("Mon", 9, 40)],
+  ["That check worked, and the browser stays open", monday, "success", at("Mon", 9, 40), 0.25, at("Tue", 11, 10)],
+  ["The browser was closed on Monday evening and is started on Tuesday at 08:00", monday, "start", at("Tue", 8), 0.5, at("Tue", 12, 40)],
+  ["It is started on Wednesday at 08:00, and has not checked since Monday", monday, "start", at("Wed", 8), 0.1, at("Wed", 8, 16)],
+  ["It is started on Friday at 18:00 for a few minutes, and has not checked since Monday", monday, "start", at("Fri", 18), 0.5, at("Fri", 18, 3)],
+  ["The check of Wednesday 08:16 fails: there is no network", { ...monday, tries: WEDNESDAY.slice(0, 1) }, "failure", at("Wed", 8, 16), 0.5, at("Wed", 9, 46)],
+  ["The fourth try of that day fails as well, at 13:10, and the browser stays open", { ...monday, tries: WEDNESDAY }, "failure", at("Wed", 13, 10), 0.5, at("Thu", 8, 46)],
+  ["Both switches are off, and the browser runs all week", { ...monday, settings: off }, "start", at("Tue", 8), 0.5, null],
   ["The person presses \"Check now\" on Tuesday at 15:00", { ...base, lastSuccess: at("Tue", 11, 10) }, "check-now", at("Tue", 15), 0.5, at("Tue", 15)],
   ["The computer wakes on Thursday at 07:00 with the browser open; the last check was on Tuesday", { ...base, lastSuccess: at("Tue", 15) }, "wake", at("Thu", 7), 0.9, at("Thu", 8, 4)],
-  ["Both switches were off; the person turns one on, on Saturday at 10:00", { ...base, lastSuccess: null }, "switched-on", at("Sat", 10), 0, at("Sat", 10, 10)],
+  ["Both switches were off, and no check has ever worked; in a later run than that of the first-run screen the person turns one on, on Saturday at 10:00", base, "switched-on", at("Sat", 10), 0, at("Sat", 10, 1)],
+  ["The same four tries have failed, and the browser is closed and started again on Wednesday at 16:00", { ...monday, tries: WEDNESDAY }, "start", at("Wed", 16), 0.5, at("Thu", 8, 46)],
+  ["The screen was finished on Monday at 09:00 and the browser closed five minutes later; it is started again at 14:00, and has never checked", base, "start", at("Mon", 14), 0.5, at("Mon", 14, 3)],
+  ["The check of Wednesday 08:16 has failed, and the browser is closed and started again at 08:30", { ...monday, tries: WEDNESDAY.slice(0, 1) }, "start", at("Wed", 8, 30), 0.5, at("Wed", 9, 46)],
   [
-    "The host cannot be reached all Wednesday, four tries have failed, and the browser is started again at 16:00",
-    { ...base, lastSuccess: at("Mon", 9, 40), tries: [at("Wed", 8, 16), at("Wed", 9, 46), at("Wed", 11, 20), at("Wed", 13, 10)] },
-    "start",
-    at("Wed", 16),
-    0.5,
-    at("Thu", 8, 46),
+    "The last check worked on Tuesday at 11:10; \"Check now\" is pressed at 15:00 with no network, and fails",
+    { ...base, lastSuccess: at("Tue", 11, 10), tries: [at("Tue", 11, 10), at("Tue", 15)] },
+    "failure",
+    at("Tue", 15),
+    0.25,
+    at("Wed", 12, 40),
   ],
+  ["The computer's clock has been put back: it shows Monday 12:00, and the kept time of the last check is the Thursday after", { ...base, lastSuccess: at("Thu", 10) }, "start", at("Mon", 12), 0.5, at("Tue", 15)],
+  ["The last check worked on Monday at 09:40, and the browser is started on Tuesday at 09:39, a minute before a check may be made again", monday, "start", at("Tue", 9, 39), 0, at("Tue", 9, 49)],
 ];
 days.forEach(([what, state, event, now, draw, expected], i) => {
   const result = nextCheck(state, event, now, draw);
   check(result.at === expected, `worked day ${i + 1} ends at ${clock(result.at)}, not at ${clock(expected)}`);
-  row(i + 1, what, clock(state.lastSuccess), result.at === null ? "none" : clock(result.at), result.why);
+  row(i + 1, cell(what), clock(state.lastSuccess), draw, result.at === null ? "none" : clock(result.at), result.why);
 });
 
-// What must hold for every draw (UW2 to UW5).
+// What must hold for every draw (UW2 to UW4).
 let draws = 0;
+const starts = [
+  { state: base, event: "screen-finished" }, // never checked, in the run of the first-run screen
+  { state: base, event: "start" }, // never checked, in a later run
+  { state: monday, event: "start" },
+];
 for (let d = 0; d <= 10; d += 1) {
   const draw = d / 10;
-  for (const last of [null, at("Mon", 9, 40)]) {
-    for (const now of [at("Mon", 10), at("Tue", 8), at("Wed", 8), at("Fri", 18), at("Sun", 23, 59)]) {
-      if (last !== null && now < last) continue;
+  for (const { state, event } of starts) {
+    const last = state.lastSuccess;
+    for (const now of [at("Mon", 10), at("Tue", 8), at("Tue", 9, 39), at("Wed", 8), at("Fri", 18), at("Sun", 23, 59)]) {
       draws += 1;
-      const state = { ...base, lastSuccess: last };
-      const result = nextCheck(state, "start", now, draw);
+      const result = nextCheck(state, event, now, draw);
       check(result.at - now >= 1, "a check at the very moment of a start");
-      const overdue = last !== null && now - last > TIMING.overdueAfter;
+      const overdue = last === null ? event !== "screen-finished" : now - last > TIMING.overdueAfter;
       if (!overdue) check(result.at - now >= 10, "a check sooner than 10 minutes after a start, though not overdue");
+      if (!overdue && last === null) check(result.at - now <= 70, "the first check of all comes later than 70 minutes after the first-run screen");
+      if (overdue) check(result.at - now <= 5, "a check that is long overdue, or was never made, waits longer than 5 minutes after a start");
       if (last !== null) check(result.at - last >= TIMING.period, "two automatic checks within 24 hours");
       const next = nextCheck(state, "success", now, draw);
       check(next.at - now >= TIMING.period && next.at - now <= TIMING.period + 6 * HOUR, "the check after one that worked is not 24 to 30 hours later");
     }
   }
 }
-// However often the browser is started while the host is down, no fifth try within 24 hours (UW5).
-{
-  const tries = [];
-  let now = at("Wed", 8);
-  for (let start = 0; start < 12; start += 1) {
-    const result = nextCheck({ ...base, lastSuccess: at("Mon", 9, 40), tries }, "start", now, (start % 11) / 10);
-    tries.push(result.at);
-    tries.sort((a, b) => a - b);
-    for (const t of tries) check(tries.filter((u) => u >= t && u - t < 24 * HOUR).length <= TIMING.triesInADay, "more than four tries within 24 hours");
-    now += 45;
+// In the run of the first-run screen, a waking or a switch does not make a copy that never checked overdue (UW4).
+for (const event of ["wake", "switched-on", "start"]) {
+  check(nextCheck({ ...base, firstRun: true }, event, at("Mon", 9, 5), 0).at - at("Mon", 9, 5) >= 10, "a check within 10 minutes, in the run of the first-run screen");
+}
+
+// Closing the browser and starting it again ends no wait early (UW5, UW8). One to four tries have
+// failed; the browser is started again, the computer wakes or a switch is turned on, at every
+// minute of the 30 hours after the last of them. Once the last check that worked is two days old,
+// and once it was made an hour before the first failed try, which the person then asked for.
+let restarts = 0;
+const sameDay = { ...base, lastSuccess: at("Wed", 7) };
+for (const [family, earlier] of [[monday, []], [sameDay, [at("Wed", 7)]]]) {
+  for (let failed = 1; failed <= WEDNESDAY.length; failed += 1) {
+    const state = { ...family, tries: [...earlier, ...WEDNESDAY.slice(0, failed)] };
+    const lastTry = WEDNESDAY[failed - 1];
+    const keptTries = settle(state, lastTry).tries;
+    for (let later = 1; later <= 30 * HOUR; later += 1) {
+      const now = lastTry + later;
+      for (let d = 0; d <= 10; d += 1) {
+        restarts += 1;
+        const draw = d / 10;
+        // When the two waits of UW5 end with this draw, written out here a second time.
+        const pauseEnd = lastTry + Math.round(TIMING.retryDelay[0] + draw * (TIMING.retryDelay[1] - TIMING.retryDelay[0]));
+        const countEnd = keptTries.length === TIMING.triesInADay ? keptTries[0] + TIMING.window + Math.round(draw * TIMING.windowSpread[1]) : null;
+        const stayed = nextCheck(state, "failure", lastTry, draw);
+        check(stayed.at >= pauseEnd && (countEnd === null || stayed.at >= countEnd), "a browser that is left open tries before the pause or the count has ended");
+        for (const event of ["start", "wake", "switched-on"]) {
+          const again = nextCheck(state, event, now, draw);
+          // With the same draw: neither wait ends sooner than in a browser that was left open.
+          check(again.at >= pauseEnd, `after ${failed} failed tries, a ${event} ${later} minutes later ends the pause early`);
+          if (countEnd !== null) check(again.at >= countEnd, `after ${failed} failed tries, a ${event} ${later} minutes later ends the count early`);
+          // With any draw: never within an hour of the failed try, never before the oldest of four tries is a day old.
+          check(again.at - lastTry >= TIMING.retryDelay[0], `a ${event} brings a try into the hour after one that failed`);
+          if (countEnd !== null) check(again.at - keptTries[0] >= TIMING.window, `a ${event} brings a fifth try into 24 hours`);
+          if (family === monday) {
+            // No check worked in the day before, so nothing but the two waits is in play: the next try as a whole is no sooner.
+            check(again.at >= stayed.at, `after ${failed} failed tries, a ${event} ${later} minutes later brings the next try forward`);
+            if (failed === WEDNESDAY.length && now + TIMING.startDelay[1] <= stayed.at) {
+              check(again.at === stayed.at, "after four failed tries, the wait differs between a browser left open and one started again");
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// A host that cannot be reached for three days, a browser that is closed and started again every
+// `gap` minutes, and a person who presses "Check now" now and then (UW5, UW6, UW8). Each try fails.
+// No try the browser makes by itself may be the fifth within 24 hours, or come within an hour of a failed one.
+let downRuns = 0;
+let downTries = 0;
+for (const gap of [7, 20, 45, 90, 4 * HOUR, 25 * HOUR]) {
+  for (const presses of [[], [at("Wed", 12), at("Thu", 12, 5), at("Thu", 12, 6), at("Thu", 12, 7), at("Fri", 7)]]) {
+    for (let seed = 1; seed <= 5; seed += 1) {
+      downRuns += 1;
+      let s = seed * 7919;
+      const drawn = () => {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        return s / 2147483648;
+      };
+      // What the profile keeps (UW8), and every try that was made, which only this check remembers.
+      let state = { ...monday, tries: [] };
+      const all = [];
+      const unasked = [];
+      const made = (time) => {
+        all.push(time);
+        state = settle({ ...state, tries: [...state.tries, time] }, time);
+      };
+      // What happens at fixed moments: a start (which forgets a try that was planned), or a press.
+      const moments = [];
+      for (let t = at("Wed", 8); t < at("Sat", 8); t += gap) moments.push([t, "start"]);
+      for (const t of presses) moments.push([t, "check-now"]);
+      moments.sort((a, b) => a[0] - b[0]);
+      let planned = null;
+      moments.forEach(([time, event], i) => {
+        const until = i + 1 < moments.length ? moments[i + 1][0] : at("Sat", 8);
+        if (event === "start") {
+          planned = nextCheck(state, "start", time, drawn()).at;
+        } else {
+          made(time); // asked for, so never held back; it fails as well
+          planned = nextCheck(state, "failure", time, drawn()).at;
+        }
+        while (planned !== null && planned < until) {
+          const before = all.filter((t) => planned - t < TIMING.window);
+          check(before.length < TIMING.triesInADay, "a try the browser makes by itself is the fifth within 24 hours");
+          check(before.every((t) => planned - t >= TIMING.retryDelay[0]), "a try the browser makes by itself comes within an hour of one that failed");
+          made(planned);
+          unasked.push(planned);
+          planned = nextCheck(state, "failure", planned, drawn()).at;
+        }
+      });
+      downTries += unasked.length;
+      check(state.tries.length <= TIMING.triesInADay, "the profile keeps more than four tries");
+      check(unasked.length >= 4, "a run of three days made fewer than four unasked tries, so it tried nothing");
+      check(unasked.length <= 3 * TIMING.triesInADay, "more than twelve unasked tries in three days");
+    }
+  }
+}
+
+// "Check now" failed within 24 hours of a check that worked: still no unasked try in those 24 hours (UW2).
+for (let d = 0; d <= 10; d += 1) {
+  const state = { ...base, lastSuccess: at("Tue", 11, 10), tries: [at("Tue", 11, 10), at("Tue", 15)] };
+  for (const [event, now] of [["failure", at("Tue", 15)], ["start", at("Tue", 15, 20)], ["wake", at("Wed", 11)]]) {
+    check(nextCheck(state, event, now, d / 10).at >= at("Tue", 11, 10) + TIMING.period, "an unasked try within 24 hours of a check that worked, after a try that failed");
+  }
+}
+
+// Kept times that lie later than the clock (UW8): they hold the next check back no longer than a
+// check or a try made just now would, and a second start does not begin that wait anew.
+for (let d = 0; d <= 10; d += 1) {
+  const now = at("Mon", 12);
+  const ahead = [now + 30 * 24 * HOUR, now + 30 * 24 * HOUR + 90, now + 31 * 24 * HOUR, now + 32 * 24 * HOUR];
+  for (const state of [{ ...base, lastSuccess: ahead[0] }, { ...base, lastSuccess: ahead[0], tries: ahead }, { ...monday, lastSuccess: now - 80 * HOUR, tries: ahead }]) {
+    for (const event of ["start", "failure"]) {
+      const result = nextCheck(state, event, now, d / 10);
+      check(result.at - now <= TIMING.period + 6 * HOUR, "a kept time that lies later than the clock holds the next check back for more than 30 hours");
+      check(result.at - now >= 1, "a check at the very moment of a start, with the clock put back");
+    }
+    // The browser writes down what it took the times to be, and is started again 8 and 20 hours later.
+    const written = settle(state, now);
+    for (const later of [8 * HOUR, 20 * HOUR]) {
+      const again = nextCheck(written, "start", now + later, d / 10);
+      check(again.at - now <= TIMING.period + 6 * HOUR + TIMING.startDelay[1], "a second start, with the clock put back, begins the wait anew");
+    }
   }
 }
 check(nextCheck({ ...base, settings: off }, "check-now", at("Mon", 9), 0).at === at("Mon", 9), "\"Check now\" does nothing with both switches off");
@@ -311,7 +434,7 @@ const RULES = new Set([
   ...["UR1", "UR2", "UR3", "UR4", "UR5", "UR6", "UR7"],
   ...["UC1", "UC2", "UC3", "UC4", "UC5", "UC6", "UC7", "UC8", "UC9"],
   ...["UV1", "UV2", "UV3", "UV4", "UV5", "UV6", "UV7", "UV8"],
-  ...["UW1", "UW2", "UW3", "UW4", "UW5", "UW6", "UW7"],
+  ...["UW1", "UW2", "UW3", "UW4", "UW5", "UW6", "UW7", "UW8"],
   ...["UL1", "UL2", "UL3", "UL4"],
   ...["UO1", "UO2", "UO3", "UO4", "UO5", "UO6", "UO7", "UO8"],
   ...["UN1", "UN2", "UN3"],
@@ -319,7 +442,7 @@ const RULES = new Set([
 const TESTS = new Set(["UT1", "UT2", "UT3", "UT4", "UT5", "UT6", "UT7", "UT8", "UT9", "UT10"]);
 const FACTS = [
   ["The browser makes three kinds of request on its own, all to one host of its makers: for the index, for the lists file and for a newer version. It makes no other request that neither a page nor the person asked for", "UR1, UR3", "UT1, UT7"],
-  ["It asks for the index about once a day while it is running, at a moment drawn at random and never at the moment it starts. After a check that worked it does not ask again for 24 hours, unless the person presses \"Check now\". A check that failed is tried again, with at most four tries in 24 hours", "UW2, UW3, UW5, UW6", "UT6"],
+  ["It asks for the index about once a day while it is running, at a moment drawn at random and never at the moment it starts. After a check that worked it does not ask again for 24 hours, unless the person presses \"Check now\". A check that failed is tried again, with at most four tries of its own in 24 hours", "UW2, UW3, UW5, UW6", "UT6"],
   ["The requests for the index and for the lists file are the same from every copy of the browser. The request for a newer version is the same from every copy on the same kind of computer. None holds an identifier, the version that is running, a language, a date, a setting, or anything else read from the profile", "UC1, UC2, UC3", "UT1, UT2"],
   ["No cookie is sent or kept. Nothing the host sends is kept, except the files themselves once they have been checked", "UC4, UC6, UV2, UV5", "UT3, UT4"],
   ["The host sees the internet (IP) address that each request comes from, and the time, as every server does", "Section 8.1", "none: it is how the network works"],
@@ -387,6 +510,7 @@ section("Check");
 console.log(`own requests: ${KINDS.length}; header fields in each: ${HEADERS.length}; host: ${HOST}; user agent: ${APPLICATION}`);
 console.log(`things that are never in a request: ${NEVER.length}; found by the checker when put in on purpose: ${caught}`);
 console.log(`answers and files worked: ${answers.length + files.length}; worked days: ${days.length}; cases of a start and a draw tried: ${draws}`);
+console.log(`cases of a browser started again after failed tries: ${restarts}; runs of three days with the host out of reach: ${downRuns}, with ${downTries} unasked tries in all`);
 console.log(`switches: ${combinations} combinations of mode, switches and situation, the same in both modes`);
 console.log(`strings: ${STRINGS.length}; facts for the notice: ${FACTS.length}; copies compared: ${copies.length}`);
 if (problems.length > 0) {

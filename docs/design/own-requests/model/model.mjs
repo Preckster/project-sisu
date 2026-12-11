@@ -57,7 +57,7 @@ export const KINDS = [
     name: "The index",
     what: "One small signed file that says which version of the browser and which lists file are the newest. It is the same file for everybody",
     path: () => "/v1/index",
-    when: "About once a day while the browser runs, at a moment drawn at random: not within 24 hours of a check that worked, and at most four tries in 24 hours (UW2 to UW5); and when the person presses \"Check now\"",
+    when: "About once a day while the browser runs, at a moment drawn at random: not within 24 hours of a check that worked, and at most four tries of its own in 24 hours (UW2 to UW5); and when the person presses \"Check now\"",
     needs: "either switch on, or \"Check now\"",
   },
   {
@@ -406,27 +406,56 @@ export const TIMING = {
   overdueAfter: 72 * HOUR, // UW4
   overdueDelay: [1, 5], // UW4: minutes after a start, when a check is long overdue
   spread: [0, 6 * HOUR], // UW2: added to the 24 hours
-  retryDelay: [60, 120], // UW5
-  triesInADay: 4, // UW5
+  retryDelay: [60, 120], // UW5: the pause after a try that failed
+  triesInADay: 4, // UW5: the tries whose times are kept
+  window: 24 * HOUR, // UW5: the age the oldest of them must have reached
+  windowSpread: [0, 60], // UW5: added to that
 };
 
 const between = ([low, high], draw) => Math.round(low + draw * (high - low));
 
 /**
- * UW5: no more than four tries in any 24 hours, whatever sets them off.
- * Returns the earliest moment a try planned for `planned` may be made, or null if it may stand.
+ * UW8: what the profile keeps for the waits, as the browser reads it at `now`. A kept time that
+ * lies later than the clock is taken as the present moment, and the browser writes that down.
  */
-function heldBack(state, planned, draw) {
-  const recent = state.tries.filter((t) => planned - t < DAY).sort((a, b) => a - b);
-  if (recent.length < TIMING.triesInADay) return null;
-  const free = recent[recent.length - TIMING.triesInADay] + DAY;
-  return free > planned ? free + between([0, 60], draw) : null;
+export function settle(state, now) {
+  return {
+    ...state,
+    lastSuccess: state.lastSuccess === null ? null : Math.min(state.lastSuccess, now),
+    tries: [...state.tries].map((t) => Math.min(t, now)).sort((a, b) => a - b).slice(-TIMING.triesInADay),
+  };
 }
 
 /**
- * When the next request for the index leaves (UW2 to UW6), and why.
- * `event` is one of: start, success, failure, wake, check-now, switched-on.
+ * UW5, the pause: after a try that failed, no unasked try for one to two hours.
+ * Counted from the kept time of that try, so a start does not end it (UW8).
+ * Returns the moment the pause ends, or null if the last try worked or there was none.
+ */
+function pauseEnds(tries, last, draw) {
+  if (tries.length === 0) return null;
+  const latest = tries[tries.length - 1];
+  if (last !== null && latest <= last) return null; // the last try is the check that worked
+  return latest + between(TIMING.retryDelay, draw);
+}
+
+/**
+ * UW5, the count: no unasked try until the oldest of the last four tries is 24 hours old, and
+ * up to an hour more. Counted from the kept times of the tries, whatever set them off (UW8).
+ * Returns that moment, or null if fewer than four tries are kept.
+ */
+function countFrees(tries, draw) {
+  if (tries.length < TIMING.triesInADay) return null;
+  return tries[0] + TIMING.window + between(TIMING.windowSpread, draw);
+}
+
+/**
+ * When the next request for the index leaves (UW2 to UW6, UW8), and why.
+ * `event` is one of: screen-finished, start, success, failure, wake, check-now, switched-on.
  * `draw` is a number from 0 to 1, drawn afresh each time (UW3).
+ * `state` is what the profile keeps (the time of the last check that worked, the times of the
+ * last four tries, the two switches, the record) and one thing that is not kept:
+ * `firstRun`, whether the first-run screen was finished in this run, or the installer's answers
+ * were taken over in it (UW4).
  */
 export function nextCheck(state, event, now, draw) {
   if (!state.screenFinished) return { at: null, why: "The first-run screen is not finished: no request of any kind (UR5)" };
@@ -434,31 +463,57 @@ export function nextCheck(state, event, now, draw) {
   if (state.settings["updates.automatic"] !== "on" && state.settings["blocking.update_lists"] !== "on") {
     return { at: null, why: "Both switches are off: no own request at all (UO4)" };
   }
+  const { lastSuccess: last, tries } = settle(state, now);
+  const dayAfter =
+    state.lastSuccess !== null && state.lastSuccess > now
+      ? "The kept time of the last check lies later than the clock, and is taken as the present moment: the next is 24 hours later, plus up to 6 hours (UW8)"
+      : "Less than 24 hours since the last check that worked: the next is 24 hours after it, plus up to 6 hours (UW2)";
+  let planned;
+  let why;
   if (event === "success") {
-    return { at: now + TIMING.period + between(TIMING.spread, draw), why: "24 hours after a check that worked, plus up to 6 hours drawn at random (UW2)" };
-  }
-  if (event === "failure") {
-    const recent = state.tries.filter((t) => now - t < DAY).length;
-    if (recent >= TIMING.triesInADay) {
-      return { at: now + TIMING.period + between(TIMING.spread, draw), why: "Four tries in 24 hours failed: the next is a day later (UW5)" };
+    planned = now + TIMING.period + between(TIMING.spread, draw);
+    why = "24 hours after a check that worked, plus up to 6 hours drawn at random (UW2)";
+  } else if (event === "failure") {
+    planned = now + between(TIMING.retryDelay, draw);
+    why = "A failed check is tried again 1 to 2 hours later (UW5)";
+  } else {
+    const after = { "screen-finished": "the first-run screen is finished", start: "the start", wake: "the computer wakes", "switched-on": "the switch is turned on" }[event];
+    if (after === undefined) throw new Error(`no such event: ${event}`);
+    // UW4: a copy that has never checked is long overdue, except in the run of the first-run screen.
+    const firstRun = event === "screen-finished" || state.firstRun === true;
+    const overdue = last === null ? !firstRun : now - last > TIMING.overdueAfter;
+    planned = now + between(overdue ? TIMING.overdueDelay : TIMING.startDelay, draw);
+    if (!overdue) why = `A check is due: 10 to 70 minutes after ${after}, never at that moment itself (UW3)`;
+    else if (last === null) why = `No check has ever worked: 1 to 5 minutes after ${after} (UW4)`;
+    else why = `No check for more than 72 hours: 1 to 5 minutes after ${after} (UW4)`;
+    // UW2: not within 24 hours of a check that worked. UW3 still holds: never in the 10 minutes after a start.
+    if (last !== null && now < last + TIMING.period) {
+      const day = last + TIMING.period + between(TIMING.spread, draw);
+      if (day >= planned) {
+        planned = day;
+        why = dayAfter;
+      } else {
+        why = `The 24 hours since the last check that worked end within the wait after ${after}: the check waits those 10 to 70 minutes (UW2, UW3)`;
+      }
     }
-    return { at: now + between(TIMING.retryDelay, draw), why: "A failed check is tried again 1 to 2 hours later (UW5)" };
+    // UW5, the pause: a start, a waking or a switch does not end it.
+    const pause = pauseEnds(tries, last, draw);
+    if (pause !== null && pause > planned) {
+      planned = pause;
+      why = "The last try failed: the next is 1 to 2 hours after it, whether or not the browser was started again (UW5)";
+    }
   }
-  // start, wake, switched-on
-  const after = { start: "the start", wake: "the computer wakes", "switched-on": "the switch is turned on" }[event];
-  const last = state.lastSuccess;
-  if (last !== null && now < last + TIMING.period) {
-    const at = last + TIMING.period + between(TIMING.spread, draw);
-    return { at, why: "Less than 24 hours since the last check: the next is 24 hours after it, plus up to 6 hours (UW2)" };
+  // UW2: no unasked try within 24 hours of a check that worked, whatever failed since.
+  if (last !== null && planned < last + TIMING.period) {
+    planned = last + TIMING.period + between(TIMING.spread, draw);
+    why = dayAfter;
   }
-  const overdue = last !== null && now - last > TIMING.overdueAfter;
-  const planned = now + between(overdue ? TIMING.overdueDelay : TIMING.startDelay, draw);
-  const later = heldBack(state, planned, draw);
-  if (later !== null) {
-    return { at: later, why: "Four tries were made in the last 24 hours: the next waits until the oldest of them is a day old (UW5)" };
+  // UW5, the count: the same rule for a browser that was left open and for one that was started again.
+  const free = countFrees(tries, draw);
+  if (free !== null && free > planned) {
+    return { at: free, why: "The oldest of the last four tries is not yet a day old: the next waits until it is, plus up to an hour (UW5)" };
   }
-  if (overdue) return { at: planned, why: `No check for more than 72 hours: 1 to 5 minutes after ${after} (UW4)` };
-  return { at: planned, why: `A check is due: 10 to 70 minutes after ${after}, never at that moment itself (UW3)` };
+  return { at: planned, why };
 }
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

@@ -6,7 +6,7 @@
 // A check that cannot fail checks nothing. Run it with: node faults.mjs
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +31,15 @@ const FAULTS = [
   ["UW3: a check at the start", "startDelay: [10, 70], // UW3", "startDelay: [0, 70], // UW3"],
   ["UW4: an overdue check at the start", "overdueDelay: [1, 5], // UW4", "overdueDelay: [0, 5], // UW4"],
   ["UW5: forty tries a day", "triesInADay: 4, // UW5", "triesInADay: 40, // UW5"],
-  ["UW5: a fifth try after a restart", "return free > planned ? free + between([0, 60], draw) : null;", "return null;"],
+  ["UW5: a fifth try after a restart", "const free = countFrees(tries, draw);", 'const free = event === "failure" ? countFrees(tries, draw) : null;'],
+  ["UW5: a browser left open waits by another rule than one started again", 'return { at: free, why: "The oldest of the last four', 'return { at: event === "failure" ? now + TIMING.period + between(TIMING.spread, draw) : free, why: "The oldest of the last four'],
+  ["UW5: a start ends the pause after a failed try", "if (pause !== null && pause > planned) {", "if (false) {"],
+  ["UW2: a try within 24 hours of a check that worked, after \"Check now\" failed", "  if (last !== null && planned < last + TIMING.period) {", "  if (false) {"],
+  ["UW3: a check a minute after a start, when it may be made again just then", "if (day >= planned) {", "if (true) {"],
+  ["UW4: a copy that has never checked is never overdue", "const overdue = last === null ? !firstRun : now - last > TIMING.overdueAfter;", "const overdue = last !== null && now - last > TIMING.overdueAfter;"],
+  ["UW4: a check a minute after the first-run screen", "const overdue = last === null ? !firstRun :", "const overdue = last === null ? true :"],
+  ["UW8: a kept time of a check that lies later than the clock is believed", "lastSuccess: state.lastSuccess === null ? null : Math.min(state.lastSuccess, now),", "lastSuccess: state.lastSuccess,"],
+  ["UW8: a kept time of a try that lies later than the clock is believed", ".map((t) => Math.min(t, now))", ".map((t) => t)"],
   ["UR5: a check while the first-run screen is open", '  if (!state.screenFinished) return { at: null, why: "The first-run screen is not finished: no request of any kind (UR5)" };\n', ""],
   ["UO4: a check with both switches off", 'if (state.settings["updates.automatic"] !== "on" && state.settings["blocking.update_lists"] !== "on") {\n    return { at: null', 'if (false) {\n    return { at: null'],
   ["UO2: the mode changes what a check asks for", "  void mode;\n", '  if (mode === "privacy-first") return [];\n'],
@@ -54,6 +62,7 @@ for (const [name, find, replace] of FAULTS) {
   writeFileSync(join(folder, "model.mjs"), model.replace(find, replace));
   copyFileSync(join(here, "examples.mjs"), join(folder, "examples.mjs"));
   const run = spawnSync(process.execPath, ["examples.mjs"], { cwd: folder, encoding: "utf8" });
+  rmSync(folder, { recursive: true, force: true }); // the copy that was just made, and nothing else
   const said = (run.stdout.split("\n").find((line) => line.startsWith("- ")) || run.stderr.split("\n").find((line) => line.trim()) || "").trim();
   if (run.status === 0) {
     problems.push(`${name}: examples.mjs passed although the model was broken`);
