@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::child::{Bootstrap, enter, enter_with};
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
-pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, Launcher};
+pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")

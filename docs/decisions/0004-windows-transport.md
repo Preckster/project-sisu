@@ -11,6 +11,7 @@
 - **Issue:** [#91](https://github.com/Preckster/project-sisu/issues/91)
 - **Builds on:** [the process split](../design/process-split.md), section 4 (gap G8) and section 6 (step 7); [the process launcher](../design/process-launch.md); [0003](0003-boa-and-wasmtime.md), whose way of carrying a fork is used again here
 - **Used by:** #96 (the Windows lockdown)
+- **Changed by:** [#243](https://github.com/Preckster/project-sisu/issues/243): the fork's topic `large-send`, and a limit that the launcher sets ([section 8](#8-a-large-message-whose-receiver-is-gone))
 
 A content process is to run with almost no permissions. On Windows, the crate that carries every message between the engine's processes, `ipc-channel`, needs each process to be able to open another one, with a right that amounts to full control of it. This record says what is done about that, what else could have been done, and what the choice costs.
 
@@ -21,7 +22,7 @@ A content process is to run with almost no permissions. On Windows, the crate th
 - **A child's first channel is a handle that it inherits.** `preck/process` makes the channel before it starts the child, and the child finds the handle's number on its command line. The child looks up no name.
 - **A test token, not a lockdown.** With `--sandbox`, a content process on Windows now runs at low integrity, and the first process labels itself so that a process of a lower level cannot open it with any right. It is there so that a test can show the transport working without a handle to the first process. The lockdown itself is #96.
 - **A check keeps it so.** `etc/ci/check_no_openprocess.py`, a step of the `Dependencies` check, fails when the word `OpenProcess` appears in the source of the workspace or of a crate it depends on for Windows, outside a short list of places with a reason each.
-- **One fault is known and not yet fixed.** A thread that sends a large message to a process that ends before taking it can stay in `send` for ever, because the first process still holds a handle that keeps the message's channel open. [Section 6](#6-what-it-does-not-do) says when, and how 0.23.1 compares. It is the first work to follow this record.
+- **The fault that this record was merged with is fixed (#243).** A thread that sent a large message to a process that ended before taking it could stay in `send` for ever, because the first process itself held the handle that kept the message's channel open. With the fork's topic `large-send`, that `send` returns an error within about a tenth of a second of the receiver's end, and a process can set a limit for a receiver that is there and takes nothing, which the launcher sets to 30 seconds in a process that starts children. [Section 8](#8-a-large-message-whose-receiver-is-gone) says how, what was measured, and what is still open.
 - **Nothing is offered to, asked of or reported to the ipc-channel project.** Whether that ever changes is the owner's decision, as in [0003](0003-boa-and-wasmtime.md#what-is-offered-upstream).
 
 ## 1. The problem
@@ -103,7 +104,7 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
 
 - **The repository** is `https://github.com/Preckster/ipc-channel`, public, so that Cargo fetches it without credentials. It is not a GitHub fork of `servo/ipc-channel`, so nothing done there shows up in that project's network. Its `PRECK.md` says what it is and lists the topics.
 - **The branch** is `preck-0.23.1`, the default branch, cut from the commit that published ipc-channel 0.23.1 (`7448f0ef5cf2754043518f40eacdc9c3eb00c728`). It only moves forward. No branch named `main` is pushed there.
-- **The topics**, one commit each:
+- **The topics**, one commit each, and two for `large-send`:
 
   | Topic | What it does |
   | --- | --- |
@@ -111,14 +112,15 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
   | `preck` | Adds `PRECK.md` and a notice in `README.md`. |
   | `lock` | Adds a `Cargo.lock`, so that the fork's tests build the same crates every time they run in our checks ([section 5](#5-what-the-fork-costs)). It has no effect on this workspace, which has its own. |
   | `broker-handles` | [Section 3](#in-the-fork-tickets). Windows only. |
+  | `large-send` | [Section 8](#8-a-large-message-whose-receiver-is-gone), from #243. Windows only. |
 
-- **The pin** in the root `Cargo.toml` is the full id of the commit of `broker-handles`, `4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321`. `deny.toml` allows that one address as a Git source, beside those of our other forks.
-- **A change to the fork** goes through a pull request in the fork, and then a pull request here moves the pin and does nothing else ([0003, section 4](0003-boa-and-wasmtime.md#4-who-may-move-a-pin-and-how)). For this fork the evidence of a move is: the pull request in the fork; the fork's tests passing on Linux, and on Windows in our `Windows build and test` check; and the smoke test with `--sandbox` passing there.
+- **The pin** in the root `Cargo.toml` is the full id of the commit of the newest topic: since #243 the second commit of `large-send`, `ddc6922d83a100defb8473da00fa5d9332d53da9`; before, that of `broker-handles`, `4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321`. `deny.toml` allows that one address as a Git source, beside those of our other forks.
+- **A change to the fork** goes through a pull request in the fork, and then a pull request here moves the pin and does nothing else ([0003, section 4](0003-boa-and-wasmtime.md#4-who-may-move-a-pin-and-how)). For this fork the evidence of a move is: the pull request in the fork; the fork's tests passing on Linux, and on Windows in our `Windows build and test` check; and the smoke test with `--sandbox` passing there. The pull request of #243 moved the pin and, in the same change, made the launcher use what the pin brought (the limit of [section 8](#8-a-large-message-whose-receiver-is-gone), and a test through the launcher): the two are one fix, and the pull request says so.
 - **Why 0.23.1 and not 0.23.2.** The ipc-channel project published 0.23.2 on 5 December 2026. This tree had 0.23.1, and nobody moves a pin in passing. Moving to 0.23.2 is a change of its own: a branch `preck-0.23.2`, the topics applied again, and a pull request here.
 
 ## 5. What the fork costs
 
-**Carrying it.** The difference from ipc-channel in its own files is 259 lines added and 201 removed, in five files: `src/platform/windows/mod.rs` (how handles are sent and received), `src/test.rs` (the helper that starts the test processes, which on Windows now gives them a control pipe), and 20 lines in three others. A sixth file of ipc-channel, `src/platform/windows/tests.rs`, held its Windows tests of the code that is gone; it is replaced whole by tests of the new code (411 lines out, 338 in). The rest is new files. In the twelve months before this record the ipc-channel project made 23 commits up to 0.23.1, six of which touched `src/platform/windows`, and it published five versions in 2026: 0.21.0 in February, 0.22.0 in April, 0.23.0 in September, 0.23.1 in October and 0.23.2 in December. Each release that Servo takes means one new branch and one topic to apply again; a release that rewrites how the Windows back end sends handles would mean writing the topic again.
+**Carrying it.** The difference from ipc-channel in its own files is 259 lines added and 201 removed, in five files: `src/platform/windows/mod.rs` (how handles are sent and received), `src/test.rs` (the helper that starts the test processes, which on Windows now gives them a control pipe), and 20 lines in three others. A sixth file of ipc-channel, `src/platform/windows/tests.rs`, held its Windows tests of the code that is gone; it is replaced whole by tests of the new code (411 lines out, 338 in). The rest is new files. The topic `large-send` (#243) added 13 lines to `src/platform/windows/mod.rs` and removed 7, which makes the difference 269 lines added and 205 removed in the same five files; its code is one new file of 273 lines, and its tests another of 393. In the twelve months before this record the ipc-channel project made 23 commits up to 0.23.1, six of which touched `src/platform/windows`, and it published five versions in 2026: 0.21.0 in February, 0.22.0 in April, 0.23.0 in September, 0.23.1 in October and 0.23.2 in December. Each release that Servo takes means one new branch and one topic to apply again; a release that rewrites how the Windows back end sends handles would mean writing the topic again.
 
 **The monthly merge of Servo depends on it.** This is the cost that is new. When Servo moves to a newer `ipc-channel`, the merge meets our line in the root `Cargo.toml`, and it cannot build until the fork has a branch for that version. Whoever makes the merge checks the version of `ipc-channel` first, as they check `icu_capi` for Boa.
 
@@ -131,8 +133,8 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
 ## 6. What it does not do
 
 - **It is not a lockdown.** The test token keeps a content process from the first process and from nothing else: not from the user's files, and not from another content process. #96 is the lockdown.
-- **A handle whose message is never received stays open in the first process** until that process ends. In 0.23.1 such handles stayed in the process that had made the pipe, which was often a content process that ended sooner. Nothing counts or limits what a child deposits.
-- **Because of that, sending a large message to a process that never takes it can block for ever.** A message of more than about 64 KiB goes through a channel of its own, and `send` can only finish once the receiver reads from that channel. The reading end of that channel waits in the first process's table. If the receiver ends before it has taken the message, or never receives, the reading end stays open there, the channel never breaks, and the thread that sends stays in `send`. This was seen on a runner and not only reasoned. In a version of the fork that was broken on purpose, so that a child could not take its handles, the test in which the first process sends that child 300,000 bytes did not end in 200 seconds; the same broken version with a small message in place of the large one failed after the 60 seconds that the test waits. The two differ only in that `send`. In 0.23.1, read from its code and not run, the same happens when the channel was made by a process that outlives the receiver, the first process for one, and does not happen when the receiver made the channel: then the handle ended with the receiver and `send` returned an error. So for channels that a content process makes, this change turns an error into a thread that hangs when that content process dies at the wrong moment. It is the first thing to do after this record, and it belongs with what happens when a content process dies (G11 of [process-split.md](../design/process-split.md)): the first process knows when a child has ended, and has to drop what waits in the table for a channel that no longer has a reader.
+- **A handle whose message was sent and is never received stays open in the first process** until that process ends. In 0.23.1 such handles stayed in the process that had made the pipe, which was often a content process that ended sooner. Nothing counts or limits what a child deposits. Since #243 a message that could not be sent is not among these: its sender takes its handles back ([section 8](#8-a-large-message-whose-receiver-is-gone)).
+- **Because of that, a large message to a process that had ended could block its sender for ever. Since #243 it does not.** When this record was merged, the reading end of a large message's channel waited in the first process's table, and a receiver that ended first left the thread that sent in `send`. It was seen on a runner and not only reasoned: in a version of the fork that was broken on purpose, so that a child could not take its handles, the test in which the first process sends that child 300,000 bytes did not end in 200 seconds, and the same broken version with a small message in place of the large one failed after the 60 seconds that the test waits. [Section 8](#8-a-large-message-whose-receiver-is-gone) has the cause, the change, how 0.23.1 compares, and what is left: above all, that a channel end inside a message which was sent and never received still stays open, so that whoever waits at its other end waits for ever. That belongs with what happens when a content process dies (G11 of [process-split.md](../design/process-split.md)).
 - **The first process does not look at what kind of object a child deposits.**
 - **Only a first process and its children pass handles.** A process that was not started through the launcher can still exchange messages without handles with any of them. Nothing in the engine starts a process any other way.
 - **A channel is still a named pipe underneath**, made and connected at once by the process that calls `ipc::channel()`. A content process makes channels of its own, so #96 has to allow that or move it to the first process.
@@ -150,6 +152,84 @@ What it is and is not:
 - **It reads source and not the program.** A function that is looked up by its name at run time, in a string that does not contain the word, would pass.
 
 `docs/checks.md` says how to run it and how to read a failure.
+
+## 8. A large message whose receiver is gone
+
+Added by [#243](https://github.com/Preckster/project-sisu/issues/243), on 11 December 2026.
+
+### What went wrong
+
+A message of more than about 64 KiB does not fit into one write to a pipe, so ipc-channel sends it through a channel of its own. The message proper carries that channel's receiving end, and `send` then writes the data into the channel and returns when the receiver has read it. Since `broker-handles` the receiving end travels as a ticket, and until the receiver redeems the ticket, the handle is in the first process's table ([section 3](#in-the-fork-tickets)).
+
+A receiver that ended before it had redeemed the ticket left the handle there. The channel therefore still had a receiving end, Windows had no reason to fail the write, and the thread stayed in `send` until the first process ended. The first process holds the table, so it was the first process's own handle that held its own thread: a content process that was killed while the first process sent it something large took that thread with it.
+
+### How ipc-channel 0.23.1 compares
+
+Read from the code of the published crate, not run. In `send` (`src/platform/windows/mod.rs`, lines 1436 to 1452) it moves the receiving end of the large message's channel into the process that **made the pipe** of the channel that the message goes into (`GetNamedPipeServerProcessId`, line 1338), and then writes the data with a plain `WriteFile` (line 1102, in `write_buf`, which `send_raw` calls at line 1386 and `send` reaches at line 1490). So:
+
+- **When the receiver made the channel itself,** the handle is in the receiver and ends with it. The write fails, and `send` returns an error. No fault.
+- **When a process that outlives the receiver made the channel,** the handle stays open in that process, and `send` waits for ever: the same fault. The first process makes most of a content process's channels and sends it their receiving ends when it starts, so this is the usual case for a message from the first process to a content process.
+- **When the receiver is there and does not read,** `send` waits for as long as that lasts. That is so on every system: on Linux a large message goes through a socket of its own, and `sendmsg` waits when the socket's buffer is full.
+
+So the fork did not bring the fault; it widened it, from channels made by a process that outlives the receiver to every channel. Nothing was reported to the ipc-channel project.
+
+### What the fork does now
+
+The topic `large-send`, in `src/platform/windows/large_send.rs` of the fork:
+
+- **The write can be given up.** The sending end of a large message's channel is opened for overlapped writes, and the sender waits for the write in steps of a tenth of a second.
+- **At each step the sender asks whether the receiver is gone.** It asks Windows about its own sending end of the channel that the message proper went into (`PeekNamedPipe`). When the receiving end of that channel has been closed, because its process has ended or has dropped it, nobody can receive the message any more: the write is cancelled, and `send` returns the error (`ERROR_BROKEN_PIPE`).
+- **A process can set a limit** for a receiver that is there and takes nothing: `ipc_channel::platform::broker::set_large_send_limit`. When it has passed, `send` returns the error `ERROR_TIMEOUT`. A caller of `IpcSender::send` knows it by its number, `platform::broker::LARGE_SEND_TIMED_OUT`, and not by its kind, which is not `TimedOut`: ipc-channel passes Windows' errors on as `HRESULT`s, which Rust does not sort into kinds. There is no limit unless one is set. It is counted in the steps that the message waited, so the time that the computer was asleep does not count. The message is lost: its receiver, if it reads on, gets an error in the message's place, and then the messages after it.
+- **Whenever a message cannot be sent, the handles that were deposited for it are taken back** out of the table and closed. That holds for a message of any size; before, a write that failed left them there. A channel end inside the message is closed with them, so whoever waits at its other end sees that the channel has ended.
+
+No process gets a new right by this. Taking a handle back is redeeming one's own ticket and closing what comes, which any holder of a ticket could do before.
+
+### What the launcher does
+
+`preck/process` sets the limit to **30 seconds** (`preck_process::LARGE_SEND_LIMIT`) for the whole process when it starts its first child, unless the program has set a limit of its own before. A process that starts children is a first process, and that is the process which a content process must not be able to stall.
+
+Why 30 seconds: most messages to a content process are taken from their pipes by a thread that does nothing else (`router-proxy`), so a page that computes for a long time still takes them. A large message that nobody has taken for 30 seconds therefore most likely means that the process is not running at all: it is frozen, stopped in a debugger, or swapped out. It can also be a channel that a busy thread of the content process reads itself; which channels those are was not listed. What happens after the error is what Servo does with any `send` that fails. Ending a content process that hangs is not decided here; it is G11 of [process-split.md](../design/process-split.md).
+
+One thing to know when debugging: a content process that is held in a debugger for more than 30 seconds loses a large message that the first process sends it in that time.
+
+### What was measured
+
+On `windows-2022` runners of our checks, in debug builds. The figures are from run [48800209551](https://github.com/Preckster/project-sisu/actions/runs/48800209551), which ran the pinned commit. In brackets are those of the three runs before it in which the tests also passed: [48793362696](https://github.com/Preckster/project-sisu/actions/runs/48793362696) and [48798168697](https://github.com/Preckster/project-sisu/actions/runs/48798168697) ran the first commit of the topic, and [48799225903](https://github.com/Preckster/project-sisu/actions/runs/48799225903) both, with the first still pinned for the launcher's test (the second commit gives the error of the limit a number and changes nothing that runs outside the tests). Each message is 300,000 bytes with the sending end of another channel in it.
+
+| Case | What `send` did |
+| --- | --- |
+| The first process sends to a child that holds the receiving end and reads nothing | It waits, as on every system (watched for 2 seconds) |
+| The child is then killed | An error 23 ms after the kill (66, 32, 101) |
+| The same, through the launcher, with a child under the test token | An error 78 ms after the kill (94, 62; the first of the four runs did not have this test) |
+| The same child left alone, with a limit of 3 seconds | A time-out error after 3.27 s (3.26, 3.27, 3.25) |
+| A child sends to the first process, which drops the receiving end unread | An error; the child had ended 60 ms after the drop (10, 20, 80) |
+| One process; the receiving end is dropped while the message waits | An error 63 ms after the drop (47, 72, 15) |
+
+After each of the fork's four the first process's table held none of the message's handles, and the channel inside the message had ended. The launcher's test does not look at the table.
+
+The tests are four in the fork (`src/platform/windows/large_send_tests.rs`, run by the step that runs the fork's tests in `Windows build and test`), and one in `preck/process/tests/windows_token.rs`, which is the third row. The tests require 5 seconds where the table says milliseconds, so that a busy runner does not fail them. Each of the fork's four runs again in a process of its own, where the table is empty and no other test sees the limit.
+
+### Broken on purpose
+
+Each test was shown to fail. Five versions of the fork with one thing broken each were run on a runner (the same run, from the scratch branch `scratch/243-large-send`):
+
+| What was broken | Tests that failed, of the four |
+| --- | --- |
+| The write is waited for without a step, which is the plain write that was there before | All four. The first says "send did not return within 5s of the kill": the fault of #243, seen on a runner |
+| The sender never asks whether the receiver is gone | The three without the limit |
+| The limit is never reached | The one with the limit |
+| The handles of a message that could not be sent are not taken back | All four: `send` returned its error, and the table still held 2 handles (1 for the child's message) |
+| They are not taken back when the write of the message proper fails | The one-process test, where a message is sent after its receiver was dropped |
+
+The launcher's test was shown to fail in the same run: against a copy of the pinned commit with the first of these five changes in it, it ended with "send did not return within 5s of the kill".
+
+### What it does not do
+
+- **A message that was written, and whose receiver ends before reading it, still leaves its handles in the first process's table** until that process ends. Only a sender that is still in `send` takes them back. One consequence is a wait of the same family as the one that was fixed: a sending end inside such a message stays open, so a thread that waits at the other end, for an answer or for the channel to close, waits for ever. 0.23.1 has that too, for channels made by a process that outlives the receiver. Mending it means that the first process drops what waits in its table for a channel that no longer has a reader, which needs the table to know which channel each handle waits for. It is listed as a follow-up of #243 and belongs with G11.
+- **A receiving end that is itself inside a message which nobody has received looks open,** because it is open, in the table. A sender to that channel cannot tell that nobody will read; only the limit ends its wait.
+- **A channel whose buffer is full of unread messages makes every `send` to it wait,** large or small, as on the other systems: about 68 KiB of messages that the receiver has not taken. The limit does not cover that wait. Nor does it cover the question at each step when another thread is in such a wait on the same channel: the sending ends of a channel are opened for one operation at a time, so the question waits behind that write (reasoned from how Windows treats such a handle, not measured). Both end when the receiver ends.
+- **The limit is one number for the whole process,** not one for each channel or each child.
+- **Nothing ends a content process that hangs.** After 30 seconds its large message is given up; the process is still there (G11).
 
 ## Rejected in the design of the chosen option
 

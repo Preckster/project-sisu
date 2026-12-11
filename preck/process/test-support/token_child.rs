@@ -78,6 +78,14 @@ fn main() {
         bytes: many_bytes(),
     });
 
+    if probe.never_reads {
+        // A child that is there and takes nothing: it keeps the receiving end and waits to be
+        // ended. It ends by itself after a while, so that no run leaves it behind.
+        std::thread::sleep(std::time::Duration::from_secs(300));
+        drop(answers);
+        exit(3);
+    }
+
     // And back: the first process moves these into this process.
     let answered = match answers.recv() {
         Err(error) => format!("no answer came: {error:?}"),

@@ -15,10 +15,15 @@
 mod token_probe;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ipc_channel::ipc::{self, IpcReceiver, IpcSharedMemory};
-use preck_process::{ChildKind, ChildProcess, Confinement, Launcher, WindowsTestToken};
+use ipc_channel::platform::broker;
+use preck_process::{
+    ChildKind, ChildProcess, Confinement, LARGE_SEND_LIMIT, Launcher, WindowsTestToken,
+};
 
 use crate::token_probe::{
     Answer, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, OTHER_RIGHTS, PeerMessage, Report, TokenProbe,
@@ -144,6 +149,7 @@ fn a_child_under_the_token_cannot_open_the_first_process_and_handles_still_pass(
         to_peer: None,
         from_peer: None,
         burst: 0,
+        never_reads: false,
     };
 
     let mut child = launcher()
@@ -198,6 +204,7 @@ fn a_child_without_the_token_can_open_the_first_process() {
         to_peer: None,
         from_peer: None,
         burst: 0,
+        never_reads: false,
     };
 
     let mut child = launcher()
@@ -248,6 +255,7 @@ fn a_child_under_the_token_sends_many_messages_with_handles() {
         to_peer: None,
         from_peer: None,
         burst: COUNT,
+        never_reads: false,
     };
 
     let mut child = launcher()
@@ -305,6 +313,7 @@ fn two_children_under_the_token_pass_handles_to_each_other() {
                 to_peer: Some(to_peer),
                 from_peer: None,
                 burst: 0,
+                never_reads: false,
             },
         )
         .expect("the first child starts");
@@ -318,6 +327,7 @@ fn two_children_under_the_token_pass_handles_to_each_other() {
                 to_peer: None,
                 from_peer: Some(from_peer),
                 burst: 0,
+                never_reads: false,
             },
         )
         .expect("the second child starts");
@@ -337,4 +347,78 @@ fn two_children_under_the_token_pass_handles_to_each_other() {
     }
     one.wait();
     other.wait();
+}
+
+/// Issue #243: the first process sends a large message to a child under the token that keeps the
+/// receiving end, takes nothing, and is then killed. Before, the thread that sent stayed in
+/// `send` for ever, because the first process itself held the handle that kept the message's
+/// channel open. Now `send` returns an error soon after the kill, and the handles that the
+/// message was to take with it are closed.
+#[test]
+fn a_large_message_to_a_child_that_is_killed_returns_an_error() {
+    /// How long the test watches the `send` wait, before it kills the child.
+    const WATCHED_FOR: Duration = Duration::from_secs(2);
+    /// How long `send` may take to return after the kill. The sender asks every tenth of a
+    /// second whether the receiver is still there; the rest is for a busy runner.
+    const NOTICED_WITHIN: Duration = Duration::from_secs(5);
+
+    let (report, reports) = ipc::channel::<Report>().unwrap();
+    let probe = TokenProbe {
+        first_process: std::process::id(),
+        report,
+        to_peer: None,
+        from_peer: None,
+        burst: 0,
+        never_reads: true,
+    };
+
+    let mut child = launcher()
+        .spawn(ChildKind::Content, Confinement::LockedDown, probe)
+        .expect("a child starts under the test token");
+    // The launcher gave this process a limit for a receiver that is there and takes nothing,
+    // when it started its first child. This test does not wait for it: a child that has ended
+    // is noticed much sooner.
+    assert_eq!(broker::large_send_limit(), Some(LARGE_SEND_LIMIT));
+
+    let token = token_report(&reports, &mut child);
+    assert_eq!(token.level, WindowsTestToken::LEVEL);
+    let answer = match next(&reports, &mut [&mut child]) {
+        Report::Handles { answer, .. } => answer,
+        _ => panic!("the child's second report is its handles"),
+    };
+
+    let (waiting_sender, waiting) = ipc::channel::<String>().unwrap();
+    let (outcome_sender, outcome) = mpsc::channel();
+    thread::spawn(move || {
+        let result = answer.send(Answer {
+            memory: IpcSharedMemory::from_bytes(FROM_THE_FIRST_PROCESS),
+            bytes: many_bytes(),
+            waiting,
+        });
+        let _ = outcome_sender.send(result.map_err(|error| format!("{error:?}")));
+    });
+    // The child is there and does not read: the send waits, as it does on every system.
+    assert!(
+        outcome.recv_timeout(WATCHED_FOR).is_err(),
+        "send returned while the child held the receiving end and did not read"
+    );
+
+    let killed = Instant::now();
+    child.kill();
+    let result = outcome
+        .recv_timeout(NOTICED_WITHIN)
+        .unwrap_or_else(|_| panic!("send did not return within {NOTICED_WITHIN:?} of the kill"));
+    let noticed = killed.elapsed();
+    let error = result.expect_err("a message to a process that was killed is not sent");
+    println!(
+        "a large message to a child under the test token that was killed: send returned {} ms \
+         after the kill, with: {error}",
+        noticed.as_millis()
+    );
+    // The receiving end that the message was to take with it was taken back and closed, so its
+    // channel has no receiver any more.
+    assert!(
+        waiting_sender.send(WAITING.to_owned()).is_err(),
+        "the receiving end inside the message is still open somewhere"
+    );
 }

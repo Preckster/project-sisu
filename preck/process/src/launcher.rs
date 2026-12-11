@@ -39,6 +39,18 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// channel has closed. A process's handles are closed a moment before its end can be read.
 const END_AFTER_CLOSE: Duration = Duration::from_secs(1);
 
+/// On Windows, how long a large message that a process with children sends may wait for a
+/// receiver that is there and takes nothing (issue #243,
+/// `docs/decisions/0004-windows-transport.md`). A large message is one of more than about
+/// 64 KiB. After this time its `send` returns an error whose number is
+/// `ipc_channel::platform::broker::LARGE_SEND_TIMED_OUT`, and the message is lost. A receiver
+/// that has ended is noticed in about a tenth of a second, whatever this is.
+///
+/// The launcher sets it for the whole process when it starts its first child, unless the program
+/// has set a limit of its own with `ipc_channel::platform::broker::set_large_send_limit` before.
+/// The other systems have no such limit.
+pub const LARGE_SEND_LIMIT: Duration = Duration::from_secs(30);
+
 /// What the launcher waits for a child to say, once it has told it to begin.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Step {
