@@ -1,0 +1,80 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The 25 tests that differed in the sweep, ten runs each with each build (./mach test-wpt --repeat 10): the statuses of the ten runs.
+before
+   /css/css-borders/border-image-repeat-space-9.html {'PASS': 10}
+   /css/css-contain/content-visibility/content-visibility-025.html {'PASS': 10}
+   /css/css-flexbox/flex-lines/multi-line-wrap-with-column-reverse.html {'PASS': 10}
+   /css/css-flexbox/flexbox-align-self-baseline-horiz-001a.xhtml {'PASS': 10}
+   /css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml {'PASS': 10}
+   /css/css-flexbox/flexbox-mbp-horiz-003.xhtml {'PASS': 10}
+   /css/css-fonts/font-feature-settings-descriptor-01.html {'PASS': 9, 'FAIL': 1}
+   /css/css-position/sticky/position-sticky-table-pixel-rounding.html {'PASS': 10}
+   /css/css-properties-values-api/unit-cycles.html {'OK': 10}
+   /css/css-text-decor/text-underline-position-from-font-variable.html {'FAIL': 3, 'PASS': 7}
+   /css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html {'OK': 10}
+   /css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html :: .test 1: breaks between the inline boxes {'FAIL': 10}
+   /css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html :: .test 2: breaks after each overflowing inline box {'FAIL': 10}
+   /css/css-transforms/transform-input-002.html {'PASS': 10}
+   /css/css-transforms/transform-input-004.html {'PASS': 10}
+   /css/css-transforms/transform-input-005.html {'PASS': 10}
+   /css/css-transforms/transform-input-006.html {'PASS': 10}
+   /css/css-transforms/transform-input-007.html {'PASS': 10}
+   /css/css-transforms/transform-input-008.html {'PASS': 10}
+   /css/css-transforms/transform-input-010.html {'PASS': 10}
+   /css/css-transforms/transform-input-012.html {'PASS': 10}
+   /css/css-transforms/transform-input-013.html {'PASS': 10}
+   /css/css-transforms/transform-input-014.html {'PASS': 10}
+   /css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html {'OK': 7, 'TIMEOUT': 3}
+   /css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html :: pageswap fires once when its handler changes the session history during a traversal {'FAIL': 7, 'TIMEOUT': 3}
+   /css/css-writing-modes/wm-propagation-body-049.html {'PASS': 10}
+   /css/filter-effects/kernel-unit-length-002.html {'PASS': 10}
+   /css/selectors/invalidation/has-complexity.html {'OK': 10}
+   /css/selectors/invalidation/has-complexity.html :: After appending 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After appending another 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After appending div with 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After removing 25000 elements one-by-one. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After removing div with 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: Before appending 25000 elements {'FAIL': 10}
+after
+   /css/css-borders/border-image-repeat-space-9.html {'PASS': 10}
+   /css/css-contain/content-visibility/content-visibility-025.html {'PASS': 10}
+   /css/css-flexbox/flex-lines/multi-line-wrap-with-column-reverse.html {'FAIL': 10}
+   /css/css-flexbox/flexbox-align-self-baseline-horiz-001a.xhtml {'PASS': 10}
+   /css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml {'PASS': 10}
+   /css/css-flexbox/flexbox-mbp-horiz-003.xhtml {'PASS': 10}
+   /css/css-fonts/font-feature-settings-descriptor-01.html {'PASS': 10}
+   /css/css-position/sticky/position-sticky-table-pixel-rounding.html {'FAIL': 10}
+   /css/css-properties-values-api/unit-cycles.html {'OK': 10}
+   /css/css-properties-values-api/unit-cycles.html :: Font-dependent unregistered variables can be used in font-size {'FAIL': 10}
+   /css/css-properties-values-api/unit-cycles.html :: Font-dependent unregistered variables referencing env() can be used in font-size {'FAIL': 10}
+   /css/css-properties-values-api/unit-cycles.html :: Inherited lengths with ch units may be used {'FAIL': 10}
+   /css/css-text-decor/text-underline-position-from-font-variable.html {'FAIL': 10}
+   /css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html {'OK': 10}
+   /css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html :: .test 1: breaks between the inline boxes {'FAIL': 10}
+   /css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html :: .test 2: breaks after each overflowing inline box {'FAIL': 10}
+   /css/css-transforms/transform-input-002.html {'FAIL': 10}
+   /css/css-transforms/transform-input-004.html {'FAIL': 10}
+   /css/css-transforms/transform-input-005.html {'FAIL': 10}
+   /css/css-transforms/transform-input-006.html {'FAIL': 10}
+   /css/css-transforms/transform-input-007.html {'FAIL': 10}
+   /css/css-transforms/transform-input-008.html {'FAIL': 10}
+   /css/css-transforms/transform-input-010.html {'FAIL': 10}
+   /css/css-transforms/transform-input-012.html {'FAIL': 10}
+   /css/css-transforms/transform-input-013.html {'FAIL': 10}
+   /css/css-transforms/transform-input-014.html {'FAIL': 10}
+   /css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html {'OK': 7, 'TIMEOUT': 3}
+   /css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html :: pageswap fires once when its handler changes the session history during a traversal {'FAIL': 7, 'TIMEOUT': 3}
+   /css/css-writing-modes/wm-propagation-body-049.html {'FAIL': 10}
+   /css/filter-effects/kernel-unit-length-002.html {'PASS': 10}
+   /css/selectors/invalidation/has-complexity.html {'OK': 10}
+   /css/selectors/invalidation/has-complexity.html :: After appending 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After appending another 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After appending div with 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After removing 25000 elements one-by-one. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: After removing div with 25000 elements. This should not time out. {'FAIL': 10}
+   /css/selectors/invalidation/has-complexity.html :: Before appending 25000 elements {'FAIL': 10}
