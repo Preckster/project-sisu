@@ -72,8 +72,7 @@ mod windows {
     };
     use windows_sys::Win32::System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_DUP_HANDLE,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
-        WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, WaitForSingleObject,
     };
 
     use crate::windows_lockdown_probe::{
@@ -187,9 +186,9 @@ mod windows {
 
     /// Through the hook alone: enter, then use a handle that is not one, in the way that
     /// `which` names, and write what came of it to the pipe whose number is the first argument.
-    /// Under strict handle checks Windows ends a process that does this, so nothing is written
-    /// after `enter`, and how the process ended is the finding; without them the call fails
-    /// and the process goes on.
+    /// Under strict handle checks Windows ends a process that does some of this (which, the
+    /// probe finds), so that nothing is written after `enter`, and how the process ended is
+    /// the finding; without them the call fails and the process goes on.
     fn with_a_handle_that_is_not_one(pipe: &str, which: &str) {
         let mut pipe = inherited_pipe(pipe);
         let mut write = |name: &str, outcome: String| {

@@ -84,13 +84,17 @@ const AS_SANDBOX: &str = "--sandbox";
 const A_LIBRARY_WITH_A_LOW_LABEL: &str = "load a library that has a low label";
 const A_FONT_FROM_MEMORY: &str = "give the window system a font that is not one of its own";
 
-/// The ways in which a child uses a handle that is not one (issue #270), by the word that the
-/// child is told and in words.
-const USES_OF_NO_HANDLE: [(&str, &str); 4] = [
-    ("close", "close a handle that never was one"),
-    ("close-again", "close a handle a second time"),
-    ("ask", "ask Windows about a handle that is not one"),
-    ("wait", "wait for a handle that is not one"),
+/// The ways in which a child uses a handle that is not one (issue #270): the word that the
+/// child is told, the way in words, and whether Windows ends a child that does it under
+/// strict handle checks. On the runner's Windows it ends one that asks about such a handle or
+/// waits for it, and not one that closes it: closing fails with error 6 with the piece and
+/// without it (section 5.10 of the design). The two that do not end the child are run and
+/// printed, as a record, and nothing is required of them.
+const USES_OF_NO_HANDLE: [(&str, &str, bool); 4] = [
+    ("close", "close a handle that never was one", false),
+    ("close-again", "close a handle a second time", false),
+    ("ask", "ask Windows about a handle that is not one", true),
+    ("wait", "wait for a handle that is not one", true),
 ];
 
 /// What is tried: each token by itself, then each other piece on the plainest token, so that a
@@ -708,7 +712,7 @@ fn what_a_child_can_still_do_under_each_piece() {
     // each of three: the plainest piece, that piece with strict handle checks, and what
     // `--sandbox` is.
     let mut handle_users = Vec::new();
-    for (which, what) in USES_OF_NO_HANDLE {
+    for (which, what, _) in USES_OF_NO_HANDLE {
         for description in ["low", "low,strict-handles", AS_SANDBOX] {
             let findings = with_a_handle_that_is_not_one(description, which);
             print(&format!("alone, only to {what}"), description, &findings);
@@ -966,11 +970,14 @@ fn not_as_required_as_sandbox(
         ));
     }
 
-    // `strict-handles`: a child that uses a handle that is not one is ended by Windows, with
-    // the code of an invalid handle. Without the piece the call fails with error 6 and the
-    // child goes on.
+    // `strict-handles`: a child that asks Windows about a handle that is not one, or waits
+    // for it, is ended by Windows, with the code of an invalid handle. Without the piece the
+    // call fails with error 6 and the child goes on.
     let use_it = "use a handle that is not one";
-    for (which, what) in USES_OF_NO_HANDLE {
+    for (which, what, ends_the_child) in USES_OF_NO_HANDLE {
+        if !ends_the_child {
+            continue;
+        }
         for (description, with_the_piece) in [
             ("low", false),
             ("low,strict-handles", true),
@@ -986,7 +993,11 @@ fn not_as_required_as_sandbox(
             let required = if with_the_piece {
                 (Some("works"), None, Some("with exit code: 0xc0000008"))
             } else {
-                (Some("works"), Some("refused (error 6)"), Some("with code 0"))
+                (
+                    Some("works"),
+                    Some("refused (error 6)"),
+                    Some("with code 0"),
+                )
             };
             if said != required {
                 wrong.push(format!(
