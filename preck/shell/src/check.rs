@@ -21,6 +21,7 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
 use crate::focus::Focus;
 use crate::page::PageState;
+use crate::page_tree::{FORBIDDEN, PageFacts};
 use crate::start_page::{self, StartPage};
 
 /// A key as a person presses it, with nothing held down with it.
@@ -55,6 +56,14 @@ pub enum Action {
     /// Ask for the address field's caret and selection to be put here, as an assistive tool does
     /// (`SetTextSelection`).
     AccessSelect(Caret),
+    /// An assistive tool asks for the window's tree for the first time. The window then has the
+    /// engine build the tree of the page, and joins it on (issue #119).
+    AssistiveToolAsks,
+    /// An assistive tool asks for the keyboard to be put on the link of the page's tree with
+    /// this name.
+    AccessFocusLink(String),
+    /// An assistive tool presses the link of the page's tree with this name.
+    AccessPressLink(String),
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -159,6 +168,15 @@ pub fn edits(restored: &str) -> Vec<Edit> {
 /// How many redraws of the window an edit may take to show in the field before the check fails.
 const EDIT_PATIENCE: u64 = 300;
 
+/// What the check looks for in the page's tree, on the second test page (`tests/pages/two.html`):
+/// its heading, and the link that leads back to the first page.
+pub const JOIN_HEADING: &str = "Page two";
+pub const JOIN_LINK: &str = "Go to page one";
+
+/// How many redraws of the window the page's tree may take to show what it should, once an
+/// assistive tool has asked, before the check fails.
+const JOIN_PATIENCE: u64 = 300;
+
 /// What the window itself knows, which the script cannot read from the engine: what it asked
 /// the engine for, and which of its own pages it is showing.
 #[derive(Clone, Copy, Debug)]
@@ -167,6 +185,13 @@ pub struct Observed<'a> {
     pub requested: &'a [String],
     /// The window's own page that fills the tab, if one does.
     pub shown: Option<StartPage>,
+    /// How many tree updates of the page the engine has sent. It sends none until an assistive
+    /// tool asks (issue #119).
+    pub tree_updates: u64,
+    /// Whether an assistive tool has asked for the page's tree.
+    pub tree_asked: bool,
+    /// What a reader of the window's tree finds of the page, once it is joined on.
+    pub tree: Option<&'a PageFacts>,
 }
 
 /// The only address the engine may be asked for, or report, while the window's own pages are open.
@@ -288,6 +313,24 @@ enum Stage {
         index: usize,
         asked: Option<u64>,
     },
+    /// The page's tree is looked at before any assistive tool has asked: the engine must have
+    /// built none (issue #119).
+    NoTreeYet,
+    /// An assistive tool asked for the tree when the window had been drawn so many times.
+    /// Waiting for the page's headings and links to be in it.
+    TreeAsked {
+        since: u64,
+    },
+    /// An assistive tool asked for the keyboard to be put on the link. Waiting for the window
+    /// to say that the page has it and for the reader's focus to be the link.
+    LinkFocused {
+        since: u64,
+    },
+    /// An assistive tool pressed the link. Waiting for the address to change to where the link
+    /// leads.
+    LinkPressed {
+        since: u64,
+    },
     /// Everything was checked. Waiting a few redraws of the window, so that it shows the page.
     Settle {
         redraws: u64,
@@ -318,6 +361,12 @@ pub struct Script {
     /// Whether the engine may be asked for nothing but the blank page (see
     /// [`Script::start_pages`]).
     blank_only: bool,
+    /// How many tree updates of the page the engine had sent when it was last looked at.
+    tree_updates: u64,
+    /// Whether an assistive tool had already asked for the page's tree.
+    tree_asked: bool,
+    /// What a reader of the window's tree finds of the page, once it is joined on.
+    tree: Option<PageFacts>,
 }
 
 impl Script {
@@ -332,6 +381,9 @@ impl Script {
             requested: Vec::new(),
             shown: None,
             blank_only: false,
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
         }
     }
 
@@ -346,6 +398,9 @@ impl Script {
             requested: Vec::new(),
             shown: None,
             blank_only: false,
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
         }
     }
 
@@ -363,6 +418,9 @@ impl Script {
             requested: Vec::new(),
             shown: None,
             blank_only: true,
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
         }
     }
 
@@ -370,6 +428,9 @@ impl Script {
     pub fn observe(&mut self, observed: Observed<'_>) {
         self.requested = observed.requested.to_vec();
         self.shown = observed.shown;
+        self.tree_updates = observed.tree_updates;
+        self.tree_asked = observed.tree_asked;
+        self.tree = observed.tree.cloned();
     }
 
     /// Tells the script what the address field holds and where its caret is. Call it before
@@ -400,6 +461,11 @@ impl Script {
                 "the keyboard to move through the controls"
             },
             Stage::Edit { .. } => "the address field to show what an assistive tool asked of it",
+            Stage::NoTreeYet | Stage::TreeAsked { .. } => {
+                "the page's headings and links to be in the window's tree"
+            },
+            Stage::LinkFocused { .. } => "the keyboard to be on the page's link",
+            Stage::LinkPressed { .. } => "the page's link to lead to the other page",
             Stage::Settle { .. } => "the window to show the page",
             Stage::Shot => "the screenshot",
             Stage::Done => "nothing",
@@ -693,10 +759,10 @@ impl Script {
                 let restored = page.url.clone().unwrap_or_default();
                 let steps = edits(&restored);
                 let Some(step) = steps.get(index) else {
-                    // The edits are over. The screenshot is to show the address field with the
-                    // keyboard in it, and a panel of the window over the page.
-                    self.stage = Stage::Settle { redraws };
-                    return Some(Action::FocusAddress);
+                    // The edits are over. The page's tree is looked at next, before any
+                    // assistive tool has asked for it.
+                    self.stage = Stage::NoTreeYet;
+                    return None;
                 };
                 let Some(since) = asked else {
                     self.stage = Stage::Edit {
@@ -733,6 +799,125 @@ impl Script {
                     asked: None,
                 };
                 None
+            },
+            Stage::NoTreeYet => {
+                // Issue #119: with no assistive tool, the page's tree is not built.
+                if self.tree_asked {
+                    return Some(self.fail(
+                        "an assistive tool asked for the window's tree before the check did, so \
+                         the check cannot show that the page's tree is not built without one",
+                    ));
+                }
+                if self.tree_updates != 0 {
+                    return Some(self.fail(&format!(
+                        "no assistive tool asked, and the engine built {} tree updates of the \
+                         page",
+                        self.tree_updates
+                    )));
+                }
+                self.report.push(
+                    "no assistive tool had asked, and the engine had built no tree of the page \
+                     (0 updates)"
+                        .to_owned(),
+                );
+                self.stage = Stage::TreeAsked { since: redraws };
+                Some(Action::AssistiveToolAsks)
+            },
+            Stage::TreeAsked { since } => {
+                let Some(tree) = self.tree.clone() else {
+                    return self.wait_for_tree(since, redraws, "no tree of the page");
+                };
+                let found = tree.headings.iter().any(|heading| heading == JOIN_HEADING) &&
+                    tree.links.iter().any(|link| link.name == JOIN_LINK);
+                if !found {
+                    return self.wait_for_tree(
+                        since,
+                        redraws,
+                        &format!(
+                            "headings {:?} and links {:?}",
+                            tree.headings,
+                            tree.links.iter().map(|link| &link.name).collect::<Vec<_>>()
+                        ),
+                    );
+                }
+                if !tree.breaches.is_empty() {
+                    return Some(self.fail(&format!(
+                        "what must not reach an assistive tool is in the tree: {}",
+                        tree.breaches.join("; ")
+                    )));
+                }
+                self.report.push(format!(
+                    "an assistive tool asked, and the engine built the page's tree: the window's \
+                     tree holds its {} headings ({}) and its {} links ({}), {} nodes in all, and \
+                     none of {} is in any node",
+                    tree.headings.len(),
+                    tree.headings.join(", "),
+                    tree.links.len(),
+                    tree.links
+                        .iter()
+                        .map(|link| link.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    tree.kept,
+                    FORBIDDEN.join(", ")
+                ));
+                self.stage = Stage::LinkFocused { since: redraws };
+                Some(Action::AccessFocusLink(JOIN_LINK.to_owned()))
+            },
+            Stage::LinkFocused { since } => {
+                let on_the_link = focus == Focus::Page &&
+                    self.tree.as_ref().is_some_and(|tree| {
+                        tree.focused_link
+                            .as_ref()
+                            .is_some_and(|link| link.name == JOIN_LINK)
+                    });
+                if !on_the_link {
+                    return self.wait_for_tree(
+                        since,
+                        redraws,
+                        &format!(
+                            "the keyboard on {} (the reader says: {:?})",
+                            describe(focus),
+                            self.tree.as_ref().and_then(|tree| tree.focused.clone())
+                        ),
+                    );
+                }
+                self.report.push(format!(
+                    "an assistive tool asked for the keyboard on the link {JOIN_LINK:?} of the \
+                     page: the window says the page has it, and the reader's focus is that link"
+                ));
+                self.stage = Stage::LinkPressed { since: redraws };
+                Some(Action::AccessPressLink(JOIN_LINK.to_owned()))
+            },
+            Stage::LinkPressed { since } => {
+                let there = self
+                    .pages
+                    .as_ref()
+                    .is_some_and(|pages| url == Some(pages[0].as_str()) && page.loaded);
+                if !there {
+                    return self.wait_for_tree(
+                        since,
+                        redraws,
+                        &format!("the address {:?} instead of the other page's", url),
+                    );
+                }
+                if let Some(tree) = &self.tree &&
+                    !tree.breaches.is_empty()
+                {
+                    return Some(self.fail(&format!(
+                        "what must not reach an assistive tool is in the tree: {}",
+                        tree.breaches.join("; ")
+                    )));
+                }
+                self.report.push(format!(
+                    "an assistive tool pressed the link {JOIN_LINK:?}: the press reached the \
+                     page, and the address changed to {}",
+                    url.unwrap_or_default()
+                ));
+                // The screenshot is to show the address field with the keyboard in it, and a
+                // panel of the window over the page.
+                self.stage = Stage::Settle { redraws };
+                Some(Action::FocusAddress)
             },
             Stage::Settle { redraws: since } => {
                 if frames == 0 || redraws < since + SETTLE_REDRAWS {
@@ -784,11 +969,26 @@ impl Script {
         self.stage = Stage::Done;
         Action::Finish(Err(message.to_string()))
     }
+
+    /// Waits for the page's tree to show what the check looks for, for [`JOIN_PATIENCE`]
+    /// redraws after `since`, and then fails and says what was found instead.
+    fn wait_for_tree(&mut self, since: u64, redraws: u64, found: &str) -> Option<Action> {
+        if redraws < since + JOIN_PATIENCE {
+            return None;
+        }
+        Some(self.fail(&format!(
+            "the page's tree did not show what an assistive tool asked of it ({JOIN_PATIENCE} \
+             redraws later): found {found}"
+        )))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use accesskit::{NodeId, TreeId};
+
     use super::*;
+    use crate::page_tree::Link;
 
     const ONE: &str = "file:///tmp/one.html";
     const TWO: &str = "file:///tmp/two.html";
@@ -889,10 +1089,18 @@ mod tests {
         // goes to the field and the panel is shown.
         let focus = through_the_edits(&mut script, &both, redraws, focus);
         assert_eq!(focus, Focus::Address);
+
+        // The page's tree is joined on, and an assistive tool uses it. The window ends with the
+        // keyboard in the address field and the panel shown.
+        let focus = through_the_join(&mut script, redraws);
+        assert_eq!(focus, Focus::Page);
+        let ended_on = page(ONE, "Page one 0.8", true, 8, 24);
         assert_eq!(
-            script.poll(&both, 1, redraws, focus),
+            script.poll(&ended_on, 1, redraws, Focus::Address),
             Some(Action::FocusAddress)
         );
+        let focus = Focus::Address;
+        let both = ended_on;
         assert_eq!(script.poll(&both, 1, redraws, focus), None);
         assert_eq!(script.poll(&both, 1, redraws + 9, focus), None);
         assert_eq!(
@@ -904,8 +1112,73 @@ mod tests {
             Some(Action::Finish(Ok(())))
         );
         // Seven steps of the pages loading and going back and forth, nine moves of the keyboard
-        // (six of them with a picture), seven edits of the address field, and the last picture.
-        assert_eq!(script.report().len(), 7 + 9 + 6 + 7 + 1);
+        // (six of them with a picture), seven edits of the address field, four of the page's
+        // tree, and the last picture.
+        assert_eq!(script.report().len(), 7 + 9 + 6 + 7 + 4 + 1);
+    }
+
+    /// What the reader of the window's tree finds on the second test page.
+    fn found_on_page_two(focused_link: bool) -> PageFacts {
+        let link = Link {
+            name: JOIN_LINK.to_owned(),
+            tree: TreeId::ROOT,
+            node: NodeId(3),
+        };
+        PageFacts {
+            headings: vec![
+                JOIN_HEADING.to_owned(),
+                "What stays out of reach".to_owned(),
+            ],
+            links: vec![link.clone()],
+            kept: 12,
+            focused: focused_link.then(|| format!("Link {JOIN_LINK:?}")),
+            focused_link: focused_link.then_some(link),
+            breaches: Vec::new(),
+        }
+    }
+
+    fn observe_tree(script: &mut Script, updates: u64, asked: bool, tree: Option<&PageFacts>) {
+        script.observe(Observed {
+            requested: &[],
+            shown: None,
+            tree_updates: updates,
+            tree_asked: asked,
+            tree,
+        });
+    }
+
+    /// Plays what the check does with the page's tree, from the end of the edits: the engine has
+    /// built nothing, an assistive tool asks, the reader finds the heading and the link, the
+    /// keyboard is put on the link, and the link is pressed. Returns where the window says the
+    /// keyboard is at the end of it.
+    fn through_the_join(script: &mut Script, redraws: u64) -> Focus {
+        let on_two = page(TWO, "Page two 0.7", true, 7, 20);
+        // The first poll after the edits only notices that they are over.
+        assert_eq!(script.poll(&on_two, 1, redraws, Focus::Address), None);
+        observe_tree(script, 0, false, None);
+        assert_eq!(
+            script.poll(&on_two, 1, redraws, Focus::Address),
+            Some(Action::AssistiveToolAsks)
+        );
+        // The engine has not sent the tree yet: the script waits.
+        assert_eq!(script.poll(&on_two, 1, redraws + 1, Focus::Address), None);
+        let found = found_on_page_two(false);
+        observe_tree(script, 3, true, Some(&found));
+        assert_eq!(
+            script.poll(&on_two, 1, redraws + 2, Focus::Address),
+            Some(Action::AccessFocusLink(JOIN_LINK.to_owned()))
+        );
+        // The window has not moved the keyboard yet; then it has, and the reader agrees.
+        assert_eq!(script.poll(&on_two, 1, redraws + 3, Focus::Address), None);
+        let on_link = found_on_page_two(true);
+        observe_tree(script, 4, true, Some(&on_link));
+        assert_eq!(
+            script.poll(&on_two, 1, redraws + 4, Focus::Page),
+            Some(Action::AccessPressLink(JOIN_LINK.to_owned()))
+        );
+        // The page has not moved on yet.
+        assert_eq!(script.poll(&on_two, 1, redraws + 5, Focus::Page), None);
+        Focus::Page
     }
 
     /// Plays what an assistive tool does to the address field, as the check asks for it: each
@@ -1012,6 +1285,93 @@ mod tests {
                 pair[1].ask
             );
         }
+    }
+
+    #[test]
+    fn a_page_tree_that_was_built_for_nobody_fails_the_check() {
+        let mut script = script();
+        script.stage = Stage::NoTreeYet;
+        observe_tree(&mut script, 5, false, None);
+        let two = page(TWO, "Page two", true, 7, 20);
+        match script.poll(&two, 1, 10, Focus::Address) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains("built 5 tree updates"), "{message}")
+            },
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tool_that_asked_before_the_check_leaves_nothing_to_show() {
+        let mut script = script();
+        script.stage = Stage::NoTreeYet;
+        observe_tree(&mut script, 0, true, None);
+        let two = page(TWO, "Page two", true, 7, 20);
+        assert!(matches!(
+            script.poll(&two, 1, 10, Focus::Address),
+            Some(Action::Finish(Err(_)))
+        ));
+    }
+
+    #[test]
+    fn a_forbidden_word_in_the_page_tree_fails_whatever_else_is_found() {
+        let mut script = script();
+        script.stage = Stage::TreeAsked { since: 0 };
+        let mut found = found_on_page_two(false);
+        found.breaches = vec!["\"secret\" is in the node Password".to_owned()];
+        observe_tree(&mut script, 3, true, Some(&found));
+        let two = page(TWO, "Page two", true, 7, 20);
+        match script.poll(&two, 1, 1, Focus::Page) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains("secret"), "{message}")
+            },
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_page_tree_without_the_heading_and_the_link_fails_after_a_wait() {
+        let mut script = script();
+        script.stage = Stage::TreeAsked { since: 0 };
+        let mut found = found_on_page_two(false);
+        found.links.clear();
+        observe_tree(&mut script, 3, true, Some(&found));
+        let two = page(TWO, "Page two", true, 7, 20);
+        assert_eq!(script.poll(&two, 1, JOIN_PATIENCE - 1, Focus::Page), None);
+        match script.poll(&two, 1, JOIN_PATIENCE, Focus::Page) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains(JOIN_HEADING), "{message}")
+            },
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_keyboard_that_does_not_reach_the_link_or_a_press_that_leads_nowhere_fails() {
+        let two = page(TWO, "Page two", true, 7, 20);
+        // The window says the page has the keyboard, but the reader's focus is not the link.
+        let mut script = script();
+        script.stage = Stage::LinkFocused { since: 0 };
+        let found = found_on_page_two(false);
+        observe_tree(&mut script, 3, true, Some(&found));
+        assert_eq!(script.poll(&two, 1, JOIN_PATIENCE - 1, Focus::Page), None);
+        assert!(matches!(
+            script.poll(&two, 1, JOIN_PATIENCE, Focus::Page),
+            Some(Action::Finish(Err(_)))
+        ));
+        // The link is pressed, and the page stays where it was.
+        let mut script = script_for_the_press();
+        assert_eq!(script.poll(&two, 1, JOIN_PATIENCE - 1, Focus::Page), None);
+        assert!(matches!(
+            script.poll(&two, 1, JOIN_PATIENCE, Focus::Page),
+            Some(Action::Finish(Err(_)))
+        ));
+    }
+
+    fn script_for_the_press() -> Script {
+        let mut script = script();
+        script.stage = Stage::LinkPressed { since: 0 };
+        script
     }
 
     #[test]
@@ -1248,6 +1608,9 @@ mod tests {
         script.observe(Observed {
             requested,
             shown: Some(shown),
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
         });
     }
 
@@ -1369,6 +1732,9 @@ mod tests {
         script.observe(Observed {
             requested: &asked,
             shown: None,
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
         });
         let any = page("https://example.org/", "Example", true, 1, 3);
         assert_eq!(script.poll(&any, 1, 4, Focus::Page), None);

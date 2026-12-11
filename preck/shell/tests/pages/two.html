@@ -21,6 +21,12 @@
 <p>This is the second page. The check types its address, goes back, goes forward and reloads it.</p>
 <div class="box">The title of this page carries a new number every time it runs: <b id="run"></b></div>
 <p><a href="one.html">Go to page one</a></p>
+<h2>What stays out of reach</h2>
+<p>A password field and two paragraphs that the page hides are below. A reader of the window
+  must be given none of their words.</p>
+<input type="password" value="secret" aria-label="Password">
+<p style="visibility: hidden">invisible: words hidden from everyone</p>
+<p aria-hidden="true">hidden-aria: words hidden from assistive tools</p>
 <script>
   var run = Math.random().toFixed(6);
   document.getElementById("run").textContent = run;
