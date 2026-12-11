@@ -18,11 +18,12 @@ document are those. It exits with 1, saying what differs, if anything does.
 To make a results file and the tables from the log of a run of `trial/turned-on.yml`:
 
     gh run view RUN --repo Preckster/project-sisu --log > run.log
-    python3 docs/design/process-lockdown-windows/turned_on.py --probe run.log --run RUN --commit COMMIT
+    python3 docs/design/process-lockdown-windows/turned_on.py --probe run.log --broken run.log --engine run.log \
+        --run RUN --commit COMMIT
 
-and the same with `--broken` and `--engine` for the logs of the other two jobs; the three may be of one run or of
-three. If something that the prose relies on is not what the log says, it prints the difference and writes nothing.
-Otherwise it writes the results file, and puts the tables into the document, each between its two marks
+When the engine's jobs are of another run than the other two, `--engine-run` and `--engine-commit` say which. If
+something that the prose relies on is not what the logs say, it prints the difference and writes nothing.
+Otherwise it writes the results files, and puts the tables into the document, each between its two marks
 (`<!-- turned_on.py: NAME -->` and `<!-- turned_on.py: end -->`). No cell of those tables is typed by hand.
 
 `tables.py`, beside this file, does the same for the tables of sections 5.1 to 5.7, which are of the runs of
@@ -55,6 +56,8 @@ LIMITS = "about: limits of the innermost job"
 ON_THE_WINDOW_SYSTEM = "about: limits of the innermost job on the window system"
 REFUSED = "refused (error 5)"
 ENDED_BY_WINDOWS = "with exit code: 0xc0000008"
+# How many lines of servoshell's log are kept of a run of an empty page that did not end with exit code 0.
+LOG_LINES_KEPT = 120
 
 # What shows each piece on the child that was started as `--sandbox` starts it: the piece, how the child was started
 # (by the launcher, but for the handle that is not one), what was asked or tried, and the answer. Under `low`, the
@@ -197,14 +200,23 @@ def broken_file(log: str, run: str, commit: str) -> str:
 
 
 def engine_file(log: str, run: str, commit: str) -> str:
-    """The lines of the two jobs `engine`: every outcome, and what the smoke test printed."""
+    """The lines of the two jobs `engine`: every outcome, what the smoke test printed, and the first lines of the log
+    of each run of an empty page that did not end with exit code 0."""
     kept = []
     for version in ("as it is", "with system-fonts taken out"):
         lines = step_lines(log, f"({version})", "")
         kept.append(f"== {version}")
+        of_a_run: dict[str, int] = {}
         for line in lines:
             if line.startswith("engine|"):
                 kept.append(plain(line.rstrip()))
+            elif line.startswith("engine-log|"):
+                label = line.split("|", 2)[1]
+                if label.endswith("ended with 0"):
+                    continue
+                of_a_run[label] = of_a_run.get(label, 0) + 1
+                if of_a_run[label] <= LOG_LINES_KEPT and line.rstrip().split("|", 2)[2].strip():
+                    kept.append(plain(line.rstrip()))
             elif line.startswith("engine-smoke|"):
                 parts = line.rstrip().split("|", 2)
                 said = parts[2] if len(parts) == 3 else ""
@@ -221,8 +233,10 @@ def engine_file(log: str, run: str, commit: str) -> str:
         "`as it is` is the code of the commit; `with system-fonts taken out` is the same with that one name taken",
         "out of the list of the pieces that are turned on in preck-process (and not out of the smoke test's own",
         "copy of the list). Lines that begin `engine|` are outcomes; lines that begin `engine-smoke|` are what",
-        "`preck-headless smoke` printed, as the runner's administrator and as a user who is no administrator.",
-        "Numbers of processes are replaced by N.",
+        "`preck-headless smoke` printed, as the runner's administrator and as a user who is no administrator. Lines",
+        "that begin `engine-log|` are the first lines of servoshell's log in a run of an empty page that did not end",
+        f"with exit code 0, {LOG_LINES_KEPT} of each at most, without the empty ones. Numbers of processes are",
+        "replaced by N.",
         "",
     ]
     return "\n".join(head + kept) + "\n"
@@ -274,6 +288,14 @@ def problems_with(rows: list[Row], unmet: list[str], broken: str, engine: str) -
         other = answers.get(("other user", how, description, name))
         if other != answer:
             problems.append(f"the two users differ as --sandbox: {how}: {name}: {answer!r} and {other!r}")
+    # And under `low` in the rows of the first table.
+    for _, how, name, _ in SHOWN_BY:
+        both = [answers.get((who, how, "low", name)) for who in STEPS]
+        if both[0] != both[1]:
+            problems.append(f"the two users differ under low: {how}: {name}: {both[0]!r} and {both[1]!r}")
+    levels = [answers.get((who, "the first process", "", "integrity level")) for who in STEPS]
+    if levels != ["0x3000", "0x2000"]:
+        problems.append(f"the first process is at the levels {levels!r} for the two users")
 
     broken_rows = [line.split("|") for line in broken.splitlines() if line.startswith("broken|")]
     if not broken_rows:
@@ -292,11 +314,15 @@ def problems_with(rows: list[Row], unmet: list[str], broken: str, engine: str) -
 
 
 # The outcomes of the engine's runs that the prose relies on: the version, who ran it, what, and the outcome.
+THE_LINE = "lines about a receiver that the set does not know, in those 30 runs, option: {}"
 ENGINE_RELIED_ON: dict[tuple[str, str, str], str] = {
     ("as it is", "administrator", "smoke --sandbox"): "exit code 0",
     ("as it is", "other user", "smoke, option: none"): "exit code 0",
     ("as it is", "other user", "smoke, option: sandbox"): "exit code 0",
-    ("as it is", "administrator", "an empty page, 10 times"): "exit codes: 0 0 0 0 0 0 0 0 0 0",
+    ("as it is", "administrator", "an empty page, 30 times, option: sandbox"): "exit codes:" + " 0" * 30,
+    ("as it is", "administrator", "an empty page, 30 times, option: none"): "exit codes:" + " 0" * 30,
+    ("as it is", "administrator", THE_LINE.format("sandbox")): "5",
+    ("as it is", "administrator", THE_LINE.format("none")): "7",
     ("with system-fonts taken out", "administrator", "smoke --sandbox"): "exit code 1",
     ("with system-fonts taken out", "other user", "smoke, option: none"): "exit code 0",
     ("with system-fonts taken out", "other user", "smoke, option: sandbox"): "exit code 1",
@@ -368,18 +394,33 @@ def table_of_broken(broken: str) -> list[str]:
     return out
 
 
+def how_they_ended(outcome: str) -> str:
+    """`exit codes: 0 0 -1073740791` as how many runs ended with each code, a code of Windows in its usual form."""
+    if not outcome.startswith("exit codes: "):
+        return outcome
+    counts: dict[str, int] = {}
+    for code in outcome.removeprefix("exit codes: ").split(" "):
+        if code.lstrip("-").isdigit() and int(code) < 0:
+            code = f"0x{int(code) & 0xFFFFFFFF:08X}"
+        counts[code] = counts.get(code, 0) + 1
+    return "; ".join(f"{count} with exit code {code}" for code, count in counts.items())
+
+
 def table_of_engine(engine: str) -> list[str]:
     out = ["| Version | Who | What | Outcome |", "| --- | --- | --- | --- |"]
+    page = "`servoshell --headless --multiprocess{} --exit about:blank`, 30 times"
+    the_line = "of those, lines about a receiver that the set does not know"
     names = {
         "smoke --sandbox": "`preck-headless smoke --sandbox`",
         "smoke, option: none": "`preck-headless smoke`",
         "smoke, option: sandbox": "`preck-headless smoke --sandbox`",
-        "an empty page, 10 times": "`servoshell --headless --multiprocess --sandbox --exit about:blank`, 10 times",
-        "lines about a receiver that the set does not know, in 10 runs": "of those, runs with the line about a"
-        " receiver that the set does not know",
+        "an empty page, 30 times, option: sandbox": page.format(" --sandbox"),
+        "an empty page, 30 times, option: none": page.format(""),
+        THE_LINE.format("sandbox"): the_line,
+        THE_LINE.format("none"): the_line,
     }
     for (version, who, what), outcome in engine_outcomes(engine).items():
-        out.append(f"| {version} | {WHO.get(who, who)} | {names.get(what, what)} | {outcome} |")
+        out.append(f"| {version} | {WHO.get(who, who)} | {names.get(what, what)} | {how_they_ended(outcome)} |")
     return out
 
 
@@ -401,6 +442,8 @@ def main() -> int:
     parser.add_argument("--engine", help="the log of a run whose jobs `engine` are to be read")
     parser.add_argument("--run", help="the number of that run")
     parser.add_argument("--commit", help="the commit that it ran on")
+    parser.add_argument("--engine-run", help="the number of the run of the engine's jobs, if it is another")
+    parser.add_argument("--engine-commit", help="the commit that that run was on")
     arguments = parser.parse_args()
     from_a_log = [name for name in ("probe", "broken", "engine") if getattr(arguments, name)]
     if from_a_log and not (arguments.run and arguments.commit):
@@ -424,7 +467,9 @@ def main() -> int:
         texts[BROKEN] = broken_file(log, arguments.run, arguments.commit)
     if arguments.engine:
         log = pathlib.Path(arguments.engine).read_text(encoding="utf-8", errors="replace")
-        texts[ENGINE] = engine_file(log, arguments.run, arguments.commit)
+        texts[ENGINE] = engine_file(
+            log, arguments.engine_run or arguments.run, arguments.engine_commit or arguments.commit
+        )
 
     rows = rows_of_probe_file(texts[PROBE])
     problems = problems_with(rows, unmet, texts[BROKEN], texts[ENGINE])
