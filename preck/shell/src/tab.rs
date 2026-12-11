@@ -11,10 +11,28 @@
 //! for now, and the toolbar shows the active one. Nothing here assumes a tab has a width.
 
 use crate::page::PageState;
+use crate::start_page::StartPage;
+
+/// What a tab shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Content {
+    /// One of the window's own pages. The engine is not asked for anything.
+    Start(StartPage),
+    /// A page of the web, drawn by the engine.
+    Web,
+}
+
+impl Default for Content {
+    /// A tab with no address shows the new tab page.
+    fn default() -> Self {
+        Content::Start(StartPage::NewTab)
+    }
+}
 
 /// One page, and what is in the address field for it.
 #[derive(Clone, Debug, Default)]
 pub struct Tab {
+    pub content: Content,
     pub page: PageState,
     /// What is in the address field.
     pub address: String,
@@ -27,15 +45,22 @@ pub struct Tab {
 impl Tab {
     /// The text for the tab's label: the page's title, or a name for a tab with none.
     pub fn label(&self, empty: &str) -> String {
-        match self.page.title.as_deref() {
-            Some(title) if !title.is_empty() => title.to_string(),
-            _ => empty.to_string(),
+        match self.content {
+            Content::Start(page) => page.tab_label(empty),
+            Content::Web => match self.page.title.as_deref() {
+                Some(title) if !title.is_empty() => title.to_string(),
+                _ => empty.to_string(),
+            },
         }
     }
 
     /// Puts the page's own address back in the field.
     pub fn restore_address(&mut self) {
-        self.address = self.page.url.clone().unwrap_or_default();
+        self.address = match self.content {
+            Content::Web => self.page.url.clone().unwrap_or_default(),
+            // The engine's own blank page is not an address a person typed or was given.
+            Content::Start(_) => String::new(),
+        };
         self.address_edited = false;
         self.notice = None;
     }
@@ -105,15 +130,39 @@ mod tests {
 
     #[test]
     fn the_label_is_the_title_or_a_name() {
-        let mut tab = Tab::default();
+        let mut tab = Tab {
+            content: Content::Web,
+            ..Tab::default()
+        };
         assert_eq!(tab.label("New tab"), "New tab");
         tab.page.title = Some("Page one".to_string());
         assert_eq!(tab.label("New tab"), "Page one");
     }
 
     #[test]
+    fn a_tab_starts_on_the_new_tab_page() {
+        let tab = Tab::default();
+        assert_eq!(tab.content, Content::Start(StartPage::NewTab));
+        assert_eq!(tab.label("New tab"), "New tab");
+        assert!(tab.address.is_empty());
+    }
+
+    #[test]
+    fn a_start_page_keeps_its_own_label_whatever_the_engine_says() {
+        let mut tab = Tab {
+            content: Content::Start(StartPage::Welcome),
+            ..Tab::default()
+        };
+        tab.page.title = Some("about:blank".to_string());
+        assert_eq!(tab.label("New tab"), crate::strings::WELCOME_TAB);
+    }
+
+    #[test]
     fn restoring_puts_the_pages_address_back() {
-        let mut tab = Tab::default();
+        let mut tab = Tab {
+            content: Content::Web,
+            ..Tab::default()
+        };
         tab.page.url = Some("https://example.org/".to_string());
         tab.address = "exam".to_string();
         tab.address_edited = true;
@@ -122,5 +171,15 @@ mod tests {
         assert_eq!(tab.address, "https://example.org/");
         assert!(!tab.address_edited);
         assert!(tab.notice.is_none());
+    }
+
+    #[test]
+    fn restoring_on_a_start_page_empties_the_field() {
+        let mut tab = Tab::default();
+        tab.page.url = Some("about:blank".to_string());
+        tab.address = "exam".to_string();
+        tab.address_edited = true;
+        tab.restore_address();
+        assert_eq!(tab.address, "");
     }
 }

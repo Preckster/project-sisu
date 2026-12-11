@@ -199,6 +199,13 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # Issue #78: opening the window's own pages asks the engine for nothing (docs/shell.md).
+      - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check-start-pages --screenshot "$env:RUNNER_TEMP\preck-shell-start-pages.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-start-pages failed' }
+
       # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
@@ -225,7 +232,11 @@ jobs:
 
           $log = Join-Path $env:RUNNER_TEMP 'uia-shell.out'
           $err = Join-Path $env:RUNNER_TEMP 'uia-shell.err'
+          # The window is given about:blank. With no address it opens on the new tab page (issue
+          # #78), titled "New tab - Preck", with Reload greyed, so neither the expected tree nor
+          # the press of Reload below would mean what they are meant to.
           $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
+            -ArgumentList 'about:blank' `
             -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
           "preck-shell process: $($shell.Id)"
           $code = 2
