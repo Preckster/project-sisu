@@ -117,10 +117,7 @@ PAGES = [
         "preck/shell/Cargo.toml",
         "preck/shell/LICENCES.html",
         holds=["servo", "iced"],
-        notices=[
-            (name, "Copyright 2019 Héctor Ramón, Iced contributors")
-            for name in ICED_PACKAGES
-        ],
+        notices=[(name, "Copyright 2019 Héctor Ramón, Iced contributors") for name in ICED_PACKAGES],
     ),
     Page(
         "preck-headless",
