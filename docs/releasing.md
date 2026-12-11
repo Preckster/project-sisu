@@ -6,13 +6,13 @@
 
 # Releasing: the checklist for a release that publishes a build
 
-A release that publishes a ready-to-run build hands people a program, and not only source. The program has to carry the licences of its parts and say where its source is, and what the release says of itself has to be true. This page is the list of steps for that, to be ticked for each release (issue #192, from the licence review, #173). Each step names the command or the file that shows it is done; steps 10 to 13, which wait for a blocker, name the test of the specification that will show it.
+A release that publishes a ready-to-run build hands people a program, and not only source. The program has to carry the licences of its parts and say where its source is, and what the release says of itself has to be true. This page is the list of steps for that, to be ticked for each release (issue #192, from the licence review, #173). Each step names the command or the file that shows it is done; steps 10 to 13, whose release check is not written yet, name the test of the specification that will show it.
 
 How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases). How its build is made and attached is in [checks.md](checks.md#releases). This page repeats neither.
 
 - **Every release publishes a build.** Since issue #234, publishing a release starts the workflow that attaches the Windows zip of the browser window. A pre-release gets the zip in the same way (`v0.2.0-rc.1` did), so the list is gone through for a pre-release too.
 - **The package** is what a person downloads: today the one zip, `shell-<version>-windows-x64.zip`. When a release has more than one package, each step is gone through for each of them.
-- **Not every step can be ticked today.** Steps 2, 3, 4 and 6 wait for work that is not merged, step 7 for a reading that nobody has done yet, and steps 10 to 13 for a blocker that is not built. [The table below](#what-cannot-be-ticked-today) says what each waits for. Until they can be ticked, no release passes this list.
+- **Not every step can be ticked today.** Steps 2, 3 and 6 wait for work that is not merged, step 7 for a reading that nobody has done yet, and steps 10 to 13 for the blocker's lists and their release check. [The table below](#what-cannot-be-ticked-today) says what each waits for. Until they can be ticked, no release passes this list.
 
 ## How to use it
 
@@ -129,7 +129,9 @@ unzip -Z1 "$zip" | grep -i '\.dll$' | sort                                      
 
 Before the tag, the first line with `origin/dev` in place of `"$tag"`.
 
-**Today.** Not met: the document does not exist. For the libraries that lie beside the program in the Windows zip, step 9 already holds: each has a line in `licences\index.txt`. What nothing lists yet is the code of other projects that is linked into the program itself.
+The document writes each file name out in full in its section 1.1, so that the second list can be read against it, and its last section, "How to check this page again", has the command for the code that is compiled into the programs (its section 1.2). One thing no command shows: the licence page has a part, "Libraries that are not Rust crates", that holds the notices of that code as they stood when it was written. If a crate of section 1.2 has another version than at the last release (`git diff <the last tag> "$tag" -- Cargo.lock`), that part is read again, and the tick says who read it.
+
+**Today.** The document exists since issue #191, for the Windows download and the Linux build, so the step can be ticked for a tag that holds it. Its section 5 lists what it has not settled.
 
 ### 5. `LICENSE` is in the package
 
@@ -224,7 +226,7 @@ The check itself fails the build, and nothing is attached, if a DLL has no line 
 
 Steps 10 to 13 are what [the specification of the blocker's lists](design/blocker-lists.md) asks of a release, as it stands after the legal review (issue #252). They apply to a package in which a program has the blocker. Rule BJ10 puts a lists file into every such build, so a package with a blocker and without a lists file is not let off: it fails step 11.
 
-**Today** there is no blocker (issue #248), no lists file and no job that builds one, and by [rule BL5](design/blocker-lists.md#31-the-rules) no list may be shipped yet. So no program in a package has the blocker, and the four steps are written down as not applying. The release check that they name, test BT7, is not written. Until it is, its cases exist only in the model in `docs/design/blocker-lists/model/` (`node examples.mjs`), which tries it on made-up packages; no real package can be checked.
+**Today** the browser window has the blocker (issue #248), and starts it only when it is given a lists file (`--lists FILE`, [shell.md](shell.md#the-content-blocker-issue-248)). No lists file is in the repository or in a package, no job builds one, and by [rule BL5](design/blocker-lists.md#31-the-rules) no list may be shipped yet. [Section 3.5](design/blocker-lists.md#35-what-a-release-may-hold) of the specification has a row for this state, and its answer to "May a release with a blocker go out?" is "no: there is no list to block with, since the things the answers ask for are not built (BL5)". So for a zip of the browser window the four steps apply and are not met. The release check that they name, test BT7, is not written; the tests that exist are BT1, BT3, BT4, BT5 and BT8 ([checks.md](checks.md#tests-of-each-crate)). Until it is, its cases exist only in the model in `docs/design/blocker-lists/model/` (`node examples.mjs`), which tries it on made-up packages; no real package can be checked.
 
 ### 10. The lists file holds cleared lists only, and the release check passes
 
@@ -286,12 +288,11 @@ As of 11 December 2026.
 | --- | --- | --- |
 | 2 | The page is not generated for each build, names no tag, and still opens with Servo's sentence | #189 (the template is done: #188) |
 | 3 | No file beside the program holds the page, and `preck-shell` cannot show it | #190 |
-| 4 | `docs/licences-native.md` does not exist | #191 |
 | 6 | No approved terms and no approved privacy notice, no archive, and no first-run screen in any program | #172 and #178; the screen is specified ([first-run.md](design/first-run.md)) and not built |
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
-| 10 to 13 | No blocker, so the steps do not apply. For when there is one: no lists file, no release check, no store, no component list | #248, the follow-ups of the lists' specification, and the component list that the roadmap asks for |
+| 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
-Steps 1, 5, 8, 9 and 14 can be ticked today.
+Steps 1, 4, 5, 8, 9 and 14 can be ticked today.
 
 ## Tried
 
@@ -302,7 +303,7 @@ The commands of steps 1 to 9 and 14 were run on 11 December 2026 against the one
 | 1 | `same`; `0`: the tag's commit is not a commit of `main` itself. `SOURCE.txt` names the commit; the Boa commit is on `preck-0.22` (`ahead`) | No |
 | 2 | `0`, `1`, `0`, and nothing where the tag belongs: Servo's sentence, and no tag | No |
 | 3 | `LICENSE`, `README.txt`, `SOURCE.txt`, `preck-shell.exe` | No |
-| 4 | The document is not at the tag; 91 DLLs | No |
+| 4 | The document is not at the tag, which is older than it; 91 DLLs, the same 91 that the document lists since | No |
 | 5 | The two sums are the same | Yes |
 | 6 | `0`: no `TERMS.txt`, no `PRIVACY.txt` | No |
 | 7 | No font; 29 other files, all of the tag, none added by this fork | Not read one by one |
@@ -310,7 +311,7 @@ The commands of steps 1 to 9 and 14 were run on 11 December 2026 against the one
 | 9 | `Licence check passed: 91 DLLs, each covered by a line of licences\index.txt; GStreamer 1.22.8`; `1`; 91 DLLs; `gstreamer-version: 1.22.8` | Yes |
 | 14 | Nothing, from the note and from `README.txt` | Yes |
 
-Steps 10 to 13 have nothing to be tried on. The same commands of step 1 on `v0.1.0`, a release with no zip, print `same` and `1`. One command that would be the obvious one does not work with GitHub CLI 2.46.0: `gh run view <run> --log` printed nothing for that run, which is why step 9 reads the log of the job through `gh api`.
+Steps 10 to 13 have nothing to be tried on: the program in that zip is from before the blocker. The same commands of step 1 on `v0.1.0`, a release with no zip, print `same` and `1`. One command that would be the obvious one does not work with GitHub CLI 2.46.0: `gh run view <run> --log` printed nothing for that run, which is why step 9 reads the log of the job through `gh api`.
 
 ## What this list does not hold
 
