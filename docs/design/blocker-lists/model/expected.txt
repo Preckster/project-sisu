@@ -37,12 +37,13 @@ The six lists of the first file together: 6,034,290 bytes, and 1,860,252 bytes p
 
 == Section 3.5: what a release's lists file may hold ==
 
-| Answered in writing | Lists the file may hold | Lists it may not hold yet | May a release with a blocker go out? |
-| --- | --- | --- | --- |
-| None | none | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | no: there is no list to block with (BL5) |
-| Questions 2, 3, 4 and 9 | uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | EasyList; EasyPrivacy | yes, with those lists alone |
-| Questions 1, 2, 3, 4 and 9 | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | none | yes |
-| All nine | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | none | yes |
+| Answered in writing | What the answers ask for | Lists the file may hold | Lists it may not hold yet | May a release with a blocker go out? |
+| --- | --- | --- | --- | --- |
+| None | not built | none | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | no: there is no list to block with (BL5) |
+| Questions 2, 3, 4 and 9 | built | uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | EasyList; EasyPrivacy | yes, with those lists alone |
+| Questions 1, 2, 3, 4 and 9 | built | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | none | yes |
+| All nine | not built | none | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | no: there is no list to block with, since the things the answers ask for are not built (BL5) |
+| All nine | built | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | none | yes |
 
 == Section 4: the two modes ==
 
@@ -92,6 +93,7 @@ The six lists of the first file together: 6,034,290 bytes, and 1,860,252 bytes p
 | `https://example.org/app.js` | script | `https://example.org/` | let go | No rule names it |
 | `stun:stun.ads.example:3478` | other | `https://news.example/` | let go | A call's server, by its own address: the model's blocker, like the assumed library, answers only for addresses that begin with `http` or `ws` |
 | `https://stun.ads.example/` | other | `https://news.example/` | stop | The same server, asked about by its host (BQ9): `||ads.example^` |
+| `https://pictures.example/p.png` | image | `https://shop.example/` | let go | A rule of EasyList stops it, and the makers' own list withdraws that rule and says which list it comes from (BL7) |
 
 == Section 6.2: the start of a lists file ==
 
@@ -99,25 +101,34 @@ blocker-lists 1
 {
   "format": 1,
   "date": "2027-03-02",
+  "notices": {
+    "length": 3016,
+    "sha256": "a7c0424b1ae11d1843d134a9b423f138d26ea70ca78bd2ba2f3fa07885ded548"
+  },
   "lists": [
     {
       "id": "easylist",
       "name": "EasyList",
       "publisher": "The EasyList authors (https://easylist.to/)",
-      "licence": "GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later",
+      "copyright": "Copyright (c) The EasyList authors (https://easylist.to/)",
+      "licence": "GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later, at your choice",
       "licence_at": "https://easylist.to/pages/licence.html",
+      "second_licence_at": "https://creativecommons.org/licenses/by-sa/3.0/",
       "source": "https://easylist.to/easylist/easylist.txt",
+      "files_at": "https://github.com/easylist/easylist",
       "fetched": "2027-03-02T04:00:12Z",
-      "length": 172,
-      "sha256": "970a75ba9e9a650a621172053adfaf2afcdca8dbe634c9a0261aa4799c92cd64"
+      "length": 192,
+      "sha256": "90d4b1c239d537ffdff768c441d4a518e26399fb947b49b4d46da800d3dd54fb"
     },
     {
       "id": "ublock-filters",
       "name": "uBlock filters",
       "publisher": "The uBlock Origin project (https://github.com/uBlockOrigin/uAssets)",
+      "copyright": "Copyright (c) The uBlock Origin project and the contributors to its lists (https://github.com/uBlockOrigin/uAssets)",
       "licence": "GNU General Public License version 3",
       "licence_at": "https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE",
       "source": "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
+      "files_at": "https://github.com/uBlockOrigin/uAssets",
       "fetched": "2027-02-27T04:00:15Z",
       "length": 650,
       "sha256": "42e33b4ff6defa705b8024bc119385a505655daf99b105cb21742c999ad31c7f"
@@ -126,12 +137,14 @@ blocker-lists 1
       "id": "own",
       "name": "The makers' own list",
       "publisher": "The makers of this browser",
+      "copyright": "Copyright (c) PLACEHOLDER: the registered name of the makers",
       "licence": "Mozilla Public License 2.0",
       "licence_at": "https://mozilla.org/MPL/2.0/",
       "source": "the browser's repository",
+      "files_at": "PLACEHOLDER: the address of the repository",
       "fetched": "2027-03-02T04:00:00Z",
-      "length": 289,
-      "sha256": "516c19dc35094682c660b081bb105530b26a35c8114dae741dfd30e3cbab741b"
+      "length": 455,
+      "sha256": "a986882606f78428a3cf79574e68f124809f3ce4b32663389bcef95bfebd8a78"
     }
   ],
   "examples": [
@@ -155,11 +168,76 @@ blocker-lists 1
     }
   ]
 }
+NOTICES FOR THE LISTS IN THIS FILE
+
+This file holds filter lists that other people write, and one short list
+... the rest of the notices (section 6.3), which end with the licence text ...
 [Adblock Plus 2.0]
 ! Title: EasyList
 ! Licence: https://easylist.to/pages/licence.html
 ||ads.example^
 ... the rest of EasyList, then the other lists, each as it was fetched ...
+
+== Section 6.3: the notices of the example ==
+
+NOTICES FOR THE LISTS IN THIS FILE
+
+This file holds filter lists that other people write, and one short list
+written by the makers of this browser. Each list stands in this file exactly
+as its publisher put it out, on the day that the table of contents names for
+it: nothing was taken out, nothing was added, and nothing was put in another
+order. Each list is a separate work under its own licence. Standing in one
+file with the others changes the licence of none of them. The licences of the
+lists apply to the lists. They do not apply to the browser, which is a
+separate work under the Mozilla Public License 2.0.
+
+You may copy each list and pass it on, changed or unchanged, as its licence
+allows. Nothing in this file, and no terms of the makers of this browser,
+limits what those licences allow.
+
+The lists come WITHOUT ANY WARRANTY, to the extent permitted by applicable
+law; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See sections 15 and 16 of the GNU General Public License
+below. The publishers of the lists have nothing to do with this browser and
+have not approved it.
+
+EasyList
+  Copyright (c) The EasyList authors (https://easylist.to/)
+  Licensed, at your choice, under the GNU General Public License, version 3 or
+  any later version, or under the Creative Commons Attribution-ShareAlike 3.0
+  Unported licence or any later version.
+  Where its publisher says so: https://easylist.to/pages/licence.html
+  The GNU General Public License, version 3: at the end of these notices.
+  The Creative Commons licence:
+  https://creativecommons.org/licenses/by-sa/3.0/
+  Copied unchanged from: https://easylist.to/easylist/easylist.txt
+  The files it is put together from: https://github.com/easylist/easylist
+
+uBlock filters
+  Copyright (c) The uBlock Origin project and the contributors to its lists
+  (https://github.com/uBlockOrigin/uAssets)
+  Licensed under the GNU General Public License, version 3.
+  Where its publisher says so:
+  https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE
+  The GNU General Public License, version 3: at the end of these notices.
+  Copied unchanged from:
+  https://ublockorigin.github.io/uAssets/filters/filters.min.txt
+  That is the form in which its publisher puts the list out for blockers.
+  The files it is put together from, with every comment, are in the folders
+  "filters" and "templates" of https://github.com/uBlockOrigin/uAssets
+
+The makers' own list
+  Copyright (c) PLACEHOLDER: the registered name of the makers
+  Licensed under the Mozilla Public License 2.0.
+  The licence: https://mozilla.org/MPL/2.0/
+  From the browser's repository: PLACEHOLDER: the address of the repository
+
+Questions about the lists in this file and their licences go to the makers of
+this browser at PLACEHOLDER: an address for such questions.
+
+------------------------------------------------------------------------
+
+[here follows the text of the GNU General Public License, version 3, whole and unchanged: 35,149 bytes]
 
 == Section 7.2: files, worked ==
 
@@ -170,7 +248,7 @@ blocker-lists 1
 | 3 | The file of the example, cut short by one byte | no | Its length is not the one the index names (BC1, UV5) |
 | 4 | The same length, with one byte changed | no | Its SHA-256 is not the one the index names (BC2, UV5) |
 | 5 | A file of 16 MiB and one byte | no | It is larger than a lists file may be (BC1) |
-| 6 | The lists and the table of contents, not packed | no | It cannot be unpacked (BC3) |
+| 6 | The table of contents, the notices and the lists, not packed | no | It cannot be unpacked (BC3) |
 | 7 | A small file that unpacks to more than 64 MiB | no | Unpacked, it is larger than lists may be (BC3) |
 | 8 | A file that begins `blocker-lists 2` | no | It is in a form that this version does not know (BC4) |
 | 9 | A packed file of some other kind | no | It does not begin as a lists file does (BC4) |
@@ -181,7 +259,7 @@ blocker-lists 1
 | 14 | A table of contents whose lengths are one byte out | no | The lengths in its table of contents do not fit the file (BC5) |
 | 15 | A list that is not the one its table of contents names | no | The list ublock-filters is not the one its table of contents names (BC5) |
 | 16 | Something after the last list | no | The lengths in its table of contents do not fit the file (BC5) |
-| 17 | A list with no licence in the table of contents | no | The list ublock-filters lacks something that has to be shown: its name, its publisher, its licence, where that licence is stated or where the list came from (BC6) |
+| 17 | A list with no licence in the table of contents | no | The list ublock-filters lacks something that has to be shown: its name, its publisher, its copyright line, its licence, where that licence is stated, where the list came from or where its files are (BC6) |
 | 18 | A list that is not text | no | The list ublock-filters is not text (BC6) |
 | 19 | The first list is not text, and the second is not the one the table of contents names | no | The list ublock-filters is not the one its table of contents names (BC5) |
 | 20 | A good file of 2 March, while the blocker has lists of 9 March | no | It is older than the lists in use (BC7, UV3) |
@@ -189,6 +267,11 @@ blocker-lists 1
 | 22 | A file in which a new rule stops `https://example.org/style.css` | no | One of its own examples comes out wrong: https://example.org/style.css should be "let go" and is "stop" (BC8) |
 | 23 | A file whose lists hold comments only | no | No rule in it could be read (BC8) |
 | 24 | A file with no examples | no | It has no example of each answer (BC8) |
+| 25 | A file as it was before the notices were added: its table of contents names none, and the lists follow it | no | Its table of contents names no notices (BC5) |
+| 26 | A file whose notices have one word changed, at the same length | no | Its notices are not those that its table of contents names (BC5) |
+| 27 | A file whose table of contents gives the notices one byte too many | no | Its notices are not those that its table of contents names (BC5) |
+| 28 | Notices that are not text | no | Its notices are not text (BC6) |
+| 29 | A list with no copyright line in the table of contents | no | The list ublock-filters lacks something that has to be shown: its name, its publisher, its copyright line, its licence, where that licence is stated, where the list came from or where its files are (BC6) |
 
 == Section 7.3: at a start ==
 
@@ -233,8 +316,43 @@ blocker-lists 1
 | 14 | No list has changed; the name of EasyList's licence in its row was corrected by pull request | today's | today's | today's | yes: a new lists file, for the index (BJ8) |
 | 15 | No row is cleared | not fetched: its row is not cleared (BJ2) | not fetched: its row is not cleared (BJ2) | not fetched: its row is not cleared (BJ2) | no: there is no list to put in a file |
 | 16 | The run for test builds, with no row cleared | today's | today's | today's | yes: a file for test builds, which goes to no host and into no release (BJ2) |
+| 17 | No list has changed; the licence text that the job holds has lost its last line | today's | today's | today's | no: the notices cannot be written: the licence text that the job holds is not the expected one, and a person looks (BJ8) |
+| 18 | A changed uBlock filters came, and the state of the project's repository could not be read | today's | today's | the last good copy: the state of its publisher's repository at that moment could not be read (BJ11) | no: nothing changed (BJ8) |
+| 19 | No list has changed; the copyright line of EasyList in its row was corrected by pull request | today's | today's | today's | yes: a new lists file, for the index (BJ8) |
+| 20 | EasyPrivacy has changed; the row of EasyList has lost its copyright line | today's | today's | today's | no: the notices cannot be written: the row of easylist lacks something that the notices name, and a person looks (BJ8) |
+| 21 | Every list came, and two have changed; the job's copy of the EasyList repository could not be brought up to date | today's | today's | today's | yes: a new lists file, for the index (BJ8). The makers are told: the copy of the repository easylist/easylist could not be brought up to date (BJ11) |
 
 A list in its thirteenth day of being held is "held for 13 days: the makers are told (BJ7)"; on the fourteenth it is "held for 14 days: a person decides whether to mend the row or to take the list out (BJ7)".
+
+== Section 8.4: what is kept, worked ==
+
+| What | Kept |
+| --- | --- |
+| A lists file that was on the host until 9 March 2027, and inside no release | until 2030-03-09: three years after it was last offered (BJ9) |
+| A lists file that was on the host until 9 March 2027, and inside a release that was offered until 1 June 2028 | until 2031-06-01: three years after it was last offered (BJ9) |
+| A lists file that left the host on 9 March 2027, and is inside a release that is still offered | for as long as it is offered, and three years after (BJ9) |
+| The lists file that is on the host today | for as long as it is offered, and three years after (BJ9) |
+| A lists file that was inside two releases, offered until 1 June 2028 and until 29 February 2028 | until 2031-06-01: three years after it was last offered (BJ9) |
+| A lists file that was last offered on 29 February 2028 | until 2031-03-01: three years after it was last offered (BJ9) |
+| The job's record of its run of 2 March 2027 | until 2037-03-02: ten years (BJ9) |
+
+== Section 10.1: the checks of a release, worked ==
+
+| # | The package | May it go out? | Why |
+| --- | --- | --- | --- |
+| 1 | A release as it should be | yes | Every check passed |
+| 2 | The lists are built into the program, and the package has no lists file | no | The lists file is not in the package as one file of its own (BJ10) |
+| 3 | The lists file is a file of its own, and the program holds a copy of EasyList as well | no | The lists are built into the program (BJ10) |
+| 4 | Beside the lists file lies a compiled copy of the lists | no | A compiled copy of the lists is in the package (BF6) |
+| 5 | The lists file is one from before the notices were added | no | The lists file fails a check of section 7: its table of contents names no notices (BC5) |
+| 6 | The notices in the lists file stop before the licence text | no | The notices in the lists file do not end with the licence text (BF2) |
+| 7 | The licence text among the package's licence texts has one byte changed | no | The licence text is not among the package's licence texts with the expected SHA-256 (BT7) |
+| 8 | The package's licence field says `MPL-2.0` and nothing else | no | The package's licence field does not name the licence of the list easylist (BT7); The package's licence field does not name the licence of the list ublock-filters (BT7) |
+| 9 | A package of a kind that has no licence field | yes | Every check passed |
+| 10 | A lists file in which PLACEHOLDER still stands where the makers' name belongs | no | A PLACEHOLDER is left in the notices or in the table of contents (BT7) |
+| 11 | The lists file that the job built for test builds: the row of uBlock filters is not cleared | no | The list ublock-filters is in the file although its row is not cleared (BL5) |
+| 12 | The SHA-256 of the lists file is not in the component list | no | The SHA-256 of the lists file is not in the component list (BJ10) |
+| 13 | The notices in the lists file have no paragraph for uBlock filters | no | The notices have no paragraph for the list ublock-filters (BJ8) |
 
 == Section 9.2: the requests the engine adds ==
 
@@ -281,22 +399,33 @@ A list in its thirteenth day of being held is "held for 13 days: the makers are 
 
 == Section 3.6: what the licences page shows ==
 
+Blocking lists
+
+The blocker reads lists that other people write. They are not part of the browser's program: each is a separate work under its own licence, and is here exactly as its publisher put it out. Their publishers have nothing to do with this browser and have not approved it. The lists come without any warranty, to the extent the law permits. You may copy them and pass them on as their licences allow.
+
 EasyList
-  By The EasyList authors (https://easylist.to/).
-  Licence: GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later (https://easylist.to/pages/licence.html)
-  From https://easylist.to/easylist/easylist.txt, as it was on 2027-03-02. In this browser unchanged.
+  Copyright (c) The EasyList authors (https://easylist.to/)
+  Licence: GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later, at your choice. Its publisher says so at https://easylist.to/pages/licence.html
+  Its second licence: https://creativecommons.org/licenses/by-sa/3.0/
+  From https://easylist.to/easylist/easylist.txt, as it was on 2027-03-02. Passed on unchanged. This browser uses its rules that stop a request or let one go, and no others.
+  The files it is put together from: https://github.com/easylist/easylist
+
 uBlock filters
-  By The uBlock Origin project (https://github.com/uBlockOrigin/uAssets).
-  Licence: GNU General Public License version 3 (https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE)
-  From https://ublockorigin.github.io/uAssets/filters/filters.min.txt, as it was on 2027-02-27. In this browser unchanged.
+  Copyright (c) The uBlock Origin project and the contributors to its lists (https://github.com/uBlockOrigin/uAssets)
+  Licence: GNU General Public License version 3. Its publisher says so at https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE
+  From https://ublockorigin.github.io/uAssets/filters/filters.min.txt, as it was on 2027-02-27. Passed on unchanged. This browser uses its rules that stop a request or let one go, and no others.
+  The files it is put together from: https://github.com/uBlockOrigin/uAssets
+
 The makers' own list
-  By The makers of this browser.
+  Copyright (c) PLACEHOLDER: the registered name of the makers
   Licence: Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/)
-  From the browser's repository, as it was on 2027-03-02. In this browser unchanged.
+  From the browser's repository, as it was on 2027-03-02.
+
+[Show the GNU General Public License, version 3]
 
 == Check ==
 
 14 candidate lists; 6 in the first lists file; 10 whose publisher states a licence that lets others pass them on; 4 left out because that is not clear.
 12 kinds of rule, 4 used in full.
-20 questions; 24 files; 7 starts; 6 files named by an index; 16 runs of the job; 8 requests of section 3.5; 14 worked.
+21 questions; 29 files; 7 starts; 6 files named by an index; 21 runs of the job; 7 things kept; 13 packages; 8 requests of section 3.5; 14 worked.
 All checks passed.

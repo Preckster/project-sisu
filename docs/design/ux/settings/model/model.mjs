@@ -325,7 +325,7 @@ export const STRING_USE = {
   offsites_empty: "In the place of the rows, when the list is empty",
   q_offsites_all_heading: "The question before the whole list is emptied",
   q_offsites_all_body: "That question",
-  lists_failed: "Under the date of the lists, after 14 days without a check that worked (EP7)",
+  lists_failed: "Under the date of the lists, after 14 days in which no check ended with the lists that the index names in use, unless it names older ones (EP7; changed with the blocker's lists, #222)",
   g_clear: "Privacy and protection, fifth group",
   clear_name: "Button",
   clear_says: "The sentence beside the button",
