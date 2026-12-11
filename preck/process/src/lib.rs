@@ -12,8 +12,8 @@
 //! * [`Launcher::spawn`] starts a child of a given [`ChildKind`], runs the lockdown's hooks, and
 //!   sends the child what it is to run, its first channels, only when the lockdown is on it.
 //! * [`enter`] is the other end: the first thing a child does.
-//! * [`Lockdown`] is the hook. Nothing implements it yet; the lockdown of each system is issues
-//!   #92 (Linux) and #96 (Windows).
+//! * [`Lockdown`] is the hook. Linux has a test lockdown, `LinuxLockdown` (issue #92,
+//!   `docs/design/process-lockdown-linux.md`); the Windows lockdown is issue #96.
 //!
 //! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
 //!
@@ -32,6 +32,11 @@ mod error;
 mod kind;
 mod launcher;
 mod lifetime;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod linux;
 mod lockdown;
 mod process;
 mod protocol;
@@ -42,6 +47,11 @@ pub use crate::child::{Bootstrap, enter, enter_with};
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, Launcher};
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use crate::linux::LinuxLockdown;
 pub use crate::lockdown::{Lockdown, lockdown_for_this_system};
 pub use crate::process::ChildProcess;
 

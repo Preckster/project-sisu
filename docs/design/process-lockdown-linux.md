@@ -1,0 +1,225 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# A test lockdown on Linux
+
+- **Status:** proposed; it becomes the design when its pull request is merged
+- **Date:** 11 December 2026
+- **Issue:** [#92](https://github.com/Preckster/project-sisu/issues/92)
+- **Builds on:** [starting processes behind one crate](process-launch.md) (#90), [the process split](process-split.md) (#54), sections 4 (gaps G4 to G7 and G13) and 6 (step 8); [the plan for the Boa swap](boa-swap.md) and the test of #40 for the ban on new machine code
+- **Feeds:** #93 (fonts through the broker) and #94 (no other files, programs or media library in a content process): [section 5](#5-the-work-list-for-93-and-94) is their work list
+
+**This is a test tool, not a security boundary.** It exists so that the gaps of the process split can be found and fixed where they can be tested quickly, on one machine, with one option. It lists what to refuse, not what to allow, so a call that is not on its list works as before, and a content process that tries hard enough gets round it. Nothing in this note, in the option's help or in the roadmap may call it a sandbox. The sandbox of the roadmap (an allow list, namespaces, and the checks of G7) is later work.
+
+## In brief
+
+| Question | Answer |
+| --- | --- |
+| What is it? | `preck_process::LinuxLockdown`, in `preck/process/src/linux.rs`: a system call filter that a content process or worker process applies to itself, in `Lockdown::enter`, before it receives any channel, option or preference. It is what `servoshell --multiprocess --sandbox` starts the child with on Linux (x86-64 and aarch64). |
+| What does it refuse? | Opening a file (`open`, `openat`, `openat2`, `creat`, `open_by_handle_at`, `open_tree`), making a socket (`socket`, any family) and starting a program (`execve`, `execveat`); also `io_uring_setup`, which opens files another way. Every other system call, `socketpair` and `memfd_create` among them, is allowed, because the channels between processes are made with them. Two more things are answered so that a program is refused with an error and not killed: `clone3` returns `ENOSYS`, and setting the action for `SIGSYS` does nothing ([2.3](#23-starting-programs-and-the-library-that-does-it)). |
+| How does it refuse? | The call returns `EPERM`; the program sees `PermissionDenied`. **Nothing is killed.** |
+| How does the log say what was asked for? | The filter answers the refused calls with `SECCOMP_RET_TRAP`. The kernel then sends `SIGSYS` to the thread that made the call, and a handler writes one line to the child's standard error, which is servoshell's log, and sets the call's result to `-EPERM`. The line names the path, the socket family or the program: `preck-lockdown: content process 4242: openat("/etc/fonts/fonts.conf") was refused (EPERM)`. |
+| And new machine code? | `prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN)`: from Linux 6.3 the kernel refuses to map memory that is writable and executable, and to make writable memory executable. It is the ban of the test of #40 (`preck/js/tests/no_new_machine_code.rs`). It is on **only where the engine allows it**: a build whose engine makes machine code at run time (SpiderMonkey with `js_jit`, which is servoshell's default) cannot run under it, so there it is off, and the log says so. |
+| Which crate? | `seccompiler` 0.5.0, from the rust-vmm project (it is what Firecracker uses). [Section 3](#3-the-crate). |
+| How is it tested? | `cargo test -p preck-process` starts a real child that enters the lockdown and tries what it refuses ([section 4](#4-how-it-is-tested)); and the smoke test is run with it, with `preck-headless smoke --sandbox` ([section 5](#5-the-work-list-for-93-and-94)). |
+
+## 1. What issue #92 asks for, and where it is
+
+| Issue #92 asks for | Where |
+| --- | --- |
+| A system call filter, applied through the hook of #90, switched on by an option, that makes opening files, making sockets and starting programs fail with an error | `LinuxLockdown::enter`; the option is `--sandbox` (`-S`) of servoshell, which already reached the hook; [section 2](#2-how-it-works) |
+| The run's log names what was asked for (the path, the socket family, the program) | The handler of `SIGSYS`; [section 2](#2-how-it-works) |
+| The ban on new machine code where the engine allows it | `LinuxLockdown::forbid_new_machine_code` and the feature `engine-makes-machine-code`; [section 2.4](#24-the-ban-on-new-machine-code) |
+| With the option, a content process that opens a file gets an error and the log names the path; nothing is killed | The test `opening_a_file_is_an_error_the_log_names_the_path_and_nothing_is_killed`, and the run of [section 5](#5-the-work-list-for-93-and-94) |
+| The smoke test is run with it and the failures are recorded as the work list for #93 and #94 | [Section 5](#5-the-work-list-for-93-and-94); `preck-headless smoke --sandbox` |
+
+## 2. How it works
+
+### 2.1 The order
+
+`Lockdown::enter` runs in the child, after it has connected to the launcher and before the launcher has sent the payload (the order of [process-launch.md, section 3](process-launch.md#3-where-the-lockdown-hook-runs), unchanged). So the channels, the options and the preferences arrive in a child that is already locked down. In `enter` the lockdown, in this order:
+
+1. remembers the kind of the child, for the log;
+2. installs the handler of `SIGSYS`;
+3. bans new machine code, if it was asked to;
+4. builds the filter and applies it to **every thread** of the process (`SECCOMP_FILTER_FLAG_TSYNC`). `PR_SET_NO_NEW_PRIVS` is set by the crate, so no privilege is needed;
+5. writes one line saying that it is on, and whether new machine code is banned.
+
+Nothing is done in the launcher (`prepare` and `adopt` keep their defaults): a system call filter can only be the process's own, and what the launcher could add (namespaces, a control group) is not part of a test tool.
+
+### 2.2 Refusing, and saying so
+
+A filter that answered `SECCOMP_RET_ERRNO` would refuse silently: the kernel gives the error back and nothing in the process knows which path was asked for. `SECCOMP_RET_USER_NOTIF` could say it, but it needs a second thread or process to read the notifications, and that thread would be under the same filter. So the filter uses `SECCOMP_RET_TRAP`: the kernel does not run the call, and sends `SIGSYS` to the calling thread, with the thread's registers in the signal's context. The handler (`on_refused`):
+
+- reads the number of the call and its first two arguments from the registers;
+- for a call that names a path, reads the path from the process's own memory with `process_vm_readv` (a bad address gives `EFAULT` and not a fault inside the handler), up to 512 bytes;
+- builds one line in a buffer on the stack and writes it to standard error with one `write` (it allocates nothing and takes no lock, as a signal handler must; the filter lets `write`, `getpid` and `process_vm_readv` through);
+- sets the register that holds the call's result to `-EPERM`, so that the program continues after the call with an error.
+
+**What the line says.** `openat("/path")` (also `open`, `openat2`, `creat`, `open_tree`, `execve` and `execveat`, each with its path), `socket(family AF_INET)` (the family by name for `AF_UNIX`, `AF_INET`, `AF_INET6`, `AF_NETLINK`, `AF_PACKET` and `AF_VSOCK`, and by number for any other), `open_by_handle_at()` and `io_uring_setup()`. The line begins with `preck-lockdown:`, then the kind and the process number, and ends `was refused (EPERM)`.
+
+**What a page can do to the log.** The path is a string that a page can influence, and it is written to a log that people read. Every byte that is not printable ASCII is written as `\xNN`, and `"` and `\` get a backslash, so a path cannot add a line or a terminal escape sequence (a test holds this). A path longer than 512 bytes is cut and ends in `...`. After 5,000 lines the handler says so once and writes no more, so that a loop cannot fill the disk; the refusals go on.
+
+**Where it goes.** To standard error, which a content process inherits from servoshell: it is the same stream as servoshell's own log, and `preck-headless` keeps it in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
+
+**Where it was asked from.** With `PRECK_LOCKDOWN_STACKS=1` in the child's environment (servoshell and its content processes inherit it), each refusal is followed by the stack of the call, one frame to a line as `module(symbol+offset) [address]`, written by glibc's `backtrace_symbols_fd`. For the executable the offset is for `addr2line -e` (on a build with debug information it gives the function, the file and the line). It is how the work list of [section 5](#5-the-work-list-for-93-and-94) was traced to its source lines. It is off by default, because `backtrace` is not safe in a signal handler if the thread was in the allocator or the loader.
+
+**What it does not catch.**
+
+- A program that blocks `SIGSYS` gets the kernel's default for the signal, which kills the process. Servo and SpiderMonkey do not. A call that *sets* the action of `SIGSYS` is answered with success and does nothing ([2.3](#23-starting-programs-and-the-library-that-does-it)), so a program cannot lose the handler that way.
+- A call made by `int 0x80` or in the x32 interface is the wrong architecture for the filter, and `seccompiler` ends the process for it. Nothing in the engine makes one.
+- The list is not complete as a ban on the disk or the network: `connect` to a socket that already exists, `bind`, `mkdir`, `unlink`, `rename`, `chdir`, `inotify_init` and `memfd_create` all work. They are not what #93 and #94 fix, and a lockdown that is a security boundary needs an allow list instead.
+- `socketpair` is allowed and `socket(AF_UNIX)` is not. The channels between processes are `socketpair`s, so a content process that makes a new channel works; it cannot connect to a name, which is how it first connected, before it was locked down.
+
+### 2.3 Starting programs, and the library that does it
+
+A program is started by a child that the C library makes and that then calls `execve`, and **how the library makes that child decides whether the handler is there to answer**. Three ways were tried in a child that has entered the lockdown (`making_sockets_and_starting_programs_are_errors_and_the_log_names_them`), and they were not the same:
+
+| How the program is started | Without the two rules below | With them |
+| --- | --- | --- |
+| `fork` and `exec`, which Rust uses when it must run code in the child (`CommandExt::pre_exec`) | `PermissionDenied`, and a line in the log | the same |
+| `posix_spawn`, which Rust's `Command` uses when it can, and `posix_spawn` called directly | **The program that was being started was ended by `SIGSYS`**, and the log had nothing: the handler never ran. `Command::status` then returned `Ok`, with the status "signal 31" | `PermissionDenied`, and a line in the log, in both |
+
+That is the opposite of what #92 asks ("an error, not a kill"). The cause is in how glibc 2.41's `posix_spawn` makes its child, with `clone3`; it was found by taking the cases apart (the same `execve` in a child made with `clone`, with all signals blocked and put back, and with the handler reset, all worked), not by reading glibc, so the explanation is a consequence of what was seen and not a proof. Two rules, in two more filters, make it work, and each has a test:
+
+1. **`clone3` returns `ENOSYS`.** glibc then makes the child with `clone`, as it does on a kernel that has no `clone3`. Threads are made the same way and also fall back. This is the rule that matters for `posix_spawn`.
+2. **A call that sets the action for `SIGSYS` (a new action and no place for the old one, which is what glibc's own reset of the handlers does) returns success and does nothing.** Without this the `clone` path would reset the handler in the child, because glibc resets every handler there. A call that also asks for the old action works as before. The test `reset SIGSYS` calls `sigaction(SIGSYS, SIG_DFL)` and then opens a file: it still fails with an error and is not a kill.
+
+The cost is that a program under the lockdown cannot change what happens at `SIGSYS`, and that `clone3` is unavailable, in a process that is a test of the engine and not an engine. [Section 6](#6-what-this-does-not-do) lists it.
+
+### 2.4 The ban on new machine code
+
+`prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN)` is the same call as in the test of #40, applied here by the lockdown. The ban cannot be lifted, and it is inherited by every process the child starts (it can start none). An engine that makes machine code at run time cannot run under it, so whether it is on is decided where the build knows its engine:
+
+- `LinuxLockdown::forbid_new_machine_code(bool)` is the switch, on by default.
+- `preck-process` has a feature, `engine-makes-machine-code`. Servo's `js_jit` turns it on (`components/servo/Cargo.toml`: `js_jit = ["script/js_jit", "preck-process?/engine-makes-machine-code"]`), so a servoshell with SpiderMonkey's JIT, which is the default, does not ban. A build without `js_jit`, and the build of `cargo test -p preck-process` on its own, does.
+- The line that the child writes when it locks down says which it is: `new machine code is banned`, `new machine code is not banned (this engine makes machine code)`, or `new machine code is NOT banned, because the kernel refused PR_SET_MDWE (...)` on a kernel older than 6.3, which does not fail the start: the rest of the lockdown is in place.
+
+When the Boa swap has landed, the feature is the one thing to take out of `js_jit`'s list, and every locked-down content process bans new machine code. [Section 5](#5-the-work-list-for-93-and-94) says what a SpiderMonkey build without its JIT does under the ban.
+
+## 3. The crate
+
+**`seccompiler` 0.5.0** (`rust-vmm/seccompiler`, Apache-2.0 OR BSD-3-Clause), at the workspace's `Cargo.toml` with `default-features = false`.
+
+- **Why this one.** It is written in Rust and compiles the filter itself, so it needs no C library. The other widely used crate, `libseccomp`, binds the system's `libseccomp`, which is one more package to install and keep in step on every build machine and in every CI image. `seccompiler` comes from the rust-vmm project, where it is the filter of Firecracker's virtual machine monitor, and it has 37 million downloads. Its one dependency is `libc`, which the crate has already. It has the actions that this needs (`Trap`, `Errno`, `Allow`), supports x86-64, aarch64 and riscv64, and applies a filter to all threads of a process.
+- **What to know about it.** Its last release is 0.5.0 of 7 March 2025, nine months before this note: the project is active, and a release is rare because the crate is small, but it is not frequently released, and a newer kernel feature may need a newer release. `SECCOMP_RET_USER_NOTIF`, which this lockdown does not use, is not in it.
+- **Checks.** `cargo deny check` passes: the licence is on the allow list, and `libc` is the only crate that is added to `Cargo.lock` besides it.
+- **Other ways, and why not.** `libseccomp` (a C library, see above); a filter written by hand in BPF (the code that `gaol` had, which was wrong once already: [process-split.md, 2.3](process-split.md#servos-own-sandbox-does-not-start)); `landlock` (it limits what a process may reach by path and needs Linux 5.13 or later, but it does not cover every kind of socket, and it keeps no record of what was asked for, which is the other half of what #92 wants).
+
+## 4. How it is tested
+
+`preck/process/tests/linux_lockdown.rs`, run by `cargo test -p preck-process` (one row of `docs/checks.md`, Linux only). A real child, `preck-process-lockdown-child`, is started by the launcher with `Confinement::LockedDown`. It enters `LinuxLockdown`, and then tries each thing and reports what came back on one of the channels it was sent: so a child that was killed would report nothing, and the test would fail.
+
+| Test | What it requires |
+| --- | --- |
+| `opening_a_file_is_an_error_the_log_names_the_path_and_nothing_is_killed` | A file that opens in the test's own process fails in the child, in the main thread and in another, with `PermissionDenied` (`EPERM`); the child's standard error holds `openat("/etc/passwd") was refused (EPERM)`; the child ends with exit code 0. **This is the acceptance criterion of #92.** |
+| `making_sockets_and_starting_programs_are_errors_and_the_log_names_them` | `socket(AF_INET)` and `socket(AF_UNIX)` fail with `PermissionDenied`, and the log names `family AF_INET` and `family AF_UNIX`. Starting `/bin/true` fails with `PermissionDenied` in each of three ways (Rust's `Command`, `fork` and `exec`, `posix_spawn`), the log names `execve("/bin/true")` three times, and no program was ended by a signal. A call that sets the action for `SIGSYS` succeeds, and the next refusal is still an error. `socketpair(AF_UNIX)` works. |
+| `a_path_with_a_line_break_in_it_stays_on_one_line_of_the_log` | A path with a line break, quotes and an escape character is written escaped, on one line. |
+| `the_child_says_that_it_is_locked_down` | The line that says which calls are refused. |
+| `with_stacks_asked_for_each_refusal_is_followed_by_the_calling_code` | With `PRECK_LOCKDOWN_STACKS` the log has the frames of the child after a refusal; without it, none. |
+| `new_machine_code_is_banned_when_the_build_asks_for_it` | Memory that is writable and executable at once, and writable memory made executable, fail with `EPERM`. Skipped, with a message, on a kernel older than 6.3. |
+| `new_machine_code_is_not_banned_when_the_engine_makes_it` | With the ban off, both work, and the log says why the ban is off. |
+
+`a_lockdown_that_is_asked_for_and_not_there_is_an_error_and_starts_nothing` (from #90) now takes the lockdown away explicitly, because Linux has one.
+
+## 5. The work list for #93 and #94
+
+**How it was made.** A debug build of this pull request's branch, in the team's build container (Debian 13, glibc 2.41, GStreamer 1.26 from the system, kernel 7.0). Four runs:
+
+1. `target/debug/servoshell --headless --multiprocess --sandbox --exit about:blank`: exit code 0 after 0.3 s, one content process, 16 refusals, no panic.
+2. `target/debug/preck-headless smoke --sandbox --timeout 30`, three times, with the same result each time: **6 checks pass and 2 fail** (below); 18 content processes, 379 lines of log from them (361 refusals and the 18 lines that say that a content process is locked down); **no process was killed**, no content process ended early, no panic is in any log.
+3. The same with `PRECK_LOCKDOWN_STACKS=1`, which makes the child write the stack of each refusal. The stacks were turned into source lines with `addr2line` on the debug build. They are what the "Where" column says; a refusal is given the first frame in `components/`, `ports/` or `preck/`, or the first C frame if there is none.
+4. Without `--sandbox` the same smoke test passes 8 of 8, so the failures are the lockdown's.
+
+**What fails in the smoke test.** `fetch.html` and `text.html`: "the screenshot has one colour only: the page did not render". Both are pages of text and nothing else, and the content process could not open a font file, so it drew no glyph. `hello.html` and `layout.html` pass, because their checks are coloured boxes, and so do the three checks of content processes and the isolation check. The text of every page was still read correctly, through the DOM. So **the whole of the smoke test's failure is one cause, fonts (#93).**
+
+Every refusal, once, with the number of content processes (of 18) that asked for it, grouped by the issue that fixes it:
+
+### #93: fonts through the broker (G4)
+
+| Refused | Where | Of 18 | What it did |
+| --- | --- | --- | --- |
+| `/usr/share/fonts/truetype/dejavu/`: `DejaVuSans.ttf`, `DejaVuSans-Bold.ttf`, `DejaVuSans-Oblique.ttf`, `DejaVuSansMono.ttf`, `DejaVuSansMono-Bold.ttf`, `DejaVuSansMono-Oblique.ttf`, `DejaVuSerif.ttf`, `DejaVuSerif-Bold.ttf`, `DejaVuSerif-Italic.ttf` | `components/fonts/platform/freetype/font.rs:99`: `PlatformFont::new_from_local_font_identifier` opens the file that the font's identifier names. Called from `FontContext::create_font` (`components/fonts/font_context.rs:471`), through `find_fallback_using_system_font_list` (`components/fonts/font.rs`) | 6 for each of the six regular and bold files, 1 for each of the three italic and oblique ones | No glyphs. The two failures above |
+| `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf` | the same place | 13 | The fallback for the Japanese line of `text.html` |
+| `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc` | the same place | 3 | The same |
+
+What #93 must do is what [process-split.md, G4](process-split.md#4-what-the-sandbox-design-needs-that-is-missing) says: the broker's font service lists the fonts and hands over their data, so that this `File::open` is not made in a content process. The test of #93 is already there: these 11 lines are the whole list for fonts, and the smoke test passes when they are gone.
+
+### #94: no media library, and no other files or programs in a content process (G5, G6, G13)
+
+**The media library (G6).** `ServoMedia::init` (`components/media/servo-media/lib.rs:100`) calls `GStreamerBackend::init_with_plugins` (`components/media/backends/gstreamer/lib.rs`), which calls `gstreamer::init` (the `gstreamer` crate 0.25.4), and that is where every line of the next table comes from. It runs in every content process, on a thread of its own, whether or not the page has any media.
+
+| Refused | Where it comes from | Of 18 |
+| --- | --- | --- |
+| `/usr/lib/x86_64-linux-gnu/gstreamer-1.0` (the plugin directory) | `gst_init_check`, the plugin scan | 18 |
+| `<profile>/data/gstreamer-1.0/plugins` (the user's plugin directory) | the same | 18 |
+| `<profile>/cache/gstreamer-1.0/registry.x86_64.bin` (the plugin registry), twice in each | the same | 18 |
+| `/usr/lib/x86_64-linux-gnu/charset.alias`, `gconv/gconv-modules`, `gconv/gconv-modules.cache`, `gconv/gconv-modules.d` | glib's character set set-up, started by `gst_init_check` | 18 each |
+| `/proc/self/cmdline` | `g_option_context_parse`, in `gst_init_check` | 18 |
+| `/proc/self/cgroup` | Rust's `available_parallelism`, from the media thread in 4 content processes and from the thread pool (below) in 14: whichever came first | 4 |
+
+No `execve` was refused in any run. That is **not** a sign that the media library starts no program: with the plugin directory refused, the scan found nothing to scan, so `gst-plugin-scanner` ([process-split.md, 3.1](process-split.md#31-the-processes)) was never started. It will be, once the directories open, and then the lockdown will refuse and name it. #94's test (no child of a content process) has to be run with plugins in place for the same reason.
+
+**Files that Servo's own code reads to find out about the machine.** Not in the list of gaps, and not caught by the acceptance criteria of #94 as they are written; the lockdown found them. Each is one read per content process, and none has stopped anything, but one is logged as an error.
+
+| Refused | Where | What happened |
+| --- | --- | --- |
+| `/sys/devices/system/cpu/possible` | `components/shared/base/threadboost.rs:43`: the list of cores that are not little cores, for the thread booster | An `ERROR servo_base::threadboost::linux_sysfs: Failed to determine non-little cpu cores` line in the log, and no thread boost |
+| `/proc/self/cgroup` | `components/shared/base/threadpool.rs:67`, `ThreadPool::global`, called by `ImageCacheFactoryImpl::new` (`components/net/image_cache.rs:823`) from `run_content_process` (`components/servo/servo.rs:1477`): Rust's `available_parallelism` | The pool is sized from the cores that `sched_getaffinity` gives. Nothing visible |
+
+**Files that a library reads, in code that Servo does not own.** These cannot be removed by changing Servo's code; each is either allowed in the end (a short, read-only list of paths, when the lockdown becomes an allow list) or avoided by giving the library the answer.
+
+| Refused | Where | Of 18 |
+| --- | --- | --- |
+| `/sys/devices/system/cpu/possible`, `/proc/stat` | SpiderMonkey's `js::GetCPUCount` (`sysconf` in glibc), from `JS_Init`, from `script::engine::init::init` (`components/script/engine/init.rs:185`, called at `components/servo/servo.rs:1445`) | 18 each |
+| `/proc/self/stat`, `/proc/self/task/<id>/stat` | mozglue's `mozilla::ComputeProcessUptimeThread` (`JiffiesSinceBoot`): the process's start time | 18 each |
+| `/proc/stat`, `/sys/devices/system/cpu/online` | glibc's `malloc` setting up an arena for a new thread (`get_nprocs`), reached from Rust's thread start (`stack_overflow::current_guard`, `pthread_getattr_np`) | 18 each |
+
+**What the smoke test does not reach.** Gap G5's other items did not happen in these runs, because no page in the smoke test and no option of the run does them, so the lockdown has nothing to say about them yet, and it does not show that they are fixed:
+
+- uploaded forms, which write and read temporary files (`components/script/fetch/mime_multipart.rs:355`, `components/script/fetch/body.rs:979`);
+- the debugging aids that read a script from disk and start `js-beautify` (`components/script/dom/html/scripting/htmlscriptelement.rs:1471`, `components/script/unminify.rs:45`);
+- the profilers, which write files (`components/profile/mem.rs:121`, `components/profile/time.rs:228`, `components/profile/trace_dump.rs:39`);
+- G13, the options and preferences with paths in them (`components/constellation/event_loop.rs:169-170`): a read of such a path needs a content process that uses it.
+
+#94's own tests have to show them: a page with a form upload, and a run with the profilers and the unminify option switched on, under `--sandbox`.
+
+### What does not need an issue
+
+Nothing was refused that is not on one of the three lists above. In particular **no socket was refused in any run**: a content process makes no connection of its own after it has started, which agrees with [process-split.md, 3.1](process-split.md#31-the-processes) ("a content process asks the first process for network, storage and painting, and holds no TCP socket"). It is a result worth keeping: the lockdown makes it a test that fails if a content process ever does.
+
+## 6. What this does not do
+
+| Not done | Why |
+| --- | --- |
+| An allow list | It is a test tool. Everything that is not on the list of section 2.2 works as before, `connect` and `mkdir` and `unlink` among it. The sandbox of the roadmap is a different piece of work. |
+| The launcher's side (namespaces, a control group, no new privileges for the launcher) | The hook has `prepare` and `adopt` for it, and `LinuxLockdown` leaves them as they are. |
+| Windows | #96. |
+| macOS and other Unix systems | The crate has no lockdown there, and `--sandbox` is refused with a message ([process-launch.md, 5](process-launch.md#5-what---sandbox-does)). |
+| A check in the automated checks that runs the smoke test with `--sandbox` | It fails until #93 and #94 are done. The tests of `cargo test -p preck-process` run on every pull request and hold what this issue promises. When #93 and #94 are done, adding `preck-headless smoke --sandbox` to the Linux job is their last step. |
+| The ban on machine code in a servoshell that has the JIT | It cannot run under it. [Section 2.4](#24-the-ban-on-new-machine-code). |
+| `clone3` and a new action for `SIGSYS` | Both are unavailable in a locked-down process. [Section 2.3](#23-starting-programs-and-the-library-that-does-it). A program that needs `clone3` (a newer glibc than 2.41 that does not fall back, a runtime that makes its own threads) fails to start a thread or a program there, with `ENOSYS`; none of the runs of section 5 did. |
+
+## 7. Risks
+
+1. **A refusal that a library handles badly.** The handler returns `EPERM` to code that may expect the call to work. None of the runs showed a crash, but a page that uses what is refused can. That is the use of the tool, and the smoke test is where it shows.
+2. **The handler is not a safe place for much.** It uses `write`, `getpid` and `process_vm_readv` only, and no lock; but `PRECK_LOCKDOWN_STACKS` calls `backtrace`, which is not async-signal-safe. It is for a developer who is looking for a refusal, not for a run that must not hang.
+3. **The filter is for the architecture it was built for.** A call made through the 32-bit interface of an x86-64 kernel ends the process; nothing in the engine makes one.
+4. **A kernel older than 6.3** has no ban on new machine code. The child says so, and goes on.
+5. **`clone3` is not available** in a locked-down process, and a runtime that does not fall back to `clone` would fail to make a thread. glibc, which Rust uses, does fall back.
+6. **`Cargo.lock` gets one new crate**, `seccompiler`, and no other: `libc` was there already. `cargo deny check` passes.
+
+## 8. Servo files that change
+
+| File | Why |
+| --- | --- |
+| `Cargo.toml` | The workspace dependency `seccompiler` |
+| `Cargo.lock` | `seccompiler` in, and in `preck-process`'s list, by Cargo |
+| `components/servo/Cargo.toml` | One line: `js_jit` also turns on `preck-process`'s feature `engine-makes-machine-code`, so that a build with SpiderMonkey's JIT does not ban new machine code |
+| `components/config/opts.rs` | The doc comment of `Opts::sandbox` |
+| `ports/servoshell/prefs.rs` | The help text of `--sandbox` (its doc comment) |
+
+Nothing in `components/constellation/`, where #88 works (`constellation.rs`, `event_loop.rs`, `process_manager.rs`), and nothing in `components/servo/servo.rs`. The rest is ours: `preck/process/` (the lockdown, its tests and test programs), `preck/headless/` (`--sandbox`, and the printing of the refusals), `docs/`.

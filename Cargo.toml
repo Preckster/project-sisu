@@ -234,6 +234,7 @@ rustls-pki-types = "1.14"
 rustls-platform-verifier = "0.7.0"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 sea-query-rusqlite = "0.8.0"
+seccompiler = { version = "0.5.0", default-features = false }
 selectors = { git = "https://github.com/servo/stylo", rev = "d363b07804a7a35a3daa0674d24447cbc1cd8ed4" }
 serde = "1.0.228"
 serde_bytes = "0.11"
