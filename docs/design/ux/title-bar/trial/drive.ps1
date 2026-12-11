@@ -400,7 +400,11 @@ Shot 'after-resize'
 # --- 9. The minimise button ---------------------------------------------------------------------
 
 Place
+Start-Sleep -Milliseconds 1000
+if ([W]::IsZoomed($script:hwnd)) { Say 'the window was maximised before the press on minimise; putting it back'; Place }
 $pts = $script:pts
+$now = Rect
+Say "before the press on minimise: window ($($now.Left), $($now.Top), $($now.Right), $($now.Bottom)), maximised: $([W]::IsZoomed($script:hwnd)), the press is at ($($pts.min[0]), $($pts.min[1])), which answers $(HitName (Hit $pts.min[0] $pts.min[1]))"
 Click $pts.min[0] $pts.min[1]
 $states = @()
 for ($i = 0; $i -lt 6; $i++) { Start-Sleep -Milliseconds 400; $states += [W]::IsIconic($script:hwnd) }

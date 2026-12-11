@@ -39,10 +39,13 @@ mod frame;
 use std::time::{Duration, Instant};
 
 use iced::mouse::Interaction;
-use iced::widget::{button, column, container, mouse_area, row, stack, text};
 use iced::widget::space;
+use iced::widget::{button, column, container, mouse_area, row, stack, text};
 use iced::window::Direction;
-use iced::{Background, Border, Color, Element, Fill, Length, Padding, Size, Subscription, Task, Theme, window};
+use iced::{
+    Background, Border, Color, Element, Fill, Length, Padding, Size, Subscription, Task, Theme,
+    window,
+};
 
 use crate::frame::{BAR_HEIGHT, BUTTON_WIDTH, EDGE};
 
@@ -119,8 +122,14 @@ impl Palette {
     /// theme on: the window's, the button's and the highlight's colours, and no others.
     fn contrast(rgb: [[u8; 3]; 6]) -> Palette {
         let colour = |index: usize| Color::from_rgb8(rgb[index][0], rgb[index][1], rgb[index][2]);
-        let (window, window_text, face, face_text, highlight, highlight_text) =
-            (colour(0), colour(1), colour(2), colour(3), colour(4), colour(5));
+        let (window, window_text, face, face_text, highlight, highlight_text) = (
+            colour(0),
+            colour(1),
+            colour(2),
+            colour(3),
+            colour(4),
+            colour(5),
+        );
         Palette {
             bar: face,
             bar_text: face_text,
@@ -181,8 +190,10 @@ impl App {
                 let custom_frame = self.custom_frame();
                 let dwm = matches!(self.options.mode, Mode::Frame | Mode::Full);
                 let own_menu = self.options.mode == Mode::Full;
-                return window::run(id, move |window| frame::install(window, custom_frame, dwm, own_menu))
-                    .map(Message::Installed);
+                return window::run(id, move |window| {
+                    frame::install(window, custom_frame, dwm, own_menu)
+                })
+                .map(Message::Installed);
             },
             Message::Installed(result) => {
                 self.attached = match result {
@@ -214,7 +225,10 @@ impl App {
             },
             Message::TabPressed => {
                 self.tab_presses += 1;
-                println!("title-bar-probe: the tab was pressed ({} so far)", self.tab_presses);
+                println!(
+                    "title-bar-probe: the tab was pressed ({} so far)",
+                    self.tab_presses
+                );
             },
             Message::Drag => {
                 println!("title-bar-probe: Iced was asked to drag the window");
@@ -350,17 +364,14 @@ impl App {
                 Mode::System => bar,
             };
         }
-        let bar = container(bar)
-            .width(Fill)
-            .height(BAR_HEIGHT)
-            .style({
-                let (background, text_colour) = (palette.bar, palette.bar_text);
-                move |_theme| container::Style {
-                    background: Some(Background::Color(background)),
-                    text_color: Some(text_colour),
-                    ..container::Style::default()
-                }
-            });
+        let bar = container(bar).width(Fill).height(BAR_HEIGHT).style({
+            let (background, text_colour) = (palette.bar, palette.bar_text);
+            move |_theme| container::Style {
+                background: Some(Background::Color(background)),
+                text_color: Some(text_colour),
+                ..container::Style::default()
+            }
+        });
 
         let (on, _, rgb) = frame::system_colours();
         let page = container(
@@ -461,7 +472,9 @@ fn options() -> Result<Options, String> {
                     Some("frame") => Mode::Frame,
                     Some("bare") => Mode::Bare,
                     Some("full") => Mode::Full,
-                    other => return Err(format!("--mode takes system, iced or frame, not {other:?}")),
+                    other => {
+                        return Err(format!("--mode takes system, iced or frame, not {other:?}"));
+                    },
                 };
             },
             "--exit-after" => {
