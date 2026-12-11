@@ -68,7 +68,7 @@ ignore = [
 # is in docs/checks.md, under "Dependencies".
 allow = [
     # The wasmtime, cranelift and pulley packages, regalloc2 and target-lexicon
-    # (27 packages, all for the WebAssembly engine).
+    # (25 packages, all for the WebAssembly engine).
     "Apache-2.0 WITH LLVM-exception",
     "Apache-2.0",
     "BSD-2-Clause",
@@ -76,8 +76,6 @@ allow = [
     # clipboard-win and error-code (the clipboard on Windows). Four other
     # packages (ryu, ryu-js and others) offer it next to another licence.
     "BSL-1.0",
-    # hexf-parse (hexadecimal floating-point numbers).
-    "CC0-1.0",
     # webpki-roots and webpki-root-certs (the list of root certificates).
     "CDLA-Permissive-2.0",
     "ISC",
@@ -93,7 +91,7 @@ allow = [
     # epaint_default_fonts (as above).
     "Ubuntu-font-1.0",
     # The ICU4X packages (icu_*, zerovec, tinystr, yoke, litemap and others),
-    # the mozjs_icu_* packages and unicode-ident (52 packages in all).
+    # the mozjs_icu_* packages and unicode-ident (38 packages in all).
     "Unicode-3.0",
     # foldhash and slotmap, which have no other licence.
     "Zlib",
