@@ -25,6 +25,7 @@ use crate::FallbackFontSelectionOptions;
     any(target_os = "linux", target_os = "android", target_os = "freebsd"),
     not(all(
         feature = "skrifa_backend",
+        not(feature = "freetype_backend"),
         target_os = "linux",
         not(target_env = "ohos")
     ))
@@ -36,6 +37,7 @@ pub use crate::platform::freetype::font_list;
 pub use crate::platform::macos::{font, font_list};
 #[cfg(all(
     feature = "skrifa_backend",
+    not(feature = "freetype_backend"),
     target_os = "linux",
     not(target_env = "ohos")
 ))]
@@ -46,8 +48,10 @@ pub use crate::platform::windows::{font, font_list};
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub mod freetype;
 
-/// The Skrifa backend (Linux only, behind the feature `skrifa_backend`). The FreeType backend
-/// stays: its font list is used by both, and the test of `preck/fonts-check` compares the two.
+/// The Skrifa backend (Linux only, the feature `skrifa_backend`, which `servo` and `servoshell`
+/// turn on by default; the feature `freetype_backend` chooses FreeType instead). The FreeType
+/// backend stays: its font list is used by both, and the test of `preck/fonts-check` compares
+/// the two.
 #[cfg(all(
     feature = "skrifa_backend",
     target_os = "linux",
