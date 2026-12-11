@@ -1,3 +1,10 @@
+# The licences that the licence page (resources/resource_protocol/license.html)
+# accepts. This is the same list as `allow` in `deny.toml`, which is the check:
+# change both together, and put the reason for an unusual licence in the comment
+# beside it in `deny.toml`. NCSA and OpenSSL, which this list used to hold in
+# addition, were taken out: no package in `Cargo.lock` that a build uses needs
+# them (libfuzzer-sys, which needs NCSA, is an optional fuzzing helper of rav1e
+# and is not in the dependency graph that `cargo deny list` reads).
 accepted = [
     "Apache-2.0 WITH LLVM-exception",
     "Apache-2.0",
@@ -9,8 +16,6 @@ accepted = [
     "ISC",
     "MIT",
     "MPL-2.0",
-    "NCSA",
-    "OpenSSL",
     "OFL-1.1",
     "Ubuntu-font-1.0",
     "Unicode-3.0",

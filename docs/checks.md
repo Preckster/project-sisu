@@ -70,6 +70,14 @@ A seventh workflow, `.github/workflows/release-build.yml`, is **not** one of the
 
 The flags are the ones `./mach test-tidy` passes, so that the two never disagree. `--locked` makes the check fail instead of changing `Cargo.lock`.
 
+**One list of licences, and the rule for a new entry.** Two files hold the accepted licences: `allow` in `deny.toml`, which is the check, and `accepted` in `about.toml`, which is what the licence page (`resources/resource_protocol/license.html`) accepts. They are the same list. Change both in one pull request, and do not add to one only. Every entry other than MIT, Apache-2.0, BSD and ISC has a comment in `deny.toml` that names the package or packages that need it. A pull request that adds an entry:
+
+- names the package that needs the licence (and the comment says so);
+- says that the licence allows commercial use and does not ask for the source of the whole program (as MIT, Apache-2.0, MPL-2.0 and the licences of fonts do not), and says how it knows, with a link to the licence text;
+- for a licence of the GPL family (GPL, LGPL, AGPL), has a decision record in `docs/decisions/` first, because such a licence may ask for more than a notice. A package that offers one of these next to a permissive licence (`MIT OR GPL-2.0-only`) does not need an entry: `cargo deny` takes the permissive choice.
+
+An entry that no package needs any more is taken out in the same way, in both files.
+
 **Advisories change without a change to our code.** The advisory database is fetched afresh at each run. A new advisory can turn this check red on a pull request that touches nothing. Deal with it in a pull request of its own: update the crate, or add the advisory number to `ignore` in `deny.toml` with a comment saying why it is safe, as Servo does.
 
 **Run it yourself.**
