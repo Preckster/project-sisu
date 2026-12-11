@@ -1,0 +1,8 @@
+[Adblock Plus 2.0]
+! Title: EasyList
+! Licence: https://easylist.to/pages/licence.html
+||ads.example^
+||banners.example^$third-party
+||pictures.example^
+@@||ads.example/player.js
+##.ad-banner

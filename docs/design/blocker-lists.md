@@ -244,6 +244,8 @@ The two rows are the same on purpose (BL6), and the model fails if they differ. 
 
 **The library that was assumed.** This document does not choose the library that matches requests against rules. To reason about what a lists file must hold, it assumed the one the roadmap names: `adblock`, Brave's library, in version 0.13.7, which was the newest on 11 December 2026. The reasons are that the roadmap names it, that [the site button's specification](ux/site-button.md#62-what-the-interface-needs-from-the-blocker) already shows how its answers fit the interface, and that it reads the syntax in which all six lists are written: its own page lists "uBlock Origin syntax extensions" among what it offers.[20] Its documentation and four files of its published source were read, and the whole of that source was searched for four words (BK4). It was not built or run. Nothing in sections 6 to 9 needs this library: another one that reads the same syntax would be handed the same file.
 
+**Chosen since (issue #248).** The blocker was built with this library, behind the crate `preck-blocker`, after it had been compared with a small matcher of our own; the choice, the alternatives and what was measured are in [decision record 0005](../decisions/0005-blocker-library.md). The reading of conditions (BK4) was tried there: the library does take `!#if`, `!#else` and `!#endif` for comments, as read below, and the crate works the conditions out before the library sees a list.
+
 ### 5.1 The rules
 
 **BK1. In the first version the blocker stops requests and lets requests go.** Those are the first two answers of [the site button's rule SE2](ux/site-button.md#62-what-the-interface-needs-from-the-blocker), which says that a blocker giving only those two "is enough". The kinds of rule that lead to them are used; [section 5.2](#52-the-kinds-of-rule) lists every kind.
@@ -790,7 +792,7 @@ The package, its files and its values are made up, and the licence text is the m
 
 ## 11. What this needs from the engine and the window
 
-The code was read on `dev` at commit `b13e58d922`, on 11 December 2026. The files named here were compared again at `8585112f8e` on the same day: one had changed, `prefetch.rs`, and still sends what it reads ahead through `FetchChannels::Prefetch`. It was read, not run, and only the files named were looked at.
+The code was read on `dev` at commit `b13e58d922`, on 11 December 2026. The files named here were compared again at `8585112f8e` on the same day: one had changed, `prefetch.rs`, and still sends what it reads ahead through `FetchChannels::Prefetch`. It was read, not run, and only the files named were looked at. **Since then** issue #249 has landed on `dev` (`cabf1b7`): `WebResourceRequest` carries `is_reading_ahead`, `is_background_refresh`, `keeps_connection_open`, `redirect_url` and `is_already_refused`, which are the fields that the second, fourth, fifth and sixth rows below say are missing; the blocker's hook (issue #248, `preck/blocker/src/hook.rs`) uses them. The table is left as it was written.
 
 | Needed for | What was found | What is missing |
 | --- | --- | --- |
