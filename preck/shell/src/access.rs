@@ -20,17 +20,21 @@
 //!
 //! What is *not* here yet, because it is another piece of work (issues of their own):
 //!
-//! * keyboard focus (piece 3): the tree says the window has the focus, in [`FOCUS`], in one place;
 //! * the caret and the selection of the address field, and typing into it from outside
 //!   (piece 4): the field has its text and its value, nothing more;
 //! * the page (piece 5): [`PAGE`] is the node under which Servo's tree of the page will be
 //!   grafted. Until then it is a picture named "Page", which is what the window knows of it.
+//!
+//! Keyboard focus is piece 3 and is here: the tree says which control has the keyboard (the one of
+//! [`State::focus`], found by [`node_of`]), and every control that can take it says so, by the
+//! action `Focus`. `focus.rs` moves the keyboard; this file only reports it.
 
 use std::collections::HashMap;
 
 use accesskit::{Action, Affine, Live, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 
 use crate::commands::Command;
+use crate::focus::Focus;
 use crate::strings::{self, Control};
 
 /// The window itself: the root of the tree.
@@ -55,9 +59,36 @@ pub const ADDRESS_TEXT: u64 = 1000;
 /// characters. An address can be longer; it is cut into runs of this many.
 pub const RUN: usize = 200;
 
-/// The node that has the keyboard, as far as the tree says. Until piece 3 gives the window a
-/// focus of its own, it is the window.
-pub const FOCUS: NodeId = WINDOW;
+/// The node of the control that has the keyboard. A button that has none (which `focus.rs` never
+/// gives the keyboard to) falls back to the window.
+pub fn node_of(focus: Focus) -> NodeId {
+    match focus {
+        Focus::Tab(index) => NodeId(TAB_FIRST + index as u64),
+        Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
+        Focus::Address => ADDRESS,
+        Focus::Page => PAGE,
+    }
+}
+
+/// The control that a node stands for, if the node is one that can take the keyboard. An
+/// assistive tool that asks for the keyboard to be put on a node (the action `Focus`) is
+/// answered with this.
+pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
+    if node == ADDRESS {
+        return Some(Focus::Address);
+    }
+    if node == PAGE {
+        return Some(Focus::Page);
+    }
+    if let Some(command) = command_of(node) {
+        return Some(Focus::Button(command));
+    }
+    node.0
+        .checked_sub(TAB_FIRST)
+        .and_then(|index| usize::try_from(index).ok())
+        .filter(|index| *index < tabs && node.0 < ADDRESS_TEXT)
+        .map(Focus::Tab)
+}
 
 /// The buttons of the toolbar, in the order they are drawn. Each is sent by one [`Command`].
 pub const BUTTONS: [Command; 3] = [Command::Back, Command::Forward, Command::Reload];
@@ -70,7 +101,13 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::Back => Some(BACK),
         Command::Forward => Some(FORWARD),
         Command::Reload => Some(RELOAD),
-        Command::GoToAddress | Command::FocusAddress | Command::Cancel => None,
+        Command::GoToAddress |
+        Command::FocusAddress |
+        Command::Cancel |
+        Command::NextControl |
+        Command::PreviousControl |
+        Command::SwitchPane |
+        Command::PressFocused => None,
     }
 }
 
@@ -130,6 +167,9 @@ pub struct State {
     pub not_secure: bool,
     /// What the panel over the page says, if it is shown.
     pub status: Option<String>,
+    /// The control that has the keyboard. It is always one that the window has: see
+    /// [`Focus::settled`].
+    pub focus: Focus,
 }
 
 impl State {
@@ -139,7 +179,13 @@ impl State {
             Command::Back => self.can_go_back,
             Command::Forward => self.can_go_forward,
             Command::Reload => self.can_reload,
-            Command::GoToAddress | Command::FocusAddress | Command::Cancel => false,
+            Command::GoToAddress |
+            Command::FocusAddress |
+            Command::Cancel |
+            Command::NextControl |
+            Command::PreviousControl |
+            Command::SwitchPane |
+            Command::PressFocused => false,
         }
     }
 }
@@ -199,6 +245,8 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         tab.set_label(label.clone());
         tab.set_selected(index == state.active_tab);
         set_bounds(&mut tab, layout, Part::Tab(index));
+        // A tab can take the keyboard (Tab moves to it), and says so.
+        tab.add_action(Action::Focus);
         nodes.push((id, tab));
     }
 
@@ -225,8 +273,10 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         button.set_label(command.label());
         set_bounds(&mut button, layout, Part::Button(command));
         if state.enabled(command) {
-            // Pressing is all a button can be asked. It cannot hold the keyboard yet (piece 3).
+            // A button that can be pressed can also take the keyboard. One that cannot is
+            // disabled, and is skipped by Tab, as a browser skips it.
             button.add_action(Action::Click);
+            button.add_action(Action::Focus);
         } else {
             button.set_disabled();
         }
@@ -245,6 +295,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     address.set_label(strings::ADDRESS);
     address.set_value(state.address.clone());
     address.set_placeholder(strings::ADDRESS_PLACEHOLDER);
+    address.add_action(Action::Focus);
     set_bounds(&mut address, layout, Part::Address);
     address.set_children(
         (0..runs.len())
@@ -271,6 +322,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     let mut page = Node::new(role_named(strings::PAGE));
     page.set_label(strings::PAGE);
     set_bounds(&mut page, layout, Part::Page);
+    page.add_action(Action::Focus);
     nodes.push((PAGE, page));
 
     // The status line. A polite live region: a screen reader says its text aloud when it
@@ -300,7 +352,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
             toolkit_version: Some("0.14".to_owned()),
         }),
         tree_id: TreeId::ROOT,
-        focus: FOCUS,
+        // The keyboard is where the window's own idea of it says. A control that has gone (a
+        // button that has just been disabled) is replaced first, so the node always exists.
+        focus: node_of(state.focus.settled(state)),
     }
 }
 
@@ -434,6 +488,7 @@ mod tests {
             address: "http://example.org/".to_owned(),
             not_secure: true,
             status: Some("Loading...".to_owned()),
+            focus: Focus::Page,
         }
     }
 
@@ -554,7 +609,15 @@ mod tests {
             .collect();
         assert_eq!(
             without,
-            [Command::GoToAddress, Command::FocusAddress, Command::Cancel]
+            [
+                Command::GoToAddress,
+                Command::FocusAddress,
+                Command::Cancel,
+                Command::NextControl,
+                Command::PreviousControl,
+                Command::SwitchPane,
+                Command::PressFocused
+            ]
         );
         for command in Command::ALL {
             assert_eq!(
@@ -796,8 +859,109 @@ mod tests {
 
     #[test]
     fn the_tree_says_where_the_keyboard_is() {
+        // A window opens with the keyboard on the page.
         let tree = read(&state(), &layout());
         let focus = tree.state().focus().expect("a focused node");
-        assert_eq!(focus.role(), Role::Window);
+        assert_eq!(focus.role(), Role::Image);
+        assert_eq!(focus.label().as_deref(), Some("Page"));
+    }
+
+    /// The node that the tree reports as having the keyboard, with its name.
+    fn focused(state: &State) -> (NodeId, Option<String>) {
+        let tree = read(state, &layout());
+        let tree_state = tree.state();
+        let node = tree_state.focus().expect("a focused node");
+        assert!(node.is_focused());
+        (node.locate().0, node.label())
+    }
+
+    #[test]
+    fn the_node_that_has_the_keyboard_follows_the_control_that_has_it() {
+        let mut state = state();
+        state.tabs = vec!["Page one".to_owned(), "New tab".to_owned()];
+        state.can_go_forward = true;
+        let expected = [
+            (Focus::Tab(0), "Page one"),
+            (Focus::Tab(1), "New tab"),
+            (Focus::Button(Command::Back), "Back"),
+            (Focus::Button(Command::Forward), "Forward"),
+            (Focus::Button(Command::Reload), "Reload"),
+            (Focus::Address, "Address"),
+            (Focus::Page, "Page"),
+        ];
+        // Every control that Tab visits is there, and each is reported as the one that has the
+        // keyboard when it has it.
+        assert_eq!(
+            Focus::order(&state),
+            expected.map(|(focus, _)| focus).to_vec()
+        );
+        for (focus, name) in expected {
+            state.focus = focus;
+            let (node, label) = focused(&state);
+            assert_eq!(node, node_of(focus), "{focus:?}");
+            assert_eq!(label.as_deref(), Some(name), "{focus:?}");
+            assert_eq!(focus_of(node, state.tabs.len()), Some(focus));
+        }
+    }
+
+    #[test]
+    fn every_control_that_can_take_the_keyboard_says_so() {
+        let mut state = state();
+        state.can_go_forward = true;
+        let tree = read(&state, &layout());
+        let tree_state = tree.state();
+        for focus in Focus::order(&state) {
+            let node = tree_state
+                .node_by_tree_local_id(node_of(focus), TreeId::ROOT)
+                .expect("a node");
+            assert!(node.data().supports_action(Action::Focus), "{focus:?}");
+        }
+        // A button that cannot be pressed does not, and Tab does not stop there.
+        state.can_go_forward = false;
+        let tree = read(&state, &layout());
+        let tree_state = tree.state();
+        let forward = tree_state
+            .node_by_tree_local_id(FORWARD, TreeId::ROOT)
+            .expect("the Forward button");
+        assert!(!forward.data().supports_action(Action::Focus));
+        assert!(!Focus::order(&state).contains(&Focus::Button(Command::Forward)));
+    }
+
+    #[test]
+    fn a_node_that_is_not_a_control_does_not_take_the_keyboard() {
+        for node in [WINDOW, TAB_LIST, TOOLBAR, NOT_SECURE, STATUS, STATUS_TEXT] {
+            assert_eq!(focus_of(node, 1), None, "{node:?}");
+        }
+        assert_eq!(focus_of(NodeId(ADDRESS_TEXT), 1), None);
+        // The second tab is not there in a window that has one.
+        assert_eq!(focus_of(NodeId(TAB_FIRST + 1), 1), None);
+    }
+
+    #[test]
+    fn the_keyboard_is_never_reported_on_a_node_that_is_not_there() {
+        // A button that was disabled while it had the keyboard: the tree reports the control
+        // that took its place, and AccessKit's own reader accepts the tree.
+        let mut state = state();
+        state.can_go_back = false;
+        state.focus = Focus::Button(Command::Back);
+        assert_eq!(focused(&state).0, ADDRESS);
+        // And a tab that has gone.
+        state.focus = Focus::Tab(7);
+        assert_eq!(focused(&state).0, NodeId(TAB_FIRST));
+    }
+
+    #[test]
+    fn the_keyboard_moving_makes_a_tree_that_a_second_update_accepts() {
+        let mut state = state();
+        let mut tree = read(&state, &layout());
+        for focus in Focus::order(&state) {
+            state.focus = focus;
+            tree.update_and_process_changes(build(&state, &layout()), &mut NoChanges);
+            let tree_state = tree.state();
+            assert_eq!(
+                tree_state.focus().expect("a focused node").locate().0,
+                node_of(focus)
+            );
+        }
     }
 }
