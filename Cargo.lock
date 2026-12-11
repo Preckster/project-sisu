@@ -7871,6 +7871,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-dom-check"
+version = "0.1.0"
+dependencies = [
+ "boa_engine",
+ "malloc_size_of_derive",
+ "preck-js",
+ "serde_json",
+ "servo-deny-public-fields",
+ "servo-dom-struct",
+ "servo-jstraceable-derive",
+]
+
+[[package]]
 name = "preck-fonts-check"
 version = "0.1.0"
 dependencies = [
@@ -7901,6 +7914,7 @@ dependencies = [
  "boa_gc",
  "libc",
  "mozjs",
+ "servo-jstraceable-derive",
  "wasmtime",
 ]
 
@@ -9756,6 +9770,7 @@ dependencies = [
 name = "servo-jstraceable-derive"
 version = "0.9.0"
 dependencies = [
+ "prettyplease",
  "proc-macro2",
  "syn 2.0.119",
  "synstructure 0.13.2",

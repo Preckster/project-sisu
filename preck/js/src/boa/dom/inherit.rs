@@ -8,9 +8,12 @@
 //! with its parent.
 //!
 //! Both are `unsafe` traits, because the handles of this module turn them into pointer casts and
-//! into arithmetic on addresses. Nobody is meant to write the impls by hand outside tests:
-//! `#[dom_struct]` writes them (issue 10 of `docs/design/boa-swap/milestone-2.md`), from a struct
-//! that it has made `#[repr(C)]` itself and whose first field it can see.
+//! into arithmetic on addresses. Nobody is meant to write the impls by hand outside tests.
+//! `#[dom_struct]` writes `DomStruct` (issue 10 of `docs/design/boa-swap/milestone-2.md`; see
+//! `macros.rs`), from a struct that it has made `#[repr(C)]` itself and whose first field it can
+//! see. It does not write `Inherits`, which needs the descendants of an interface: the binding
+//! generator writes it for every pair of an interface and one of its ancestors, as it writes
+//! `DerivedFrom` on SpiderMonkey.
 
 use boa_gc::Trace;
 

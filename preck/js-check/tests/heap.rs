@@ -40,6 +40,8 @@ unsafe impl Trace for Holder {
     });
 }
 
+js::impl_finalize!(Holder);
+
 impl Rootable for Holder {}
 
 #[test]

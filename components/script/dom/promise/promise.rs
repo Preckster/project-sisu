@@ -79,6 +79,19 @@ impl Deref for RootedPromise {
     }
 }
 
+// A `RootedPromise` that is a field of a struct (the fields of a `task!`, for one) is reported
+// as the promise that it holds, which is what `field.trace(tracer)` did through `Deref` before
+// `#[derive(JSTraceable)]` and `task!` called `js::custom_trace!`'s `mark`, which does not
+// dereference.
+#[expect(unsafe_code)]
+unsafe impl crate::JSTraceable for RootedPromise {
+    js::custom_trace!(this, mark, {
+        mark(&this.0.0);
+    });
+}
+
+js::impl_finalize!(RootedPromise);
+
 impl RootedPromise {
     /// Obtain a TracedPromise object that references the same underlying Promise.
     pub(crate) fn to_traced(&self) -> TracedPromise {

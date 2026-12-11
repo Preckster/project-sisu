@@ -93,6 +93,12 @@ unsafe_no_jsmanaged_fields!(Box<dyn TaskBox>);
 
 /// A trait to allow tracing only DOM sub-objects.
 ///
+/// Written with `js::custom_trace!`, which gives it the one method below on SpiderMonkey. On Boa
+/// (milestone 3) the trait has the three methods of Boa's `Trace` instead, and `mark_custom` of
+/// `js::custom_trace!(this, mark, mark_custom: CustomTraceable, { … })` calls them; it needs
+/// no `Finalize`, which a foreign type cannot have. See
+/// `docs/design/boa-swap/dom-structs.md`.
+///
 /// # Safety
 ///
 /// This trait is unsafe; if it is implemented incorrectly, the GC may end up collecting objects
@@ -109,10 +115,9 @@ pub unsafe trait CustomTraceable {
 }
 
 unsafe impl<T: CustomTraceable> CustomTraceable for Box<T> {
-    #[inline]
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { (**self).trace(trc) };
-    }
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
+        mark_custom(&**this);
+    });
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for OnceCell<T> {
@@ -203,9 +208,9 @@ unsafe impl<S> CustomTraceable for AuthorStyles<S>
 where
     S: JSTraceable + ::style::stylesheets::StylesheetInDocument + PartialEq + 'static,
 {
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        unsafe { self.stylesheets.trace(tracer) };
-    }
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
+        mark_custom(&this.stylesheets);
+    });
 }
 
 unsafe impl<Sink> CustomTraceable for LossyDecoder<Sink>
@@ -222,8 +227,7 @@ unsafe impl<J> CustomTraceable for Hand<J>
 where
     J: JSTraceable,
 {
-    #[inline]
-    unsafe fn trace(&self, trc: *mut JSTracer) {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         // exhaustive match so we don't miss new fields
         let Hand {
             ref wrist,
@@ -235,19 +239,17 @@ where
             ref middle,
             ref ring,
             ref little,
-        } = *self;
-        unsafe {
-            wrist.trace(trc);
-            thumb_metacarpal.trace(trc);
-            thumb_phalanx_proximal.trace(trc);
-            thumb_phalanx_distal.trace(trc);
-            thumb_phalanx_tip.trace(trc);
-            index.trace(trc);
-            middle.trace(trc);
-            ring.trace(trc);
-            little.trace(trc);
-        }
-    }
+        } = *this;
+        mark(wrist);
+        mark(thumb_metacarpal);
+        mark(thumb_phalanx_proximal);
+        mark(thumb_phalanx_distal);
+        mark(thumb_phalanx_tip);
+        mark_custom(index);
+        mark_custom(middle);
+        mark_custom(ring);
+        mark_custom(little);
+    });
 }
 
 #[cfg(feature = "webxr")]
@@ -295,9 +297,9 @@ unsafe impl<Handle: JSTraceable + Clone, Sink: TreeSink<Handle = Handle> + JSTra
 unsafe impl<Handle: JSTraceable + Clone, Sink: TokenSink<Handle = Handle> + CustomTraceable>
     CustomTraceable for Tokenizer<Sink>
 {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { self.sink.trace(trc) };
-    }
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
+        mark_custom(&this.sink);
+    });
 }
 
 #[expect(unsafe_code)]
@@ -438,12 +440,11 @@ unsafe impl CustomTraceable for Utf16CodeUnits {
 }
 
 unsafe impl<T: CustomTraceable> CustomTraceable for Option<T> {
-    #[inline]
-    unsafe fn trace(&self, tracer: *mut JSTracer) {
-        unsafe {
-            self.as_ref().inspect(|value| value.trace(tracer));
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
+        if let Some(value) = this {
+            mark_custom(value);
         }
-    }
+    });
 }
 
 /// A newtype wrapper for [`SmallVec`] that allows tracing its contents. This allows creating
