@@ -39,10 +39,10 @@ use boa_engine::gc::{Gc, GcRefCell, empty_trace};
 use boa_engine::object::JsObject;
 use boa_engine::prelude::{Finalize, JsData, Trace};
 use js::context::JSContext;
-use js::gc::{RootedTraceableBox, Traceable};
+use js::gc::RootedTraceableBox;
 use js::interop::object_to_pointer;
 use js::jsapi::{
-    AddRawValueRoot, GCReason, Heap, JSObject, JSTracer, OnNewGlobalHookOption, RemoveRawValueRoot,
+    AddRawValueRoot, GCReason, Heap, JSObject, OnNewGlobalHookOption, RemoveRawValueRoot,
 };
 use js::jsval::{JSVal, ObjectValue};
 use js::realm::AutoRealm;
@@ -83,12 +83,6 @@ struct BoxOwner {
 #[derive(Trace, Finalize)]
 struct Slot {
     held: Gc<Payload>,
-}
-
-// SAFETY: a no-op, as that of `Heap`: Boa's collector asks for nothing, and the handle is reported
-// to Boa's `Trace`, above.
-unsafe impl Traceable for Slot {
-    unsafe fn trace(&self, _trc: *mut JSTracer) {}
 }
 
 /// An object that only a `SlotOwner` holds a handle to.

@@ -8,7 +8,6 @@ use std::cell::{BorrowError, BorrowMutError};
 pub use std::cell::{Ref, RefCell, RefMut};
 
 use js::context::NoGC;
-use js::jsapi::JSTracer;
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOfOps};
 
 use crate::CustomTraceable;
@@ -265,9 +264,9 @@ impl<T: Default> DomRefCell<T> {
 }
 
 unsafe impl<T: CustomTraceable> CustomTraceable for DomRefCell<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { (*self).borrow().trace(trc) }
-    }
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
+        mark_custom(&*this.borrow());
+    });
 }
 
 unsafe impl<T: js::gc::Traceable> js::gc::Traceable for DomRefCell<T> {
@@ -275,3 +274,5 @@ unsafe impl<T: js::gc::Traceable> js::gc::Traceable for DomRefCell<T> {
         mark(&*this.borrow());
     });
 }
+
+js::impl_finalize!([<T>] [] DomRefCell<T>);

@@ -237,15 +237,17 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-js -p preck-js-check --no-default-features --features boa
+        run: cargo test --locked -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa
 
       # The test suite of issue #39 (docs/design/boa-swap/stand-in-slice-1.md): the same source,
       # built and run once with each JavaScript engine. `./mach test-unit` does not cover it.
+      # The packages and features of both steps are repeated in `OUTER` of
+      # preck/dom-check/tests/compile_fail.rs; change them together.
       - name: JavaScript engine tests with SpiderMonkey (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-js-check
+        run: cargo test --locked -p preck-js-check -p preck-dom-check
 
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
