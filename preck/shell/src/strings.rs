@@ -155,7 +155,9 @@ mod tests {
     fn the_two_pages_name_no_product_and_never_mention_donations() {
         for text in START_PAGE_TEXT {
             let lower = text.to_lowercase();
-            assert!(!lower.contains("sisu"), "{text:?}");
+            // The codename is written in two pieces so that a search of the sources for it finds
+            // only real uses.
+            assert!(!lower.contains(concat!("si", "su")), "{text:?}");
             assert!(!lower.contains("preck"), "{text:?}");
             assert!(!lower.contains("donat"), "{text:?}");
             assert!(!lower.contains("search engine"), "{text:?}");
