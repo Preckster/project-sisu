@@ -7,7 +7,9 @@
 //! Tests of the Windows test token (issue #91): a child that is started under a token that cannot
 //! open the first process still gets its first channel, and handles still pass between it and
 //! the first process, and between it and another child. The child is the program
-//! `preck-process-token-child`, started the way the engine starts servoshell with `--sandbox`.
+//! `preck-process-token-child`, started the way the engine starts servoshell's content processes,
+//! with the test token named as the lockdown: it was what `--sandbox` used until issue #270,
+//! and these tests are still the tests of the transport.
 
 #![cfg(windows)]
 
@@ -15,7 +17,7 @@
 mod token_probe;
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,10 +41,12 @@ const ACCESS_DENIED: u32 = 5;
 /// the whole run.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// A launcher with the lockdown that the build has for Windows, which is the test token: what
-/// servoshell gets with `--sandbox`.
+/// A launcher with the test token. Until issue #270 it was the lockdown that the build has for
+/// Windows; now `--sandbox` is pieces of the Windows lockdown, so the token is named here.
 fn launcher() -> Launcher {
-    Launcher::new().program(Some(PathBuf::from(CHILD)))
+    Launcher::new()
+        .program(Some(PathBuf::from(CHILD)))
+        .lockdown(Some(Arc::new(WindowsTestToken)))
 }
 
 fn next(reports: &IpcReceiver<Report>, children: &mut [&mut ChildProcess]) -> Report {

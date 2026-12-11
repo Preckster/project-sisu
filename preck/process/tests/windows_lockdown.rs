@@ -11,6 +11,11 @@
 //! content process is. The child tries what a lockdown is to refuse and says what Windows
 //! answered. Every answer is printed, one to a line that begins `probe|`, so that the design
 //! document can be filled in from the log of a run; what the design relies on is also required.
+//!
+//! Since issue #270 one of the children is started as `--sandbox` starts a content process, by
+//! a launcher that was told nothing about the lockdown. Of each piece that is turned on, the
+//! test requires an answer that only that piece gives, and that the same child gives another
+//! answer without the piece.
 
 #![cfg(windows)]
 
@@ -29,6 +34,7 @@ use std::time::{Duration, Instant};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSharedMemory};
 use preck_process::{
     ChildKind, ChildProcess, Confinement, Inherited, Launcher, Lockdown, WindowsLockdown,
+    lockdown_for_this_system,
 };
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
@@ -67,9 +73,21 @@ const EVERY_LIMIT_ON_THE_WINDOW_SYSTEM: &str = "0xff";
 const LIMITS: &str = "about: limits of the innermost job";
 const LIMITS_ON_THE_WINDOW_SYSTEM: &str = "about: limits of the innermost job on the window system";
 
+/// Not a description: the child is started as `--sandbox` starts a content process, with the
+/// lockdown that the crate chooses when nobody names one (`lockdown_for_this_system`, which a
+/// launcher takes by itself). The test does not say which pieces that is; it requires what
+/// each piece that issue #270 turned on gives.
+const AS_SANDBOX: &str = "--sandbox";
+
+/// The two answers that show `policies` and `system-fonts` in something that a child tries
+/// (issue #270); before, only Windows' report of the policies showed them.
+const A_LIBRARY_WITH_A_LOW_LABEL: &str = "load a library that has a low label";
+const A_FONT_FROM_MEMORY: &str = "give the window system a font that is not one of its own";
+
 /// What is tried: each token by itself, then each other piece on the plainest token, so that a
-/// difference in the answers is that piece's doing, and then the two shapes of the design.
-const DESCRIPTIONS: [&str; 21] = [
+/// difference in the answers is that piece's doing, then the two shapes of the design, and
+/// last what `--sandbox` is.
+const DESCRIPTIONS: [&str; 22] = [
     "low",
     "restricted",
     "restricted,untrusted",
@@ -91,7 +109,17 @@ const DESCRIPTIONS: [&str; 21] = [
     "low,strict-handles",
     WITH_AN_ENGINE_THAT_WRITES_CODE,
     WITHOUT_ONE,
+    AS_SANDBOX,
 ];
+
+/// The lockdown that a description names; for [`AS_SANDBOX`], the one that the crate chooses.
+fn lockdown_of(description: &str) -> Arc<dyn Lockdown> {
+    if description == AS_SANDBOX {
+        lockdown_for_this_system().expect("Windows has a lockdown")
+    } else {
+        Arc::new(WindowsLockdown::from_description(description).expect("a known description"))
+    }
+}
 
 /// The findings of one child: a name and an outcome for each thing.
 type Findings = Vec<(String, String)>;
@@ -115,6 +143,9 @@ struct Stage {
     allowed: String,
     /// Whether text was put in the clipboard, for a child to ask for.
     clipboard: String,
+    /// What `icacls` said when it was asked to give the copy of a library of Windows in that
+    /// folder a low label; `yes` if it did.
+    labelled: String,
 }
 
 impl Stage {
@@ -155,15 +186,17 @@ impl Stage {
             Err(error) => format!("no: icacls could not be run: {error}"),
         };
         let clipboard = text_in_the_clipboard();
-        let stage = Stage {
+        let mut stage = Stage {
             bystander,
             file,
             listener,
             folder,
             allowed,
             clipboard,
+            labelled: String::new(),
         };
         std::fs::copy(CHILD, stage.copy_of_the_child()).expect("the child can be copied");
+        stage.labelled = stage.a_library_with_a_low_label();
         stage
     }
 
@@ -175,6 +208,39 @@ impl Stage {
             .to_string()
     }
 
+    /// Where the library with a low label is, whether or not it could be made.
+    fn library(&self) -> String {
+        self.folder
+            .path()
+            .join("preck-probe-low-label.dll")
+            .display()
+            .to_string()
+    }
+
+    /// Copy a small library of Windows into the folder and give the copy a low label, which is
+    /// what a file has that a process at low integrity wrote. The policy "no images with a low
+    /// label" is about such files. The answer is `yes`, or what went wrong.
+    fn a_library_with_a_low_label(&self) -> String {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()));
+        if let Err(error) = std::fs::copy(system.join("System32\\version.dll"), self.library()) {
+            return format!("no: the library could not be copied: {error}");
+        }
+        match Command::new("icacls")
+            .arg(self.library())
+            .args(["/setintegritylevel", "L", "/Q"])
+            .output()
+        {
+            Ok(output) if output.status.success() => "yes".to_owned(),
+            Ok(output) => format!(
+                "no: icacls ended with {}: {} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout).trim(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            Err(error) => format!("no: icacls could not be run: {error}"),
+        }
+    }
+
     fn targets(&self, sibling: u32) -> Targets {
         Targets {
             first_process: std::process::id(),
@@ -182,6 +248,7 @@ impl Stage {
             sibling,
             file_of_the_user: self.file.path().display().to_string(),
             port: self.listener.local_addr().expect("the port").port(),
+            library_with_a_low_label: self.library(),
         }
     }
 }
@@ -228,7 +295,7 @@ fn text_in_the_clipboard() -> String {
 /// Start the probe's child through the hook alone, by the three calls that the launcher makes
 /// in the first process. The child inherits `inherit` and nothing else.
 fn start_alone(
-    lockdown: &WindowsLockdown,
+    lockdown: &dyn Lockdown,
     program: &str,
     arguments: &[String],
     inherit: Option<RawHandle>,
@@ -252,16 +319,51 @@ fn start_alone(
 /// the same pieces beside it. The child, which is `program`, writes them to a pipe that it
 /// inherits, each as soon as it is known; what a child wrote before it was ended is kept.
 fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
-    let lockdown = WindowsLockdown::from_description(description).expect("a known description");
+    let lockdown = lockdown_of(description);
     let mut sibling = start_alone(
-        &lockdown,
+        &*lockdown,
         program,
         &["--sleep-under-the-lockdown".to_owned()],
         None,
     )
     .ok();
     let targets = stage.targets(sibling.as_ref().map_or(0, ChildProcess::pid));
+    let findings = said_by_a_child_alone(&*lockdown, program, "--alone", &[
+        format!("{:x}", targets.first_process),
+        format!("{:x}", targets.bystander),
+        format!("{:x}", targets.sibling),
+        format!("{:x}", targets.port),
+        targets.file_of_the_user.clone(),
+        targets.library_with_a_low_label.clone(),
+    ]);
+    if let Some(sibling) = &mut sibling {
+        sibling.kill();
+    }
+    findings
+}
 
+/// The findings of a child that was started through the hook alone, to use a handle that is
+/// not one (issue #270). Strict handle checks end a process that does that, so it is a child
+/// of its own, which tries nothing else.
+fn with_a_handle_that_is_not_one(description: &str) -> Findings {
+    said_by_a_child_alone(
+        &*lockdown_of(description),
+        CHILD,
+        "--a-handle-that-is-not-one",
+        &[],
+    )
+}
+
+/// Start `program` through the hook alone, with `mode`, the number of a pipe that it inherits,
+/// and `more` as its arguments, and read what it writes to the pipe, a finding to a line, up
+/// to the line that says that it is done; then how it ended. What a child wrote before it
+/// ended, or was ended, is kept.
+fn said_by_a_child_alone(
+    lockdown: &dyn Lockdown,
+    program: &str,
+    mode: &str,
+    more: &[String],
+) -> Findings {
     let (reader, writer) = io::pipe().expect("a pipe");
     let writer = OwnedHandle::from(writer);
     // SAFETY: a plain call on a handle that this function owns.
@@ -275,16 +377,12 @@ fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
     };
     assert_ne!(inheritable, 0, "the pipe can be made inheritable");
 
-    let arguments = [
-        "--alone".to_owned(),
+    let mut arguments = vec![
+        mode.to_owned(),
         format!("{:x}", writer.as_raw_handle() as usize),
-        format!("{:x}", targets.first_process),
-        format!("{:x}", targets.bystander),
-        format!("{:x}", targets.sibling),
-        format!("{:x}", targets.port),
-        targets.file_of_the_user.clone(),
     ];
-    let started = start_alone(&lockdown, program, &arguments, Some(writer.as_raw_handle()));
+    arguments.extend_from_slice(more);
+    let started = start_alone(lockdown, program, &arguments, Some(writer.as_raw_handle()));
     // The child has its own handle to the writing end, or there is no child.
     drop(writer);
 
@@ -325,9 +423,6 @@ fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
             ));
         },
     }
-    if let Some(sibling) = &mut sibling {
-        sibling.kill();
-    }
     findings
 }
 
@@ -348,12 +443,12 @@ fn how_it_ended(child: &mut ChildProcess, in_time: bool) -> String {
 /// interpreter, told to do nothing. It is in a folder that every AppContainer may read, and it
 /// knows nothing of the lockdown, so nothing is put on from inside.
 fn a_program_of_windows(description: &str) -> Findings {
-    let lockdown = WindowsLockdown::from_description(description).expect("a known description");
+    let lockdown = lockdown_of(description);
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()));
     let program = system.join("System32\\cmd.exe").display().to_string();
     let mut findings = Findings::new();
     match start_alone(
-        &lockdown,
+        &*lockdown,
         &program,
         &["/c".to_owned(), "exit".to_owned()],
         None,
@@ -379,7 +474,13 @@ fn a_program_of_windows(description: &str) -> Findings {
 /// The findings of a child that the launcher started under the pieces, as it starts a content
 /// process, and what came of passing handles both ways. The child is `program`.
 fn through_the_launcher(description: &str, stage: &Stage, program: &str) -> Findings {
-    let lockdown = WindowsLockdown::from_description(description).expect("a known description");
+    // As `--sandbox`, the launcher is told nothing about the lockdown and takes the one that
+    // the crate chooses, as the engine's launcher does.
+    let launcher = if description == AS_SANDBOX {
+        Launcher::new()
+    } else {
+        Launcher::new().lockdown(Some(lockdown_of(description)))
+    };
     let (report, reports) = ipc::channel::<Report>().expect("a channel");
     let (answer, answers) = ipc::channel::<Answer>().expect("a channel");
     let probe = Probe {
@@ -389,9 +490,8 @@ fn through_the_launcher(description: &str, stage: &Stage, program: &str) -> Find
     };
 
     let mut findings = Findings::new();
-    let started = Launcher::new()
+    let started = launcher
         .program(Some(PathBuf::from(program)))
-        .lockdown(Some(Arc::new(lockdown)))
         .start_timeout(Duration::from_secs(20))
         .spawn(ChildKind::Content, Confinement::LockedDown, probe);
     let mut child = match started {
@@ -530,6 +630,13 @@ fn require(findings: &Findings, how: &str, description: &str, name: &str, expect
 /// The probe. It prints what every child found, and requires what the design relies on.
 #[test]
 fn what_a_child_can_still_do_under_each_piece() {
+    // One child is started as `--sandbox` starts it. With pieces named in the environment that
+    // would be those pieces, and what is required below would be required of something else.
+    assert!(
+        std::env::var_os(WindowsLockdown::VARIABLE).is_none(),
+        "the probe is to be run without {} in the environment",
+        WindowsLockdown::VARIABLE
+    );
     let stage = Stage::new();
     print(
         "the first process",
@@ -544,6 +651,14 @@ fn what_a_child_can_still_do_under_each_piece() {
     println!(
         "probe|the first process||text was put in the clipboard|{}",
         stage.clipboard
+    );
+    println!(
+        "probe|the first process||a library was given a low label|{}",
+        stage.labelled
+    );
+    println!(
+        "probe|the first process||the pieces that are turned on|{}",
+        WindowsLockdown::TURNED_ON
     );
 
     let mut all = Vec::new();
@@ -574,6 +689,17 @@ fn what_a_child_can_still_do_under_each_piece() {
         }
         all.push((description, by_itself, launched));
     }
+
+    // A handle that is not one, in a child of its own under each of three: the plainest
+    // piece, that piece with strict handle checks, and what `--sandbox` is.
+    let handle_users: Vec<(&str, Findings)> = ["low", "low,strict-handles", AS_SANDBOX]
+        .into_iter()
+        .map(|description| {
+            let findings = with_a_handle_that_is_not_one(description);
+            print("alone, a handle that is not one", description, &findings);
+            (description, findings)
+        })
+        .collect();
 
     // The plainest piece is what the test token of issue #91 is: it must do here what it does
     // there, or nothing that this probe prints about the others can be trusted.
@@ -703,10 +829,163 @@ fn what_a_child_can_still_do_under_each_piece() {
             require(launched, "launcher", description, name, new_code);
         }
     }
+
+    // What `--sandbox` is (issue #270): the pieces that are turned on. The child was started
+    // by a launcher that was told nothing about the lockdown, as the engine's is. Of each
+    // piece the test requires an answer that only that piece gives: something that Windows
+    // says of the child, or refuses it, because of that piece and of no other. Such an answer
+    // is another one when only that piece is taken out of the list, whatever the other
+    // pieces, the job of issue #87 or the runner do. That it is the piece's is checked here
+    // against the same child under `low`, the plainest piece, which has to answer otherwise.
+    // Every answer that is not as required is printed before the test fails, on a line that
+    // begins `probe-requirement|`.
+    let on = "on";
+    let (_, _, plain) = &all[0];
+    let (_, _, sandboxed) = all
+        .iter()
+        .find(|(description, _, _)| *description == AS_SANDBOX)
+        .expect("a child was started as --sandbox starts it");
+    let mut wrong = Vec::new();
+    for (piece, name, required) in [
+        // The job of the child's own: one process at most. The job of issue #87, which is
+        // around it, has no such limit.
+        ("job", LIMITS, THE_LIMITS_OF_ITS_OWN_JOB),
+        // That job's limits on the window system, and two things that they refuse.
+        (
+            "job-ui",
+            LIMITS_ON_THE_WINDOW_SYSTEM,
+            EVERY_LIMIT_ON_THE_WINDOW_SYSTEM,
+        ),
+        ("job-ui", "open the clipboard and ask for its text", refused),
+        ("job-ui", "make a desktop", refused),
+        // The general policies: the four that are off without the piece, as Windows reports
+        // them from outside, and what one of them refuses. (The two kinds of randomisation
+        // are on without the piece too, and the policy of the heap cannot be asked about.)
+        ("policies", "from outside: policy: images are always moved", on),
+        ("policies", "from outside: policy: no extension points", on),
+        (
+            "policies",
+            "from outside: policy: no images from other machines",
+            on,
+        ),
+        (
+            "policies",
+            "from outside: policy: no images with a low label",
+            on,
+        ),
+        ("policies", A_LIBRARY_WITH_A_LOW_LABEL, refused),
+        // The system's fonts only.
+        (
+            "system-fonts",
+            "from outside: policy: system fonts only",
+            on,
+        ),
+        ("system-fonts", A_FONT_FROM_MEMORY, "refused (error 0)"),
+        // No child processes. The job's one process refuses a new program as well, with
+        // error 1816; error 367 is this policy's, and it is the one that comes.
+        ("no-child", "from outside: policy: no child processes", on),
+        ("no-child", "start a program", "refused (error 367)"),
+        // Strict handle checks, as Windows reports them. What they do is below.
+        (
+            "strict-handles",
+            "from outside: policy: strict handle checks",
+            on,
+        ),
+    ] {
+        let with = finding(sandboxed, name);
+        let without = finding(plain, name);
+        if with != Some(required) {
+            wrong.push(format!(
+                "{piece}|{name}|as --sandbox the answer is {with:?} and not {required:?}"
+            ));
+        }
+        if without.is_none() || without == Some(required) {
+            wrong.push(format!(
+                "{piece}|{name}|under `low` the answer is {without:?}, so it does not show the \
+                 piece"
+            ));
+        }
+    }
+
+    // `low`: Windows says from outside that the child is at low integrity, which this process
+    // is not, and the child cannot open this process. (That a child without the token can is
+    // shown by the tests of the test token, in `windows_token.rs`.)
+    let here = WindowsLockdown::about_this_process();
+    let level_here = finding(&here, "integrity level");
+    let level = finding(sandboxed, "from outside: integrity level");
+    if level != Some("0x1000") || level_here.is_none() || level_here == level {
+        wrong.push(format!(
+            "low|from outside: integrity level|as --sandbox the answer is {level:?}, and for \
+             this process {level_here:?}"
+        ));
+    }
+    let open = finding(sandboxed, "open the first process to duplicate handles");
+    if open != Some(refused) {
+        wrong.push(format!(
+            "low|open the first process to duplicate handles|as --sandbox the answer is {open:?}"
+        ));
+    }
+
+    // `strict-handles`: a child that uses a handle that is not one is ended by Windows, with
+    // the code of an invalid handle. Without the piece the call fails with error 6 and the
+    // child goes on.
+    let handle_user = |description: &str, name: &str| {
+        handle_users
+            .iter()
+            .find(|(known, _)| *known == description)
+            .and_then(|(_, findings)| finding(findings, name))
+    };
+    let use_it = "use a handle that is not one";
+    for (description, used, ended) in [
+        ("low", Some("refused (error 6)"), "with code 0"),
+        ("low,strict-handles", None, "with exit code: 0xc0000008"),
+        (AS_SANDBOX, None, "with exit code: 0xc0000008"),
+    ] {
+        let said = (
+            handle_user(description, "enter"),
+            handle_user(description, use_it),
+            handle_user(description, "the child ended"),
+        );
+        if said != (Some("works"), used, Some(ended)) {
+            wrong.push(format!(
+                "strict-handles|{use_it}|under {description} the child said {said:?}, and not \
+                 that it entered, {used:?} and that it ended {ended:?}"
+            ));
+        }
+    }
+
+    // And the engine's transport still works under them, both ways.
+    for name in [
+        "the launcher starts the child",
+        "handles from the first process to the child",
+        "handles from the child to the first process",
+        "the child hears on a channel that it made",
+    ] {
+        let expected = if name == "the launcher starts the child" {
+            "yes"
+        } else {
+            "ok"
+        };
+        let answer = finding(sandboxed, name);
+        if answer != Some(expected) {
+            wrong.push(format!(
+                "the transport|{name}|as --sandbox the answer is {answer:?}"
+            ));
+        }
+    }
+
+    for line in &wrong {
+        println!("probe-requirement|{line}");
+    }
+    assert!(
+        wrong.is_empty(),
+        "as --sandbox, {} answers are not as required: {wrong:#?}",
+        wrong.len()
+    );
 }
 
 /// `--sandbox` with pieces named in the environment: a name that is no piece starts nothing,
-/// and says which name. Without the variable it is the test token of issue #91, as before.
+/// and says which name. Without the variable it is the pieces that are turned on (issue #270).
 #[test]
 fn a_name_that_is_no_piece_starts_nothing() {
     let ask = |value: Option<&str>| {
