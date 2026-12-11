@@ -29,6 +29,8 @@ use iced::window::{self, Screenshot};
 use iced::{
     Element, Fill, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse, system, theme,
 };
+use preck_blocker::hook::Hook;
+use preck_blocker::{Blocker, Named, Source, State};
 use tempfile::TempDir;
 use url::Url;
 
@@ -418,6 +420,28 @@ struct App {
     _pages: Option<TempDir>,
 }
 
+/// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
+/// thread of its own, and every request of the first page waits until it can answer (BQ1), so
+/// the engine can be started at once.
+fn start_blocker(options: &Options) -> Option<Hook> {
+    let path = options.lists.as_ref()?;
+    // A file that cannot be read is named by nothing, and the start says why it failed.
+    let source = Source::from_file(path).unwrap_or_else(|_| Source {
+        path: path.clone(),
+        named: Named::of(b"", ""),
+    });
+    let blocker = Blocker::start(vec![source], None);
+    // The site button says that blocking does not work (its rule SE6); it is not built yet, so
+    // until it is the standard error does.
+    let waiter = blocker.clone();
+    std::thread::spawn(move || {
+        if let State::NotWorking(why) = waiter.wait_for_start() {
+            eprintln!("preck-shell: the content blocker is not working, nothing is blocked: {why}");
+        }
+    });
+    Some(Hook::new(blocker))
+}
+
 /// Opens the window and runs until it is closed. Returns when the window is gone.
 pub fn run(options: Options) -> iced::Result {
     let (width, height) = options.size;
@@ -487,7 +511,7 @@ impl App {
                 .saturating_sub(look::CHROME_HEIGHT)
                 .max(1),
         );
-        match Engine::new(wake, size, 1.0, start) {
+        match Engine::with_blocker(wake, size, 1.0, start, start_blocker(&app.options)) {
             Ok(engine) => app.engine = Some(engine),
             Err(error) => {
                 eprintln!("preck-shell: {error}");

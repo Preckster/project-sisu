@@ -207,6 +207,16 @@ jobs:
       # etc/ci/check_checks_doc.py (in the Style job) fails if the two disagree. `./mach test-unit`
       # does not cover the crates under preck/.
 
+      # The content blocker (issue #248, docs/design/blocker-lists.md): the checks of the lists
+      # file, the reading of conditions, the questions of the document's tables, the first moment
+      # and an old reader of a new file. It builds the matching library (`adblock`), which the
+      # build above does not. No list is real: the tests use the model's made-up lists.
+      - name: Unit tests of preck-blocker (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-blocker
+
       # Sets what FreeType says about a font beside what Skrifa says
       # (docs/design/fonts-skrifa.md). `./mach test-unit` does not cover preck/.
       - name: Unit tests of preck-fonts-check (cargo test)
@@ -270,6 +280,16 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
+
+      # The page test of the content blocker (issue #248, docs/checks.md): a page with a
+      # tracker, an icon and a redirect is loaded in the engine, from a server of its own on the
+      # loopback address, and the server says what reached it. It needs no display: the engine
+      # draws in software. The engine is built by the step that built the window above.
+      - name: Content blocker on a page with a tracker, an icon and a redirect (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test blocker_page
 
       - name: Report disk and memory use
         if: ${{ always() }}

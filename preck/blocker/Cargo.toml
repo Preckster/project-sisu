@@ -1,0 +1,63 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-blocker"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "The content blocker: reads the lists file, checks it, and answers whether a request is stopped. The one crate through which the matching library is reached."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_blocker"
+path = "src/lib.rs"
+
+[features]
+default = []
+
+# The part that joins the blocker to the engine's request path (`src/hook.rs`): it turns what the
+# engine tells the window about a request into a question, and the answer into a cancel. Off by
+# default so that `cargo test -p preck-blocker` builds in seconds and on any system. The page test
+# (`tests/page.rs`) needs it.
+engine = ["dep:content-security-policy", "dep:servo"]
+
+[dependencies]
+# The matching library. Only `src/rules.rs` names it: see docs/decisions/0005-blocker-library.md.
+# `single-thread` is off so that the rules can be built on one thread and used on another.
+adblock = { workspace = true }
+content-security-policy = { workspace = true, optional = true }
+flate2 = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+servo = { workspace = true, optional = true, features = [
+    "background_hang_monitor",
+    "bluetooth",
+    "bundled",
+    "default_tooling",
+    "default_web_features",
+    "gamepad",
+    "geolocation",
+    "harfrust",
+    "js_jit",
+    "media-gstreamer",
+    "multiprocess",
+    "skrifa_backend",
+    "testbinding",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[example]]
+name = "measure"
+
+
+[lints]
+workspace = true
