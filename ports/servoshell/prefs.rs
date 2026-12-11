@@ -530,10 +530,12 @@ struct CmdArgs {
     /// Ask for the test lockdown of content processes, with `--multiprocess`. On Linux a content
     /// process then cannot open files, make sockets or start programs (each fails with an error,
     /// and the log says what was asked for), and it also cannot make new machine code where the
-    /// engine allows that. It is a test tool, not a security boundary. On a system with no
-    /// lockdown yet, a content process that is asked to be locked down is not started, and
-    /// servoshell says so and ends. Without `--multiprocess` (or in a build without it) there are
-    /// no content processes to lock down, and servoshell says so and ends.
+    /// engine allows that. On Windows it then runs under a test token (low integrity), with which
+    /// it cannot open the first process to act on it. Both are test tools, not security
+    /// boundaries. On a system with no lockdown yet, a content process that is asked to be locked
+    /// down is not started, and servoshell says so and ends. Without `--multiprocess` (or in a
+    /// build without it) there are no content processes to lock down, and servoshell says so and
+    /// ends.
     #[bpaf(short('S'), long)]
     sandbox: bool,
 
