@@ -58,6 +58,9 @@ public static class W
     public static extern bool SystemParametersInfo(uint action, uint param, ref HIGHCONTRAST hc, uint flags);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out RECT r, int size);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int height, bool repaint);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
 }
 '@
 
@@ -114,10 +117,11 @@ function Visible()
 
 function Shot([string]$name)
 {
-    $r = Rect
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $r = New-Object W+RECT
+    $r.Left = $b.Left; $r.Top = $b.Top; $r.Right = $b.Right; $r.Bottom = $b.Bottom
     $w = $r.Right - $r.Left
     $h = $r.Bottom - $r.Top
-    if ($w -le 0 -or $h -le 0) { return }
     $bitmap = New-Object System.Drawing.Bitmap $w, $h
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     $graphics.CopyFromScreen($r.Left, $r.Top, 0, 0, (New-Object System.Drawing.Size $w, $h))
@@ -190,49 +194,85 @@ if ($Uia -ne '') {
     & $Uia --pid $process.Id dump 2>&1 | ForEach-Object { Say "uia: $_" }
 }
 
+
 # --- Where the parts of the bar are --------------------------------------------------------------
 
 $scale = $dpi / 96.0
-$r = Rect
-$vis = Visible
-$points = @{}
-if ($Mode -eq 'system') {
-    # Scan the title bar from left to right, asking Windows what is at each place.
-    $y = $vis.Top + [int](12 * $scale)
-    $ranges = @{}
-    for ($x = $r.Left; $x -lt $r.Right; $x++) {
-        $code = Hit $x $y
-        if (-not $ranges.Contains($code)) { $ranges[$code] = @($x, $x) } else { $ranges[$code][1] = $x }
+$r0 = Rect
+$script:width = $r0.Right - $r0.Left
+$script:height = $r0.Bottom - $r0.Top
+$script:pts = @{}
+
+# Asks Windows where the parts are now, and keeps the places in $script:pts. For the window with
+# the system's title bar, the title bar is scanned from left to right with WM_NCHITTEST. For the
+# other two the bar is the probe's own, and its places are known from its layout.
+function Layout([bool]$print = $false)
+{
+    $r = Rect
+    $pts = @{}
+    if ($Mode -eq 'system') {
+        $y = (Visible).Top + [int](12 * $scale)
+        $ranges = @{}
+        for ($x = $r.Left; $x -lt $r.Right; $x++) {
+            $code = Hit $x $y
+            if (-not $ranges.ContainsKey($code)) { $ranges[$code] = @($x, $x) } else { $ranges[$code][1] = $x }
+        }
+        if ($print) {
+            foreach ($code in ($ranges.Keys | Sort-Object { $ranges[$_][0] })) {
+                Say "scan of the system title bar at y=${y}: $(HitName $code) from x=$($ranges[$code][0]) to x=$($ranges[$code][1])"
+            }
+        }
+        $mid = { param($code) if ($ranges.ContainsKey($code)) { [int](($ranges[$code][0] + $ranges[$code][1]) / 2) } else { $null } }
+        $pts.blank = @((& $mid 2), $y)
+        $pts.min = @((& $mid 8), $y)
+        $pts.max = @((& $mid 9), $y)
+        $pts.close = @((& $mid 20), $y)
+        $pts.sysmenu = @((& $mid 3), $y)
+        $pts.tab = @($null, $null)
+    } else {
+        $origin = New-Object W+POINT
+        [void][W]::ClientToScreen($script:hwnd, [ref]$origin)
+        $c = New-Object W+RECT
+        [void][W]::GetClientRect($script:hwnd, [ref]$c)
+        $right = $origin.X + $c.Right
+        $top = $origin.Y
+        $y = $top + [int](20 * $scale)
+        $pts.blank = @([int]($origin.X + 500 * $scale), $y)
+        $pts.min = @([int]($right - 115 * $scale), $y)
+        $pts.max = @([int]($right - 69 * $scale), $y)
+        $pts.close = @([int]($right - 23 * $scale), $y)
+        $pts.tab = @([int]($origin.X + 108 * $scale), [int]($top + 24 * $scale))
     }
-    foreach ($code in ($ranges.Keys | Sort-Object { $ranges[$_][0] })) {
-        Say "scan of the system title bar at y=${y}: $(HitName $code) from x=$($ranges[$code][0]) to x=$($ranges[$code][1])"
-    }
-    $mid = { param($code) if ($ranges.Contains($code)) { [int](($ranges[$code][0] + $ranges[$code][1]) / 2) } else { $null } }
-    $points.blank = @((& $mid 2), $y)
-    $points.min = @((& $mid 8), $y)
-    $points.max = @((& $mid 9), $y)
-    $points.close = @((& $mid 20), $y)
-    $points.sysmenu = @((& $mid 3), $y)
-    $points.tab = @($null, $null)
-    $points.page = @([int](($r.Left + $r.Right) / 2), [int]($r.Bottom - 40))
-} else {
-    $y = $r.Top + [int](20 * $scale)
-    $points.blank = @([int]($r.Left + 500 * $scale), $y)
-    $points.min = @([int]($r.Right - 115 * $scale), $y)
-    $points.max = @([int]($r.Right - 69 * $scale), $y)
-    $points.close = @([int]($r.Right - 23 * $scale), $y)
-    $points.tab = @([int]($r.Left + 108 * $scale), [int]($r.Top + 24 * $scale))
-    $points.page = @([int](($r.Left + $r.Right) / 2), [int]($r.Bottom - 80))
+    $pts.page = @([int](($r.Left + $r.Right) / 2), [int]($r.Bottom - 80))
+    $script:pts = $pts
 }
+
+# Puts the window back where the next step expects it: not minimised, not maximised, near the
+# top left of the screen (the runner's screen is small), as large as it was, and in front.
+function Place()
+{
+    if ([W]::IsIconic($script:hwnd)) { [void][W]::ShowWindow($script:hwnd, 9); Start-Sleep -Milliseconds 800 }
+    if ([W]::IsZoomed($script:hwnd)) { [void][W]::ShowWindow($script:hwnd, 9); Start-Sleep -Milliseconds 800 }
+    [void][W]::MoveWindow($script:hwnd, 20, 20, $script:width, $script:height, $true)
+    Start-Sleep -Milliseconds 600
+    [void][W]::SetForegroundWindow($script:hwnd)
+    Start-Sleep -Milliseconds 300
+    Layout
+}
+
+Place
+Layout $true
+$pts = $script:pts
 
 # --- 1. What Windows is told is under the mouse (WM_NCHITTEST) -----------------------------------
 
 foreach ($part in 'blank', 'min', 'max', 'close', 'sysmenu', 'tab', 'page') {
-    if ($points.ContainsKey($part) -and $points[$part][0] -ne $null) {
-        $code = Hit $points[$part][0] $points[$part][1]
-        Result 'INFO' "hit-test $part" "WM_NCHITTEST at ($($points[$part][0]), $($points[$part][1])) is $(HitName $code) ($code)"
+    if ($pts.ContainsKey($part) -and $null -ne $pts[$part][0]) {
+        $code = Hit $pts[$part][0] $pts[$part][1]
+        Result 'INFO' "hit-test $part" "WM_NCHITTEST at ($($pts[$part][0]), $($pts[$part][1])) is $(HitName $code) ($code)"
     }
 }
+$r = Rect
 $edges = [ordered]@{
     'left edge' = @(($r.Left + 1), [int](($r.Top + $r.Bottom) / 2));
     'right edge' = @(($r.Right - 2), [int](($r.Top + $r.Bottom) / 2));
@@ -244,8 +284,8 @@ foreach ($edge in $edges.Keys) {
     $code = Hit $edges[$edge][0] $edges[$edge][1]
     Result 'INFO' "hit-test $edge" "WM_NCHITTEST is $(HitName $code) ($code)"
 }
-if ($points.max[0] -ne $null) {
-    $code = Hit $points.max[0] $points.max[1]
+if ($null -ne $pts.max[0]) {
+    $code = Hit $pts.max[0] $pts.max[1]
     if ($code -eq 9) {
         Result 'PASS' 'snap layouts: the maximise button answers HTMAXBUTTON' 'Windows 11 shows its snap layouts menu when the mouse rests on a button that answers this'
     } else {
@@ -257,29 +297,28 @@ if ($points.max[0] -ne $null) {
 
 # --- 2. The tab is still a button of the page ---------------------------------------------------
 
-if ($points.tab[0] -ne $null) {
+if ($null -ne $pts.tab[0]) {
     $before = TabPresses
-    Click $points.tab[0] $points.tab[1]
+    Click $pts.tab[0] $pts.tab[1]
     Start-Sleep -Milliseconds 400
     $after = TabPresses
     if ($after -gt $before) { Result 'PASS' 'a press on the tab reaches the page' "the probe counted $after" }
     else { Result 'FAIL' 'a press on the tab reaches the page' 'the probe counted none' }
 }
 
-# --- 3. What it looks like with the mouse over the maximise button -----------------------------------
+# --- 3. What it looks like with the mouse over the maximise button ------------------------------------
 
-if ($points.max[0] -ne $null) {
-    MoveMouse $points.max[0] $points.max[1]
-    Start-Sleep -Milliseconds 1500
-    Shot 'over-maximise'
-    $menu = MenuOpen
-    Result 'INFO' 'the mouse rests on the maximise button for 1.5 s' "a menu window is open: $menu (snap layouts is a flyout of Windows 11 only, and this is $os)"
-}
+MoveMouse $pts.max[0] $pts.max[1]
+Start-Sleep -Milliseconds 1500
+Shot 'over-maximise'
+Result 'INFO' 'the mouse rests on the maximise button for 1.5 s' "a menu window is open: $(MenuOpen) (snap layouts is a flyout of Windows 11 only, and this is $os)"
 
 # --- 4. Dragging the window by the empty part of the bar ------------------------------------------
 
+Place
+$pts = $script:pts
 $before = Rect
-Drag $points.blank[0] $points.blank[1] 150 100
+Drag $pts.blank[0] $pts.blank[1] 150 100
 $after = Rect
 $moved = ($after.Left - $before.Left)
 $movedDown = ($after.Top - $before.Top)
@@ -289,55 +328,52 @@ Shot 'after-drag'
 
 # --- 5. Double click on the empty part of the bar -----------------------------------------------
 
-$r = Rect
-$points.blank[0] = [int]($r.Left + 500 * $scale)
-if ($Mode -eq 'system') { $points.blank[1] = (Visible).Top + [int](12 * $scale) } else { $points.blank[1] = $r.Top + [int](20 * $scale) }
-DoubleClick $points.blank[0] $points.blank[1]
-$zoomed = [W]::IsZoomed($script:hwnd)
-if ($zoomed) { Result 'PASS' 'a double click on the empty part of the bar maximises' 'the window is maximised' }
+Place
+$pts = $script:pts
+DoubleClick $pts.blank[0] $pts.blank[1]
+if ([W]::IsZoomed($script:hwnd)) { Result 'PASS' 'a double click on the empty part of the bar maximises' 'the window is maximised' }
 else { Result 'FAIL' 'a double click on the empty part of the bar maximises' 'the window is not maximised' }
 Shot 'maximised'
 $r = Rect
 Say "maximised window: left $($r.Left) top $($r.Top) right $($r.Right) bottom $($r.Bottom); screen $([W]::GetSystemMetrics(0)) x $([W]::GetSystemMetrics(1))"
-$y2 = if ($Mode -eq 'system') { (Visible).Top + [int](12 * $scale) } else { $r.Top + [int](20 * $scale) }
-DoubleClick ([int]($r.Left + 500 * $scale)) $y2
+Layout
+$pts = $script:pts
+DoubleClick $pts.blank[0] $pts.blank[1]
 if (-not [W]::IsZoomed($script:hwnd)) { Result 'PASS' 'a second double click restores it' 'the window is not maximised' }
 else { Result 'FAIL' 'a second double click restores it' 'the window is still maximised' }
 
 # --- 6. The maximise button ---------------------------------------------------------------------
 
-$r = Rect
-if ($Mode -ne 'system') { $points.max = @([int]($r.Right - 69 * $scale), [int]($r.Top + 20 * $scale)) }
-else {
-    $vis = Visible
-    $points.max[0] = [int]($vis.Right - 66 * $scale)
-    $points.max[1] = $vis.Top + [int](12 * $scale)
-}
-Click $points.max[0] $points.max[1]
-Start-Sleep -Milliseconds 700
+Place
+$pts = $script:pts
+Click $pts.max[0] $pts.max[1]
+Start-Sleep -Milliseconds 800
 if ([W]::IsZoomed($script:hwnd)) { Result 'PASS' 'pressing the maximise button maximises' 'the window is maximised' }
 else { Result 'FAIL' 'pressing the maximise button maximises' 'the window is not maximised' }
-$r = Rect
-if ($Mode -ne 'system') { $max2 = @([int]($r.Right - 69 * $scale), [int]($r.Top + 20 * $scale)) }
-else { $v = Visible; $max2 = @([int]($v.Right - 66 * $scale), ($v.Top + [int](12 * $scale))) }
-Click $max2[0] $max2[1]
-Start-Sleep -Milliseconds 700
+Layout
+$pts = $script:pts
+Click $pts.max[0] $pts.max[1]
+Start-Sleep -Milliseconds 800
 if (-not [W]::IsZoomed($script:hwnd)) { Result 'PASS' 'pressing it again restores' 'the window is not maximised' }
 else { Result 'FAIL' 'pressing it again restores' 'the window is still maximised' }
 
 # --- 7. The system menu: a right click on the bar, and Alt+Space ------------------------------------
 
-$r = Rect
-$by = if ($Mode -eq 'system') { (Visible).Top + [int](12 * $scale) } else { $r.Top + [int](20 * $scale) }
-RightClick ([int]($r.Left + 500 * $scale)) $by
+Place
+$pts = $script:pts
+RightClick $pts.blank[0] $pts.blank[1]
 $open = MenuOpen
 Shot 'right-click'
 if ($open) { Result 'PASS' 'a right click on the empty part of the bar shows the system menu' 'a menu window is open' }
 else { Result 'FAIL' 'a right click on the empty part of the bar shows the system menu' 'no menu window is open' }
 Escape
-Click $points.page[0] $points.page[1]
+Escape
+Place
+$pts = $script:pts
+Click $pts.page[0] $pts.page[1]
+[void][W]::SetForegroundWindow($script:hwnd)
 [System.Windows.Forms.SendKeys]::SendWait('% ')
-Start-Sleep -Milliseconds 700
+Start-Sleep -Milliseconds 800
 $open = MenuOpen
 Shot 'alt-space'
 if ($open) { Result 'PASS' 'Alt+Space shows the system menu' 'a menu window is open' }
@@ -345,19 +381,21 @@ else { Result 'FAIL' 'Alt+Space shows the system menu' 'no menu window is open' 
 Escape
 Escape
 
-# --- 8. Resizing by an edge ----------------------------------------------------------------------
+# --- 8. Resizing by the corner ------------------------------------------------------------------
 
+Place
 $r = Rect
 $before = $r.Right - $r.Left
-Drag ($r.Right - 3) ($r.Bottom - 3) 100 80
+Drag ($r.Right - 3) ($r.Bottom - 3) 60 40
 $r = Rect
 $grew = ($r.Right - $r.Left) - $before
-if ($grew -ge 60) { Result 'PASS' 'dragging the bottom right corner resizes the window' "the window grew by $grew" }
-else { Result 'FAIL' 'dragging the bottom right corner resizes the window' "the window grew by $grew for a drag of 100" }
+if ($grew -ge 40) { Result 'PASS' 'dragging the bottom right corner resizes the window' "the window grew by $grew for a drag of 60" }
+else { Result 'FAIL' 'dragging the bottom right corner resizes the window' "the window grew by $grew for a drag of 60" }
 Shot 'after-resize'
 
 # --- 9. High contrast ----------------------------------------------------------------------------
 
+Place
 $hc = New-Object W+HIGHCONTRAST
 $hc.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($hc)
 $hc.dwFlags = 0x1 -bor 0x2
@@ -367,7 +405,7 @@ Start-Sleep -Seconds 4
 Say "SystemParametersInfo(SPI_SETHIGHCONTRAST, on): $set"
 Shot 'high-contrast'
 $seen = @(Select-String -Path $log -Pattern 'high contrast on').Count
-if ($seen -gt 0) { Result 'PASS' 'the program is told that a high-contrast theme is on' 'the probe read it from Windows and drew the bar and the page in the theme colours' }
+if ($seen -gt 0) { Result 'PASS' 'the program is told that a high-contrast theme is on' 'the probe read it from Windows and drew the bar and the page in the theme colours (see the picture)' }
 else { Result 'INFO' 'the program is told that a high-contrast theme is on' "the probe did not see it (the call returned $set)" }
 $hc.dwFlags = 0x2
 $hc.lpszDefaultScheme = $null
@@ -377,26 +415,15 @@ Shot 'high-contrast-off'
 
 # --- 10. The minimise and close buttons ---------------------------------------------------------
 
-$r = Rect
-if ($Mode -ne 'system') {
-    $minp = @([int]($r.Right - 115 * $scale), [int]($r.Top + 20 * $scale))
-    $closep = @([int]($r.Right - 23 * $scale), [int]($r.Top + 20 * $scale))
-} else {
-    $v = Visible
-    $minp = @([int]($v.Right - 112 * $scale), ($v.Top + [int](12 * $scale)))
-    $closep = @([int]($v.Right - 20 * $scale), ($v.Top + [int](12 * $scale)))
-}
-Click $minp[0] $minp[1]
+Place
+$pts = $script:pts
+Click $pts.min[0] $pts.min[1]
 Start-Sleep -Milliseconds 900
 if ([W]::IsIconic($script:hwnd)) { Result 'PASS' 'pressing the minimise button minimises' 'the window is minimised' }
 else { Result 'FAIL' 'pressing the minimise button minimises' 'the window is not minimised' }
-[void][W]::ShowWindow($script:hwnd, 9)
-Start-Sleep -Milliseconds 900
-[void][W]::SetForegroundWindow($script:hwnd)
-$r = Rect
-if ($Mode -ne 'system') { $closep = @([int]($r.Right - 23 * $scale), [int]($r.Top + 20 * $scale)) }
-else { $v = Visible; $closep = @([int]($v.Right - 20 * $scale), ($v.Top + [int](12 * $scale))) }
-Click $closep[0] $closep[1]
+Place
+$pts = $script:pts
+Click $pts.close[0] $pts.close[1]
 Start-Sleep -Seconds 3
 $process.Refresh()
 if ($process.HasExited) { Result 'PASS' 'pressing the close button closes the window' "the program ended with $($process.ExitCode)" }
