@@ -147,7 +147,7 @@ static size_t utf8_characters(const char *text, size_t length) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: hbbench CASES_DIR [--mode warm|cold|both] [--reps N] [--ms M] [--only TEXT] [--label L]\n");
+        fprintf(stderr, "usage: hbbench CASES_DIR [--mode warm|cold|plan|both|all] [--reps N] [--ms M] [--only TEXT] [--label L]\n");
         return 2;
     }
     const char *mode = "both", *only = NULL, *label = "hbbench";

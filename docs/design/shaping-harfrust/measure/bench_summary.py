@@ -68,6 +68,11 @@ def load(
                 samples[(subject, mode, text, number)].append(float(ns))
                 info[text] = (group, int(characters))
                 glyphs[text].add((subject, int(count)))
+    for number, path in enumerate(paths):
+        present = {subject for (subject, _mode, _text, n) in samples if n == number}
+        missing = [name for name in SUBJECTS if name not in present]
+        if missing:
+            sys.exit(f"{path}: no lines for {', '.join(missing)}; a pass is the output of the three programs of step 2 in speed.md, section 5")
     medians = collections.defaultdict(dict)
     for (subject, mode, text, number), values in samples.items():
         medians[(subject, mode, text)][number] = statistics.median(values)

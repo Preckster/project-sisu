@@ -202,8 +202,8 @@ docs/design/shaping-harfrust/measure/hbtest/build_hbbench.sh "$OUT/hb" 8.4.0
 
 # 2. A pass (about two and a half minutes); five were made
 target/release/preck-shaping-bench --label rust-bin >> pass1.tsv        # warm and cold; --mode all adds plan
-"$OUT/hb/work/hbbench-15.2.0" "$OUT/cases" --label tarball >> pass1.tsv
-"$OUT/hb/work/hbbench-8.4.0"  "$OUT/cases" --label tarball >> pass1.tsv
+"$OUT/hb/hbbench-15.2.0" "$OUT/cases" --label tarball >> pass1.tsv
+"$OUT/hb/hbbench-8.4.0"  "$OUT/cases" --label tarball >> pass1.tsv
 python3 docs/design/shaping-harfrust/measure/bench_summary.py pass1.tsv pass2.tsv …
 
 # 3. Servoshell, the long page and the sites (as it stands)
@@ -231,7 +231,7 @@ Keep each run short (100 sites took 2.5 to 3 minutes) and do not build at the sa
 - **Servo's callbacks are not in section 2**, and the cold measure of section 2 has neither Servo's caches nor a real web font.
 - **Servo's own cost of glyph lookup and advances may have changed** with the Skrifa font platform that `dev` gained after the measures (section 1). Both libraries call it, so the ratios should move little, but the figures of section 3 were not repeated on it.
 - **The texts are 21 short ones and three paragraphs in two fonts.** CJK, emoji, vertical text and variable fonts are not in them.
-- **HarfBuzz 15.2.0 appears only outside Servo.**
+- **HarfBuzz 15.2.0 appears only outside Servo.** Its figure moves by a few per cent between sessions: the review's rerun of the benchmark (3 warm passes, every part built afresh) gave 1.068 against 15.2.0 (the five passes here give 1.044, with 0.986 to 1.071 for a single pass) and 1.18 for the Arabic paragraph (1.16 here), and 0.718 against 8.4.0 (0.722 here).
 - **HarfRust 0.16**, the next version (plan, step 3), is not measured.
 - **Windows and macOS** are not measured. HarfRust is the same Rust everywhere; the compiler's output is not.
 - **Why HarfRust is quicker than 8.4.0, and slower than 15.2.0 on some texts, was not investigated.** No profile was taken.
