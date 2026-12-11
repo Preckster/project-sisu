@@ -52,3 +52,4 @@ Servo's tree holds files from other projects too: the Web Platform Tests under `
 
 - **The crates that a build takes from crates.io and from Git.** They are not files of this repository. Which licences a crate may have is the `allow` list in `deny.toml`, and the `Dependencies` check holds every pull request to it ([checks.md](checks.md#dependencies)).
 - **The name and the logo.** The licence covers the code and gives no right to them: see "Name and logo" in the [README](../README.md#name-and-logo).
+- **The libraries that are not crates.** The C and C++ libraries that travel beside a build or are compiled into it (GStreamer, ANGLE, SpiderMonkey's own libraries, AWS-LC and the others) are listed with their versions and licences in [licences-native.md](licences-native.md).
