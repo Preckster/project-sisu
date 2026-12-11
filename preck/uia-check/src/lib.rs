@@ -167,6 +167,15 @@ fn read_quoted<'a>(text: &'a str, what: &str) -> Result<(String, &'a str), Strin
     Err(format!("the closing double quote of the {what} is missing"))
 }
 
+/// Whether a control is the group named "Page", which the window hangs the page's own tree from
+/// (issue #119). What is below it is Servo's tree of the page, not a control of the window, so
+/// the comparison with the expected tree stops there: a Servo change to what a page offers must
+/// not turn the check of the window red. The page's tree is checked by `uia-dump`'s other
+/// commands.
+pub fn is_the_page(kind: &str, name: &str) -> bool {
+    kind == "Group" && name == "Page"
+}
+
 /// Everything that differs between the expected tree and the actual one, one sentence each, in
 /// the order of the tree. Empty if they are the same. A difference names the control and where
 /// it stands (`Window "Preck" > ToolBar "Navigation"`).
@@ -321,7 +330,7 @@ Window "Preck"
     Button "Back"
     Button "Reload"
     Edit "Address"
-  Image "Page"
+  Group "Page"
 "#;
 
     fn window() -> Control {
@@ -335,7 +344,7 @@ Window "Preck"
         let kinds: Vec<_> = tree.children.iter().map(Control::label).collect();
         assert_eq!(
             kinds,
-            ["Tab \"Tabs\"", "ToolBar \"Navigation\"", "Image \"Page\""]
+            ["Tab \"Tabs\"", "ToolBar \"Navigation\"", "Group \"Page\""]
         );
         assert_eq!(tree.children[1].children.len(), 3);
         assert_eq!(tree.children[1].children[2].label(), "Edit \"Address\"");
@@ -387,6 +396,14 @@ Window "Preck"
             }
             without_the_name(child, kind, name);
         }
+    }
+
+    #[test]
+    fn the_group_of_the_page_is_where_the_comparison_stops() {
+        assert!(is_the_page("Group", "Page"));
+        assert!(!is_the_page("Image", "Page"));
+        assert!(!is_the_page("Group", "Pages"));
+        assert!(!is_the_page("Group", ""));
     }
 
     #[test]
@@ -443,7 +460,7 @@ Window "Preck"
             "{differences:?}"
         );
         assert!(
-            differences[1].starts_with("Window \"Preck\": Image \"Page\" is missing"),
+            differences[1].starts_with("Window \"Preck\": Group \"Page\" is missing"),
             "{differences:?}"
         );
     }

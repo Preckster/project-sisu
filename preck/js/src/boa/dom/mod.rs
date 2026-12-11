@@ -91,10 +91,16 @@
 //! files say why, and `preck/js/tests/dom_cells.rs` tests it. The design is in
 //! `docs/design/boa-swap/dom-cells.md`.
 //!
+//! # `Trusted<T>` (issue 13)
+//!
+//! A reference that may cross threads and keeps its object alive (`trusted.rs`). Its table is on
+//! the owning thread, holds strong handles, and is swept by a call of the script thread's own
+//! ([`sweep_trusted`]), because Boa has no callback before a collection. The file explains it.
+//!
 //! # What is not here yet
 //!
-//! Weak references are issue 12, `Trusted` issue 13. (`#[dom_struct]` and `JSTraceable` on
-//! Boa's `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
+//! Weak references are issue 12. (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`, issue 10,
+//! are in `macros.rs` and in `js::custom_trace!`.)
 
 mod cell;
 mod handle;
@@ -104,6 +110,7 @@ mod macros;
 mod mutable;
 mod reflector;
 mod slice;
+mod trusted;
 mod world;
 mod wrap;
 
@@ -117,6 +124,7 @@ pub use self::reflector::{
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
 };
 pub use self::slice::{DomSlice, RefSlice};
+pub use self::trusted::{Trusted, destruct_trusted, sweep_trusted, trusted_entries};
 pub use self::world::{
     ContextAccess, install_world, set_world_document, set_world_prototype, world_document,
     world_number, world_prototype,

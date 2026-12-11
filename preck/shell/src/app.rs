@@ -42,6 +42,7 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
+use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
@@ -222,6 +223,16 @@ struct Access {
     published: Option<(access::State, Layout)>,
     /// What became of the last trees handed over.
     handed_over: Option<bridge::Published>,
+    /// The id of the page's tree, once an assistive tool has asked and the engine was told to
+    /// build it. Until then it is `None`, and the engine has built nothing (issue #119).
+    page_tree: Option<TreeId>,
+    /// Whether the engine's first tree of the page has been handed over.
+    page_sent: bool,
+    /// How many tree updates of the page have been handed over.
+    page_updates: u64,
+    /// AccessKit's reader, given what the adapter is given. Only the self-check has one: it is
+    /// how it finds what a screen reader would find on systems that have no adapter.
+    reader: Option<Reader>,
 }
 
 /// Reads a key press as a shortcut, if it is one the window knows. It is given every key press,
@@ -588,6 +599,11 @@ impl App {
             status: self.status_text(),
             page_stops: self.page_stops().len(),
             focus: Focus::default(),
+            page_tree: self.access.page_tree.map(|id| access::PageTree {
+                id,
+                sent: self.access.page_sent,
+                shown: tab.content == Content::Web,
+            }),
         };
         // The control that has the keyboard, or the one that took its place if it has gone.
         state.focus = self.focus.settled(&state);
@@ -674,9 +690,10 @@ impl App {
     }
 
     /// Makes the tree from what the window shows and where it is, and hands it to the adapter,
-    /// unless the adapter has it already. With `again`, it is handed over in any case.
+    /// unless the adapter has it already. With `again`, it is handed over in any case. The
+    /// self-check has no adapter on most systems, and reads what the adapter would be given.
     fn publish_tree(&mut self, again: bool) {
-        if !self.access.attached {
+        if !self.access.attached && self.script.is_none() {
             return;
         }
         let state = self.access_state();
@@ -689,6 +706,15 @@ impl App {
         }
         let update = access::build(&state, &layout);
         self.access.published = Some((state, layout));
+        if self.script.is_some() {
+            match &mut self.access.reader {
+                Some(reader) => reader.apply(update.clone()),
+                None => self.access.reader = Some(Reader::new(update.clone())),
+            }
+        }
+        if !self.access.attached {
+            return;
+        }
         let handed_over = bridge::publish(vec![update]);
         if self.access.handed_over != Some(handed_over) {
             eprintln!("preck-shell: the window's tree was handed to the adapter: {handed_over:?}");
@@ -696,11 +722,82 @@ impl App {
         }
     }
 
+    /// An assistive tool has asked for the window's tree: the engine is asked to build the tree
+    /// of the page too, which it does not do until now, and the window's tree is made again with
+    /// the node the page's hangs from. Nothing of the page is handed over before that node is.
+    fn start_page_tree(&mut self) {
+        if self.access.page_tree.is_none() &&
+            let Some(engine) = &self.engine
+        {
+            self.access.page_tree = engine.start_page_tree();
+            match self.access.page_tree {
+                Some(_) => eprintln!("preck-shell: the engine is asked to build the page's tree"),
+                None => eprintln!("preck-shell: the engine would not build the page's tree"),
+            }
+        }
+    }
+
+    /// Hands over what the engine has sent of the page's tree since the last time, in order. The
+    /// window's own tree follows when this changes it (the keyboard may now be on the page).
+    fn forward_page_updates(&mut self) {
+        let Some(updates) = self.engine.as_ref().map(Engine::take_tree_updates) else {
+            return;
+        };
+        if updates.is_empty() {
+            return;
+        }
+        let Some(id) = self.access.page_tree else {
+            return;
+        };
+        if let Some(reader) = &mut self.access.reader {
+            for update in &updates {
+                reader.apply(update.clone());
+            }
+        }
+        let first = updates.iter().any(|update| update.tree_id == id);
+        self.access.page_updates += updates.len() as u64;
+        if self.access.attached {
+            bridge::publish_page(updates);
+        }
+        if first && !self.access.page_sent {
+            self.access.page_sent = true;
+            eprintln!(
+                "preck-shell: the page's tree was handed to the adapter ({} updates so far)",
+                self.access.page_updates
+            );
+        }
+        self.publish_tree(false);
+    }
+
+    /// Does what an assistive tool asked of a node of the page's tree: the request goes to the
+    /// engine, which knows the node (press it, give it the keyboard). When it is the keyboard
+    /// that was asked for, the window's own idea of where the keyboard is follows: it is on the
+    /// page, and the window's tree says so (issue #119).
+    fn page_action(&mut self, request: ActionRequest) -> Task<Message> {
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
+        if self.access.page_tree.is_none() {
+            return Task::none();
+        }
+        eprintln!(
+            "preck-shell: an assistive tool asked the page for {:?}",
+            request.action
+        );
+        let keyboard = request.action == AccessAction::Focus;
+        engine.forward_page_action(request);
+        if keyboard {
+            self.set_focus(Focus::Page)
+        } else {
+            Task::none()
+        }
+    }
+
     /// Does what an assistive tool asked for: pressing a button, putting the keyboard on a
     /// control, and, in the address field, putting in a new text or moving the caret.
     fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
         if request.target_tree != TreeId::ROOT {
-            return Task::none();
+            return self.page_action(request);
         }
         match request.action {
             AccessAction::Click => match access::command_of(request.target_node) {
@@ -949,7 +1046,12 @@ impl App {
             },
             Message::Platform(FromPlatform::Activated) => {
                 eprintln!("preck-shell: an assistive tool asked for the window's tree");
+                // Only now does the engine build the tree of the page (issue #119), and the
+                // window's tree is made again with the node that it hangs from, before
+                // anything of the page is handed over.
+                self.start_page_tree();
                 self.publish_tree(true);
+                self.forward_page_updates();
                 self.survey()
             },
             Message::Platform(FromPlatform::Action(request)) => self.access_action(request),
@@ -1083,7 +1185,17 @@ impl App {
             return Task::none();
         };
         engine.spin();
-
+        // What the engine has to say of the page's tree is handed over first, so that the
+        // window's own tree, if it changes with it, follows.
+        self.forward_page_updates();
+        let facts = if self.script.is_some() && self.access.page_tree.is_some() {
+            self.access.reader.as_ref().map(Reader::facts)
+        } else {
+            None
+        };
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
         if let Some(frame) = engine.take_frame() {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
@@ -1100,6 +1212,9 @@ impl App {
                     Content::Start(own) => Some(own),
                     Content::Web => None,
                 },
+                tree_updates: engine.tree_updates_sent(),
+                tree_asked: self.access.page_tree.is_some(),
+                tree: facts.as_ref(),
             });
         }
         let tab = self.tabs.active_mut();
@@ -1148,6 +1263,29 @@ impl App {
         }
     }
 
+    /// Asks, as an assistive tool does through the adapter, for something to be done to the link
+    /// of the page's tree that has this name. If the reader has no such link, the self-check
+    /// fails, and says so.
+    fn ask_of_link(&mut self, name: &str, action: AccessAction) -> Task<Message> {
+        let facts: PageFacts = self
+            .access
+            .reader
+            .as_ref()
+            .map(Reader::facts)
+            .unwrap_or_default();
+        match facts.links.iter().find(|link| link.name == name) {
+            Some(link) => self.access_action(ActionRequest {
+                action,
+                target_tree: link.tree,
+                target_node: link.node,
+                data: None,
+            }),
+            None => self.perform(Action::Finish(Err(format!(
+                "the page's tree has no link named {name:?}, to ask {action:?} of"
+            )))),
+        }
+    }
+
     /// Does what the script asks.
     fn perform(&mut self, action: Action) -> Task<Message> {
         match action {
@@ -1182,6 +1320,12 @@ impl App {
                     })),
                 })
             },
+            Action::AssistiveToolAsks => {
+                // What the adapter does when an assistive tool first asks: it tells the window.
+                self.handle(Message::Platform(FromPlatform::Activated))
+            },
+            Action::AccessFocusLink(name) => self.ask_of_link(&name, AccessAction::Focus),
+            Action::AccessPressLink(name) => self.ask_of_link(&name, AccessAction::Click),
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()

@@ -1,0 +1,302 @@
+
+== Section 3.2: the candidate lists ==
+
+| List | What it is for | Licence, as its publisher states it | May others pass it on? | In the first lists file? | Questions of section 12 |
+| --- | --- | --- | --- | --- | --- |
+| EasyList | advertising | GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later, at the user's choice | Yes, on the licence's conditions | **yes** | 1, 2, 3, 4, 9 |
+| EasyPrivacy | tracking | The same two licences as EasyList | Yes, on the licence's conditions | **yes** | 1, 2, 3, 4, 9 |
+| uBlock filters | advertising | GNU General Public License version 3 | Yes, on the licence's conditions | **yes** | 2, 3, 4, 9 |
+| uBlock filters – Privacy | tracking | GNU General Public License version 3 | Yes, on the licence's conditions | **yes** | 2, 3, 4, 9 |
+| uBlock filters – Unbreak | mending sites that the other lists break | GNU General Public License version 3 | Yes, on the licence's conditions | **yes** | 2, 3, 4, 9 |
+| uBlock filters – Quick fixes | mending, at short notice | GNU General Public License version 3 | Yes, on the licence's conditions | **yes** | 2, 3, 4, 9 |
+| uBlock filters – Badware risks | dangerous sites | GNU General Public License version 3 | Yes, on the licence's conditions | no: it is a list of dangerous sites, and works by stopping the tab's own document, which this blocker never does (BQ5). Protection from dangerous sites has no place in the roadmap yet | not worked out: the list is not taken |
+| Peter Lowe's Ad and tracking server list | advertising and tracking, by host | None found for the list | Not stated | no: not stated (BL3) | 5 |
+| Disconnect's tracker protection lists, which Firefox uses | tracking, by host and by company | Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International | Only for uses that are not commercial | no: only for uses that are not commercial (BL3). The licence apart: it is written in a form of its own, by company and category, for a blocker that works as Firefox's does; the six lists already cover its purpose | 6 |
+| DuckDuckGo's tracker blocklists | tracking, by host and by company | Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International | Only for uses that are not commercial | no: only for uses that are not commercial (BL3). The licence apart: as for Disconnect's lists: a form of its own, for another kind of blocker | 6 |
+| AdGuard Base filter | advertising | GNU General Public License version 3 | Yes, on the licence's conditions | no: it would be a third publisher to keep watch on, for the purpose that EasyList already serves, and the copy that was counted is larger than EasyList and EasyPrivacy together | not worked out: the list is not taken |
+| Brave's own lists | advertising and tracking, and mending | Mozilla Public License 2.0 | Yes, on the licence's conditions | no: they are written for Brave's browser and lean on replacement files and scripts that this blocker does not use at first (BK3). To be looked at again when the library is in the tree | not worked out: the list is not taken |
+| EasyList Cookie List | consent banners | Its header names Creative Commons Attribution 3.0; its publisher's licence page names two other licences for its repository, and says that some lists may be under other conditions | Not clear: two statements | no: not clear: two statements (BL3). The licence apart: nearly all of it hides parts of pages, which this blocker does not do at first (BK3); and hiding consent banners is a promise of its own that no document makes | 7 |
+| Online Malicious URL Blocklist | dangerous sites | Creative Commons Zero 1.0 and the MIT License, by its project's page | Yes, on the licence's conditions | no: as for Badware risks: dangerous sites are another promise, not yet placed in the roadmap | not worked out: the list is not taken |
+
+== Section 3.4: the lists, counted ==
+
+| List | Bytes | Lines | Rules that stop a request | Rules that let one go | Rules that stop and name a copy | Rules of kinds that are not used | Lines of conditions | Licence line in its header |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| EasyList | 2,172,106 | 83,142 | 57,196 | 751 | 8 | 24,909 | 0 | `https://easylist.to/pages/licence.html` |
+| EasyPrivacy | 1,529,137 | 57,817 | 56,091 | 862 | 30 | 54 | 0 | `https://easylist.to/pages/licence.html` |
+| uBlock filters | 1,940,755 | 26,308 | 3,701 | 1,825 | 657 | 17,865 | 725 | `https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE` |
+| uBlock filters – Privacy | 141,017 | 2,230 | 1,051 | 3 | 36 | 793 | 54 | `https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE` |
+| uBlock filters – Unbreak | 179,000 | 2,887 | 368 | 1,234 | 242 | 730 | 51 | `https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE` |
+| uBlock filters – Quick fixes | 72,275 | 451 | 64 | 22 | 14 | 266 | 32 | `https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE` |
+| uBlock filters – Badware risks (not in the first file) | 160,343 | 4,966 | 4,604 | 2 | 1 | 142 | 32 | `https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE` |
+| Peter Lowe's list (not in the first file) | 70,823 | 3,593 | 3,575 | 0 | 0 | 0 | 0 | none |
+| EasyList Cookie List (not in the first file) | 910,182 | 26,238 | 1,692 | 431 | 0 | 23,320 | 2 | `http://creativecommons.org/licenses/by/3.0/` |
+| AdGuard Base filter, in the copy without EasyList (not in the first file) | 4,459,788 | 73,405 | 20,765 | 3,541 | 696 | 32,321 | 0 | `https://github.com/AdguardTeam/AdguardFilters/blob/master/LICENSE` |
+
+The six lists of the first file together: 6,034,290 bytes, and 1,860,252 bytes packed with gzip, which is 3.2 times less. Of their 172,835 lines, 124,155 are rules of the kinds the first version uses. The lines of conditions in uBlock filters: 301 that begin `!#if`, 123 `!#else` and 301 `!#endif`. Lines that ask for another file to be put in their place (`!#include`): 0 in the six lists, 1 in all ten. Rules with the option `webrtc`, in all ten lists: 0. Hosts in Peter Lowe's list: 3,575, of which 1,735 (49 in 100) are already stopped, for every kind of request, by a rule of the six lists that names the host or a host above it.
+
+== Section 3.5: what a release's lists file may hold ==
+
+| Answered in writing | Lists the file may hold | Lists it may not hold yet | May a release with a blocker go out? |
+| --- | --- | --- | --- |
+| None | none | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | no: there is no list to block with (BL5) |
+| Questions 2, 3, 4 and 9 | uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | EasyList; EasyPrivacy | yes, with those lists alone |
+| Questions 1, 2, 3, 4 and 9 | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | none | yes |
+| All nine | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes | none | yes |
+
+== Section 4: the two modes ==
+
+| Protection mode | Lists the blocker reads | Kinds of rule it uses | Requests it is asked about |
+| --- | --- | --- | --- |
+| User-friendly | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes; the makers' own list | those of section 5.2 | those of section 9 |
+| Privacy first | EasyList; EasyPrivacy; uBlock filters; uBlock filters – Privacy; uBlock filters – Unbreak; uBlock filters – Quick fixes; the makers' own list | those of section 5.2 | those of section 9 |
+
+== Section 5.2: the kinds of rule ==
+
+| A rule that says | For example | Used in the first version? | What the blocker answers | Why |
+| --- | --- | --- | --- | --- |
+| Stop a request | `||ads.example^` | yes | Stop it | This is what the blocker is for |
+| Let a request go that another rule would stop | `@@||ads.example/player.js` | yes | Let it go | Without these, the rules that stop break sites |
+| Narrow either of those: by what the request is for, by whose page asks, or to another site only | `$script,third-party,domain=news.example` | yes | as the rule it narrows | A rule without its limits would stop more than its writer meant |
+| Withdraw another rule, or put a rule beyond exceptions | `$badfilter`, `$important` | yes | as the rule it changes | They are how a list's writers correct a rule |
+| Stop a request and hand the page a harmless copy | `$redirect=noop.js` | the stop, not the copy | Stop it; no copy is given | The copies are files of another project's program (question 8 of section 12). The request is stopped all the same (BK3) |
+| Name a harmless copy for a request that another rule stops | `$redirect-rule=noop.js` | no | none | It stops nothing by itself, and no copy is given |
+| Send a request with part of its address removed | `$removeparam=utm_source` | no | Let it go, unchanged | The site button's rule SE2 allows it; each further answer gets its own change to this document, and its own tests |
+| Add a security policy to a page | `$csp=script-src 'self'` | no | none | It changes what a page may do, and is no answer of SE2 |
+| Hide a part of a page | `##.ad-banner` | no | none | The site button's rule SE5 allows it later. It needs a way into the page that was not looked for |
+| Run a script of the blocker's inside a page | `##+js(set-constant, ads, false)` | no | none | The scripts are another project's program (question 8), and each can change what a page does |
+| Change a page's text or an answer before it is read | `##^script:has-text(ads)`, `$replace=...` | no | none | As for scripts |
+| Anything this version of the browser cannot read |  | no | none | A rule that is not understood is skipped, and never guessed at (BK2) |
+
+== Section 5.3: rules at work ==
+
+| The page asks for | As | The page is | The blocker answers | Why |
+| --- | --- | --- | --- | --- |
+| `https://ads.example/a.js` | script | `https://news.example/` | stop | A rule that stops: `||ads.example^` |
+| `https://ads.example/player.js` | script | `https://news.example/` | let go | A rule that lets go: `@@||ads.example/player.js` |
+| `https://ads.example/needed.js` | script | `https://shop.example/` | let go | A rule of the makers' own list lets it go (BL7) |
+| `https://ads.example/forced.js` | script | `https://news.example/` | stop | A rule lets it go, and a rule with `$important` puts the stop beyond that |
+| `https://banners.example/b.png` | image | `https://news.example/` | stop | `||banners.example^$third-party`, asked for by another site |
+| `https://banners.example/b.png` | image | `https://banners.example/` | let go | The same rule; the page is of the same site |
+| `https://widgets.example/w.js` | script | `https://news.example/` | stop | `||widgets.example^$script,domain=news.example`, on a page of that site |
+| `https://widgets.example/w.js` | script | `https://shop.example/` | let go | The same rule; the page is of another site than the rule names |
+| `https://tracker.example/t.js` | script | `https://news.example/` | stop | A rule that stops and names a copy: the stop is used, and no copy is given (BK3) |
+| `https://tracker.example/pixel.gif` | image | `https://news.example/` | let go | A rule with `redirect-rule` only names a copy for a request that another rule stops, and none does; the rule above is for scripts |
+| `https://metrics.example/m?id=7` | xhr | `https://news.example/` | let go | A rule that would change the address is not used (BK3); the request goes out unchanged |
+| `https://mobile-only.example/x.js` | script | `https://news.example/` | let go | The rule stands under a condition that does not hold (BK4) |
+| `https://not-mobile.example/x.js` | script | `https://news.example/` | stop | The rule stands after the `!#else` of that condition, and so is used (BK4) |
+| `https://two-names.example/x.js` | script | `https://news.example/` | let go | The rule stands under a condition that this model cannot read (BK4) |
+| `https://other-names.example/x.js` | script | `https://news.example/` | let go | The rule stands after the `!#else` of that condition: neither side of a condition that cannot be read is used (BK4) |
+| `https://old.example/x.js` | script | `https://news.example/` | let go | The rule was withdrawn by `$badfilter` |
+| `https://later.example/x.js` | script | `https://news.example/` | let go | The rule has an option this version cannot read, and is skipped (BK2) |
+| `https://example.org/app.js` | script | `https://example.org/` | let go | No rule names it |
+| `stun:stun.ads.example:3478` | other | `https://news.example/` | let go | A call's server, by its own address: the model's blocker, like the assumed library, answers only for addresses that begin with `http` or `ws` |
+| `https://stun.ads.example/` | other | `https://news.example/` | stop | The same server, asked about by its host (BQ9): `||ads.example^` |
+
+== Section 6.2: the start of a lists file ==
+
+blocker-lists 1
+{
+  "format": 1,
+  "date": "2027-03-02",
+  "lists": [
+    {
+      "id": "easylist",
+      "name": "EasyList",
+      "publisher": "The EasyList authors (https://easylist.to/)",
+      "licence": "GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later",
+      "licence_at": "https://easylist.to/pages/licence.html",
+      "source": "https://easylist.to/easylist/easylist.txt",
+      "fetched": "2027-03-02T04:00:12Z",
+      "length": 172,
+      "sha256": "970a75ba9e9a650a621172053adfaf2afcdca8dbe634c9a0261aa4799c92cd64"
+    },
+    {
+      "id": "ublock-filters",
+      "name": "uBlock filters",
+      "publisher": "The uBlock Origin project (https://github.com/uBlockOrigin/uAssets)",
+      "licence": "GNU General Public License version 3",
+      "licence_at": "https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE",
+      "source": "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
+      "fetched": "2027-02-27T04:00:15Z",
+      "length": 650,
+      "sha256": "42e33b4ff6defa705b8024bc119385a505655daf99b105cb21742c999ad31c7f"
+    },
+    {
+      "id": "own",
+      "name": "The makers' own list",
+      "publisher": "The makers of this browser",
+      "licence": "Mozilla Public License 2.0",
+      "licence_at": "https://mozilla.org/MPL/2.0/",
+      "source": "the browser's repository",
+      "fetched": "2027-03-02T04:00:00Z",
+      "length": 289,
+      "sha256": "516c19dc35094682c660b081bb105530b26a35c8114dae741dfd30e3cbab741b"
+    }
+  ],
+  "examples": [
+    {
+      "address": "https://stopped.lists-check.invalid/a.js",
+      "for": "script",
+      "page": "https://example.org/",
+      "answer": "stop"
+    },
+    {
+      "address": "https://let-go.lists-check.invalid/a.js",
+      "for": "script",
+      "page": "https://example.org/",
+      "answer": "let go"
+    },
+    {
+      "address": "https://example.org/style.css",
+      "for": "stylesheet",
+      "page": "https://example.org/",
+      "answer": "let go"
+    }
+  ]
+}
+[Adblock Plus 2.0]
+! Title: EasyList
+! Licence: https://easylist.to/pages/licence.html
+||ads.example^
+... the rest of EasyList, then the other lists, each as it was fetched ...
+
+== Section 7.2: files, worked ==
+
+| # | The browser is handed | Used | Why |
+| --- | --- | --- | --- |
+| 1 | The lists file of the example, as the index names it | yes | Every check passed |
+| 2 | The same, with an entry in its table of contents that this version does not know | yes | Every check passed |
+| 3 | The file of the example, cut short by one byte | no | Its length is not the one the index names (BC1, UV5) |
+| 4 | The same length, with one byte changed | no | Its SHA-256 is not the one the index names (BC2, UV5) |
+| 5 | A file of 16 MiB and one byte | no | It is larger than a lists file may be (BC1) |
+| 6 | The lists and the table of contents, not packed | no | It cannot be unpacked (BC3) |
+| 7 | A small file that unpacks to more than 64 MiB | no | Unpacked, it is larger than lists may be (BC3) |
+| 8 | A file that begins `blocker-lists 2` | no | It is in a form that this version does not know (BC4) |
+| 9 | A packed file of some other kind | no | It does not begin as a lists file does (BC4) |
+| 10 | A table of contents that is cut off in the middle | no | Its table of contents cannot be read (BC5) |
+| 11 | A table of contents with 33 lists | no | Its table of contents names too few or too many things (BC5) |
+| 12 | An example that names no page | no | Its table of contents cannot be read (BC5) |
+| 13 | A table of contents that says 3 March where the index says 2 March | no | Its date is not the one the index names (BC5) |
+| 14 | A table of contents whose lengths are one byte out | no | The lengths in its table of contents do not fit the file (BC5) |
+| 15 | A list that is not the one its table of contents names | no | The list ublock-filters is not the one its table of contents names (BC5) |
+| 16 | Something after the last list | no | The lengths in its table of contents do not fit the file (BC5) |
+| 17 | A list with no licence in the table of contents | no | The list ublock-filters lacks something that has to be shown: its name, its publisher, its licence, where that licence is stated or where the list came from (BC6) |
+| 18 | A list that is not text | no | The list ublock-filters is not text (BC6) |
+| 19 | The first list is not text, and the second is not the one the table of contents names | no | The list ublock-filters is not the one its table of contents names (BC5) |
+| 20 | A good file of 2 March, while the blocker has lists of 9 March | no | It is older than the lists in use (BC7, UV3) |
+| 21 | A file whose own example says that `https://example.org/style.css` is stopped | no | One of its own examples comes out wrong: https://example.org/style.css should be "stop" and is "let go" (BC8) |
+| 22 | A file in which a new rule stops `https://example.org/style.css` | no | One of its own examples comes out wrong: https://example.org/style.css should be "let go" and is "stop" (BC8) |
+| 23 | A file whose lists hold comments only | no | No rule in it could be read (BC8) |
+| 24 | A file with no examples | no | It has no example of each answer (BC8) |
+
+== Section 7.3: at a start ==
+
+| The state | The file in the profile | The file inside the browser | The blocker reads | Blocking |
+| --- | --- | --- | --- | --- |
+| A new profile | none | of 2027-03-02; passes | the file inside the browser, of 2027-03-02 | on |
+| Lists of 9 March were fetched | of 2027-03-09; passes | of 2027-03-02; passes | the file in the profile, of 2027-03-09 | on |
+| The browser was updated; the new version holds lists of 20 March | of 2027-03-09; passes | of 2027-03-20; passes | the file inside the browser, of 2027-03-20 | on |
+| The file in the profile is damaged | of 2027-03-09; fails a check | of 2027-03-02; passes | the file inside the browser, of 2027-03-02 | on |
+| The file inside the browser is damaged | of 2027-03-09; passes | of 2027-03-02; fails a check | the file in the profile, of 2027-03-09 | on |
+| Both are damaged | of 2027-03-09; fails a check | of 2027-03-02; fails a check | none | not working: its lists could not be loaded (SE6) |
+| A new profile, and the file inside the browser is damaged | none | of 2027-03-02; fails a check | none | not working: its lists could not be loaded (SE6) |
+
+== Section 7.4: before a file is fetched ==
+
+| The index names | Fetched? | Why |
+| --- | --- | --- |
+| The file the browser holds | no | It is the file the browser holds |
+| Another file, of 9 March | yes | It is another file than the one the browser holds, and not older |
+| Another file of the same day | yes | It is another file than the one the browser holds, and not older |
+| A file of 20 MiB | no | The index names it as larger than a lists file may be (BC1) |
+| A file of 1 March | no | The index names it as older than the lists in use (BC7) |
+| A file that arrived once as the index names it, and failed a later check | no | It arrived once as the index names it, and this version could not use it (BC10) |
+
+== Section 8.3: the job, worked ==
+
+| # | The run | EasyList | EasyPrivacy | uBlock filters | A new lists file? |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Every list came, and two have changed | today's | today's | today's | yes: a new lists file, for the index (BJ8) |
+| 2 | Every list came, and none has changed | today's | today's | today's | no: nothing changed (BJ8) |
+| 3 | EasyPrivacy could not be fetched; EasyList has changed | today's | the last good copy: it could not be fetched (BJ3) | today's | yes: a new lists file, for the index (BJ8) |
+| 4 | A changed uBlock filters came from an address that begins `http:` | today's | today's | the last good copy: it did not come over an encrypted connection (BJ3) | no: nothing changed (BJ8) |
+| 5 | The header of a changed uBlock filters names another licence | today's | today's | the last good copy: the licence line in its header has changed (BJ4) | no: nothing changed (BJ8) |
+| 6 | The licence file of the uBlock Origin project is no longer the one that was read | today's | today's | the last good copy: what stands at the address where its licence is stated has changed (BJ4) | no: nothing changed (BJ8) |
+| 7 | The header of a changed EasyPrivacy says "Title: EasyList" | today's | the last good copy: its header names another list (BJ4) | today's | no: nothing changed (BJ8) |
+| 8 | EasyList came with 40 rules where its last good copy has 100 | the last good copy: it has lost more than half of its length since its last good copy (BJ5) | today's | today's | no: nothing changed (BJ8) |
+| 9 | EasyList came three times as long as its last good copy | the last good copy: it has more than doubled since its last good copy (BJ5) | today's | today's | no: nothing changed (BJ8) |
+| 10 | A new rule of EasyList stops `https://example.org/style.css`, which the job expects to be let go; EasyPrivacy has changed | the last good copy: with it, the job's own requests come out wrong (BJ6) | today's | today's | yes: a new lists file, for the index (BJ8) |
+| 11 | EasyList and EasyPrivacy each came with such a rule; uBlock filters has changed | the last good copy: with it, the job's own requests come out wrong (BJ6) | the last good copy: with it, the job's own requests come out wrong (BJ6) | today's | yes: a new lists file, for the index (BJ8) |
+| 12 | The job's requests have gained `https://example.org/style.css`, which the last good copy of EasyList stops as well; EasyPrivacy has changed | today's | today's | today's | no: the last good copies themselves give wrong answers: the job's requests or the blocker have changed, and a person looks (BJ6) |
+| 13 | The row of EasyPrivacy is not cleared | today's | not fetched: its row is not cleared (BJ2) | today's | yes: a new lists file, for the index (BJ8) |
+| 14 | No list has changed; the name of EasyList's licence in its row was corrected by pull request | today's | today's | today's | yes: a new lists file, for the index (BJ8) |
+| 15 | No row is cleared | not fetched: its row is not cleared (BJ2) | not fetched: its row is not cleared (BJ2) | not fetched: its row is not cleared (BJ2) | no: there is no list to put in a file |
+| 16 | The run for test builds, with no row cleared | today's | today's | today's | yes: a file for test builds, which goes to no host and into no release (BJ2) |
+
+A list in its thirteenth day of being held is "held for 13 days: the makers are told (BJ7)"; on the fourteenth it is "held for 14 days: a person decides whether to mend the row or to take the list out (BJ7)".
+
+== Section 9.2: the requests the engine adds ==
+
+| What the engine asks for | Is the blocker asked? | As | With which page | If the answer is "stop" | Does a stop count on the site button? | The engine today |
+| --- | --- | --- | --- | --- | --- | --- |
+| `/favicon.ico`, when a page names no icon of its own | yes, a question of its own | an image | the page the icon is for | No icon is fetched; the tab shows the icon of a page without one | yes, on the page | Asked: `maybe_fetch_fallback_favicon` makes an ordinary request for an image |
+| A file that a page will need, found by reading ahead in the page | yes, a question of its own | what the file is for: a script, an image, a style sheet | the page that is being read | Nothing is fetched ahead. When the page comes to ask for the file itself, the blocker is asked again | no; the page's own request for the file is | Asked, but the window cannot tell such a request from the page's own: the mark is the channel `FetchChannels::Prefetch`, which `WebResourceRequest` does not carry |
+| What a page marks as `prefetch`, `preload` or `modulepreload` | yes, a question of its own | what the mark says the file is for; for `prefetch`, "something else" | the page that marks it | Nothing is fetched. If the page later uses the file, that is a request of its own, and is asked about again | yes, on the page | Asked: each is an ordinary request |
+| A question to another site before a script's request to it (a "preflight") | with the request it belongs to: one question for both | the script's request, about which the blocker is asked first | the page whose script asks | If the script's request is stopped, no preflight is made. A preflight is never stopped alone | no | So by reading: `main_fetch` asks the window before `http_fetch` makes the preflight, and `cors_preflight_fetch` does not ask again |
+| A report that a page broke the security policy it set for itself, or another report a page has asked for | yes, a question of its own | a report | the page whose policy names the address | The report is not sent, and nobody is told. A stop by the blocker is itself never reported (BQ7) | yes, on the page | Asked: both are ordinary requests, marked `Destination::Report` |
+| A fresh copy of a file the browser has kept, fetched in the background | yes, a question of its own | what the kept file was asked for as | the page that used the kept copy | No fresh copy is fetched; the kept one is used until it runs out | no | Asked again, through `fetch`, by `spawn_stale_while_revalidate`; the window cannot tell it from the page's own request |
+| The computer's public address, for a call between two browsers | yes, a question of its own | "something else", about the server's host | the page that sets up the call | The server is not contacted. Whether the call still works is the page's matter | yes, on the page | Not asked: the feature is off (`dom_webrtc_enabled`), and such a connection is not made through `main_fetch` |
+| What a service worker of a site fetches between visits | yes, a question of its own | what the worker asks for it as | the worker's own site | Nothing is sent; the worker is told the request failed | in no tab; in the total of all tabs (SN4, SN7) | Not made today: `dom_serviceworker_enabled` is off. `ServoDelegate::load_web_resource` is the place for requests that belong to no page |
+
+== Section 9.3: other requests ==
+
+| Request | Is the blocker asked? | Settled in |
+| --- | --- | --- |
+| The tab's own document | no | The site button, the assumptions under its rule SE6: the tab's own document is not blocked (BQ5) |
+| A redirect of a request that was let go | yes | The site button, rule SN6. By reading, the window is asked again and is handed the first address, not the one the redirect points to (section 11) |
+| A connection kept open (WebSocket) | yes | The site button, rule SE1. By reading, such a connection goes through `main_fetch` with its address turned into one that begins `http`, and the window is not told that it is one |
+| The three requests of the browser's own | no | Own requests, rule UR2: they do not use the engine's loading of pages |
+| A search, and suggestions while typing | no | They are the tab's own document, or the window's request; the address field, sections 5.5 and 6 |
+| The lookup of a host's name, and the system's checking of a certificate | no | Own requests, section 3.6. Neither is made for a request that the blocker stopped (BQ8) |
+
+== Section 9.4: the engine's additions, worked ==
+
+| # | What happens | Times the blocker is asked | Requests that go out | Blocked on this page | Added to the total of all tabs |
+| --- | --- | --- | --- | --- | --- |
+| 1 | A script in the page's text, which the lists stop: read ahead, then asked for by the page | 2 | 0 | 1 | 1 |
+| 2 | The same script, which the lists let go | 2 | 1 | 0 | 0 |
+| 3 | A script's request to another site that needs a preflight, let go | 1 | 2 | 0 | 0 |
+| 4 | The same request, stopped | 1 | 0 | 1 | 1 |
+| 5 | `/favicon.ico` of a site whose icon the lists stop | 1 | 0 | 1 | 1 |
+| 6 | A file marked `preload` and then used by the page; the lists stop it | 2 | 0 | 2 | 2 |
+| 7 | A report to an address that the lists stop | 1 | 0 | 1 | 1 |
+| 8 | A kept copy is used and refreshed in the background; the lists let it go | 2 | 1 | 0 | 0 |
+| 9 | The same, and newer lists that stop the address were put to use in between | 2 | 0 | 0 | 0 |
+| 10 | A request that was let go is redirected to an address the lists stop | 2 | 1 | 1 | 1 |
+| 11 | A service worker asks for a stopped address between visits | 1 | 0 | 0 | 1 |
+| 12 | A call's server on a host that the lists stop outright | 1 | 0 | 1 | 1 |
+| 13 | A page sends its tab to an address on a host that the lists stop outright | 0 | 1 | 0 | 0 |
+| 14 | Blocking is off for the site: a file read ahead, a report, and a script's request with its preflight | 0 | 4 | 0 | 0 |
+
+== Section 3.6: what the licences page shows ==
+
+EasyList
+  By The EasyList authors (https://easylist.to/).
+  Licence: GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later (https://easylist.to/pages/licence.html)
+  From https://easylist.to/easylist/easylist.txt, as it was on 2027-03-02. In this browser unchanged.
+uBlock filters
+  By The uBlock Origin project (https://github.com/uBlockOrigin/uAssets).
+  Licence: GNU General Public License version 3 (https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE)
+  From https://ublockorigin.github.io/uAssets/filters/filters.min.txt, as it was on 2027-02-27. In this browser unchanged.
+The makers' own list
+  By The makers of this browser.
+  Licence: Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/)
+  From the browser's repository, as it was on 2027-03-02. In this browser unchanged.
+
+== Check ==
+
+14 candidate lists; 6 in the first lists file; 10 whose publisher states a licence that lets others pass them on; 4 left out because that is not clear.
+12 kinds of rule, 4 used in full.
+20 questions; 24 files; 7 starts; 6 files named by an index; 16 runs of the job; 8 requests of section 3.5; 14 worked.
+All checks passed.

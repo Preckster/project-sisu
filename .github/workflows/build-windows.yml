@@ -258,12 +258,20 @@ jobs:
       # Since issue #118 it also works on the address field as a screen reader does: it sets a
       # value from outside, selects text and puts the caret in it through UI Automation, and asks
       # after each what the field says (`expect-value`, `expect-caret`, `expect-selection`).
-      # `forbid` is the hook for the census rule of
-      # issue #72 (no password characters and no hidden text in the tree): the page's tree is not
-      # joined to the window yet (issue #119), so for now the words are looked for in the window's
-      # own tree, and the page's address goes here when it is. The program and anything it started
-      # are ended whatever happens, so that the steps after this one find nothing running. There
-      # is no continue-on-error: a red step here is a red job. See docs/checks.md.
+      # Since issue #119 the page's own tree hangs in the window's: an assistive tool that asks is
+      # what makes the engine build it. The program is run twice. On about:blank the window's
+      # controls are compared as before (the page's tree is left out of the comparison: it is
+      # Servo's), and the keyboard, given to the page, must be on an element of the page
+      # (`expect-focused-in`). On the census page of issue #121 the dump must find the page's
+      # headings, its link `Skip to the text` (`expect-heading`,
+      # `expect`); the keyboard, given to the link through UI Automation, must be on the link, and
+      # pressing it through UI Automation must reach the page, so that the address changes
+      # (`expect-value-ends`). `forbid` is the census rule of issue #72 (no password characters
+      # and no hidden text): the page has a password field holding `secret` and two paragraphs
+      # that it hides, and none of those words may be in the name, value or text of any element.
+      # The program and anything it started are ended whatever happens, so that the steps after
+      # this one find nothing running. There is no continue-on-error: a red step here is a red
+      # job. See docs/checks.md.
       - name: Read the window through UI Automation (uia-dump)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         timeout-minutes: 10
@@ -274,64 +282,96 @@ jobs:
           cargo build --locked -p preck-uia-check
           if ($LASTEXITCODE -ne 0) { throw 'cargo build -p preck-uia-check failed' }
 
-          $log = Join-Path $env:RUNNER_TEMP 'uia-shell.out'
-          $err = Join-Path $env:RUNNER_TEMP 'uia-shell.err'
+          # Starts the window on an address, runs uia-dump on it, and ends the window and everything
+          # it started, whatever happened. The exit code of uia-dump goes to $script:codes.
+          $script:codes = @{}
+          function Read-Window([string]$Label, [string]$Address, [string[]]$Commands) {
+            $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
+            $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
+            $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
+              -ArgumentList $Address `
+              -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+            "preck-shell process ($Label): $($shell.Id)"
+            $script:codes[$Label] = 2
+            try {
+              & target\debug\uia-dump.exe --pid $shell.Id --wait 120 @Commands
+              $script:codes[$Label] = $LASTEXITCODE
+            } finally {
+              # /T ends the programs that preck-shell started as well.
+              & taskkill.exe /PID $shell.Id /T /F 2>&1 | Out-Null
+              $global:LASTEXITCODE = 0
+              Start-Sleep -Seconds 2
+            }
+            "--- what preck-shell printed ($Label)"
+            Get-Content $log -ErrorAction SilentlyContinue
+            "--- what preck-shell printed as errors ($Label)"
+            Get-Content $err -ErrorAction SilentlyContinue
+          }
+
           # The window is given about:blank. With no address it opens on the new tab page (issue
           # #78), titled "New tab - Preck", with Reload greyed, so neither the expected tree nor
           # the press of Reload below would mean what they are meant to.
-          $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
-            -ArgumentList 'about:blank' `
-            -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
-          "preck-shell process: $($shell.Id)"
-          $code = 2
-          try {
-            target\debug\uia-dump.exe --pid $shell.Id --wait 120 `
-              dump `
-              check-tree preck\shell\uia-expected-tree.txt `
-              forbid secret forbid invisible forbid hidden-aria `
-              expect-focused Image Page `
-              focus Reload expect-focused Button Reload `
-              focus Address expect-focused Edit Address `
-              focus 'New tab' expect-focused TabItem 'New tab' `
-              focus Page expect-focused Image Page `
-              invoke Reload sleep 1500 `
-              check-tree preck\shell\uia-expected-tree.txt `
-              set-value Address 'https://example.org/set-from-outside' `
-              expect-value Address 'https://example.org/set-from-outside' `
-              expect-caret Address 36 `
-              select-text Address 8 15 `
-              expect-selection Address 8 15 `
-              expect-focused Edit Address `
-              select-text Address 20 20 `
-              expect-caret Address 20 `
-              select-text Address 0 36 `
-              expect-selection Address 0 36 `
-              set-value Address 'about:blank' `
-              expect-value Address 'about:blank' `
-              expect-caret Address 11 `
-              dump
-            $code = $LASTEXITCODE
-          } finally {
-            # /T ends the programs that preck-shell started as well.
-            & taskkill.exe /PID $shell.Id /T /F 2>&1 | Out-Null
-            $global:LASTEXITCODE = 0
-            Start-Sleep -Seconds 2
-          }
+          Read-Window 'blank' 'about:blank' @(
+            'dump',
+            'check-tree', 'preck\shell\uia-expected-tree.txt',
+            'forbid', 'secret', 'forbid', 'Words that are not visible', 'forbid', 'Words hidden from assistive tools',
+            'expect-focused-in', 'Page',
+            'focus', 'Reload', 'expect-focused', 'Button', 'Reload',
+            'focus', 'Address', 'expect-focused', 'Edit', 'Address',
+            'focus', 'New tab', 'expect-focused', 'TabItem', 'New tab',
+            'focus', 'Page', 'expect-focused-in', 'Page',
+            'invoke', 'Reload', 'sleep', '1500',
+            'check-tree', 'preck\shell\uia-expected-tree.txt',
+            'set-value', 'Address', 'https://example.org/set-from-outside',
+            'expect-value', 'Address', 'https://example.org/set-from-outside',
+            'expect-caret', 'Address', '36',
+            'select-text', 'Address', '8', '15',
+            'expect-selection', 'Address', '8', '15',
+            'expect-focused', 'Edit', 'Address',
+            'select-text', 'Address', '20', '20',
+            'expect-caret', 'Address', '20',
+            'select-text', 'Address', '0', '36',
+            'expect-selection', 'Address', '0', '36',
+            'set-value', 'Address', 'about:blank',
+            'expect-value', 'Address', 'about:blank',
+            'expect-caret', 'Address', '11',
+            'dump'
+          )
 
-          '--- what preck-shell printed'
-          Get-Content $log -ErrorAction SilentlyContinue
-          '--- what preck-shell printed as errors'
-          Get-Content $err -ErrorAction SilentlyContinue
+          # The census page (docs/design/accessibility-page-content/census/page.html, issue #121):
+          # one of each kind of content, among them headings and links, a password field that
+          # holds `secret`, and two paragraphs that the page hides.
+          # The window is given its address as a file address, which is what the engine makes of
+          # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
+          $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
+          "the census page: $census"
+          Read-Window 'page' $census @(
+            'expect-heading', 'Census heading one',
+            'expect', 'Hyperlink', 'Skip to the text',
+            'expect-heading', 'Form fields',
+            'forbid', 'secret', 'forbid', 'Words that are not visible', 'forbid', 'Words hidden from assistive tools',
+            'dump',
+            'focus', 'Skip to the text',
+            'expect-focused', 'Hyperlink', 'Skip to the text',
+            'expect-focused-in', 'Page',
+            'invoke', 'Skip to the text',
+            'expect-value-ends', 'Address', '#text',
+            'forbid', 'secret', 'forbid', 'Words that are not visible', 'forbid', 'Words hidden from assistive tools',
+            'dump'
+          )
 
           $left = @(Get-Process -Name preck-shell, servoshell -ErrorAction SilentlyContinue)
           if ($left.Count -gt 0) {
             $left | Stop-Process -Force
             throw "The step left $($left.Count) process(es) running ($(($left | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')); they have been ended."
           }
-          if ($code -eq 1) {
-            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If a control was changed on purpose, change preck/shell/uia-expected-tree.txt in the same pull request. A line that says expect-focused means that the tree and the window disagree about where the keyboard is: see docs/checks.md.'
+          foreach ($label in $script:codes.Keys) {
+            "uia-dump ($label) ended with $($script:codes[$label])"
           }
-          if ($code -ne 0) { throw "uia-dump ended with $code" }
+          if ($script:codes.Values -contains 1) {
+            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If a control of the window was changed on purpose, change preck/shell/uia-expected-tree.txt in the same pull request. A line that says expect-focused means that the tree and the window disagree about where the keyboard is, and one that says forbid means that a password or a hidden text has reached UI Automation: see docs/checks.md.'
+          }
+          if (@($script:codes.Values | Where-Object { $_ -ne 0 }).Count -gt 0) { throw "uia-dump ended with a code other than 0 or 1 (see above)" }
 
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
