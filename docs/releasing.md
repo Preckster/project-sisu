@@ -6,7 +6,7 @@
 
 # Releasing: the checklist for a release that publishes a build
 
-A release that publishes a ready-to-run build hands people a program, and not only source. The program has to carry the licences of its parts and say where its source is, and what the release says of itself has to be true. This page is the list of steps for that, to be ticked for each release (issue #192, from the licence review, #173). Each step names the command or the file that shows it is done.
+A release that publishes a ready-to-run build hands people a program, and not only source. The program has to carry the licences of its parts and say where its source is, and what the release says of itself has to be true. This page is the list of steps for that, to be ticked for each release (issue #192, from the licence review, #173). Each step names the command or the file that shows it is done; steps 10 to 13, which wait for a blocker, name the test of the specification that will show it.
 
 How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases). How its build is made and attached is in [checks.md](checks.md#releases). This page repeats neither.
 
@@ -16,10 +16,11 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 
 ## How to use it
 
-1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps mark "before the tag". They read the tip of `dev`, which is what the tag will hold, so a fault is found before anything is public.
+1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of `dev`, which is what the tag will hold if nothing else is merged in between, so a fault is found before anything is public.
 2. **After the tag is cut and the release is published:** wait for the two files (about 30 minutes), download them, and go through every step. Do this before the release is announced anywhere.
-3. **Write down what was found,** in a comment on the release pull request: [the list](#the-list-to-copy) with its ticks, and under each step the lines that its commands printed. A step that is not met is written down as not met, with the issue it waits for. It is never left out.
-4. **If a step fails after the release is published:** take the files off the release (`gh release delete-asset <tag> <file> --repo Preckster/project-sisu`), fix the fault on `dev`, and cut the next version. The tag stays where it is (step 1).
+3. **Write down what was found,** in a comment on the release pull request: [the list](#the-list-to-copy) with its ticks, and under each step the lines that its commands printed. Each step is written down as met, or as not met with what it waits for, or, for steps 10 to 13, as not applying because no program in the package has the blocker. None is left out.
+4. **A release passes when every step that applies is met.** This page does not decide what is done with a release that does not pass. Whoever merges the release pull request has the list in front of them, and to publish with a step that is not met is a decision for the owner of the repository, written on that pull request.
+5. **If a step that was thought to be met turns out wrong after the release is published:** a release note is corrected where it stands (`gh release edit <tag> --notes-file <file> --repo Preckster/project-sisu`). A package cannot be corrected: take its files off the release (`gh release delete-asset <tag> <file> --repo Preckster/project-sisu`), fix the fault on `dev`, and cut the next version. The tag stays where it is (step 1).
 
 The commands are run in the root of a clone of the repository, and need `gh` (signed in; reading is enough), `unzip` and `sha256sum`. Start with these lines, which the steps below use. The downloaded files go into a directory of their own, outside the clone:
 
@@ -52,7 +53,7 @@ Release checklist (docs/releasing.md) for <tag>
 - [ ] 10. Lists: the lists file holds cleared lists only, and the release check passes
 - [ ] 11. Lists: the lists file is a file of its own, the newest published, and its SHA-256 is written down with the build
 - [ ] 12. Lists: the licence page, the notices and the licence text are there, and no PLACEHOLDER is left
-- [ ] 13. Lists: the lists file is kept, and the store's record names this release
+- [ ] 13. Lists: the lists file is kept, and it is written down that this release holds it
 - [ ] 14. The release note claims no more about screen readers than the statement of what works
 ```
 
@@ -62,22 +63,28 @@ These eight are the steps of issue #192, in its order.
 
 ### 1. The build is made from a tag on `main`
 
-**Rule.** The build is made from a tag on `main`. The tag is never moved and never deleted, and the commit of the Boa fork that the tag pins stays reachable. The address of the source that the package gives (steps 2 and 8) is only as good as the tag: a tag that moves makes it name other source than the build was made from.
+**Rule.** The build is made from a tag on `main`. The tag is never moved and never deleted, and the commit of the Boa fork that the tag pins stays reachable. The licence page (step 2) and the release note (step 8) give the address of the source by its tag, so they are only as good as the tag: a tag that moves makes them name other source than the build was made from.
 
 **Shown by.**
 
 ```sh
-git merge-base --is-ancestor "$tag" origin/main && echo "on main" || echo "NOT on main"    # must print: on main
-git ls-remote origin "refs/tags/$tag"                                                    # write the commit id down with the tick
-unzip -p "$zip" SOURCE.txt | grep -c "$(git rev-parse "$tag^{commit}")"                  # must print: 1 or more (the build is of that commit)
+commit=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | sort -k2 | tail -n 1 | cut -f1)
+echo "$commit"                                                              # the commit that the tag names on GitHub: write it down with the tick
+[ "$commit" = "$(git rev-parse "$tag^{commit}")" ] && echo "same" || echo "NOT the same"    # must print: same (the clone has GitHub's tag)
+git rev-list --first-parent origin/main | grep -c "$commit"                 # must print: 1 (the tag is a commit of main itself)
+unzip -p "$zip" SOURCE.txt | grep -c "$commit"                              # must print: 1 or more (the build is of that commit)
 rev=$(git show "$tag:Cargo.lock" | sed -n 's|^source = "git+https://github.com/Preckster/boa?rev=.*#\(.*\)"$|\1|p' | sort -u)
-echo "$rev"                                                                              # one full commit id
-gh api "repos/Preckster/boa/compare/$rev...preck-0.22" --jq .status                      # must print: ahead, or identical
+echo "$rev"                                                                 # one full commit id
+gh api "repos/Preckster/boa/compare/$rev...preck-0.22" --jq .status         # must print: ahead, or identical
 ```
 
-The last command asks whether the fork's branch holds the pinned commit. `preck-0.22` is the branch for Boa 0.22; a later line of Boa has a branch of its own ([decision record 0003](decisions/0003-boa-and-wasmtime.md#2-boa)). Before the tag, the lines that set and print `rev`, with `origin/dev` in place of `"$tag"`, and that last command show it for what the tag will hold.
+- **The first line** reads the tag from GitHub and not from the clone, where an old copy of a tag stays as it was. An annotated tag has two lines there, and the one that ends in `^{}` is its commit.
+- **The fourth line** asks for more than that `main` holds the commit somewhere in its history: every commit of `dev` gets there with the next release. It asks whether the tag is one of the commits that `main` itself has stood at, which a tag cut from `main` after the release pull request is.
+- **The last line** asks whether the fork's branch holds the pinned commit. `preck-0.22` is the branch for Boa 0.22; a later line of Boa has a branch of its own ([decision record 0003](decisions/0003-boa-and-wasmtime.md#2-boa)).
 
-**What keeps it so.** In the Boa fork, rulesets: its `preck-*` branches only move forward, and its tags never move (`gh api repos/Preckster/boa/rulesets --jq '.[].name'`). In this repository nothing but this rule: `gh api repos/Preckster/project-sisu/rulesets` lists three rulesets, all for branches, and none for tags. So: no `git tag -f`, no forced push of a tag, no `git push --delete origin <tag>`, and no `gh release delete --cleanup-tag`. A release that turns out wrong is followed by the next version. The commit id written down with the tick is how a later reader can tell that the tag is where it was.
+Before the tag, the Boa commit is checked for what the tag will hold: the two lines that set and print `rev`, with `origin/dev:Cargo.lock` in place of `"$tag:Cargo.lock"`, and then the last line.
+
+**What keeps it so.** In the Boa fork, rulesets: its `preck-*` branches only move forward, and its tags never move (`gh api repos/Preckster/boa/rulesets --jq '.[].name'`). In this repository nothing enforces it: `gh api repos/Preckster/project-sisu/rulesets` lists three rulesets, all for branches, and none for tags. It is a rule for people: no `git tag -f`, no forced push of a tag, no `git push --delete origin <tag>`, and no `gh release delete --cleanup-tag`. A release that turns out wrong is followed by the next version. The commit id written down with the tick is how a later reader can tell that the tag is where it was.
 
 ### 2. The licence page is generated for exactly this build and names its tag
 
@@ -90,10 +97,10 @@ page=resources/resource_protocol/license.html
 unzip -p "$zip" "$page" | grep -c 'made available by Preck.Dev'    # must print: 1
 unzip -p "$zip" "$page" | grep -c 'Servo Project</a>'              # must print: 0 (the sentence of Servo's own page)
 unzip -p "$zip" "$page" | grep -c 'PLACEHOLDER'                    # must print: 0
-unzip -p "$zip" "$page" | grep -c "$tag"                           # must print: 1 or more
+unzip -p "$zip" "$page" | grep -o 'at the tag or commit [^<]*'     # must print: at the tag or commit <the tag>.
 ```
 
-That the page is the one for this build, and not an older one, is shown by the check that issue #189 adds: its name goes here in the pull request that closes that issue. Before the tag: `git show origin/dev:"$page" | grep -c 'Servo Project</a>'` must print `0`.
+The last line prints what stands where the tag belongs, to be read: a count of the lines that hold the tag would also pass a page that names `v0.2.0-rc.1` for the release `v0.2.0`. That the page is the one for this build, and not an older one, is shown by what issue #189 brings: either a check that fails when the page that is checked in is not the one the generator writes, or a page that is generated in the build and no longer checked in. Which of the two, and its name, goes here in the pull request that closes that issue. Before the tag: `git show origin/dev:"$page" | grep -c 'Servo Project</a>'` must print `0`.
 
 **Today.** Not met. The template of the page, `etc/about.hbs`, has the paragraph since issue #188, with the words `PLACEHOLDER: the tag or commit of this build` where the tag belongs. The page itself is a file that was generated once and checked in: it still opens with the sentence of Servo's page, and it lists none of the crates that this fork added. Issue #189 generates it for each program and fills in the tag.
 
@@ -111,7 +118,7 @@ unzip -Z1 "$zip" | grep -v / | grep -v -i '\.dll$'     # the files beside the pr
 
 ### 4. `docs/licences-native.md` is up to date for every library in the package
 
-**Rule.** Every library in the package that is not a Rust crate, whether it lies beside the program or is linked into it, is in `docs/licences-native.md` with its version, its licence and where its notice is given (issue #191).
+**Rule.** Every library in the package that is not a Rust crate, whether it lies beside the program or is linked into it, is in `docs/licences-native.md`, for each platform we build for, with its version, its licence, where its licence text is, and how a published build gives its notice (issue #191).
 
 **Shown by.** The file `docs/licences-native.md` at the tag, read beside the list of libraries in the package:
 
@@ -139,31 +146,32 @@ The release build fails without the file ([checks.md](checks.md#releases), point
 
 ### 6. The terms of use and the privacy notice in the package are the approved ones
 
-**Rule.** The package holds the terms of use and the privacy notice in the versions that a lawyer and the owner have approved, and no draft and no placeholder ([rules FN7 to FN9 of the first-run screen](design/first-run.md#52-the-rules)). The terms do not limit the rights that the Mozilla Public License gives in the source code.
+**Rule.** The package holds the terms of use and the privacy notice in the versions that a lawyer and the owner have approved, and no draft and no placeholder ([rules FN7 to FN9 of the first-run screen](design/first-run.md#52-the-rules)). The terms do not limit the rights in the source code.
 
-**Shown by.** The two files at the top of the package, `TERMS.txt` and `PRIVACY.txt`. The first line of each is its identifier, and it is the identifier of the approved version in the archive of the legal texts (issue #178):
+**Shown by.** The two files at the top of the package, `TERMS.txt` and `PRIVACY.txt`. The first line of each is its identifier, and it is the identifier of the approved version: the last in the list of versions, which the archive of the legal texts keeps (issue #178).
 
 ```sh
+unzip -Z1 "$zip" | grep -c -E '^(TERMS|PRIVACY)\.txt$'              # must print: 2
 unzip -p "$zip" TERMS.txt | head -n 1                              # for example terms-0001
 unzip -p "$zip" PRIVACY.txt | head -n 1                            # for example privacy-0001
 unzip -p "$zip" TERMS.txt PRIVACY.txt | grep -c 'PLACEHOLDER'      # must print: 0
 ```
 
-Whoever ticks reads `TERMS.txt` and writes down the heading under which it says that the terms do not limit the rights in the source code. The check on release builds that the first-run screen asks for ([test FT5](design/first-run.md#135-ft5-the-words)) covers the same texts inside the program.
+That the terms do not limit the rights in the source code is not for the person who ticks to judge. It is settled when the terms are approved, and the tick names the approved version. The check on release builds that the first-run screen asks for ([test FT5](design/first-run.md#135-ft5-the-words)) looks at the same things from inside the build: no PLACEHOLDER in any string, in the list of versions or in the two files, the two files the same as the texts that the screen shows, and their identifiers the last of the list of versions.
 
-**Today.** Not met. No text has been approved (issue #172 is open), the archive does not exist (issue #178), and no program shows a first-run screen, so a package holds neither file: `unzip -Z1 "$zip" | grep -c -E '^(TERMS|PRIVACY)\.txt$'` prints `0`.
+**Today.** Not met. No text has been approved (issue #172 is open), the archive does not exist (issue #178), and no program shows a first-run screen, so a package holds neither file, and the first command prints `0`.
 
 ### 7. No font or other third-party file is in the package that is not on the licence page
 
 **Rule.** Whatever travels in the package and comes from another project is named on the licence page, with its licence.
 
-**Shown by.** Three lists, and a person who reads the third.
+**Shown by.** The commands below, and a person who reads the list that they write.
 
 ```sh
 # Fonts. Must print nothing, or only files that the licence page names.
 unzip -Z1 "$zip" | grep -i -E '\.(ttf|otf|ttc|woff2?|pfb|bdf)$'
 
-# Everything that is not the program, a library (step 9), or a file of steps 5, 6 and 9 is a file of the tag.
+# Everything that is not the program, a library (step 9), README.txt, or a file of steps 5, 6 and 9 is a file of the tag.
 unzip -Z1 "$zip" | grep -v -E '^(preck-shell\.exe|LICENSE|README\.txt|SOURCE\.txt|TERMS\.txt|PRIVACY\.txt|licences/.*|[^/]*\.dll)$' | grep -v '/$' | sort > "$dir/in-package.txt"
 { git ls-tree -r --name-only "$tag" resources
   git ls-tree -r --name-only "$tag" components/default-resources/resources \
@@ -174,9 +182,11 @@ diff "$dir/in-package.txt" "$dir/in-tree.txt"        # must print nothing
 git diff --name-only --diff-filter=A origin/servo-upstream "$tag" -- resources components/default-resources/resources
 ```
 
-The rest of the files in `in-package.txt` came with Servo. [licences.md](licences.md#files-from-other-projects-that-came-with-servo) says that such files keep the notices Servo left with them and are not listed anywhere, so the commands do not settle them: whoever ticks reads the list and writes down, for each file that is another project's work, where the licence page names it. Before the tag: the `git ls-tree` lines with `origin/dev`.
+The two lists compare names, and not what the files hold. The rest of the files in `in-package.txt` came with Servo. [licences.md](licences.md#files-from-other-projects-that-came-with-servo) says that such files keep the notices Servo left with them, and that it does not list them, so the commands do not settle them: whoever ticks reads the list and writes down, for each file that is another project's work, where the licence page names it.
 
-**Today.** Not met. There is no font in the package, and the 29 other files are all files of the tag (tried on `v0.2.0-rc.1`), none of them added by this fork. Nobody has yet gone through the 29 one by one against the licence page. Two of them are data from other projects, as the commands that fetch them say (`python/servo/bootstrap_commands.py`): `public_domains.txt`, the list of public suffixes from publicsuffix.org, and `hsts_preload.fstmap`, made from the Chromium project's list of sites that are reached over HTTPS only.
+Before the tag, for what the tag will hold: `git ls-tree -r --name-only origin/dev resources components/default-resources/resources | grep -i -E '\.(ttf|otf|ttc|woff2?|pfb|bdf)$'` must print nothing, and the last command above, with `origin/dev` in place of `"$tag"`, lists what the fork has added.
+
+**Today.** Not met. There is no font in the package, and the 29 other files are all files of the tag (tried on `v0.2.0-rc.1`), none of them added by this fork. Nobody has yet gone through the 29 one by one against the licence page. At least three of them are data from other projects. For two, the commands that fetch them say so (`python/servo/bootstrap_commands.py`): `public_domains.txt`, the list of public suffixes from publicsuffix.org, and `hsts_preload.fstmap`, made from the Chromium project's list of sites that are reached over HTTPS only. The third, `gatt_blocklist.txt`, names in its own first lines the project it comes from and where that project's licence is.
 
 ### 8. The release note says where the source of the release is
 
@@ -185,16 +195,17 @@ The rest of the files in `in-package.txt` came with Servo. [licences.md](licence
 **Shown by.**
 
 ```sh
-gh release view "$tag" --repo "$repo" --json body --jq .body | grep -c "https://github.com/$repo/tree/$tag"    # must print: 1 or more
+gh release view "$tag" --repo "$repo" --json body --jq .body | grep -o "https://github.com/$repo/tree/[-0-9A-Za-z._]*"
+# must print: https://github.com/Preckster/project-sisu/tree/<the tag>, and no address of another tag
 ```
 
-A line such as "Source of this release: `https://github.com/Preckster/project-sisu/tree/<tag>`" is enough. The note is written when the release is created, so this is a step for before publishing as well.
+The command prints each address of that kind in the note, to be read: a count would also pass a note that names `v0.2.0-rc.1` for the release `v0.2.0`. A line such as "Source of this release: `https://github.com/Preckster/project-sisu/tree/<tag>`" is enough. The note is written when the release is created, so this is a step for before publishing as well.
 
 ## The licence files of the Windows build
 
 ### 9. `SOURCE.txt`, the folder `licences`, and the licence check of the build
 
-**Rule.** The Windows zip holds `SOURCE.txt`, which names the tag, the commit and where the source of the build and of its GStreamer libraries is, and a folder `licences` with the licence text of every library that lies beside the program. The texts and their index are kept in `docs/third-party-licences/windows-build/` (issue #122; [checks.md](checks.md#the-windows-download), "Licences in the download").
+**Rule.** The Windows zip holds `SOURCE.txt`, which names the tag, the commit and where the source of the build and of its GStreamer libraries is, and a folder `licences` with the licence text of every library that lies beside the program. The texts and their index are kept in `docs/third-party-licences/windows-build/`, all but the note that Visual Studio ships for the Visual C++ runtime, which the build takes from the runner (issue #122; [checks.md](checks.md#the-windows-download), "Licences in the download").
 
 **Shown by.** The line that the build's licence check printed, and the files in the zip:
 
@@ -202,7 +213,7 @@ A line such as "Source of this release: `https://github.com/Preckster/project-si
 run=$(unzip -p "$zip" SOURCE.txt | sed -n 's/.*run \([0-9][0-9]*\) of the release build.*/\1/p')
 job=$(gh api "repos/$repo/actions/runs/$run/jobs" --jq '.jobs[0].id')
 gh api "repos/$repo/actions/jobs/$job/logs" | grep 'Licence check passed'      # one line: how many DLLs, and the GStreamer version
-unzip -p "$zip" SOURCE.txt | grep -c "$tag"                                    # must print: 1 or more
+unzip -p "$zip" SOURCE.txt | grep -c -F "release $tag,"                        # must print: 1
 unzip -Z1 "$zip" | grep -c -i '\.dll$'                                         # the number of DLLs that the line above names
 unzip -p "$zip" licences/index.txt | grep '^gstreamer-version:'                # the GStreamer version that the line above names
 ```
@@ -211,9 +222,9 @@ The check itself fails the build, and nothing is attached, if a DLL has no line 
 
 ## The blocker's lists
 
-Steps 10 to 13 are what [the specification of the blocker's lists](design/blocker-lists.md) asks of a release, as it stands after the legal review (issue #252). They apply to a package that holds a lists file.
+Steps 10 to 13 are what [the specification of the blocker's lists](design/blocker-lists.md) asks of a release, as it stands after the legal review (issue #252). They apply to a package in which a program has the blocker. Rule BJ10 puts a lists file into every such build, so a package with a blocker and without a lists file is not let off: it fails step 11.
 
-**Today** there is no blocker (issue #248), no lists file and no job that builds one, and by [rule BL5](design/blocker-lists.md#31-the-rules) no list may be shipped yet. So a package holds no lists file, and the four steps are written down as "no lists file in the package". The release check that they name, test BT7, is not written; until it is, the model in `docs/design/blocker-lists/model/` works its cases (`node examples.mjs`), and no real package can be put to it.
+**Today** there is no blocker (issue #248), no lists file and no job that builds one, and by [rule BL5](design/blocker-lists.md#31-the-rules) no list may be shipped yet. So no program in a package has the blocker, and the four steps are written down as not applying. The release check that they name, test BT7, is not written. Until it is, its cases exist only in the model in `docs/design/blocker-lists/model/` (`node examples.mjs`), which tries it on made-up packages; no real package can be checked.
 
 ### 10. The lists file holds cleared lists only, and the release check passes
 
@@ -241,26 +252,26 @@ Steps 10 to 13 are what [the specification of the blocker's lists](design/blocke
 
 **Shown by.** The lines of the release check for these points, and `sha256sum` of the licence text in the package beside the sum above.
 
-### 13. The lists file is kept, and the store's record names this release
+### 13. The lists file is kept, and it is written down that this release holds it
 
-**Rule.** [Rule BJ9](design/blocker-lists.md#81-the-rules) says: "Each published file is kept while it or a release holding it is offered, and three years after. The job's record is kept for ten years." [Section 8.4](design/blocker-lists.md#84-what-is-kept-worked) works the days. For a release that means three things. The lists file in the package is one that the job published, so it is in the store of published files. The store's record says that this release holds it. And on the day a release stops being offered, because its files are taken off or the release is deleted, that day is written into the record, since the three years are counted from it.
+**Rule.** [Rule BJ9](design/blocker-lists.md#81-the-rules) says: "Each published file is kept while it or a release holding it is offered, and three years after. The job's record is kept for ten years." [Section 8.4](design/blocker-lists.md#84-what-is-kept-worked) gives worked examples, and says when a file counts as offered: while the host serves it, and while a release that holds it can still be had. The three years are counted from the last such day. For a release that means three things. The lists file in the package is one that the job published, so it is in the store of published files. It is written down which release holds which lists file. And the day on which a release stops being offered, because its files are taken off or the release is deleted, is written down too, since the last day cannot be told without it. The specification does not say where these two things are written down. That it is the store's record is this page's reading, and a judgement.
 
-**Shown by.** The entry in the store's record for the SHA-256 of step 11, naming this tag.
+**Shown by.** The entry for the SHA-256 of step 11 in that record, naming this tag.
 
 **Today.** The store does not exist ([note 4 of section 12](design/blocker-lists.md#12-for-the-owner-and-for-the-legal-counsel)).
 
 ## The release note
 
-Step 8 is about the note too.
+Steps 8 and 14 are both about the note of the release. Step 8 stands with the licence steps above, where the issue has it.
 
 ### 14. The release note claims no more about screen readers than the statement of what works
 
-**Rule.** Whatever the note says about screen readers and other assistive tools, it says no more than the statement at the end of [section 8 of the page-content document](design/accessibility-page-content.md#8-how-honest-a-claim-can-be), which begins "With a preference switched on". The same section names the words that would be untrue of pages; none of them is in the note. The safest note quotes the statement word for word, or says nothing on the subject. The same holds for `README.txt` in the package.
+**Rule.** Whatever the note says about screen readers and other assistive tools, it says no more than the statement at the end of [section 8 of the page-content document](design/accessibility-page-content.md#8-how-honest-a-claim-can-be), which begins "With a preference switched on". The same section names the words that would be untrue of pages while levels 3 and 4 of its table do not hold; none of them is in the note. The safest note quotes the statement word for word, or says nothing on the subject. The same holds for `README.txt` in the package.
 
 **Shown by.** Every line that these two commands print has been read beside the statement:
 
 ```sh
-words='screen.?reader|assistive|accessib|NVDA|Narrator|JAWS|VoiceOver|Orca'
+words='screen.?reader|assistive|accessib|a11y|braille|UI Automation|NVDA|Narrator|JAWS|VoiceOver|TalkBack|Orca'
 gh release view "$tag" --repo "$repo" --json body --jq .body | grep -n -i -E "$words"
 unzip -p "$zip" README.txt | grep -n -i -E "$words"
 ```
@@ -276,35 +287,35 @@ As of 11 December 2026.
 | 2 | The page is not generated for each build, names no tag, and still opens with Servo's sentence | #189 (the template is done: #188) |
 | 3 | No file beside the program holds the page, and `preck-shell` cannot show it | #190 |
 | 4 | `docs/licences-native.md` does not exist | #191 |
-| 6 | No approved terms and no approved privacy notice, no archive, no first-run screen | #172, #178 |
-| 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading; #191 for the libraries |
-| 10 to 13 | No blocker, no lists file, no release check, no store, no component list | #248 and the follow-ups of the lists' specification |
+| 6 | No approved terms and no approved privacy notice, no archive, and no first-run screen in any program | #172 and #178; the screen is specified ([first-run.md](design/first-run.md)) and not built |
+| 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
+| 10 to 13 | No blocker, so the steps do not apply. For when there is one: no lists file, no release check, no store, no component list | #248, the follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
 Steps 1, 5, 8, 9 and 14 can be ticked today.
 
 ## Tried
 
-The commands of steps 1 to 9 and 14 were run on 11 December 2026 against the one release that has a zip, the test build `v0.2.0-rc.1`. Its note says that it is a test build made from `dev` and not a release, and it fails the list where it should:
+The commands of steps 1 to 9 and 14 were run on 11 December 2026 against the one release that has a zip, the test build `v0.2.0-rc.1`. Its note says that it is a test build made from `dev` and not a release, and it does not pass, as is to be expected of one:
 
 | Step | What the commands printed | Met? |
 | --- | --- | --- |
-| 1 | The tag is not on `main`. `SOURCE.txt` names the tag's commit; the Boa commit is on `preck-0.22` (`ahead`) | No |
-| 2 | `0`, `1`, `0`, `0`: Servo's sentence, and no tag | No |
+| 1 | `same`; `0`: the tag's commit is not a commit of `main` itself. `SOURCE.txt` names the commit; the Boa commit is on `preck-0.22` (`ahead`) | No |
+| 2 | `0`, `1`, `0`, and nothing where the tag belongs: Servo's sentence, and no tag | No |
 | 3 | `LICENSE`, `README.txt`, `SOURCE.txt`, `preck-shell.exe` | No |
 | 4 | The document is not at the tag; 91 DLLs | No |
 | 5 | The two sums are the same | Yes |
-| 6 | No `TERMS.txt`, no `PRIVACY.txt` | No |
+| 6 | `0`: no `TERMS.txt`, no `PRIVACY.txt` | No |
 | 7 | No font; 29 other files, all of the tag, none added by this fork | Not read one by one |
-| 8 | `0` | No |
-| 9 | `Licence check passed: 91 DLLs, each covered by a line of licences\index.txt; GStreamer 1.22.8`; the tag is in `SOURCE.txt`; 91 DLLs; `gstreamer-version: 1.22.8` | Yes |
+| 8 | Nothing: the note gives no address | No |
+| 9 | `Licence check passed: 91 DLLs, each covered by a line of licences\index.txt; GStreamer 1.22.8`; `1`; 91 DLLs; `gstreamer-version: 1.22.8` | Yes |
 | 14 | Nothing, from the note and from `README.txt` | Yes |
 
-Steps 10 to 13 have nothing to be tried on. One command that would be the obvious one does not work with GitHub CLI 2.46.0: `gh run view <run> --log` printed nothing for that run, which is why step 9 reads the log of the job through `gh api`.
+Steps 10 to 13 have nothing to be tried on. The same commands of step 1 on `v0.1.0`, a release with no zip, print `same` and `1`. One command that would be the obvious one does not work with GitHub CLI 2.46.0: `gh run view <run> --log` printed nothing for that run, which is why step 9 reads the log of the job through `gh api`.
 
 ## What this list does not hold
 
 - **How to cut, merge and publish a release,** and what to do when the build fails: [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases) and [checks.md](checks.md#releases).
-- **The checks of a release that other specifications ask for and that are not about licences,** for instance [test UT9 of own requests](design/own-requests.md#129-ut9-release-checks). They come with the features they test.
-- **The name and the logo.** The browser has none yet ([README](../README.md#name-and-logo)).
+- **The checks of a release that other specifications ask for and that this list does not name,** for instance [test UT9 of own requests](design/own-requests.md#129-ut9-release-checks). They come with the features they test.
+- **The name and the logo.** The browser has no name yet ([README](../README.md#name-and-logo)).
 
 When a step changes, for instance because an issue above is closed, the pull request that closes it changes the step here, takes its row out of the table, and names the command.
