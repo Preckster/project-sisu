@@ -192,6 +192,7 @@ cargo test -p preck-js --no-default-features --features boa -- --nocapture
 4. **The programs of `preck/` that are built and run**, one line each, in alphabetical order:
    - **Headless smoke test, issue #5: `.\mach build --use-crown --locked -p preck-headless`, then `target\debug\preck-headless.exe smoke`.** `docs/headless.md` says the program has been run on Linux only, so this is also its first run on Windows. Page content runs in content processes by default, and this run is the only place where that mode is tried on Windows. It is also the Windows test of issue #87: a check in it kills `servoshell.exe` and requires that no content process (a `servoshell.exe` started with `--content-process`) it started is still running 5 seconds later; the engine ties them to itself with a job object. Then `target\debug\preck-headless.exe smoke --single-process`, as on Linux.
    - **The browser window, issue #55:** `.\mach build --locked -p preck-shell`, then `target\debug\preck-shell.exe --check --screenshot …`, as on Linux but with the display of the runner and not a virtual one (`docs/shell.md`).
+   - **The window's tree, issue #120:** the browser window is started and read through UI Automation, and its controls are compared with a file in the repository ([below](#the-windows-tree-of-the-browser-window)).
 5. **Unit tests: `.\mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=3` (Servo's figure for Windows). Then the `cargo test` commands of the table [Tests of each crate](#tests-of-each-crate) that run on Windows, one step each, in the order of the table.
 6. **The download, for a push to `dev` only** ([below](#the-windows-download)): the programs are collected, run once from the collected copy, and uploaded.
 7. **Report.** The disk and memory used.
@@ -211,6 +212,48 @@ $env:RUSTFLAGS = '-D warnings'
 .\mach smoketest
 .\mach test-unit
 ```
+
+### The Windows tree of the browser window
+
+**What it is (issue #120).** A screen reader on Windows (NVDA, Narrator) does not look at the window. It asks Windows' UI Automation for a tree of controls, each with a name and a type, and reads that. The browser window describes itself with AccessKit ([shell.md](shell.md), issue #116), so a change that loses a control's name or type would leave the window looking the same and make it unusable to a person who cannot see it, and no test of the picture would notice. This step is the one that would. It is piece 6 of section 5.3 of [`design/accessibility-route.md`](design/accessibility-route.md), and the step that its trial ran once on a throwaway branch.
+
+**What the step does.** It is the step "Read the window through UI Automation (uia-dump)", after the self-check of the window and before the unit tests, and it runs on every pull request, as the job does.
+
+1. It builds `uia-dump` (`cargo build --locked -p preck-uia-check`; the crate is `preck/uia-check`), a UI Automation client of the kind a screen reader is.
+2. It starts `target\debug\preck-shell.exe`, which opens its window on `about:blank`, and waits up to 120 seconds for a window with a name.
+3. `uia-dump` prints the whole tree (`dump`), so that the log shows what a screen reader was given. Then `check-tree preck\shell\uia-expected-tree.txt` compares the window's controls with the file. The file lists **names and types**, one control to a line, two spaces for each level of nesting, and **no position or size**, so that a different screen or a different size of window changes nothing. The elements that Windows adds to every window itself (the title bar, the system menu and three buttons) are left out: they are the elements that name no UI framework, and the file does not list them. The comparison is of the type and the name, in the order a screen reader meets them. A tree that is not yet complete is read again for up to ten seconds before it is judged, so a window that is slow to hand over its tree does not fail; a tree that is wrong takes ten seconds longer to fail.
+4. It then looks for the three words of the census rule (below) with `forbid`, presses Reload through UI Automation (`invoke`, which fails if the window does not answer) and compares the tree again, so that a press does not break it.
+5. It ends `preck-shell.exe` and everything it started (`taskkill /T /F`), **whatever happened**, and fails if a `preck-shell` or `servoshell` process is still there afterwards. The unit tests that follow therefore find nothing running and nothing holding `target\debug\preck-shell.exe`.
+
+There is no `continue-on-error`, and the step has a `timeout-minutes` of 10.
+
+**What a failure says.** Which control, where it stands, what was expected and what was there, and how it differs. The difference it was written for, with the name of the Reload button removed on a scratch branch:
+
+```text
+uia-dump: FAIL check-tree preck\shell\uia-expected-tree.txt: 1 difference(s) from the expected tree
+uia-dump:   Window "Preck" > ToolBar "Navigation": expected Button "Reload", found Button "" (the control has lost its name)
+```
+
+The other sentences are `… (the control's type has changed)`, `… (the control's name has changed)`, `… is missing (it is in the expected tree and not in the window)`, `… is new (it is not in the expected tree)` and `… the controls are in another order`. The step then ends with the instruction that follows.
+
+**If the change is meant.** Change `preck/shell/uia-expected-tree.txt` in the same pull request, and say in the description why a screen reader's view of the window changes. That is the only edit needed. The file is read by no other check. The same names and types are the table "What the tree holds" in [shell.md](shell.md#what-a-screen-reader-is-given).
+
+**The census rule (issue #72), and what is not done yet.** The rule is that no password character and no hidden text may be in the accessibility tree. The page's tree is not joined to the window yet (issue #119), so there is no page whose tree could leak, and the rule cannot be checked on a page today. What is in place is the hook, and it runs: `uia-dump forbid TEXT` fails if the name, help text, value or text of **any** element of the window, Windows' own elements included, holds TEXT, and says where, without repeating the text. The step runs it for `secret` (the password of the census page, [`design/accessibility-page-content.md`](design/accessibility-page-content.md)) and for `invisible` and `hidden-aria` (its hidden paragraphs). On today's window it can only pass. **When the page is joined (#119),** the step starts the window on the census page, and the same three lines then read the page's tree too; the same pull request adds the checks of issue #121, item 2, which are not here: that the first heading, the link `Skip to the text` and the region `Form fields` are found by type and name, and that the step still ends every process it started when the engine runs its pages in content processes. Until then, **this check says nothing about pages**, and nothing in the repository should say that it does.
+
+**Where the client comes from.** `preck/uia-check/src/main.rs` is the client of the route's trial (`docs/design/accessibility-route/probe/src/bin/uia-dump.rs`, which stays as the trial left it, as evidence) with the two commands above added. The comparison itself (`src/lib.rs`) needs no Windows and has its own tests (row `cargo test -p preck-uia-check` in [Tests of each crate](#tests-of-each-crate)). The `windows` crate it uses is in `Cargo.lock`, so `cargo-deny` sees it.
+
+**What it does not show.** It shows what UI Automation is offered, not what NVDA or Narrator say; nobody has listened to one yet ([`design/accessibility-route.md`](design/accessibility-route.md), section 8). It checks the window as it opens, not after the person has opened a second tab, typed an address or reached an error. And a runner has no screen reader: a screen reader that reads the tree differently from the client is not caught.
+
+**Run it yourself**, on Windows, after `.\mach build --locked -p preck-shell`:
+
+```powershell
+cargo build --locked -p preck-uia-check
+$shell = Start-Process target\debug\preck-shell.exe -PassThru
+target\debug\uia-dump.exe --pid $shell.Id dump check-tree preck\shell\uia-expected-tree.txt
+Stop-Process -Id $shell.Id
+```
+
+The comparison's own tests run anywhere: `cargo test -p preck-uia-check`.
 
 ### The Windows download
 
@@ -256,6 +299,7 @@ What this does not settle: the licence texts were taken from the upstream projec
 | `cargo test -p preck-js-check` | Linux | JavaScript engine tests, issue #39, with SpiderMonkey: the same test source as the row for `cargo test -p preck-js -p preck-js-check --no-default-features --features boa`. Both builds must pass. `./mach test-unit` covers neither. They run on Linux only for now; the Windows job does not build Boa. |
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
 | `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. Among them is the accessibility tree of the window (`preck/shell/src/access.rs`, issue #116), which they read back with AccessKit's own reader and which must have a node, with a name and a role, for every control. |
+| `cargo test -p preck-uia-check` | Windows | The comparison that the UI Automation step of the Windows job makes ([The Windows tree of the browser window](#the-windows-tree-of-the-browser-window), issue #120): the file of expected controls is read, a mistake in it names its line, and a control that lost its name or its type, one that is missing, one that is new and one that moved are each named. It needs no window and no Windows, and runs on Windows only because the step it belongs to does; `cargo test -p preck-uia-check` passes on Linux too. |
 
 ## What runs on every pull request, and what does not
 
@@ -266,6 +310,7 @@ What this does not settle: the licence texts were taken from the upstream projec
 | Debug build of servoshell, with `crown`, `--locked` and warnings as errors | Linux and Windows | A change that does not compile, or that adds a warning, or changes `Cargo.lock` without saying so, is the commonest breakage and must never reach `dev`. Windows is the first target, so it is not left to a later job. |
 | Servo's smoke test (`./mach smoketest`) | Linux and Windows | It shows that the program that was built starts and exits. About 2 to 5 seconds. |
 | Headless smoke test (`preck-headless smoke`, then again with `--single-process`) | Linux and Windows | It shows that pages load, run scripts, lay out and render, that failures are reported, and that runs are isolated; the first run does so with page content in content processes (the default), the second with every page in the servoshell process. Seconds each. |
+| The browser window's tree read through UI Automation (`preck-shell.exe` started, then `uia-dump check-tree preck/shell/uia-expected-tree.txt`) | Windows | A control that loses its name or its type makes a screen reader's view of the window unusable and changes nothing that can be seen, so no other check would notice. It is read by the same interface a screen reader uses, as it is the only way to see it without one. About 20 seconds (see [How long they take](#how-long-they-take)). |
 | Unit tests (`./mach test-unit`, 1,117 tests in 66 programs, and the `cargo test` commands of the table [Tests of each crate](#tests-of-each-crate) that are not about the JavaScript engine) | Linux and Windows | They are the project's own safety net. After the build they cost 5 to 11 minutes, which is the price of compiling the tests; running them takes under a minute. |
 | JavaScript engine tests (`preck-js-check`, once with SpiderMonkey and once with Boa) | Linux | They are the test of the plan's central claim, that code written against SpiderMonkey's names means the same on Boa. Seconds to run; the cost is compiling Boa, Wasmtime and the tests. |
 | Script tests (`./mach test-scripts`) | Linux | They test `mach`'s Python code, which is the same on both systems. |

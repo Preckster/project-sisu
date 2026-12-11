@@ -1,0 +1,38 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-uia-check"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "Reads the browser window through UI Automation, as a screen reader does, and checks the names and types of its controls against a file (issue #120)."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_uia_check"
+path = "src/lib.rs"
+
+[[bin]]
+name = "uia-dump"
+path = "src/main.rs"
+
+# UI Automation's client interfaces. Nothing else uses them: the browser's own window uses
+# AccessKit's adapter, which is the server side.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true
