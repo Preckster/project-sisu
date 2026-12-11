@@ -393,7 +393,16 @@ if ($grew -ge 40) { Result 'PASS' 'dragging the bottom right corner resizes the 
 else { Result 'FAIL' 'dragging the bottom right corner resizes the window' "the window grew by $grew for a drag of 60" }
 Shot 'after-resize'
 
-# --- 9. High contrast ----------------------------------------------------------------------------
+# --- 9. The minimise button ---------------------------------------------------------------------
+
+Place
+$pts = $script:pts
+Click $pts.min[0] $pts.min[1]
+Start-Sleep -Milliseconds 900
+if ([W]::IsIconic($script:hwnd)) { Result 'PASS' 'pressing the minimise button minimises' 'the window is minimised' }
+else { Result 'FAIL' 'pressing the minimise button minimises' 'the window is not minimised' }
+
+# --- 9b. High contrast ---------------------------------------------------------------------------
 
 Place
 $hc = New-Object W+HIGHCONTRAST
@@ -413,14 +422,8 @@ $hc.lpszDefaultScheme = $null
 Start-Sleep -Seconds 3
 Shot 'high-contrast-off'
 
-# --- 10. The minimise and close buttons ---------------------------------------------------------
+# --- 10. The close button -----------------------------------------------------------------------
 
-Place
-$pts = $script:pts
-Click $pts.min[0] $pts.min[1]
-Start-Sleep -Milliseconds 900
-if ([W]::IsIconic($script:hwnd)) { Result 'PASS' 'pressing the minimise button minimises' 'the window is minimised' }
-else { Result 'FAIL' 'pressing the minimise button minimises' 'the window is not minimised' }
 Place
 $pts = $script:pts
 Click $pts.close[0] $pts.close[1]

@@ -72,7 +72,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:RESULTS | Out-Null
           $probe = (Resolve-Path "$env:PROBE/target/debug/title-bar-probe.exe").Path
           $uia = (Resolve-Path 'target/debug/uia-dump.exe').Path
-          foreach ($mode in 'system', 'iced', 'frame') {
+          foreach ($mode in 'system', 'iced', 'frame', 'bare', 'full') {
             "=== $mode ==="
             & "$env:TRIAL/drive.ps1" -Probe $probe -Mode $mode -Out $env:RESULTS -Uia $uia
             Get-Process -Name title-bar-probe -ErrorAction SilentlyContinue | Stop-Process -Force

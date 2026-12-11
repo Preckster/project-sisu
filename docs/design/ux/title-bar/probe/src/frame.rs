@@ -68,15 +68,25 @@ pub fn system_colours() -> (bool, u32, [[u8; 3]; 6]) {
 /// Attaches the subclass to the window. `custom_frame` says that the window has no system title
 /// bar, so that the subclass answers where the bar's parts are. Call it on the thread that owns
 /// the window.
-pub fn install(window: &dyn Window, custom_frame: bool) -> Result<String, String> {
-    platform::install(window, custom_frame)
+pub fn install(
+    window: &dyn Window,
+    custom_frame: bool,
+    dwm: bool,
+    own_menu: bool,
+) -> Result<String, String> {
+    platform::install(window, custom_frame, dwm, own_menu)
 }
 
 #[cfg(not(windows))]
 mod platform {
     use iced::window::Window;
 
-    pub fn install(_window: &dyn Window, _custom_frame: bool) -> Result<String, String> {
+    pub fn install(
+        _window: &dyn Window,
+        _custom_frame: bool,
+        _dwm: bool,
+        _own_menu: bool,
+    ) -> Result<String, String> {
         Err("this is not Windows: there is nothing to attach".to_owned())
     }
 }
@@ -103,11 +113,12 @@ mod platform {
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE,
+        GetClientRect, GetSystemMenu, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE,
         HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed,
         PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SPI_GETHIGHCONTRAST,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_NCDESTROY, WM_NCHITTEST,
-        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETTINGCHANGE,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SystemParametersInfoW, TPM_LEFTALIGN,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenu, WM_NCDESTROY, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_SETTINGCHANGE,
         WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_THEMECHANGED,
     };
 
@@ -117,7 +128,12 @@ mod platform {
 
     const SUBCLASS_ID: usize = 0x7462_7072;
 
-    pub fn install(window: &dyn Window, custom_frame: bool) -> Result<String, String> {
+    pub fn install(
+        window: &dyn Window,
+        custom_frame: bool,
+        dwm: bool,
+        own_menu: bool,
+    ) -> Result<String, String> {
         let handle = window
             .window_handle()
             .map_err(|error| format!("the window has no handle: {error}"))?;
@@ -126,17 +142,22 @@ mod platform {
         };
         let hwnd = HWND(handle.hwnd.get() as *mut c_void);
         let attached = unsafe {
-            SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, usize::from(custom_frame))
+            SetWindowSubclass(
+                hwnd,
+                Some(subclass_proc),
+                SUBCLASS_ID,
+                usize::from(custom_frame) | (usize::from(own_menu) << 1),
+            )
         };
         if !attached.as_bool() {
             return Err("SetWindowSubclass failed".to_owned());
         }
         read_colours();
         let mut text = "attached a subclass to the window".to_owned();
-        if custom_frame {
+        if custom_frame && dwm {
             // A window with no frame has no shadow either. This asks the window manager of
-            // Windows for a one pixel frame, which is what gives a window with no title bar its
-            // shadow and its round corners on Windows 11.
+            // Windows for a one pixel frame, which is what gives a window with no title bar a
+            // shadow.
             let margins = MARGINS {
                 cxLeftWidth: 1,
                 cxRightWidth: 1,
@@ -249,6 +270,7 @@ mod platform {
         data: usize,
     ) -> LRESULT {
         let custom_frame = data & 1 != 0;
+        let own_menu = data & 2 != 0;
         match message {
             WM_NCHITTEST if custom_frame => {
                 if let Some(hit) = hit_test(hwnd, lparam) {
@@ -289,6 +311,21 @@ mod platform {
                 let _ = unsafe {
                     PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0))
                 };
+                return LRESULT(0);
+            },
+            // A right click on the empty part of the bar: the system menu, shown from here.
+            WM_NCRBUTTONUP if custom_frame && own_menu && wparam.0 as u32 == HTCAPTION => {
+                let x = i32::from((lparam.0 & 0xffff) as u16 as i16);
+                let y = i32::from(((lparam.0 >> 16) & 0xffff) as u16 as i16);
+                let menu = unsafe { GetSystemMenu(hwnd, false) };
+                let _ = unsafe { SetForegroundWindow(hwnd) };
+                let flags = TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON;
+                let chosen = unsafe { TrackPopupMenu(menu, flags, x, y, Some(0), hwnd, None) };
+                if chosen.0 != 0 {
+                    let _ = unsafe {
+                        PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(chosen.0 as usize), LPARAM(0))
+                    };
+                }
                 return LRESULT(0);
             },
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => read_colours(),

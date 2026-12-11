@@ -8,10 +8,10 @@
 //! Windows gives a title bar for free?
 //!
 //! ```text
-//! title-bar-probe --mode system|iced|frame [--exit-after SECONDS]
+//! title-bar-probe --mode system|iced|frame|bare|full [--exit-after SECONDS]
 //! ```
 //!
-//! The three modes are the three answers that are possible without changing Iced:
+//! The modes are the answers that are possible without changing Iced:
 //!
 //! - `system`: Windows' own title bar, with the row of tabs below it. What the browser has
 //!   today (issue #55), and the baseline: what "for free" means.
@@ -23,7 +23,11 @@
 //!   so that Windows is *told* what each part of the row is (`WM_NCHITTEST`): the empty part
 //!   of the row is the caption, the three buttons are the caption buttons, the edges are the
 //!   window's edges. Windows then does the dragging, the double click, the system menu and the
-//!   snap layouts itself.
+//!   snap layouts itself. This mode also asks the window manager of Windows for a one pixel frame
+//!   (`DwmExtendFrameIntoClientArea`), which gives a window with no title bar its shadow.
+//! - `bare`: as `frame`, without that call.
+//! - `full`: as `frame`, and the subclass shows the system menu itself on a right click on the
+//!   empty part of the bar (what `frame` was found not to do).
 //!
 //! In every mode the row has the same look and the same sizes (`frame.rs`: `BAR_HEIGHT` and the
 //! rest), one tab that counts its presses, and, under the row, a page that says what Windows told
@@ -47,6 +51,8 @@ enum Mode {
     System,
     Iced,
     Frame,
+    Bare,
+    Full,
 }
 
 impl Mode {
@@ -55,6 +61,8 @@ impl Mode {
             Mode::System => "system",
             Mode::Iced => "iced",
             Mode::Frame => "frame",
+            Mode::Bare => "bare",
+            Mode::Full => "full",
         }
     }
 }
@@ -156,7 +164,7 @@ impl App {
     }
 
     fn custom_frame(&self) -> bool {
-        self.options.mode == Mode::Frame
+        matches!(self.options.mode, Mode::Frame | Mode::Bare | Mode::Full)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -171,7 +179,9 @@ impl App {
                 // The subclass is attached from inside the window's own thread, as the adapter
                 // for UI Automation is in the browser.
                 let custom_frame = self.custom_frame();
-                return window::run(id, move |window| frame::install(window, custom_frame))
+                let dwm = matches!(self.options.mode, Mode::Frame | Mode::Full);
+                let own_menu = self.options.mode == Mode::Full;
+                return window::run(id, move |window| frame::install(window, custom_frame, dwm, own_menu))
                     .map(Message::Installed);
             },
             Message::Installed(result) => {
@@ -291,7 +301,7 @@ impl App {
                 .on_double_click(Message::ToggleMaximise)
                 .on_right_press(Message::SystemMenu)
                 .into(),
-            Mode::System | Mode::Frame => blank,
+            _ => blank,
         };
 
         let mut bar = row![tab, blank].height(BAR_HEIGHT);
@@ -316,7 +326,7 @@ impl App {
                 });
             bar = match mode {
                 // Drawn by the probe and pressed through Windows' own messages.
-                Mode::Frame => bar.push(face),
+                Mode::Frame | Mode::Bare | Mode::Full => bar.push(face),
                 // Iced's own buttons, which send the window's tasks.
                 Mode::Iced => bar.push(
                     button(text(label).color(palette.bar_text))
@@ -449,6 +459,8 @@ fn options() -> Result<Options, String> {
                     Some("system") => Mode::System,
                     Some("iced") => Mode::Iced,
                     Some("frame") => Mode::Frame,
+                    Some("bare") => Mode::Bare,
+                    Some("full") => Mode::Full,
                     other => return Err(format!("--mode takes system, iced or frame, not {other:?}")),
                 };
             },
