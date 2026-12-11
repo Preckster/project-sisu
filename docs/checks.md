@@ -227,11 +227,15 @@ $env:RUSTFLAGS = '-D warnings'
 
 There is no `continue-on-error`, and the step has a `timeout-minutes` of 10.
 
-**What a failure says.** Which control, where it stands, what was expected and what was there, and how it differs. The difference it was written for, with the name of the Reload button removed on a scratch branch:
+**The time it adds.** On the pull request that added it (run 48690976561, commit `dfc435c`) the step took **21 seconds**, of which the build of `uia-dump` was 9 s (the `windows` crate and the new crate; everything else was already built), and the unit tests of `preck-uia-check` took 2 s: **23 seconds on a job of 41 min 30 s**, about 1%. It is longer only when the tree is wrong: the comparison then looks again for ten seconds, and the step does it twice (before and after the press), so the step took 34 s in the failing run below.
+
+**Tried (issue #120).** On a throwaway pull request (#211, closed, branch deleted) whose only change was the empty name of the address field (`strings::ADDRESS`), run 48690982309 failed in this step and named the control; the unit tests that follow it still ran, and nothing was left running (job 149665981501, https://github.com/Preckster/project-sisu/actions/runs/48690982309/job/149665981501). The same code with the name in place passed (run 48690976561). The self-check of the window and the tests of `preck-shell` failed on the throwaway branch too, as they should; this step is what shows a screen reader's side of it, with the control, its place and what to do.
+
+**What a failure says.** Which control, where it stands, what was expected and what was there, and how it differs. This is the line of the failing run:
 
 ```text
 uia-dump: FAIL check-tree preck\shell\uia-expected-tree.txt: 1 difference(s) from the expected tree
-uia-dump:   Window "Preck" > ToolBar "Navigation": expected Button "Reload", found Button "" (the control has lost its name)
+uia-dump:   Window "Preck" > ToolBar "Navigation": expected Edit "Address", found Edit "" (the control has lost its name)
 ```
 
 The other sentences are `… (the control's type has changed)`, `… (the control's name has changed)`, `… is missing (it is in the expected tree and not in the window)`, `… is new (it is not in the expected tree)` and `… the controls are in another order`. The step then ends with the instruction that follows.
@@ -310,7 +314,7 @@ What this does not settle: the licence texts were taken from the upstream projec
 | Debug build of servoshell, with `crown`, `--locked` and warnings as errors | Linux and Windows | A change that does not compile, or that adds a warning, or changes `Cargo.lock` without saying so, is the commonest breakage and must never reach `dev`. Windows is the first target, so it is not left to a later job. |
 | Servo's smoke test (`./mach smoketest`) | Linux and Windows | It shows that the program that was built starts and exits. About 2 to 5 seconds. |
 | Headless smoke test (`preck-headless smoke`, then again with `--single-process`) | Linux and Windows | It shows that pages load, run scripts, lay out and render, that failures are reported, and that runs are isolated; the first run does so with page content in content processes (the default), the second with every page in the servoshell process. Seconds each. |
-| The browser window's tree read through UI Automation (`preck-shell.exe` started, then `uia-dump check-tree preck/shell/uia-expected-tree.txt`) | Windows | A control that loses its name or its type makes a screen reader's view of the window unusable and changes nothing that can be seen, so no other check would notice. It is read by the same interface a screen reader uses, as it is the only way to see it without one. About 20 seconds (see [How long they take](#how-long-they-take)). |
+| The browser window's tree read through UI Automation (`preck-shell.exe` started, then `uia-dump check-tree preck/shell/uia-expected-tree.txt`) | Windows | A control that loses its name or its type makes a screen reader's view of the window unusable and changes nothing that can be seen, so no other check would notice. The check reads the window through the interface a screen reader uses, since nobody can listen to one here. 21 seconds, and 2 more for its tests (run 48690976561; see [the time it adds](#the-windows-tree-of-the-browser-window)). |
 | Unit tests (`./mach test-unit`, 1,117 tests in 66 programs, and the `cargo test` commands of the table [Tests of each crate](#tests-of-each-crate) that are not about the JavaScript engine) | Linux and Windows | They are the project's own safety net. After the build they cost 5 to 11 minutes, which is the price of compiling the tests; running them takes under a minute. |
 | JavaScript engine tests (`preck-js-check`, once with SpiderMonkey and once with Boa) | Linux | They are the test of the plan's central claim, that code written against SpiderMonkey's names means the same on Boa. Seconds to run; the cost is compiling Boa, Wasmtime and the tests. |
 | Script tests (`./mach test-scripts`) | Linux | They test `mach`'s Python code, which is the same on both systems. |
