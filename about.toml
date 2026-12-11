@@ -1,16 +1,21 @@
+# The licences that the licence page (resources/resource_protocol/license.html)
+# accepts. This is the same list as `allow` in `deny.toml`, which is the check:
+# change both together, and put the reason for an unusual licence in the comment
+# beside it in `deny.toml`. NCSA, OpenSSL and CC0-1.0, which this list used to
+# hold in addition, were taken out: no package that a build uses needs them.
+# libfuzzer-sys (NCSA) is an optional fuzzing helper of rav1e, and hexf-parse
+# (CC0-1.0) sits behind the GPU renderer of iced, which is turned off. Neither
+# of these is in the dependency graph that `cargo deny` reads.
 accepted = [
     "Apache-2.0 WITH LLVM-exception",
     "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "BSL-1.0",
-    "CC0-1.0",
     "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
     "MPL-2.0",
-    "NCSA",
-    "OpenSSL",
     "OFL-1.1",
     "Ubuntu-font-1.0",
     "Unicode-3.0",

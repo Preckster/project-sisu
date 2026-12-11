@@ -35,7 +35,7 @@ use boa_engine::prelude::{Finalize, Trace};
 use js::context::NoGC;
 use js::dom::{
     DOMTracker, Dom, DomRoot, DomStruct, Inherits, MutableWeakRef, WeakRef, WeakRefVec,
-    WeakReferenceable, live_objects,
+    WeakReferenceable, testing,
 };
 
 thread_local! {
@@ -128,32 +128,16 @@ fn element(name: &'static str) -> Dom<Element> {
     })
 }
 
-/// The count of live DOM objects. Tests are debug builds, which count.
-fn live() -> usize {
-    live_objects().expect(
-        "this build does not count live DOM objects: test a debug build, or add --features dom-live-count",
-    )
-}
-
-/// Runs `test` on a thread of its own, and then checks on that thread that nothing it made is
-/// alive: no DOM object, and no allocation of the collector at all, an ephemeron included.
+/// Runs `test` on a thread of its own, and then shuts the thread down and checks that nothing it
+/// made is alive: no DOM object, and no allocation of the collector at all, an ephemeron
+/// included (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce() + Send + 'static) {
-    let result = std::thread::spawn(move || {
-        assert_eq!(live(), 0, "a new thread has no DOM object");
-        test();
-        force_collect();
-        assert_eq!(live(), 0, "the test leaves a DOM object alive");
-        assert_eq!(
-            control::live_allocations(),
-            0,
-            "the test leaves an allocation of the collector alive (an ephemeron, say)"
-        );
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    let report = testing::on_a_thread_of_its_own(test);
+    assert_eq!(
+        report.live_allocations, 0,
+        "the test leaves an allocation of the collector alive (an ephemeron, say)"
+    );
 }
 
 fn hash_of(value: &impl Hash) -> u64 {

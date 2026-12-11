@@ -342,6 +342,8 @@ Until levels 3 and 4 hold, "screen-reader ready", "accessible" or "works with NV
 
 > With a preference switched on, the headings, links and named regions of a page are offered to assistive tools on Windows. The text of pages, lists, images, tables and forms are not yet. This comes from Servo's accessibility support, which is in development. Nobody has tested it with a screen reader.
 
+**Where the statement is, and who revises it** (issue [#159](https://github.com/Preckster/project-sisu/issues/159)). This paragraph is the project's statement of what works, and it is the wording for the first public release: decision 3 below was taken in favour of option (a), as decided on issues #72 and #121. It is word for word in [`README.md`](../../README.md), in [`docs/shell.md`](../shell.md#what-a-screen-reader-is-given) and in [`accessibility-route.md`](accessibility-route.md), and `etc/ci/check_accessibility_claims.py` (a step of the `Style` check) fails if one of the three differs from this paragraph. The same script fails if any other document of the project says that pages are "screen-reader ready" or "accessible", or that they work with a named screen reader, unless the line is listed in `etc/ci/accessibility_claims_allowed.txt` with the reason it is not a claim about pages. At each monthly merge of Servo, whoever reads the changed lines of [the expected file of the page census](accessibility-page-content/census/expected-tree.txt) revises the statement against them, in all four places at once ([`docs/checks.md`](../checks.md#the-page-census)).
+
 ## 9. Decisions for the owner
 
 | # | Decision | Options | Recommendation |

@@ -15,6 +15,10 @@ The roadmap builds the browser's interface in Iced. Iced tells the operating sys
 
 **One thing was not done and cannot be done by this team: nobody listened to a screen reader.** The checks' Windows runner has no person and no speech. What was done instead is the step before speech: a small program of ours asked UI Automation, the interface through which NVDA and Narrator read applications,[1] what the window contains, and the answers are printed in full in [`accessibility-route/results/`](accessibility-route/results/). [Section 8](#8-what-a-person-has-to-try-by-hand) is the script for the person who can listen.
 
+**What can be said of pages today.** The statement is the one of [section 8 of the study of what a page gives a screen reader](accessibility-page-content.md#8-how-honest-a-claim-can-be), word for word, as it is in the README and in [`shell.md`](../shell.md#what-a-screen-reader-is-given):
+
+> With a preference switched on, the headings, links and named regions of a page are offered to assistive tools on Windows. The text of pages, lists, images, tables and forms are not yet. This comes from Servo's accessibility support, which is in development. Nobody has tested it with a screen reader.
+
 **What was looked at.** Everything was read or run on 10 December 2026.
 
 | | Version | Where |
