@@ -413,8 +413,12 @@ fn check_test_token(server: &Server, page: &str, options: &LoadOptions) -> Check
         },
     };
     println!(
-        "        integrity levels: servoshell {engine_level:#x}, content processes {:x?}",
-        content.iter().map(|&(_, level)| level).collect::<Vec<_>>()
+        "        integrity levels: servoshell {engine_level:#x}, content processes [{}]",
+        content
+            .iter()
+            .map(|&(_, level)| format!("{level:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     if content.is_empty() {
         result.problems.push(

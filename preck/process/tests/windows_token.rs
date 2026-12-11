@@ -96,7 +96,7 @@ fn print_rights(title: &str, token: &Token) {
         "    PROCESS_DUP_HANDLE: {}",
         outcome(&token.open_to_duplicate)
     );
-    for ((name, _, _), result) in OTHER_RIGHTS.iter().zip(&token.other_rights) {
+    for ((name, _), result) in OTHER_RIGHTS.iter().zip(&token.other_rights) {
         println!("    {name}: {}", outcome(result));
     }
 }
@@ -171,11 +171,9 @@ fn a_child_under_the_token_cannot_open_the_first_process_and_handles_still_pass(
         Some(ACCESS_DENIED),
         "the child cannot open the first process to duplicate handles"
     );
-    // Nor with any other right with which one process acts on another.
-    for (&(name, _, must_be_refused), result) in OTHER_RIGHTS.iter().zip(&token.other_rights) {
-        if must_be_refused {
-            assert_eq!(*result, Some(ACCESS_DENIED), "the child asked for {name}");
-        }
+    // Nor with any other right: the child cannot open the first process at all.
+    for (&(name, _), result) in OTHER_RIGHTS.iter().zip(&token.other_rights) {
+        assert_eq!(*result, Some(ACCESS_DENIED), "the child asked for {name}");
     }
     // The third criterion: the first channel is a handle that the child inherited, not a name
     // that it looked up.
@@ -219,7 +217,7 @@ fn a_child_without_the_token_can_open_the_first_process() {
         token.open_to_duplicate, None,
         "without the token the process opens"
     );
-    for (&(name, _, _), result) in OTHER_RIGHTS.iter().zip(&token.other_rights) {
+    for (&(name, _), result) in OTHER_RIGHTS.iter().zip(&token.other_rights) {
         assert_eq!(
             *result, None,
             "without the token the child asked for {name}"

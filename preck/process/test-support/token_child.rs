@@ -64,7 +64,7 @@ fn main() {
         open_to_duplicate: open(probe.first_process, PROCESS_DUP_HANDLE),
         other_rights: OTHER_RIGHTS
             .iter()
-            .map(|&(_, access, _)| open(probe.first_process, access))
+            .map(|&(_, access)| open(probe.first_process, access))
             .collect(),
         reached_by: token,
     });

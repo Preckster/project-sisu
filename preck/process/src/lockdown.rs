@@ -51,8 +51,8 @@ pub trait Lockdown: Send + Sync {
 ///   new machine code, unless the build says that its engine makes machine code at run time (the
 ///   crate's feature `engine-makes-machine-code`, which Servo's `js_jit` turns on).
 /// * **Windows:** the test token of issue #91 ([`WindowsTestToken`](crate::WindowsTestToken)):
-///   a child at low integrity, which cannot open the first process with any right that acts on
-///   it. It is a test tool; the Windows lockdown is issue #96.
+///   a child at low integrity, which cannot open the first process. It is a test tool; the
+///   Windows lockdown is issue #96.
 /// * **Elsewhere:** none yet, so a child that is asked to be locked down is not started, with a
 ///   message that says so.
 pub fn lockdown_for_this_system() -> Option<Arc<dyn Lockdown>> {

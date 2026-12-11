@@ -4,21 +4,31 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A test token for Windows: a child that cannot open the process that started it with any right
-//! that acts on that process (issue #91, `docs/decisions/0004-windows-transport.md`).
+//! A test token for Windows: a child that cannot open the process that started it (issue #91,
+//! `docs/decisions/0004-windows-transport.md`).
 //!
 //! **This is a test tool and not a security boundary.** It exists to show that the transport
 //! between the first process and a child needs no handle to the other process, and to be the
-//! place where the Windows lockdown of issue #96 starts. It does one thing: the child runs at
-//! low integrity. Windows then refuses the child every right that writes to a process of a
-//! higher level, and `PROCESS_DUP_HANDLE` is one of them; the first process runs at medium
-//! integrity, or at high integrity when it was started by an administrator. A child at low
-//! integrity can still read most of what its user can read, which is why this is no lockdown.
+//! place where the Windows lockdown of issue #96 starts. It does two things:
+//!
+//! * The child runs at low integrity. Windows then refuses the child every right that writes to
+//!   a process of a higher level, and `PROCESS_DUP_HANDLE` is one of them; the first process
+//!   runs at medium integrity, or at high integrity when it was started by an administrator.
+//! * The first process puts a label on itself that refuses a lower level the rest as well. With
+//!   the label that Windows gives a process, a child at low integrity can still open the first
+//!   process to end it, to wait for it and to ask a little about it; with this one it cannot
+//!   open the first process with any right.
+//!
+//! A child at low integrity can still read most of what its user can read, and nothing here
+//! keeps it from a process of its own level, another child for one, which is why this is no
+//! lockdown.
+//! A first process that itself runs at low integrity cannot be protected this way, so there the
+//! start fails.
 //!
 //! How it is put on, in the launcher, from outside the child:
 //!
-//! 1. [`Lockdown::prepare`]: the child is started suspended, so that not one instruction of it
-//!    runs under the token of the first process.
+//! 1. [`Lockdown::prepare`]: the first process labels itself, and the child is started
+//!    suspended, so that not one instruction of it runs under the token of the first process.
 //! 2. [`Lockdown::adopt`]: the level of the child's token is lowered, read back, and only then is
 //!    the child's first thread resumed. A level that cannot be set or does not read back as low
 //!    fails the start, and the child is ended without having run.
@@ -34,9 +44,12 @@ use std::{io, mem, ptr};
 
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Security::{
-    CreateWellKnownSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
-    GetTokenInformation, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, WinLowLabelSid,
+    ACL, ACL_REVISION, AddMandatoryAce, CreateWellKnownSid, GetLengthSid, GetSidSubAuthority,
+    GetSidSubAuthorityCount, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+    LABEL_SECURITY_INFORMATION, SECURITY_DESCRIPTOR, SID, SID_AND_ATTRIBUTES,
+    SID_IDENTIFIER_AUTHORITY, SetKernelObjectSecurity, SetSecurityDescriptorSacl,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenIntegrityLevel, WinLowLabelSid,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -73,6 +86,16 @@ impl WindowsTestToken {
 
 impl Lockdown for WindowsTestToken {
     fn prepare(&self, _kind: ChildKind, command: &mut Command) -> io::Result<()> {
+        // This runs in the first process, before the child exists.
+        let level = WindowsTestToken::level_of_this_process()?;
+        if level <= WindowsTestToken::LEVEL {
+            return Err(io::Error::other(format!(
+                "this process runs at integrity level {level:#x}, and the test token means \
+                 something only to a process above {:#x}",
+                WindowsTestToken::LEVEL
+            )));
+        }
+        refuse_lower_levels(level)?;
         command.creation_flags(CREATE_SUSPENDED);
         Ok(())
     }
@@ -123,6 +146,78 @@ fn open_token(process: RawHandle, access: u32) -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     Ok(owned(token))
+}
+
+/// What a process of a lower integrity level may not do with this process: write to it, read it,
+/// or "execute" it (`SYSTEM_MANDATORY_LABEL_NO_WRITE_UP`, `_NO_READ_UP`, `_NO_EXECUTE_UP`).
+/// Together they are every right that a process handle can have.
+const NOTHING_FROM_BELOW: u32 = 0x1 | 0x2 | 0x4;
+
+/// The revision of a security descriptor (`SECURITY_DESCRIPTOR_REVISION`).
+const DESCRIPTOR_REVISION: u32 = 1;
+
+/// Make this process, whose integrity level is `level`, refuse a process of a lower level every
+/// right.
+///
+/// Windows gives a process a label that refuses a lower level the rights that write to it and
+/// read it. That leaves three: to end it (`PROCESS_TERMINATE`), to wait for it (`SYNCHRONIZE`)
+/// and to ask a little about it (`PROCESS_QUERY_LIMITED_INFORMATION`); a run of the test showed
+/// a child at low integrity opening the first process with each. The label that this sets
+/// refuses those too, so that such a child cannot open this process at all. A process may put a
+/// label of its own level on itself without any privilege. Doing it again changes nothing.
+fn refuse_lower_levels(level: u32) -> io::Result<()> {
+    // The identifier of the level, `S-1-16-<level>`: the authority of mandatory labels is 16.
+    let mut sid = SID {
+        Revision: 1,
+        SubAuthorityCount: 1,
+        IdentifierAuthority: SID_IDENTIFIER_AUTHORITY {
+            Value: [0, 0, 0, 0, 0, 16],
+        },
+        SubAuthority: [level],
+    };
+    // A list with one entry, the label. An array of `u32` gives it its alignment; the list's
+    // head (8 bytes), the entry (8 bytes before its identifier) and the identifier (12 bytes)
+    // need 28 of the 64 bytes.
+    let mut list = [0u32; 16];
+    let list_pointer = list.as_mut_ptr().cast::<ACL>();
+    // SAFETY: `list` is writable memory of the length that is passed, aligned for a list, and
+    // `sid` is a valid identifier that lives for the length of the calls.
+    #[allow(unsafe_code)]
+    let listed = unsafe {
+        InitializeAcl(list_pointer, mem::size_of_val(&list) as u32, ACL_REVISION) != 0 &&
+            AddMandatoryAce(
+                list_pointer,
+                ACL_REVISION,
+                0,
+                NOTHING_FROM_BELOW,
+                ptr::addr_of_mut!(sid).cast(),
+            ) != 0
+    };
+    if !listed {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the structure is plain numbers and pointers, and `InitializeSecurityDescriptor`
+    // fills it in before anything reads it.
+    #[allow(unsafe_code)]
+    let mut descriptor: SECURITY_DESCRIPTOR = unsafe { mem::zeroed() };
+    let descriptor_pointer = ptr::addr_of_mut!(descriptor).cast();
+    // SAFETY: `descriptor` is writable and of the type that the calls take; `list` outlives the
+    // calls, and the descriptor is not used after them. `GetCurrentProcess` returns a number
+    // that always means this process, with every right over it.
+    #[allow(unsafe_code)]
+    let set = unsafe {
+        InitializeSecurityDescriptor(descriptor_pointer, DESCRIPTOR_REVISION) != 0 &&
+            SetSecurityDescriptorSacl(descriptor_pointer, 1, list_pointer, 0) != 0 &&
+            SetKernelObjectSecurity(
+                GetCurrentProcess(),
+                LABEL_SECURITY_INFORMATION,
+                descriptor_pointer,
+            ) != 0
+    };
+    if !set {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Set the integrity level of `token` to low. Lowering it needs no privilege.
