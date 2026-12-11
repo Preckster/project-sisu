@@ -32,25 +32,27 @@ pub fn many_bytes() -> Vec<u8> {
 }
 
 /// More rights that the child asks for on the first process, with one `OpenProcess` each: the
-/// name, the access mask, and whether the test token must refuse it. It must refuse every right
-/// with which one process acts on another. The rights after those are asked for so that the
-/// test's output says what a low integrity level leaves open; nothing is required of them.
-pub const OTHER_RIGHTS: &[(&str, u32, bool)] = &[
-    ("PROCESS_ALL_ACCESS", 0x001F_FFFF, true),
-    (
-        "PROCESS_VM_WRITE | PROCESS_VM_OPERATION",
-        0x0020 | 0x0008,
-        true,
-    ),
-    ("PROCESS_CREATE_THREAD", 0x0002, true),
-    ("PROCESS_CREATE_PROCESS", 0x0080, true),
-    ("PROCESS_SET_INFORMATION", 0x0200, true),
-    ("PROCESS_SUSPEND_RESUME", 0x0800, true),
-    ("PROCESS_TERMINATE", 0x0001, false),
-    ("PROCESS_VM_READ", 0x0010, false),
-    ("PROCESS_QUERY_INFORMATION", 0x0400, false),
-    ("PROCESS_QUERY_LIMITED_INFORMATION", 0x1000, false),
-    ("SYNCHRONIZE", 0x0010_0000, false),
+/// name and the access mask. Under the test token every one of them must be refused, so that
+/// the child cannot open the first process at all. Without the token every one of them opens.
+pub const OTHER_RIGHTS: &[(&str, u32)] = &[
+    ("PROCESS_ALL_ACCESS", 0x001F_FFFF),
+    ("PROCESS_VM_WRITE | PROCESS_VM_OPERATION", 0x0020 | 0x0008),
+    ("PROCESS_CREATE_THREAD", 0x0002),
+    ("PROCESS_CREATE_PROCESS", 0x0080),
+    ("PROCESS_SET_INFORMATION", 0x0200),
+    ("PROCESS_SUSPEND_RESUME", 0x0800),
+    ("PROCESS_VM_READ", 0x0010),
+    ("PROCESS_QUERY_INFORMATION", 0x0400),
+    // The next three are what the label that Windows gives a process leaves to a lower level.
+    // The label that the test token puts on the first process refuses them too.
+    ("PROCESS_TERMINATE", 0x0001),
+    ("PROCESS_QUERY_LIMITED_INFORMATION", 0x1000),
+    ("SYNCHRONIZE", 0x0010_0000),
+    // The rights that every kind of object has.
+    ("READ_CONTROL", 0x0002_0000),
+    ("WRITE_DAC", 0x0004_0000),
+    ("WRITE_OWNER", 0x0008_0000),
+    ("DELETE", 0x0001_0000),
 ];
 
 /// What the test child is sent to run.
