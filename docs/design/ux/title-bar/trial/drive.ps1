@@ -253,8 +253,12 @@ function Place()
 {
     if ([W]::IsIconic($script:hwnd)) { [void][W]::ShowWindow($script:hwnd, 9); Start-Sleep -Milliseconds 800 }
     if ([W]::IsZoomed($script:hwnd)) { [void][W]::ShowWindow($script:hwnd, 9); Start-Sleep -Milliseconds 800 }
-    [void][W]::MoveWindow($script:hwnd, 20, 20, $script:width, $script:height, $true)
-    Start-Sleep -Milliseconds 600
+    for ($i = 0; $i -lt 6; $i++) {
+        [void][W]::MoveWindow($script:hwnd, 20, 20, $script:width, $script:height, $true)
+        Start-Sleep -Milliseconds 500
+        $now = Rect
+        if (($now.Right - $now.Left) -eq $script:width -and ($now.Bottom - $now.Top) -eq $script:height -and $now.Left -eq 20 -and $now.Top -eq 20) { break }
+    }
     [void][W]::SetForegroundWindow($script:hwnd)
     Start-Sleep -Milliseconds 300
     Layout
