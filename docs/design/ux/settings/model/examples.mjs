@@ -37,7 +37,15 @@ const FACTS = {
     "the version": [M.ownText("about_newest"), M.fill(M.ownText("about_last"), { when: "today, 09:40" })],
     "blocking.update_lists": [M.fill(M.ownText("lists_date"), { date: "2 March 2027" })],
   },
+  date: "2 March 2027",
 };
+// The defaults of the two checks in a release made today, written here a second time (rule UO2 of
+// own requests: off until a qualified lawyer's written answer exists), and in three releases that
+// such an answer would allow.
+const TODAY = { "updates.automatic": "off", "blocking.update_lists": "off" };
+const BOTH_ON = { "updates.automatic": "on", "blocking.update_lists": "on" };
+const UPDATES_ON = { "updates.automatic": "on", "blocking.update_lists": "off" };
+const LISTS_ON = { "updates.automatic": "off", "blocking.update_lists": "on" };
 const answers = [
   { host: "meet.example.net", what: "Use your camera", state: "always allowed" },
   { host: "news.example.org", what: "Show notifications", state: "blocked" },
@@ -256,7 +264,7 @@ for (const line of M.box(M.drawView(M.profile(), { text: "ip", facts: FACTS })))
 section("Section 7.2: the question");
 const messy = M.profile({
   mode: "privacy-first",
-  own: { "site_data.clear_on_close": "off", "search.engine": "Example Search", "updates.automatic": "off", "appearance.theme": "dark", "accessibility.zoom": "150" },
+  own: { "site_data.clear_on_close": "off", "search.engine": "Example Search", "updates.automatic": "on", "appearance.theme": "dark", "accessibility.zoom": "150" },
   keys: { "tab.new": ["Ctrl+L"], "address.focus": ["Alt+D"] },
   lists: { "site_data.keep_for_sites": ["example.org"] },
 });
@@ -268,15 +276,17 @@ section("Section 7.3: putting back, worked");
     ["Nothing has been changed", M.profile(), {}],
     ["User-friendly; the search engine is Example Search, colours are dark", M.profile({ own: { "search.engine": "Example Search", "appearance.theme": "dark" } }), {}],
     ["Privacy first, with deleting at close turned off by hand", M.profile({ mode: "privacy-first", own: { "site_data.clear_on_close": "off" } }), {}],
-    ["Both checks were turned off", M.profile({ own: { "updates.automatic": "off", "blocking.update_lists": "off" } }), {}],
+    ["A profile of a release that has both checks on by default; both were turned off", M.profile({ made: BOTH_ON, own: { "updates.automatic": "off", "blocking.update_lists": "off" } }), {}],
     ["Zoom at 150%, a stronger focus outline, dark colours; the box is not ticked", M.profile({ own: { "accessibility.zoom": "150", "accessibility.strong_focus": "on", "appearance.theme": "dark" } }), {}],
     ["The same, with the box ticked", M.profile({ own: { "accessibility.zoom": "150", "accessibility.strong_focus": "on", "appearance.theme": "dark" } }), { box: true }],
     ["Only the text size was changed, to 150%; the box is not ticked", M.profile({ own: { "appearance.text_size": "150" } }), {}],
-    ["The file fixes updates to off; the person turned the lists' switch off", M.profile({ fixed: { "updates.automatic": "off" }, own: { "blocking.update_lists": "off" } }), {}],
+    ["A profile of such a release; the file fixes updates to off, and the person turned the lists' switch off", M.profile({ made: BOTH_ON, fixed: { "updates.automatic": "off" }, own: { "blocking.update_lists": "off" } }), {}],
     ["A profile that is older than the checks; the person turned updates on, and chose dark colours", M.profile({ older: true, own: { "updates.automatic": "on", "appearance.theme": "dark" } }), {}],
     ["Two commands have other keys", M.profile({ keys: { "tab.new": ["Ctrl+L"], "address.focus": ["Alt+D"] } }), {}],
     ["Three sites to keep, two sites where blocking is off, two answers; nothing else", M.profile({ lists: { "site_data.keep_for_sites": ["example.org", "example.net", "example.com"], "blocking.off_for_sites": ["example.org", "example.net"], "the answers": answers } }), {}],
     ["A profile that is older than the checks; the person turned updates on, and nothing else", M.profile({ older: true, own: { "updates.automatic": "on" } }), {}],
+    ["A new profile of a release made today; the person turned both checks on, and chose dark colours", M.profile({ own: { "updates.automatic": "on", "blocking.update_lists": "on", "appearance.theme": "dark" } }), {}],
+    ["The same; the person turned updates on, and nothing else", M.profile({ own: { "updates.automatic": "on" } }), {}],
   ];
   table(
     ["#", "The profile", "Asks", "The question lists", "And warns", "The box", "Afterwards"],
@@ -294,7 +304,7 @@ section("Section 7.3: putting back, worked");
   // A sweep over profiles: what the rules of section 7 promise holds for each.
   const OWN = [
     {}, { "search.engine": "Example Search" }, { "search.suggestions": "on" }, { "site_data.clear_on_close": "on" }, { "site_data.clear_on_close": "off" },
-    { "cookies.third_party": "blocked" }, { "connections.https_only": "on" }, { "updates.automatic": "off" }, { "blocking.update_lists": "off" }, { "updates.automatic": "on" },
+    { "cookies.third_party": "blocked" }, { "connections.https_only": "on" }, { "updates.automatic": "off" }, { "blocking.update_lists": "off" }, { "updates.automatic": "on" }, { "blocking.update_lists": "on" },
     { "appearance.theme": "dark" }, { "accessibility.zoom": "200" }, { "appearance.text_size": "200" }, { "permissions.camera": "block" }, { "startup.open": "last_tabs" },
     { "blocking.enabled": "off" }, { "accessibility.contrast": "high", "permissions.take_back_after_weeks": "4" },
   ];
@@ -302,33 +312,39 @@ section("Section 7.3: putting back, worked");
   for (const mode of MODES)
     for (const a of OWN)
       for (const b of OWN)
-        for (const older of [false, true])
-          for (const fixed of [{}, { "updates.automatic": "off" }, { "updates.automatic": "on", "blocking.update_lists": "off" }])
+        for (const [older, made] of [[false, null], [false, BOTH_ON], [false, UPDATES_ON], [false, LISTS_ON], [true, null]])
+          for (const fixed of [{}, { "updates.automatic": "off" }, { "updates.automatic": "on", "blocking.update_lists": "off" }, { "blocking.update_lists": "on" }])
             for (const box of [false, true])
               for (const keys of [{}, { "tab.new": ["Ctrl+L"] }]) {
                 const lists = { "site_data.keep_for_sites": ["example.org"], "blocking.off_for_sites": ["example.net"], "the answers": answers };
-                const p = M.profile({ mode, own: { ...a, ...b }, older, fixed, keys, lists });
+                const p = M.profile({ mode, own: { ...a, ...b }, older, made, fixed, keys, lists });
+                // Whether a check is off by default in this profile, worked out here and not asked of the model.
+                const offByDefault = (id) => older || (made ?? TODAY)[id] === "off";
                 const todo = M.plan(p, { box });
                 const after = todo.after;
                 swept += 1;
-                const tag = `sweep of resets (${mode}, ${JSON.stringify({ ...a, ...b })}, older ${older}, fixed ${JSON.stringify(fixed)}, box ${box})`;
+                const tag = `sweep of resets (${mode}, ${JSON.stringify({ ...a, ...b })}, older ${older}, made with ${JSON.stringify(made ?? TODAY)}, fixed ${JSON.stringify(fixed)}, box ${box})`;
                 if (after.mode !== p.mode) problems.push(`${tag}: the mode changed`);
                 if (!same(after.lists, p.lists)) problems.push(`${tag}: a list changed`);
                 if (!same(after.fixed, p.fixed)) problems.push(`${tag}: what the file fixes changed`);
                 for (const id of M.FIXABLE) if (id in p.fixed && M.inForce(after, id) !== p.fixed[id]) problems.push(`${tag}: a fixed setting changed`);
                 for (const entry of M.SETTINGS.filter((e) => !e.hidden && !e.noUsual)) {
-                  const exempt = entry.id in p.fixed || (entry.back === "checks" && older) || (entry.back === "access" && !box);
+                  const exempt = entry.id in p.fixed || (entry.back === "checks" && offByDefault(entry.id)) || (entry.back === "access" && !box);
                   const was = M.inForce(p, entry.id);
                   const is = M.inForce(after, entry.id);
                   if (exempt && is !== was) problems.push(`${tag}: ${entry.id} was to be left alone, and changed`);
-                  if (!exempt && todo.rows.length > 0 && is !== M.usualIn(p, entry)) problems.push(`${tag}: ${entry.id} was not put back`);
+                  const usualHere = entry.back === "checks" ? (offByDefault(entry.id) ? "off" : "on") : M.usual(entry, mode);
+                  if (!exempt && todo.rows.length > 0 && is !== usualHere) problems.push(`${tag}: ${entry.id} was not put back`);
                 }
                 const closes = M.inForce(p, "site_data.clear_on_close") !== "on" && M.inForce(after, "site_data.clear_on_close") === "on";
                 if (closes !== todo.warnings.includes(STRINGS.reset_warn_close)) problems.push(`${tag}: the warning about deleting at close is ${closes ? "missing" : "shown for nothing"}`);
                 for (const [id, warning] of [["updates.automatic", STRINGS.reset_warn_updates], ["blocking.update_lists", STRINGS.reset_warn_lists]]) {
                   const begins = M.inForce(p, id) !== "on" && M.inForce(after, id) === "on";
                   if (begins !== todo.warnings.includes(warning)) problems.push(`${tag}: the warning for ${id} is ${begins ? "missing" : "shown for nothing"}`);
-                  if (older && M.inForce(after, id) === "on" && M.inForce(p, id) !== "on") problems.push(`${tag}: a check was turned on in a profile that is older than the checks`);
+                  if (offByDefault(id) && M.inForce(after, id) === "on" && M.inForce(p, id) !== "on") problems.push(`${tag}: putting back turned on a check that is off by default in this profile`);
+                  // EA9, EU2: where a check is off by default, nothing but its person turns it on: not the file, and not its usual value.
+                  if (offByDefault(id) && p.own[id] !== "on" && M.inForce(p, id) === "on") problems.push(`${tag}: ${id} is on, though it is off by default here and its person did not turn it on`);
+                  if (!offByDefault(id) && fixed[id] === "on" && M.inForce(p, id) !== "on") problems.push(`${tag}: the file's "on" is not in force for ${id}, which is on by default here`);
                 }
                 if (todo.rows.length === 0 && after !== p) problems.push(`${tag}: something changed though the question lists nothing`);
                 if (!todo.asks && M.changedByYou(p).length + Object.keys(p.keys).length > 0) problems.push(`${tag}: no question though something was changed`);
@@ -338,7 +354,11 @@ section("Section 7.3: putting back, worked");
                   // ER7, EA7, EU6: what the question says under its rows.
                   if (!(todo.notes[0] ?? "").includes(`(${MODE_NAME[mode]})`) || !/history, bookmarks, downloads, passwords/.test(todo.notes[0] ?? "")) problems.push(`${tag}: the question does not say what is not touched`);
                   if (Object.keys(p.fixed).length > 0 !== todo.notes.includes(STRINGS.reset_fixed)) problems.push(`${tag}: the line about fixed settings is ${Object.keys(p.fixed).length > 0 ? "missing" : "shown for nothing"}`);
-                  if (older !== todo.notes.includes(STRINGS.reset_checks)) problems.push(`${tag}: the line about the two checks is ${older ? "missing" : "shown for nothing"}`);
+                  const off = M.FIXABLE.filter((id) => offByDefault(id) && fixed[id] !== "off"); // a check that the file fixes is not counted
+                  const expected = off.length === 2 ? STRINGS.reset_checks : off.length === 0 ? null : off[0] === "updates.automatic" ? STRINGS.reset_check_updates : STRINGS.reset_check_lists;
+                  for (const line of [STRINGS.reset_checks, STRINGS.reset_check_updates, STRINGS.reset_check_lists]) {
+                    if ((line === expected) !== todo.notes.includes(line)) problems.push(`${tag}: the line "${line}" is ${line === expected ? "missing" : "shown for nothing"}`);
+                  }
                 }
                 const engineBack = M.inForce(p, "search.engine") !== M.inForce(after, "search.engine");
                 if (engineBack !== todo.warnings.includes(M.fill(STRINGS.reset_warn_engine, { engine: "Qwant" }))) problems.push(`${tag}: the warning about the search engine is ${engineBack ? "missing" : "shown for nothing"}`);
@@ -360,7 +380,7 @@ section("Section 7.4: what it does with each thing");
     usual: "Put back to its usual value",
     mode: "Put back to the value of the mode that is on",
     access: "Left alone, unless the box is ticked; then put back to its usual value",
-    checks: "Put back to on; left alone in a profile that is older than the checks (EU6), and where the file fixes it (EA7)",
+    checks: "Left alone where it is off by default, as it is in every profile made today (EU6), and where the file fixes it (EA7); put back to on where it is on by default",
     kept: "Left alone",
     none: "Nothing to put back",
   };
@@ -376,32 +396,41 @@ section("Section 8.2: the file, worked");
   const FILE_EXPECT = [
     [{}, []], [{ "updates.automatic": "on" }, []], [{ "updates.automatic": "off" }, []], [{ "blocking.update_lists": "off" }, []], [both, []],
     [{}, ["updates.automatic", "search.suggestions"]], [{}, ["the whole file"]], [{}, ["updates.automatic"]],
+    [{ "updates.automatic": "on" }, []],
   ];
   const cases = [
     ["No file", null, {}, false],
-    ['{"updates.automatic": "on"}', '{"updates.automatic": "on"}', { "updates.automatic": "off" }, false],
+    ['{"updates.automatic": "on"}', '{"updates.automatic": "on"}', {}, false],
     ['{"updates.automatic": "off"}', '{"updates.automatic": "off"}', {}, false],
     ['{"blocking.update_lists": "off"}', '{"blocking.update_lists": "off"}', {}, false],
     ['{"updates.automatic": "off", "blocking.update_lists": "off"}', '{"updates.automatic": "off", "blocking.update_lists": "off"}', {}, false],
     ['{"updates.automatic": "never", "search.suggestions": "on"}', '{"updates.automatic": "never", "search.suggestions": "on"}', {}, false],
     ["A file that is not in this form", "updates = off", {}, false],
     ['{"updates.automatic": "on"}, in a copy that someone else updates', '{"updates.automatic": "on"}', {}, true],
+    ['{"updates.automatic": "on"}', '{"updates.automatic": "on"}', { "updates.automatic": "off" }, false, BOTH_ON],
   ];
   table(
     ["#", "The file holds", "Fixed", "Not used", "About shows", "The switch for the lists", "One check by itself asks for", "\"Check now\" asks for"],
-    cases.map(([words, content, set, packaged], index) => {
+    cases.map(([words, content, set, packaged, made = null], index) => {
       const read = M.readFile(content, { packaged });
       if (!same(read.fixed, FILE_EXPECT[index][0]) || !same(read.unread, FILE_EXPECT[index][1])) problems.push(`file ${index + 1}: fixed ${JSON.stringify(read.fixed)}, not read ${JSON.stringify(read.unread)}`);
       const unreadLines = read.unread.map((name) => `the line "${name === "the whole file" ? STRINGS.fixed_unread_file : M.fill(STRINGS.fixed_unread, { name })}"`);
-      const p = M.profile({ fixed: read.fixed, own: set, packaged });
+      const p = M.profile({ fixed: read.fixed, own: set, packaged, made });
       const view = M.checksView(p);
+      // EA9: an "on" of the file is in force only for a check that is on by default in the profile.
+      const said = Object.entries(read.fixed).map(([id, value]) => `${code(id)}: ${value}${id in p.fixed ? "" : ", not in force (EA9)"}`);
+      for (const [id, value] of Object.entries(read.fixed)) {
+        const expected = value === "off" || (made ?? TODAY)[id] === "on";
+        if (id in p.fixed !== expected) problems.push(`file ${index + 1}: ${id}: ${value} is ${expected ? "not in force, and should be" : "in force, and should not be"}`);
+        if (!expected && M.inForce(p, id) === "on") problems.push(`file ${index + 1}: the file turned on ${id}, which is off by default in this profile`);
+      }
       count("worked files");
       for (const id of Object.keys(read.fixed)) if (!["updates.automatic", "blocking.update_lists"].includes(id)) problems.push(`file ${index + 1}: ${id} was fixed`);
       if (read.fixed["updates.automatic"] === "off" && read.fixed["blocking.update_lists"] === "off" && (view.byItself.length > 0 || view.whenAsked !== null)) problems.push(`file ${index + 1}: a request though both are fixed to off`);
-      if (!packaged && read.fixed["updates.automatic"] === "on" && M.inForce(p, "updates.automatic") !== "on") problems.push(`file ${index + 1}: the person's own value won over the file`);
+      if (!packaged && read.fixed["updates.automatic"] === "on" && (made ?? TODAY)["updates.automatic"] === "on" && M.inForce(p, "updates.automatic") !== "on") problems.push(`file ${index + 1}: the person's own value won over the file`);
       return [
-        index + 1, content === null ? words : code(content) + (packaged ? ", in a copy that someone else updates" : "") + (Object.keys(set).length ? "; the person had turned updates off" : ""),
-        Object.entries(read.fixed).map(([id, value]) => `${code(id)}: ${value}`).join(", ") || "nothing", read.unread.join(", ") || "nothing",
+        index + 1, content === null ? words : code(content) + (packaged ? ", in a copy that someone else updates" : "") + (made ? ", in a profile of a release that has both checks on by default" : "") + (Object.keys(set).length ? "; the person had turned updates off" : ""),
+        said.join(", ") || "nothing", read.unread.join(", ") || "nothing",
         [view.about, ...unreadLines].join("; "), view.lists, view.byItself.join(", ") || "no request", view.whenAsked === null ? "there is no such button" : view.whenAsked.join(", ") || "no request",
       ];
     }),
@@ -454,7 +483,7 @@ section("Section 10.3: runs");
   const pf = M.profile({ mode: "privacy-first" });
   const uf = M.profile();
   const changed = M.profile({ own: { "appearance.theme": "dark", "search.suggestions": "on" } });
-  const fixed = M.profile({ fixed: { "blocking.update_lists": "on" } });
+  const fixed = M.profile({ fixed: { "blocking.update_lists": "off" } });
   const at = (state, focus, on = null, cat = state.cat) => ({ ...state, focus, on, cat });
   const cases = [
     ["Settings opened from the menu, Privacy first", M.open({ p: pf }), ["Tab", "Tab", "Down", "Tab", "Tab"], { focus: "protection.mode", on: "privacy-first", cat: "privacy", mode: "privacy-first" }, "The search field, the button under it, the list of categories, the button under the list, the first setting. Focus lands on the mode that is on (EO4)"],
@@ -471,7 +500,7 @@ section("Section 10.3: runs");
     ["The same", at(M.open({ p: changed }), "put all back"), ["Enter", "Tab", "Enter", "Tab", "Enter"], { focus: "put all back", theme: "dark", said: STRINGS.reset_undone }, "\"Undo\" is the next stop, and gives back what was there (ER8)"],
     ["On \"Cookies and site data when you close the browser\", User-friendly", at(M.open({ p: uf, at: "Change mode" }), "site_data.clear_on_close", "off"), ["Space", "Down", "Enter"], { focus: "question: Cancel", question: true, mode: "user-friendly", close: "off" }, "Deleting at close, turned on by hand, asks first as the switch of the mode does (EP4)"],
     ["The same", at(M.open({ p: uf, at: "Change mode" }), "site_data.clear_on_close", "off"), ["Space", "Down", "Enter", "Tab", "Enter"], { focus: "site_data.clear_on_close", on: "on", mode: "user-friendly", close: "on" }, "The answer that turns it on; the setting then carries the mark \"Changed by you\""],
-    ["Opened with \"Open settings\"; the file fixes the lists' switch", M.open({ p: fixed, at: "Open settings" }), ["Tab", "Tab", "Space"], { focus: "blocking.update_lists", said: STRINGS.fixed_line, lists: "on" }, "A fixed switch takes focus, does not change, and says why (EA4)"],
+    ["Opened with \"Open settings\"; the file fixes the lists' switch", M.open({ p: fixed, at: "Open settings" }), ["Tab", "Tab", "Space"], { focus: "blocking.update_lists", said: STRINGS.fixed_line, lists: "off" }, "A fixed switch takes focus, does not change, and says why (EA4)"],
     ["Dark colours and suggestions were chosen", at(M.open({ p: changed }), "put all back"), ["Enter", "Escape"], { focus: "put all back", theme: "dark", undo: false }, "Escape in the question is \"Cancel\": nothing is put back, and there is nothing to undo (EO6)"],
     ["The same", at(M.open({ p: changed }), "put all back"), ["Enter", "Enter"], { focus: "put all back", theme: "dark", undo: false }, "Enter on \"Cancel\", where focus starts, does the same"],
     ["The same", at(M.open({ p: changed }), "put all back"), ["Enter", "Tab", "Enter", "Tab", "Tab", "Tab", "Tab", "Tab", "Space", "Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"], { focus: "put all back", theme: "system", undo: false }, "After the settings were put back, the switch of the new tab page is turned: \"Undo\" is gone, and Shift+Tab passes where it stood (ER8)"],
@@ -653,10 +682,22 @@ for (const [button, cat, focus] of [["Change mode", "privacy", "protection.mode"
 }
 // EE4: the usual values, written down a second time, so that a slip in the tree shows.
 const USUAL = {
-  "startup.open": "new_tab", "new_tab.blocked_count": "on", "blocking.enabled": "on", "blocking.update_lists": "on", "search.engine": "qwant", "search.suggestions": "off",
+  "startup.open": "new_tab", "new_tab.blocked_count": "on", "blocking.enabled": "on", "blocking.update_lists": "off", "search.engine": "qwant", "search.suggestions": "off",
   "appearance.theme": "system", "appearance.text_size": "100", "appearance.bookmarks_bar": "new_tab", "accessibility.motion": "system", "accessibility.strong_focus": "off",
-  "accessibility.contrast": "system", "accessibility.zoom": "100", "updates.automatic": "on", "permissions.take_back_after_weeks": "8",
+  "accessibility.contrast": "system", "accessibility.zoom": "100", "updates.automatic": "off", "permissions.take_back_after_weeks": "8",
 };
+// The two checks: a new profile has them as a release made today has them, and a profile of another release as that release had them.
+for (const mode of MODES) {
+  for (const id of M.FIXABLE) {
+    if (M.inForce(M.profile({ mode }), id) !== TODAY[id]) problems.push(`${id}: a new profile in ${mode} does not start with it as a release made today has it`);
+    for (const made of [BOTH_ON, UPDATES_ON, LISTS_ON, TODAY]) {
+      const p = M.profile({ mode, made });
+      if (M.inForce(p, id) !== made[id] || M.usualIn(p, M.item(id)) !== made[id]) problems.push(`${id}: a profile does not hold the default of the release that made it`);
+      if (M.changedByYou(p).length > 0) problems.push(`${id}: a profile in which nothing was changed carries a mark`);
+    }
+    if (M.usualIn(M.profile({ mode, older: true, made: BOTH_ON }), M.item(id)) !== "off") problems.push(`${id}: its usual value is not off in a profile that is older than the checks`);
+  }
+}
 for (const [id, value] of Object.entries(USUAL)) for (const mode of MODES) if (M.usual(M.item(id), mode) !== value) problems.push(`${id}: its usual value in ${mode} is ${M.usual(M.item(id), mode)}, and this file says ${value}`);
 // ER6: which settings wait for the box.
 const UNDER_THE_BOX = ["appearance.text_size", "accessibility.motion", "accessibility.strong_focus", "accessibility.contrast", "accessibility.zoom"];
@@ -686,6 +727,66 @@ if (!same(M.SETTINGS.filter((e) => e.back === "access").map((e) => e.id), UNDER_
   if (M.stops({ ...M.open({ p: managed }), cat: "about" }).includes("check now")) problems.push("\"Check now\" is a stop where the file fixes updates to off");
   if (!M.stops({ ...M.open(), cat: "about" }).includes("check now")) problems.push("\"Check now\" is no stop in an ordinary copy");
   for (const word of ["phase", "fingerprinting", "protected", "video", "reset", "strict"]) if (M.search(word).found.some((e) => e.hidden)) problems.push(`"${word}" finds a thing that no build shows`);
+}
+// EA9, in a new profile of a release made today: the file's "on" is not in force, its "off" is, and the person can still turn the check on.
+{
+  const p = M.profile({ fixed: { "updates.automatic": "on", "blocking.update_lists": "off" } });
+  if (M.inForce(p, "updates.automatic") !== "off") problems.push("the file turned a check on that is off by default in a new profile");
+  if (!("blocking.update_lists" in p.fixed) || "updates.automatic" in p.fixed) problems.push("in a new profile the file does not fix exactly what it sets to off");
+  if (M.change(p, "updates.automatic", "on").ok === false) problems.push("in a new profile the person cannot turn on a check that the file says \"on\" for");
+  const allowed = M.profile({ made: BOTH_ON, own: { "updates.automatic": "off" }, fixed: { "updates.automatic": "on" } });
+  if (M.inForce(allowed, "updates.automatic") !== "on" || !("updates.automatic" in allowed.fixed)) problems.push("the file's \"on\" is not in force for a check that is on by default");
+}
+// The line for "off" stands under a check that is off, and not under one that is on; where the file fixes updates to off, its own line stands there.
+{
+  const lines = (id, p) => M.drawItem(M.item(id), p, FACTS).join("\n").replace(/\s+/g, " ");
+  const flat = (words) => words.replace(/\s+/g, " ");
+  if (!lines("updates.automatic", M.profile()).includes(flat(M.ownText("updates_off")))) problems.push("the line for \"off\" is not drawn under the switch for updates while it is off");
+  if (!lines("blocking.update_lists", M.profile()).includes("Ads and trackers that are newer than 2 March 2027 may not be blocked.")) problems.push("the line for \"off\" is not drawn under the switch for the lists while it is off");
+  if (lines("updates.automatic", M.profile({ own: { "updates.automatic": "on" } })).includes(flat(M.ownText("updates_off")))) problems.push("the line for \"off\" is drawn under a switch that is on");
+  const managedDrawn = lines("updates.automatic", M.profile({ fixed: { "updates.automatic": "off" } }));
+  if (!managedDrawn.includes(STRINGS.fixed_no_check) || managedDrawn.includes(flat(M.ownText("updates_off")))) problems.push("where the file fixes updates to off, the line of EA4 does not stand in the place of the line for \"off\"");
+}
+// What the sweeps do not reach, each with its expectation written here.
+{
+  // EE9, EU6: a check that its person turned on where it is off by default carries the mark, and only it.
+  for (const id of M.FIXABLE) {
+    const marks = M.changedByYou(M.profile({ own: { [id]: "on" } }));
+    if (marks.length !== 1 || marks[0] !== id) problems.push(`${id}: turned on by its person in a new profile, and the marks are ${JSON.stringify(marks)}`);
+  }
+  // EE4, EE5: in a profile made with a check on, its person can turn it off, the mark comes, and turning it on again takes the mark away.
+  for (const id of M.FIXABLE) {
+    const turnedOff = M.change(M.profile({ made: BOTH_ON }), id, "off").after;
+    if (M.inForce(turnedOff, id) !== "off" || !M.changedByYou(turnedOff).includes(id)) problems.push(`${id}: in a profile made with it on, turning it off does not turn it off, or leaves no mark`);
+    const onAgain = M.change(turnedOff, id, "on").after;
+    if (M.inForce(onAgain, id) !== "on" || M.changedByYou(onAgain).length !== 0) problems.push(`${id}: in a profile made with it on, turning it on again does not turn it on, or leaves a mark`);
+    if (M.inForce(M.change(M.profile(), id, "on").after, id) !== "on") problems.push(`${id}: in a new profile, turning it on does not turn it on`);
+  }
+  // The line for "off" stands under each of the two only while it is off; the line of EA4 only under the switch for updates.
+  const words = (id, p) => M.drawItem(M.item(id), p, FACTS).join("\n").replace(/\s+/g, " ");
+  const LISTS_OFF_LINE = "Ads and trackers that are newer than 2 March 2027 may not be blocked.";
+  if (words("blocking.update_lists", M.profile({ own: { "blocking.update_lists": "on" } })).includes(LISTS_OFF_LINE)) problems.push("the line for \"off\" is drawn under the lists' switch while it is on");
+  const listsFixed = words("blocking.update_lists", M.profile({ fixed: { "blocking.update_lists": "off" } }));
+  if (!listsFixed.includes(LISTS_OFF_LINE) || listsFixed.includes(STRINGS.fixed_no_check)) problems.push("where the file fixes the lists to off, their line for \"off\" is missing, or the line of the switch for updates stands there");
+  // EA9: an entry "on" that is not in force shows nowhere: not under the switch, not under About, not in the search.
+  const notInForce = M.profile({ fixed: BOTH_ON });
+  for (const id of M.FIXABLE) if (words(id, notInForce).includes(STRINGS.fixed_line)) problems.push(`${id}: the file's "on" is not in force, and the switch says that it is fixed`);
+  const shown = M.checksView(notInForce);
+  if (/fixed/.test(shown.about) || /fixed/.test(shown.lists)) problems.push("the file's \"on\" is not in force, and About or the lists' switch is shown as fixed");
+  if (M.search("administrator", notInForce).found.length !== 0) problems.push("the file's \"on\" is not in force, and \"administrator\" finds a setting");
+  if (M.search("administrator", M.profile({ fixed: { "updates.automatic": "off" } })).found.map((entry) => entry.id).join() !== "updates.automatic") problems.push("\"administrator\" does not find the one setting that the file fixes");
+  // Section 9: no profile but one that is older than the checks gets the view, whatever its release had.
+  for (const made of [TODAY, BOTH_ON, UPDATES_ON, LISTS_ON]) if (M.startWithChecks(M.profile({ made })).view !== "none") problems.push("a new profile is shown the view of section 9");
+  // A copy that someone else updates has one switch: the sentence of EU6 names the lists alone, and the switch it does not show carries no mark.
+  const packagedPlan = M.plan(M.profile({ packaged: true, own: { "appearance.theme": "dark" } }));
+  if (!packagedPlan.notes.includes(STRINGS.reset_check_lists) || packagedPlan.notes.includes(STRINGS.reset_checks)) problems.push("in a copy that someone else updates, the question speaks of two checks");
+  if (M.changedByYou(M.profile({ packaged: true, own: { "updates.automatic": "on" } })).length !== 0) problems.push("in a copy that someone else updates, the switch for updates, which is not shown, carries a mark");
+  // EU6: a check that the file fixes is not one that "stays as you set it".
+  const THREE = [STRINGS.reset_checks, STRINGS.reset_check_updates, STRINGS.reset_check_lists];
+  const bothFixed = M.plan(M.profile({ fixed: { "updates.automatic": "off", "blocking.update_lists": "off" }, own: { "appearance.theme": "dark" } }));
+  if (THREE.some((line) => bothFixed.notes.includes(line))) problems.push("the file fixes both checks, and the question says that they stay as the person set them");
+  const oneFixed = M.plan(M.profile({ fixed: { "updates.automatic": "off" }, own: { "appearance.theme": "dark" } }));
+  if (!oneFixed.notes.includes(STRINGS.reset_check_lists) || oneFixed.notes.includes(STRINGS.reset_checks)) problems.push("the file fixes updates to off, and the question does not name the lists alone");
 }
 // EA9: in a profile that is older than the checks, the file's "on" is not in force, and its "off" is.
 {

@@ -127,7 +127,7 @@ Put all settings back  [button, under the list of categories]
 | `site_data.keep_for_sites` | Sites to keep (list) | Cookies and site data of these sites are kept when the rest is deleted at close; what other sites shown inside them have stored is not. | empty | empty | Nothing to the makers. On a later visit a site on the list gets its own cookies back | [the first-run screen](../first-run.md#81-the-rules), rule FC8 |
 | `blocking.enabled` | Block ads and trackers (switch) | Requests to known advertising and tracking services are not sent, except on the sites listed below. | `on`: On | `on`: On | On: nothing because of the setting; a blocked request is not sent. Off: requests to advertising and tracking services are sent to those services, as in a browser without blocking | [the site button](site-button.md#13-settings-this-specification-needs), section 13, and "Open settings" in its section 5.4. Shown when the browser has a blocker |
 | `blocking.off_for_sites` | Sites where blocking is off (list) | On these sites nothing is blocked, so their advertising and tracking services are contacted; you turned blocking off for them in the panel of the site button. | empty | empty | Nothing to the makers. On the sites of the list, requests to advertising and tracking services are sent to those services | [the site button](site-button.md#71-the-rules), rule SW9 and section 13. Shown when the browser has a blocker |
-| `blocking.update_lists` | Keep the blocking lists up to date (switch) | The note `lists_note` of own requests, three sentences, as it stands there | `on`: On | `on`: On | On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing | [own requests](../own-requests.md#91-the-rules), rules UO1 to UO5 and section 10.2. Shown when the browser has a blocker |
+| `blocking.update_lists` | Keep the blocking lists up to date (switch) | The note `lists_note` of own requests, three sentences, as it stands there | `off`: Off | `off`: Off | On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing | [own requests](../own-requests.md#91-the-rules), rules UO1 to UO5 and section 10.2. Shown when the browser has a blocker |
 | clear data | Clear data (button) | Deletes, now, what you choose in the question that opens. |  |  | Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded | [the UX direction](../ux-direction.md#59-settings), section 5.9, "what to clear and when". Shown when at least one of its boxes can be carried out (EP8) |
 | `permissions.location` | Use your location (choice) | Decides whether a site may ask to use your location; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
 | `permissions.camera` | Use your camera (choice) | Decides whether a site may ask to use your camera; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
@@ -164,7 +164,7 @@ Put all settings back  [button, under the list of categories]
 | --- | --- | --- | --- | --- | --- | --- |
 | the version | Version {version} (line) | None: the line states a fact. Under it, when they apply: `about_newest`, `about_waiting`, `about_last` and `about_failed` of own requests |  |  | Nothing | [own requests](../own-requests.md#101-about), section 10.1 and rule UV4 |
 | check now | Check now (button) | None of its own: the note of the switch under it says what a check sends |  |  | When pressed: the request for the index and, when there is a newer version, for it, and for newer lists while the lists' switch is on, to the makers' host, which sees the internet address and the time | [own requests](../own-requests.md#71-the-rules), rule UW6. Shown not in a copy that someone else updates (rule UO8 of own requests), and not where the file fixes updates to off (EA5) |
-| `updates.automatic` | Check for updates automatically (switch) | The note `updates_note` of own requests, four sentences, as it stands there | `on`: On | `on`: On | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed | [own requests](../own-requests.md#91-the-rules), rules UO1 to UO5 and section 10.1. Shown not in a copy that someone else updates (rule UO8 of own requests) |
+| `updates.automatic` | Check for updates automatically (switch) | The note `updates_note` of own requests, four sentences, as it stands there | `off`: Off | `off`: Off | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed | [own requests](../own-requests.md#91-the-rules), rules UO1 to UO5 and section 10.1. Shown not in a copy that someone else updates (rule UO8 of own requests) |
 | what is new | What is new in this version (button) | Lists what changed in this version; it comes with the browser, and opening it fetches nothing. |  |  | Nothing | [the UX direction](../ux-direction.md#512-updates-and-attention), section 5.12: "what changed is in About" |
 | the terms | Terms of use (button) | The terms of use of this browser, in every version, with the one you accepted marked. |  |  | Nothing | [the first-run screen](../first-run.md#52-the-rules), rules FN7 and FN13 |
 | the privacy notice | Privacy notice (button) | The privacy notice of this browser, in every version, with the one you were shown marked. |  |  | Nothing | [the first-run screen](../first-run.md#52-the-rules), rules FN7 and FN13 |
@@ -216,12 +216,14 @@ Put all settings back  [button, under the list of categories]
 |       panel of the site button.                                            |
 |       example.net                                               [ Remove ] |
 |       [ Remove all ]                                                       |
-|   Keep the blocking lists up to date                                [ On ] |
+|   Keep the blocking lists up to date                               [ Off ] |
 |       About once a day, this browser asks its makers' server for newer     |
 |       lists of ads and trackers to block. The request is the same from     |
 |       every copy of this browser and says nothing about you. The server    |
 |       sees the internet address it comes from, as every server does.       |
 |       Lists from 2 March 2027                                              |
+|       The lists are not being updated. Ads and trackers that are newer     |
+|       than 2 March 2027 may not be blocked.                                |
 |  What sites may ask for                                                    |
 |   Your answers to sites                                                    |
 |       Every site you have answered with "Always allow" or "Block", with    |
@@ -250,12 +252,14 @@ Put all settings back  [button, under the list of categories]
 |       This is the newest version.                                          |
 |       Last checked: today, 09:40                                           |
 |   [ Check now ]                                                            |
-|   Check for updates automatically                                   [ On ] |
+|   Check for updates automatically                                  [ Off ] |
 |       About once a day, this browser asks its makers' server whether there |
 |       is a newer version, and downloads it if there is. The question is    |
 |       the same from every copy of this browser and says nothing about you. |
 |       A download shows only which kind of computer it is for. The server   |
 |       sees the internet address it comes from, as every server does.       |
+|       Automatic checks are off. This browser learns of security fixes only |
+|       when you press "Check now".                                          |
 |   [ What is new in this version ]                                          |
 |       Lists what changed in this version; it comes with the browser, and   |
 |       opening it fetches nothing.                                          |
@@ -371,12 +375,14 @@ Put all settings back  [button, under the list of categories]
 |                                                                            |
 | Privacy and protection                                                     |
 |  Blocking ads and trackers                                                 |
-|   Keep the blocking lists up to date                                [ On ] |
+|   Keep the blocking lists up to date                               [ Off ] |
 |       About once a day, this browser asks its makers' server for newer     |
 |       lists of ads and trackers to block. The request is the same from     |
 |       every copy of this browser and says nothing about you. The server    |
 |       sees the internet address it comes from, as every server does.       |
 |       Lists from 2 March 2027                                              |
+|       The lists are not being updated. Ads and trackers that are newer     |
+|       than 2 March 2027 may not be blocked.                                |
 |                                                                            |
 | Search                                                                     |
 |  Search engine                                                             |
@@ -397,12 +403,14 @@ Put all settings back  [button, under the list of categories]
 | About                                                                      |
 |  This version                                                              |
 |   [ Check now ]                                                            |
-|   Check for updates automatically                                   [ On ] |
+|   Check for updates automatically                                  [ Off ] |
 |       About once a day, this browser asks its makers' server whether there |
 |       is a newer version, and downloads it if there is. The question is    |
 |       the same from every copy of this browser and says nothing about you. |
 |       A download shows only which kind of computer it is for. The server   |
 |       sees the internet address it comes from, as every server does.       |
+|       Automatic checks are off. This browser learns of security fixes only |
+|       when you press "Check now".                                          |
 +----------------------------------------------------------------------------+
 == Section 7.2: the question ==
 +----------------------------------------------------------------------------+
@@ -416,14 +424,13 @@ Put all settings back  [button, under the list of categories]
 |   Search engine: "Example Search" becomes "Qwant".                         |
 |       What you search for will be sent to Qwant.                           |
 |   Colours: "Dark" becomes "The same as the system".                        |
-|   Check for updates automatically: "Off" becomes "On".                     |
-|       This browser will again ask its makers' server about once a          |
-|       day whether there is a newer version.                                |
 |   Keyboard: 2 commands get their own keys back.                            |
 | [ ] Also put back the text size and the settings under Accessibility       |
 | Not touched: your protection mode (Privacy first), history, bookmarks,     |
 | downloads, passwords, cookies and what sites have stored, your answers to  |
 | sites, and the lists "Sites to keep" and "Sites where blocking is off".    |
+| The two checks under About and under Privacy and protection stay as you    |
+| set them.                                                                  |
 |                                              [ Cancel ]   [ Put all back ] |
 +----------------------------------------------------------------------------+
 == Section 7.3: putting back, worked ==
@@ -432,15 +439,17 @@ Put all settings back  [button, under the list of categories]
 | 1 | Nothing has been changed | no: "Nothing to put back: no setting has been changed." | nothing | nothing | not shown | No setting carries the mark. The mode is User-friendly |
 | 2 | User-friendly; the search engine is Example Search, colours are dark | yes | Search engine: "Example Search" becomes "Qwant". Colours: "Dark" becomes "The same as the system". | What you search for will be sent to Qwant. | not shown | No setting carries the mark. The mode is User-friendly |
 | 3 | Privacy first, with deleting at close turned off by hand | yes | Cookies and site data when you close the browser: "Kept" becomes "Deleted, except for sites you choose to keep". | Cookies and site data will again be deleted when you close the browser, and you will be signed out of every site that is not on "Sites to keep". | not shown | No setting carries the mark. The mode is Privacy first |
-| 4 | Both checks were turned off | yes | Keep the blocking lists up to date: "Off" becomes "On". Check for updates automatically: "Off" becomes "On". | This browser will again ask its makers' server about once a day for newer blocking lists. This browser will again ask its makers' server about once a day whether there is a newer version. | not shown | No setting carries the mark. The mode is User-friendly |
+| 4 | A profile of a release that has both checks on by default; both were turned off | yes | Keep the blocking lists up to date: "Off" becomes "On". Check for updates automatically: "Off" becomes "On". | This browser will again ask its makers' server about once a day for newer blocking lists. This browser will again ask its makers' server about once a day whether there is a newer version. | not shown | No setting carries the mark. The mode is User-friendly |
 | 5 | Zoom at 150%, a stronger focus outline, dark colours; the box is not ticked | yes | Colours: "Dark" becomes "The same as the system". | nothing | shown, not ticked | Still changed: `accessibility.strong_focus`, `accessibility.zoom`. The mode is User-friendly |
 | 6 | The same, with the box ticked | yes | Colours: "Dark" becomes "The same as the system". Stronger focus outline: "On" becomes "Off". Zoom for web pages: "150%" becomes "100%". | nothing | ticked | No setting carries the mark. The mode is User-friendly |
 | 7 | Only the text size was changed, to 150%; the box is not ticked | yes | nothing | nothing | shown, not ticked | Still changed: `appearance.text_size`. The mode is User-friendly |
-| 8 | The file fixes updates to off; the person turned the lists' switch off | yes | Keep the blocking lists up to date: "Off" becomes "On". | This browser will again ask its makers' server about once a day for newer blocking lists. | not shown | No setting carries the mark. The mode is User-friendly |
+| 8 | A profile of such a release; the file fixes updates to off, and the person turned the lists' switch off | yes | Keep the blocking lists up to date: "Off" becomes "On". | This browser will again ask its makers' server about once a day for newer blocking lists. | not shown | No setting carries the mark. The mode is User-friendly |
 | 9 | A profile that is older than the checks; the person turned updates on, and chose dark colours | yes | Colours: "Dark" becomes "The same as the system". | nothing | not shown | Still changed: `updates.automatic`. The mode is User-friendly |
 | 10 | Two commands have other keys | yes | Keyboard: 2 commands get their own keys back. | nothing | not shown | No setting carries the mark. The mode is User-friendly |
 | 11 | Three sites to keep, two sites where blocking is off, two answers; nothing else | no: "Nothing to put back: no setting has been changed." | nothing | nothing | not shown | No setting carries the mark. The mode is User-friendly; the lists are as they were |
 | 12 | A profile that is older than the checks; the person turned updates on, and nothing else | yes | nothing | nothing | not shown | Still changed: `updates.automatic`. The mode is User-friendly |
+| 13 | A new profile of a release made today; the person turned both checks on, and chose dark colours | yes | Colours: "Dark" becomes "The same as the system". | nothing | not shown | Still changed: `blocking.update_lists`, `updates.automatic`. The mode is User-friendly |
+| 14 | The same; the person turned updates on, and nothing else | yes | nothing | nothing | not shown | Still changed: `updates.automatic`. The mode is User-friendly |
 == Section 7.4: what it does with each thing ==
 | Thing | "Put all settings back" |
 | --- | --- |
@@ -455,7 +464,7 @@ Put all settings back  [button, under the list of categories]
 | `site_data.keep_for_sites` | Left alone |
 | `blocking.enabled` | Put back to its usual value |
 | `blocking.off_for_sites` | Left alone |
-| `blocking.update_lists` | Put back to on; left alone in a profile that is older than the checks (EU6), and where the file fixes it (EA7) |
+| `blocking.update_lists` | Left alone where it is off by default, as it is in every profile made today (EU6), and where the file fixes it (EA7); put back to on where it is on by default |
 | clear data | Nothing to put back |
 | `permissions.location` | Put back to its usual value |
 | `permissions.camera` | Put back to its usual value |
@@ -476,7 +485,7 @@ Put all settings back  [button, under the list of categories]
 | `accessibility.zoom` | Left alone, unless the box is ticked; then put back to its usual value |
 | the version | Nothing to put back |
 | check now | Nothing to put back |
-| `updates.automatic` | Put back to on; left alone in a profile that is older than the checks (EU6), and where the file fixes it (EA7) |
+| `updates.automatic` | Left alone where it is off by default, as it is in every profile made today (EU6), and where the file fixes it (EA7); put back to on where it is on by default |
 | what is new | Nothing to put back |
 | the terms | Nothing to put back |
 | the privacy notice | Nothing to put back |
@@ -485,18 +494,19 @@ Put all settings back  [button, under the list of categories]
 == Section 8.2: the file, worked ==
 | # | The file holds | Fixed | Not used | About shows | The switch for the lists | One check by itself asks for | "Check now" asks for |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | No file | nothing | nothing | the switch, on and "Check now" | the switch, on | O1, O2, O3 | O1, O2, O3 |
-| 2 | `{"updates.automatic": "on"}`; the person had turned updates off | `updates.automatic`: on | nothing | the switch, on, fixed and "Check now" | the switch, on | O1, O2, O3 | O1, O2, O3 |
-| 3 | `{"updates.automatic": "off"}` | `updates.automatic`: off | nothing | the switch, off, fixed and the line "This copy does not check for updates." in the place of the line for "off" | the switch, on | O1, O2 | there is no such button |
-| 4 | `{"blocking.update_lists": "off"}` | `blocking.update_lists`: off | nothing | the switch, on and "Check now" | the switch, off, fixed | O1, O3 | O1, O3 |
+| 1 | No file | nothing | nothing | the switch, off and "Check now" | the switch, off | no request | O1, O3 |
+| 2 | `{"updates.automatic": "on"}` | `updates.automatic`: on, not in force (EA9) | nothing | the switch, off and "Check now" | the switch, off | no request | O1, O3 |
+| 3 | `{"updates.automatic": "off"}` | `updates.automatic`: off | nothing | the switch, off, fixed and the line "This copy does not check for updates." in the place of the line for "off" | the switch, off | no request | there is no such button |
+| 4 | `{"blocking.update_lists": "off"}` | `blocking.update_lists`: off | nothing | the switch, off and "Check now" | the switch, off, fixed | no request | O1, O3 |
 | 5 | `{"updates.automatic": "off", "blocking.update_lists": "off"}` | `updates.automatic`: off, `blocking.update_lists`: off | nothing | the switch, off, fixed and the line "This copy does not check for updates." in the place of the line for "off" | the switch, off, fixed | no request | there is no such button |
-| 6 | `{"updates.automatic": "never", "search.suggestions": "on"}` | nothing | updates.automatic, search.suggestions | the switch, on and "Check now"; the line "An entry of the file fixed-settings.json is not used: updates.automatic."; the line "An entry of the file fixed-settings.json is not used: search.suggestions." | the switch, on | O1, O2, O3 | O1, O2, O3 |
-| 7 | `updates = off` | nothing | the whole file | the switch, on and "Check now"; the line "The file fixed-settings.json could not be read and is not used." | the switch, on | O1, O2, O3 | O1, O2, O3 |
-| 8 | `{"updates.automatic": "on"}`, in a copy that someone else updates | nothing | updates.automatic | "Updates for this copy come from where you installed it."; the line "An entry of the file fixed-settings.json is not used: updates.automatic." | the switch, on | O1, O2 | there is no such button |
+| 6 | `{"updates.automatic": "never", "search.suggestions": "on"}` | nothing | updates.automatic, search.suggestions | the switch, off and "Check now"; the line "An entry of the file fixed-settings.json is not used: updates.automatic."; the line "An entry of the file fixed-settings.json is not used: search.suggestions." | the switch, off | no request | O1, O3 |
+| 7 | `updates = off` | nothing | the whole file | the switch, off and "Check now"; the line "The file fixed-settings.json could not be read and is not used." | the switch, off | no request | O1, O3 |
+| 8 | `{"updates.automatic": "on"}`, in a copy that someone else updates | nothing | updates.automatic | "Updates for this copy come from where you installed it."; the line "An entry of the file fixed-settings.json is not used: updates.automatic." | the switch, off | no request | there is no such button |
+| 9 | `{"updates.automatic": "on"}`, in a profile of a release that has both checks on by default; the person had turned updates off | `updates.automatic`: on | nothing | the switch, on, fixed and "Check now" | the switch, on | O1, O2, O3 | O1, O2, O3 |
 == Section 9.2: profiles, worked ==
 | # | The profile | At this start | Updates | The lists | Why |
 | --- | --- | --- | --- | --- | --- |
-| 1 | A new profile | nothing is shown | on | on | A new profile: both checks are on from the start (rule UO2 of own requests) |
+| 1 | A new profile | nothing is shown | off | off | A new profile: each check is as the release has it, and the welcome page asks about one that is off (rules UO2 and UO7 of own requests) |
 | 2 | A profile made by a version without the checks; the first start of a version that has them | the view, in a tab in front | off | off | The first start of a version with the checks, in a profile that is older than they are (EU3) |
 | 3 | The same, started with an address | the view, in a tab behind the page that was asked for | off | off | The first start of a version with the checks, in a profile that is older than they are (EU3) |
 | 4 | The same profile, at a later start; the person closed the view without turning anything on | nothing is shown | off | off | The view was shown once, and is not shown again (EU5) |
@@ -542,7 +552,7 @@ Put all settings back  [button, under the list of categories]
 | `connections.https_only` | `off`, `on` | `off` | `on` | the first-run screen, section 15 |
 | `fingerprinting.protection` | `standard`, `strict` | `standard` | `strict` | the first-run screen, section 15 |
 | `blocking.enabled` | `on`, `off` | `on` | `on` | the site button, section 13 |
-| `blocking.update_lists` | `on`, `off` | `on` | `on` | own requests, section 14 |
+| `blocking.update_lists` | `on`, `off` | `off` | `off` | own requests, section 14 |
 | `permissions.location` | `ask`, `block` | `ask` | `ask` | permission prompts, section 16 |
 | `permissions.camera` | `ask`, `block` | `ask` | `ask` | permission prompts, section 16 |
 | `permissions.microphone` | `ask`, `block` | `ask` | `ask` | permission prompts, section 16 |
@@ -559,7 +569,7 @@ Put all settings back  [button, under the list of categories]
 | `accessibility.strong_focus` | `off`, `on` | `off` | `off` | this document |
 | `accessibility.contrast` | `system`, `high` | `system` | `system` | this document |
 | `accessibility.zoom` | `50`, `67`, `75`, `80`, `90`, `100`, `110`, `125`, `150`, `175`, `200`, `250`, `300` | `100` | `100` | this document |
-| `updates.automatic` | `on`, `off` | `on` | `on` | own requests, section 14 |
+| `updates.automatic` | `on`, `off` | `off` | `off` | own requests, section 14 |
 | `site_data.keep_for_sites` | a list | empty | empty | the first-run screen, section 15 |
 | `blocking.off_for_sites` | a list | empty | empty | the site button, section 13 |
 | the answers | a list | empty | empty | permission prompts, section 16 |
@@ -730,7 +740,7 @@ Put all settings back  [button, under the list of categories]
 | `reset_button` | Put all settings back | Under the list of categories (ER2) |
 | `reset_q_heading` | Put all settings back? | The question (ER4) |
 | `reset_q_changes` | These settings will change: | Above the rows of the question |
-| `reset_q_none` | No other setting has been changed. | In the place of the rows, when the question lists nothing: only settings of the box were changed, or only a check in a profile that is older than the checks |
+| `reset_q_none` | No other setting has been changed. | In the place of the rows, when the question lists nothing: only settings of the box were changed, or only a check that is off by default (EU6) |
 | `reset_row` | {name}: "{from}" becomes "{to}". | One row for each setting that will change |
 | `reset_keys` | Keyboard: {n} commands get their own keys back. | One row for all keys that were changed |
 | `reset_warn_close` | Cookies and site data will again be deleted when you close the browser, and you will be signed out of every site that is not on "Sites to keep". | Under the row of `site_data.clear_on_close`, when it goes back to deleting |
@@ -741,7 +751,9 @@ Put all settings back  [button, under the list of categories]
 | `reset_box` | Also put back the text size and the settings under Accessibility | A box, not ticked, when one of those settings has been changed (ER6) |
 | `reset_untouched` | Not touched: your protection mode ({mode}), history, bookmarks, downloads, passwords, cookies and what sites have stored, your answers to sites, and the lists "Sites to keep" and "Sites where blocking is off". | Under the rows, always |
 | `reset_fixed` | Settings that are fixed in the file fixed-settings.json stay as they are. | Under that, when the file fixes a setting |
-| `reset_checks` | The two checks under About and under Privacy and protection stay as you set them. | Under that, in a profile that is older than the checks (EU6) |
+| `reset_checks` | The two checks under About and under Privacy and protection stay as you set them. | Under that, where both checks are off by default in this profile, shown in this copy and not fixed by the file (EU6) |
+| `reset_check_updates` | The check for updates under About stays as you set it. | In its place, where that holds of the check for updates alone (EU6) |
+| `reset_check_lists` | The updating of the blocking lists under Privacy and protection stays as you set it. | In its place, where that holds of the updating of the lists alone, as in a copy that has no switch for updates (EU6) |
 | `reset_yes` | Put all back | The answer that puts back |
 | `reset_nothing` | Nothing to put back: no setting has been changed. | Said, and shown beside the button, when nothing has been changed (ER7) |
 | `reset_done` | The settings were put back. | Shown beside the button and said, afterwards |
@@ -821,12 +833,12 @@ Put all settings back  [button, under the list of categories]
 10 worked key changes
 462 key changes tried in the sweep
 23 worked searches
-12 worked resets
-13872 profiles in the sweep of resets
-8 worked files
+14 worked resets
+51840 profiles in the sweep of resets
+9 worked files
 8 worked profiles
 18 worked runs of keys
-192 strings of this document
+194 strings of this document
 52 strings taken from the other specifications
 7 categories
 25 settings that are shown
