@@ -44,6 +44,12 @@ window = [
 # Passed on to the engine by `./mach build --use-crown`, as for servoshell.
 crown = ["window", "servo/crown"]
 
+# Audio and video through GStreamer, for testing media on one's own machine (docs/building.md,
+# "Building with GStreamer"). It is off by default and is left off in every build that is
+# published: a published build carries no GStreamer, as decided on issue #191 (docs/licences-native.md,
+# section 4). Without it the engine has the dummy media backend, and `canPlayType` answers "".
+media-gstreamer = ["servo?/media-gstreamer"]
+
 [dependencies]
 # The tree the window describes itself with (`src/access.rs`). AccessKit is what Servo describes
 # each page with, so the tree and the page's trees are the same version: no second copy.
@@ -83,7 +89,6 @@ servo = { workspace = true, optional = true, features = [
     "geolocation",
     "harfrust",
     "js_jit",
-    "media-gstreamer",
     "multiprocess",
     "skrifa_backend",
     "testbinding",

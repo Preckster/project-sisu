@@ -6,13 +6,13 @@
 
 # Native libraries: what travels with a build, and under which licence
 
-Issue #191, from the licence review (#173). The licence page of a build is made from Rust crates ([licences.md](licences.md), `etc/about.hbs`). This page lists the rest: every library that is **not** a Rust crate and that is either copied beside the programs or compiled into them. For each one it says the version, the licence, where the licence text is, and how a published build gives its notice. It ends with the decision about GStreamer ([section 4](#4-gstreamer-what-to-do)).
+Issue #191, from the licence review (#173). The licence page of a build is made from Rust crates ([licences.md](licences.md), `etc/about.hbs`). This page lists the rest: every library that is **not** a Rust crate and that is either copied beside the programs or compiled into them. For each one it says the version, the licence, where the licence text is, and how a published build gives its notice. It ends with the decision about GStreamer ([section 4](#4-gstreamer-the-decision)): published builds are made without it, so the Windows download holds five DLLs.
 
 The releasing steps ([releasing.md](releasing.md), step 4) hold this page to a rule: each library of a package has its place here. Each file name is written out in full in the tables, so that `unzip -Z1 <zip> | grep -i '\.dll$'` can be read against them.
 
 **What this page covers and does not cover**
 
-- **Covered:** the Windows download (x86-64) and the Linux build (x86-64, glibc), for the programs `preck-shell` and `servoshell`, in their default build (`./mach build`, `./mach build -p preck-shell`). Features that are off by default are not covered: the `boa` feature in particular replaces SpiderMonkey, and has not been looked at for this page.
+- **Covered:** the Windows download (x86-64) and the Linux build (x86-64, glibc), for the programs `preck-shell` and `servoshell`, as a published build is made: `--media-stack dummy`, without GStreamer (`.\mach build --media-stack dummy`, and `./mach build -p preck-shell`, whose `media-gstreamer` feature is off unless it is asked for). A build for local media testing, with GStreamer ([building.md](building.md#building-with-gstreamer)), is not published and is not covered; [section 4](#4-gstreamer-the-decision) says what it would carry. Features that are off by default are not covered: the `boa` feature in particular replaces SpiderMonkey, and has not been looked at for this page.
 - **Not covered:** the crates (the licence page and the `Dependencies` check, [checks.md](checks.md#dependencies)); Servo's own files and ours ([licences.md](licences.md)); what the build needs only while it is being made (the C and C++ compilers, `libclang` for `bindgen`, CMake, NASM, Python, the Windows SDK): none of it is in a package. macOS is not built; [section 3](#3-macos).
 - **Checked against:** the Windows files of two real downloads, the test build of commit `4d5f3b8` (a debug build, artefact `windows-test-build-4d5f3b8…`) and the published test release `v0.2.0-rc.1` (a release build): 91 DLLs, and the same 91 in both. The linked code against `Cargo.lock` of `dev` at `b5ce8a5` (`cargo tree` ran in the build container on a tree whose `Cargo.lock` is that of `dev` a few commits earlier, with one line of difference) (for both targets: which crates have a `links` key or a C or C++ build step), against the sources of those crates, and against the object files that a Linux debug build made from them. The Linux libraries against `readelf` and `ldd` of a debug build in the team's container (Debian 13). 11 December 2026.
 
@@ -25,80 +25,21 @@ The releasing steps ([releasing.md](releasing.md), step 4) hold this page to a r
 | `LICENSE`, `SOURCE.txt`, `README.txt` in the zip | The licence of the programs, the commit that was built with the address of its source, and a pointer to `licences\index.txt`. | The programs; source of the whole build |
 | This repository, at the commit named in `SOURCE.txt` | The source of the programs and of `Cargo.lock`, which names the exact version of each crate, so also of the C and C++ code that is inside the crates. | All code linked into the programs |
 
-Where a licence asks for more than a notice (the LGPL, [section 4](#4-gstreamer-what-to-do)), that section says what is done and what is not.
+Where a licence asks for more than a notice (the LGPL), no published build is under it any more: the Windows download carries no LGPL library ([section 4](#4-gstreamer-the-decision)).
 
 ## 1. Windows (x86-64)
 
 ### 1.1 Files beside the programs
 
-`./mach build` copies these beside the programs: ANGLE's two DLLs (`copy_windows_dlls_to_build_directory` in `python/servo/build_commands.py`), GStreamer's DLLs (the lists in `python/servo/gstreamer.py` and `components/servo/gstreamer_plugin_lists/`, from the GStreamer 1.22.8 build that the Servo project keeps in `servo-build-deps`), and Microsoft's runtime DLLs. The DLLs of the package are the same 91 files in a debug and in a release download. Every one is a separate file that a person can replace.
+The files in this section are the ones in the Windows download of a published build: the program's own DLLs, and nothing of GStreamer (section 4). `.\mach build --media-stack dummy` copies these beside the programs: ANGLE's two DLLs (`copy_windows_dlls_to_build_directory` in `python/servo/build_commands.py`) and Microsoft's runtime DLLs. With that flag it does not run `package_gstreamer_dlls`, which copied 86 more. The download is therefore **five DLLs**, in a debug and in a release build, and `etc/ci/collect-windows-build.ps1` fails the download if any other DLL is in it. `docs/third-party-licences/windows-build/index.txt` has one line for each row of this table, and the same names. Every DLL is a separate file that a person can replace.
 
-Versions are those the DLL itself reports (read with `strings`), except where the table says "recipe": then the version is the one in Cerbero's recipe for the tag 1.22.8 and has not been read from the DLL. "Text" is a file in `licences\`.
+"Text" is a file in `licences\`. The versions are read from the sources (ANGLE) or are those of the build machine (Microsoft).
 
 | Library | Version | Files | Licence | Text | Source |
 | --- | --- | --- | --- | --- | --- |
-| GStreamer libraries (21) | 1.22.8 | `gstapp-1.0-0.dll`, `gstaudio-1.0-0.dll`, `gstbase-1.0-0.dll`, `gstcodecparsers-1.0-0.dll`, `gstcontroller-1.0-0.dll`, `gstfft-1.0-0.dll`, `gstgl-1.0-0.dll`, `gstnet-1.0-0.dll`, `gstpbutils-1.0-0.dll`, `gstplay-1.0-0.dll`, `gstplayer-1.0-0.dll`, `gstreamer-1.0-0.dll`, `gstriff-1.0-0.dll`, `gstrtp-1.0-0.dll`, `gstrtsp-1.0-0.dll`, `gstsctp-1.0-0.dll`, `gstsdp-1.0-0.dll`, `gsttag-1.0-0.dll`, `gstvideo-1.0-0.dll`, `gstwebrtc-1.0-0.dll`, `gstwebrtcnice-1.0-0.dll` | LGPL 2.1 or later | `GStreamer-COPYING.txt` | gstreamer.freedesktop.org/src (gstreamer, gst-plugins-base, gst-plugins-good, gst-plugins-bad, gst-libav) |
-| GStreamer plug-ins (36) | 1.22.8 | See the next table | LGPL 2.1 or later; `gstdtls.dll` is BSD (2-clause) | `GStreamer-COPYING.txt`; none for `gstdtls.dll`'s own BSD notice (see [section 4](#4-gstreamer-what-to-do)) | as above |
-| FFmpeg (5) | 5.0.3 (libavcodec 59.18.100); built with `--disable-nonfree --disable-version3` and without `--enable-gpl`, so LGPL 2.1 or later (each DLL reports "LGPL version 2.1 or later") | `avcodec-59.dll`, `avfilter-8.dll`, `avformat-59.dll`, `avutil-57.dll`, `swresample-4.dll` | LGPL 2.1 or later | `FFmpeg-COPYING.LGPLv2.1.txt` | ffmpeg.org/releases (5.0.3) |
-| GLib (4) | 2.74.4 (recipe) | `glib-2.0-0.dll`, `gio-2.0-0.dll`, `gmodule-2.0-0.dll`, `gobject-2.0-0.dll` | LGPL 2.1 or later | `LGPL-2.1.txt` | download.gnome.org/sources/glib/2.74 |
-| GNU gettext, libintl | not read from the DLL | `intl-8.dll` | LGPL 2.1 or later | `LGPL-2.1.txt` | ftp.gnu.org/gnu/gettext |
-| libnice | 0.1.21 (recipe) | `nice-10.dll` | LGPL 2.1 or later (also offered under the MPL 1.1) | `LGPL-2.1.txt` | nice.freedesktop.org/releases |
-| OpenSSL | 1.1.1s, 1 November 2022 | `libssl-1_1-x64.dll`, `libcrypto-1_1-x64.dll` | OpenSSL licence and original SSLeay licence | `OpenSSL-1.1.1-LICENSE.txt` | github.com/openssl/openssl, tag `OpenSSL_1_1_1s` |
-| libffi | not read from the DLL | `ffi-7.dll` | MIT | `libffi-LICENSE.txt` | github.com/libffi/libffi |
-| bzip2 | 1.0.8 (recipe) | `bz2.dll` | BSD-style | `bzip2-LICENSE.txt` | sourceware.org/bzip2 |
-| Graphene | 1.10.8 (recipe) | `graphene-1.0-0.dll` | MIT | `graphene-LICENSE.txt` | github.com/ebassi/graphene |
-| libjpeg-turbo | 1.5.3 | `libjpeg-8.dll` | BSD-style (the IJG licence, BSD 3-clause and the zlib licence) | `libjpeg-turbo-LICENSE.txt` | libjpeg-turbo.org |
-| libogg | 1.3.5 (recipe) | `libogg-0.dll` | BSD 3-clause | `libogg-COPYING.txt` | xiph.org/downloads |
-| libvorbis | 1.3.6 | `libvorbis-0.dll`, `libvorbisenc-2.dll` | BSD 3-clause | `libvorbis-COPYING.txt` | xiph.org/downloads |
-| libtheora | 1.1.1 (recipe) | `theora-0.dll`, `theoradec-1.dll`, `theoraenc-1.dll` | BSD 3-clause | `libtheora-COPYING.txt` | xiph.org/downloads |
-| Opus | 1.3.1 | `opus-0.dll` | BSD 3-clause | `opus-COPYING.txt` | opus-codec.org/downloads |
-| Orc | 0.4.34 | `orc-0.4-0.dll` | BSD 2-clause | `orc-COPYING.txt` | gstreamer.freedesktop.org/src/orc |
-| PCRE2 | 10.42 | `pcre2-8-0.dll` | BSD | `pcre2-LICENCE.txt` | github.com/PCRE2Project/pcre2 |
-| libpng | 1.6.37 | `libpng16-16.dll` | PNG Reference Library licence | `libpng-LICENSE.txt` | libpng.org |
-| zlib | 1.2.12 | `z-1.dll` | zlib licence | `zlib-LICENSE.txt` | zlib.net/fossils |
-| winpthreads (mingw-w64) | not read from the DLL | `libwinpthread-1.dll` | MIT | `winpthreads-COPYING.txt` | mingw-w64.org |
 | ANGLE | the ANGLE sources of Firefox 153.3.0 ESR (commit `861fdeb0d32f`), built by the `mozangle` crate 0.7.1 | `libEGL.dll`, `libGLESv2.dll` | BSD 3-clause | `ANGLE-LICENSE.txt` | github.com/servo/mozangle and chromium.googlesource.com/angle/angle |
 | Microsoft Visual C++ runtime | the one of the Visual Studio 2022 on the build machine; not read from the DLLs | `msvcp140.dll`, `vcruntime140.dll` | Microsoft's terms for redistributable code | `Microsoft-VC-Redist.txt` (a pointer only: see [section 5](#5-what-is-not-settled)) | Microsoft |
 | Universal C runtime, forwarder | the one of the Windows SDK on the build machine | `api-ms-win-crt-runtime-l1-1-0.dll` | Microsoft's terms for redistributable code | `Microsoft-VC-Redist.txt` | Microsoft |
-
-The plug-ins, the licence each states in its own plug-in descriptor (read with `strings`), and what each is for. They come from the GStreamer modules `gstreamer`, `gst-plugins-base`, `gst-plugins-good` and `gst-plugins-bad`, except `gstlibav.dll` (`gst-libav`) and `gstnice.dll` (libnice); which module holds which plug-in has not been checked one by one.
-
-| File | What it does | Licence |
-| --- | --- | --- |
-| `gstapp.dll` | Lets the program feed data into, and take data out of, a pipeline | LGPL |
-| `gstaudiobuffersplit.dll` | Cuts audio into equal buffers | LGPL |
-| `gstaudioconvert.dll` | Converts the sample format of audio | LGPL |
-| `gstaudiofx.dll` | Audio effects | LGPL |
-| `gstaudioparsers.dll` | Reads the frames of AAC, MP3, AC-3 and other audio | LGPL |
-| `gstaudioresample.dll` | Changes the sample rate of audio | LGPL |
-| `gstautodetect.dll` | Picks the audio and video output | LGPL |
-| `gstcoreelements.dll` | The basic elements (queues, tees, file source) | LGPL |
-| `gstdeinterlace.dll` | Removes interlacing from video | LGPL |
-| `gstdtls.dll` | DTLS encryption for WebRTC; uses OpenSSL | BSD 2-clause (Ericsson AB, 2014) |
-| `gstgio.dll` | Reads and writes through GIO | LGPL |
-| `gstid3demux.dll`, `gstid3tag.dll` | Read and write ID3 tags | LGPL |
-| `gstinterleave.dll` | Joins and splits audio channels | LGPL |
-| `gstisomp4.dll` | MP4 and QuickTime files | LGPL |
-| `gstlibav.dll` | Audio and video decoders and encoders of FFmpeg: H.264, H.265, AAC, MP3 and many more | LGPL (from `gst-libav`, with FFmpeg's LGPL) |
-| `gstmatroska.dll` | Matroska and WebM files | LGPL |
-| `gstnice.dll` | ICE connection set-up for WebRTC, with libnice | LGPL |
-| `gstogg.dll` | Ogg files | LGPL |
-| `gstopengl.dll` | Video through OpenGL | LGPL |
-| `gstopus.dll` | Opus audio, with libopus | LGPL |
-| `gstplayback.dll` | `playbin` and `decodebin`: the elements that choose what to decode | LGPL |
-| `gstproxy.dll` | Joins two pipelines | LGPL |
-| `gstrtp.dll`, `gstrtpmanager.dll` | RTP, for WebRTC | LGPL |
-| `gsttheora.dll` | Theora video, with libtheora | LGPL |
-| `gsttypefindfunctions.dll` | Recognises the format of a file | LGPL |
-| `gstvideoconvertscale.dll` | Converts and scales video | LGPL |
-| `gstvideofilter.dll` | Video filters | LGPL |
-| `gstvideoparsersbad.dll` | Reads the frames of H.264, H.265, MPEG and other video | LGPL |
-| `gstvolume.dll` | Volume | LGPL |
-| `gstvorbis.dll` | Vorbis audio, with libvorbis | LGPL |
-| `gstvpx.dll` | VP8 and VP9 video, with libvpx 1.12.0 built into the plug-in (BSD 3-clause with a patent grant: `libvpx-LICENSE.txt`, `libvpx-PATENTS.txt`) | LGPL |
-| `gstwasapi.dll` | Audio output through Windows (WASAPI) | LGPL |
-| `gstwavparse.dll` | WAV files | LGPL |
-| `gstwebrtc.dll` | WebRTC; uses OpenSSL | LGPL |
 
 ### 1.2 Code compiled into the programs
 
