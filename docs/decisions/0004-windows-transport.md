@@ -19,7 +19,7 @@ A content process is to run with almost no permissions. On Windows, the crate th
 - **`ipc-channel` is taken from a fork of ours**, `https://github.com/Preckster/ipc-channel`, pinned by the full id of one commit, as [0003](0003-boa-and-wasmtime.md) takes Boa. The fork is ipc-channel 0.23.1, the version this tree already had, with one change that matters: the topic `broker-handles`.
 - **A handle inside a message travels as a ticket.** The first process keeps the handles of messages that are on their way. A content process asks the first process, over a pipe that it inherited, to take a handle from it or to give it one. The first process copies the handle out of or into the content process, with the process handle that it has from having started it. **No process opens another, and nothing in the crate calls `OpenProcess`.**
 - **A child's first channel is a handle that it inherits.** `preck/process` makes the channel before it starts the child, and the child finds the handle's number on its command line. The child looks up no name.
-- **A test token, not a lockdown.** With `--sandbox`, a content process on Windows now runs at low integrity, where Windows refuses it every right that writes to the first process. It is there so that a test can show the transport working without those rights. The lockdown itself is #96.
+- **A test token, not a lockdown.** With `--sandbox`, a content process on Windows now runs at low integrity, and the first process labels itself so that a process of a lower level cannot open it with any right. It is there so that a test can show the transport working without a handle to the first process. The lockdown itself is #96.
 - **A check keeps it so.** `etc/ci/check_no_openprocess.py`, a step of the `Dependencies` check, fails when the word `OpenProcess` appears in the source of the workspace or of a crate it depends on for Windows, outside a short list of places with a reason each.
 - **Nothing is offered to, asked of or reported to the ipc-channel project.** Whether that ever changes is the owner's decision, as in [0003](0003-boa-and-wasmtime.md#what-is-offered-upstream).
 
@@ -84,11 +84,15 @@ On the other systems nothing changes: the token is still the name of a connectio
 
 `WindowsTestToken` in `preck/process/src/windows.rs` is the `Lockdown` that the build has for Windows. **It is a test tool and not a security boundary.**
 
-- `prepare`: the child is started suspended.
+- `prepare`, in the first process: the first process puts a label on itself (below), and the child is started suspended. A first process that itself runs at low integrity fails the start, because the token would mean nothing there.
 - `adopt`: the launcher lowers the integrity level of the child's token to low, reads it back, and only then lets the child's first thread run. The child never runs a single instruction under the first process's token.
 - `enter`, in the child: the child reads the level of its own token and refuses to go on if it is not low.
 
-Windows refuses a process at low integrity every right that writes to a process of a higher level, and `PROCESS_DUP_HANDLE` is one of them. The first process runs at medium integrity, or at high integrity when an administrator started it, as on the runners of our checks. That is all the token does: a process at low integrity can still read most of what its user can read.
+Windows refuses a process at low integrity every right that writes to a process of a higher level, and `PROCESS_DUP_HANDLE` is one of them. The first process runs at medium integrity, or at high integrity when an administrator started it, as on the runners of our checks.
+
+**Low integrity alone leaves three rights.** The first run of the test on Windows had the child ask for one right after another on the first process. Windows refused it the rights that write and the rights that read, and it opened the first process with `PROCESS_TERMINATE`, `SYNCHRONIZE` and `PROCESS_QUERY_LIMITED_INFORMATION`: a content process could have ended the browser. Those three are what the label that Windows gives a process leaves to a lower level. So the first process now sets its own label to refuse them too (`SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP`, beside the two that are there by default), which a process may do to itself without any privilege. With that, the test requires every right to be refused: the child cannot open the first process at all.
+
+That is all the token does. A process at low integrity can still read most of what its user can read, and nothing here keeps it from a process of its own level, another content process for one.
 
 `--sandbox` on Windows therefore now starts content processes, where before this change it refused to start any.
 
@@ -119,13 +123,13 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
 
 **It has no checks of its own.** The fork's first commit removes ipc-channel's workflow, and Actions are to be switched off in its settings, as in Boa's (a step for the orchestrator: a worker cannot change a repository's settings). The Windows back end can be tested on Windows only, and our build container is Linux. So the `Windows build and test` check here fetches the pinned commit of the fork and runs its tests (`cargo test --locked`, in a checkout beside ours). That is a step that every pull request pays for.
 
-**At run time,** a message with handles that a content process sends or receives costs one exchange on its control pipe, where before it cost opening a process. A message without handles costs what it did. In the first process a handle goes into a table and out again.
+**At run time,** a message with handles that a content process sends or receives costs one exchange on its control pipe, where before it cost opening a process. A message without handles costs what it did. In the first process a handle goes into a table and out again. One figure, from the test in which a child under the token sends the first process 500 messages of each kind, in a debug build on a `windows-2022` runner of our checks: the child took 2.5 microseconds to send a message without a handle and 66.6 microseconds to send one with the sending end of a channel in it. That is one run and not a benchmark, and the test prints the figures and requires nothing of them. The same message with 0.23.1 was not measured, so the figure says what a handle costs now and not whether that is more or less than before.
 
 **Windows is now different from the other systems in how a child gets its first channel,** which is one more thing to keep in mind when reading `preck/process`. The difference is in one file.
 
 ## 6. What it does not do
 
-- **It is not a lockdown.** The test token stops one thing. #96 is the lockdown.
+- **It is not a lockdown.** The test token keeps a content process from the first process and from nothing else: not from the user's files, and not from another content process. #96 is the lockdown.
 - **A handle whose message is never received stays open in the first process** until that process ends. In 0.23.1 such handles stayed in the process that had made the pipe, which was often a content process that ended sooner. Nothing counts or limits what a child deposits.
 - **The first process does not look at what kind of object a child deposits.**
 - **Only a first process and its children pass handles.** A process that was not started through the launcher can still exchange messages without handles with any of them. Nothing in the engine starts a process any other way.
@@ -140,7 +144,7 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
 What it is and is not:
 
 - **It errs on the side of failing.** It reads crates that only the first process uses, and declarations as well as calls. A line in the list is the place where someone has to say why a use is not a call that a content process reaches.
-- **It reads Rust only.** The C and C++ code that is built into servoshell (SpiderMonkey above all) and the libraries that it loads are not read.
+- **It reads Rust only.** The C and C++ code that is built into servoshell (SpiderMonkey above all) and the libraries that it loads are not read. For the code that is built in there is a second check, a step of `Windows build and test`: it reads the import table of the `servoshell.exe` that was just built and fails when the function is in it. The libraries that the program loads are listed by that step and not judged.
 - **It reads source and not the program.** A function that is looked up by its name at run time, in a string that does not contain the word, would pass.
 
 `docs/checks.md` says how to run it and how to read a failure.

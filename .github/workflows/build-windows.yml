@@ -148,6 +148,37 @@ jobs:
           .\mach build --use-crown --locked
           if ($LASTEXITCODE -ne 0) { throw 'mach build failed' }
 
+      # A content process is servoshell.exe started with --content-process, and it is to run
+      # under a token that can open no other process (docs/decisions/0004-windows-transport.md,
+      # issue #91). So the program must not use OpenProcess, nor the system call under it, at
+      # all: neither may be in its import table. This reads the program as the linker made it,
+      # which also covers the C and C++ code built into it, where the source check of the
+      # Dependencies job reads Rust only. It does not cover the libraries that the program
+      # loads; what they import is printed, and nothing is required of it.
+      - name: Check that servoshell.exe does not import OpenProcess
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          $word = '\b(Nt|Zw)?OpenProcess\b'
+          $listing = @(llvm-objdump -p target\debug\servoshell.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'llvm-objdump could not read target\debug\servoshell.exe' }
+          $found = @($listing | Select-String -Pattern $word -CaseSensitive)
+          $libraries = @($listing | Select-String -Pattern 'DLL Name:')
+          # A function that every program imports, to show that the listing names functions.
+          $control = @($listing | Select-String -Pattern '\bCloseHandle\b' -CaseSensitive)
+          "servoshell.exe imports from $($libraries.Count) libraries; imports of OpenProcess: $($found.Count)"
+          'Libraries beside servoshell.exe that import OpenProcess (for information):'
+          Get-ChildItem target\debug\*.dll | ForEach-Object {
+            $hits = @(llvm-objdump -p $_.FullName | Select-String -Pattern $word -CaseSensitive)
+            if ($hits.Count -gt 0) { "  $($_.Name): $(($hits | ForEach-Object { $_.Line.Trim() }) -join ', ')" }
+          }
+          if ($libraries.Count -eq 0 -or $control.Count -eq 0) {
+            throw 'The import table of servoshell.exe could not be read (CloseHandle is not in it), so the check proves nothing'
+          }
+          if ($found.Count -gt 0) {
+            $found | ForEach-Object { $_.Line }
+            throw 'servoshell.exe imports OpenProcess. A content process must not be able to call it: see docs/checks.md'
+          }
+
       - name: Smoke test (.\mach smoketest)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: |
@@ -183,9 +214,8 @@ jobs:
 
       # The same test with the content processes under the test token of issue #91
       # (docs/decisions/0004-windows-transport.md): at low integrity, where a process
-      # cannot open servoshell with a right that acts on it. Every handle that a page needs
-      # then reaches its content process through servoshell, and the test reads the integrity
-      # levels from outside.
+      # cannot open servoshell. Every handle that a page needs then reaches its content
+      # process through servoshell, and the test reads the integrity levels from outside.
       - name: Headless smoke test, test token (preck-headless smoke --sandbox)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: |
