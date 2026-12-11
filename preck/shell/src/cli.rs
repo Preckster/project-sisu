@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use crate::look::Choice;
+
 pub const USAGE: &str = "\
 preck-shell: a minimal browser window, with an address bar, back, forward and reload.
 
@@ -39,6 +41,10 @@ Options:
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
+  --colours NAME       The colours to draw the window in: system (the default: what the system
+                       says, which is light or dark, or a contrast theme on Windows), light,
+                       dark or high-contrast. The window's own colours only; pages are not
+                       changed. docs/design/ux/palette.md says more.
   -h, --help           Print this text.
   -V, --version        Print the version.
 
@@ -59,6 +65,8 @@ pub struct Options {
     pub stats: bool,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
+    /// Which colours to draw the window in: the system's choice, or one of the three variants.
+    pub colours: Choice,
 }
 
 impl Default for Options {
@@ -71,6 +79,7 @@ impl Default for Options {
             screenshot: None,
             stats: false,
             size: (1100, 800),
+            colours: Choice::System,
         }
     }
 }
@@ -101,6 +110,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--size" => {
                 let size = args.next().ok_or("--size needs a size such as 1100x800")?;
                 options.size = parse_size(&size)?;
+            },
+            "--colours" => {
+                let name = args
+                    .next()
+                    .ok_or_else(|| format!("--colours needs one of: {}", Choice::NAMES))?;
+                options.colours = Choice::parse(&name)
+                    .ok_or_else(|| format!("{name:?} is not one of: {}", Choice::NAMES))?;
             },
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => {
@@ -210,6 +226,22 @@ mod tests {
         assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
+    }
+
+    #[test]
+    fn the_colours_are_asked_for_by_name() {
+        use crate::look::Variant;
+        let Ok(Command::Run(options)) = parse_all(&["--colours", "high-contrast"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.colours, Choice::Variant(Variant::HighContrast));
+        assert_eq!(Options::default().colours, Choice::System);
+        let Ok(Command::Run(options)) = parse_all(&["--colours", "dark", "a.org"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.colours, Choice::Variant(Variant::Dark));
+        assert!(parse_all(&["--colours"]).is_err());
+        assert!(parse_all(&["--colours", "blue"]).is_err());
     }
 
     #[test]
