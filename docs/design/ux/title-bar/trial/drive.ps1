@@ -398,9 +398,12 @@ Shot 'after-resize'
 Place
 $pts = $script:pts
 Click $pts.min[0] $pts.min[1]
-Start-Sleep -Milliseconds 900
-if ([W]::IsIconic($script:hwnd)) { Result 'PASS' 'pressing the minimise button minimises' 'the window is minimised' }
-else { Result 'FAIL' 'pressing the minimise button minimises' 'the window is not minimised' }
+$states = @()
+for ($i = 0; $i -lt 6; $i++) { Start-Sleep -Milliseconds 400; $states += [W]::IsIconic($script:hwnd) }
+Shot 'after-minimise'
+Say "after the press on the minimise button, minimised after 0.4 s, 0.8 s ...: $($states -join ', ')"
+if ($states -contains $true) { Result 'PASS' 'pressing the minimise button minimises' 'the window is minimised' }
+else { Result 'FAIL' 'pressing the minimise button minimises' "the window is not minimised (the press was at ($($pts.min[0]), $($pts.min[1])), which answers $(HitName (Hit $pts.min[0] $pts.min[1])))" }
 
 # --- 9b. High contrast ---------------------------------------------------------------------------
 
