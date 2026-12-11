@@ -5351,8 +5351,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf1d9c442a2ec790209da8a49f99f7dae0fad31ba24c9947b01ce5e8de8bddcb"
+source = "git+https://github.com/Preckster/ipc-channel?rev=4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321#4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -7904,6 +7903,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

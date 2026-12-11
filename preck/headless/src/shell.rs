@@ -228,6 +228,11 @@ impl Shell {
         }
     }
 
+    /// The process id of servoshell, the engine's first process, while it runs.
+    pub fn engine_process(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     /// What servoshell has written to its output so far (the last 4000 characters).
     pub fn log_tail(&self) -> String {
         let text = fs::read_to_string(&self.log_path).unwrap_or_default();
@@ -505,6 +510,75 @@ fn end_process(pid: u32) {
 
 #[cfg(not(any(unix, windows)))]
 fn end_process(_pid: u32) {}
+
+/// The integrity level that the test token of issue #91 gives a content process on Windows: low.
+/// Medium, a user's programs, is `0x2000`, and high, an administrator's, is `0x3000`.
+#[cfg(windows)]
+pub const LOW_INTEGRITY: u32 = 0x1000;
+
+/// The integrity level of a running process, as Windows keeps it in the process's token.
+///
+/// The smoke test reads it from outside, to see that a content process really runs under the test
+/// token (`preck/process/src/windows.rs`), and not only that the engine said so. This program is
+/// never a content process, so it may open one: `etc/ci/openprocess_allowed.txt` lists this file
+/// for that reason.
+#[cfg(windows)]
+pub fn integrity_level(pid: u32) -> Result<u32> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let failed = |what: &str| {
+        Error::new(format!(
+            "{what} of process {pid}: {}",
+            std::io::Error::last_os_error()
+        ))
+    };
+    // The label is a structure with a pointer, followed by the identifier that it points to. An
+    // array of `u64` gives the alignment; 128 bytes hold both.
+    let mut buffer = [0u64; 16];
+    let mut needed = 0;
+    // SAFETY: each call's result is checked before the next one uses it. The two handles are
+    // owned as soon as they exist, so they are closed on every way out. `buffer` is writable for
+    // the length that is passed and aligned for the structure; after a call that succeeded it
+    // holds a `TOKEN_MANDATORY_LABEL` whose `Sid` points into the buffer.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(failed("cannot open a handle"));
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(failed("cannot open the token"));
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        let read = GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer) as u32,
+            &mut needed,
+        );
+        if read == 0 {
+            return Err(failed("cannot read the integrity level"));
+        }
+        let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let count = *GetSidSubAuthorityCount(label.Label.Sid);
+        if count == 0 {
+            return Err(Error::new(format!(
+                "the integrity level of process {pid} has no number"
+            )));
+        }
+        Ok(*GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
+    }
+}
 
 /// The addresses on which something listens on TCP port `port`, from the kernel's table
 /// (`/proc/net/tcp` and `/proc/net/tcp6`). Empty where that table does not exist.

@@ -141,7 +141,8 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
-ipc-channel = "0.23"
+# Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321" }
 itertools = "0.15"
 jiff = "1.0.0"
 jni = "0.22"
