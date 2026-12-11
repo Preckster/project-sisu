@@ -29,6 +29,7 @@ windows-sys | src/Windows/Wdk/System/SystemServices/mod.rs | The declarations of
 windows-sys | src/Windows/Wdk/System/Threading/mod.rs | The declarations of NtOpenProcess and ZwOpenProcess in a crate of bindings; not calls.
 windows-sys | src/Windows/Win32/System/Threading/mod.rs | The declaration of OpenProcess in a crate of bindings; not a call.
 
-# Test programs of ours. Neither is ever a content process.
+# Test programs of ours. None is ever a content process.
 preck-headless | src/shell.rs | The headless test program reads the integrity level of the engine's processes from outside, for `smoke --sandbox`. It starts servoshell; it is never a content process and is not built into one.
 preck-process | test-support/token_child.rs | The probe of the tests in `tests/windows_token.rs`: a test program that tries the call on the process that started it, to show that the test token refuses it.
+preck-process | test-support/windows_lockdown_child.rs | The child of the probe in `tests/windows_lockdown.rs`: a test program that tries the call on the process that started it, on another program of the user and on another child, to report what each piece of the Windows lockdown refuses.

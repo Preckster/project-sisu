@@ -19,12 +19,14 @@
 //! [`Meeting`] is the launcher's side, and [`connect`] the child's.
 
 use std::io;
-use std::process::{Child, Command};
+use std::process::Command;
 
 use ipc_channel::IpcError;
 use ipc_channel::ipc::{IpcReceiver, IpcSender};
 
 use crate::Payload;
+use crate::lockdown::Inherited;
+use crate::process::ChildProcess;
 use crate::protocol::FromChild;
 
 /// What the launcher gets when the child has spoken for the first time: the channel on which
@@ -54,13 +56,17 @@ mod system {
             &self.token
         }
 
-        /// Start the child.
-        pub(crate) fn spawn(&mut self, command: &mut Command) -> io::Result<Child> {
-            command.spawn()
+        /// Start the child with `start`. It inherits nothing that has to be named.
+        pub(crate) fn spawn(
+            &mut self,
+            command: &mut Command,
+            start: impl FnOnce(&mut Command, &Inherited) -> io::Result<ChildProcess>,
+        ) -> io::Result<ChildProcess> {
+            start(command, &Inherited::default())
         }
 
         /// To be called as soon as the child exists.
-        pub(crate) fn child_exists(&mut self, _child: &Child) -> io::Result<()> {
+        pub(crate) fn child_exists(&mut self, _child: &ChildProcess) -> io::Result<()> {
             Ok(())
         }
 
@@ -139,8 +145,13 @@ mod system {
             &self.token
         }
 
-        /// Start the child, with the two handles inherited.
-        pub(crate) fn spawn(&mut self, command: &mut Command) -> io::Result<Child> {
+        /// Start the child with `start`, with the two handles inherited. `start` is told which
+        /// they are, for a lockdown that makes the child itself and gives it a list.
+        pub(crate) fn spawn(
+            &mut self,
+            command: &mut Command,
+            start: impl FnOnce(&mut Command, &Inherited) -> io::Result<ChildProcess>,
+        ) -> io::Result<ChildProcess> {
             let for_child = self.for_child.take();
             let handles: Vec<RawHandle> = self
                 .link
@@ -153,7 +164,7 @@ mod system {
             let result = handles
                 .iter()
                 .try_for_each(|&handle| set_inheritable(handle, true))
-                .and_then(|()| command.spawn());
+                .and_then(|()| start(command, &Inherited::new(handles.clone())));
             for &handle in &handles {
                 // The handles are this process's own, and valid, so this can only fail if the
                 // first call did, and then there is nothing to take back.
@@ -172,7 +183,7 @@ mod system {
 
         /// To be called as soon as the child exists: the first process begins to pass handles
         /// for it.
-        pub(crate) fn child_exists(&mut self, child: &Child) -> io::Result<()> {
+        pub(crate) fn child_exists(&mut self, child: &ChildProcess) -> io::Result<()> {
             match self.link.take() {
                 Some(link) => link.serve(child.as_handle()),
                 None => Ok(()),

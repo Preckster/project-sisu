@@ -178,8 +178,14 @@ impl Launcher {
         // Tie the child's life to this process's, whatever happens to this one (issue #87).
         lifetime::before_spawn(&mut command);
 
-        #[allow(clippy::zombie_processes)]
-        let child = meeting.spawn(&mut command).map_err(|error| {
+        // A lockdown may have to start the child itself (`Lockdown::start`): on Windows the
+        // token, the handles that are inherited and the policies are given when a process is
+        // made. Without a lockdown the child is started as Rust starts any program.
+        let started = meeting.spawn(&mut command, |command, inherited| match lockdown {
+            Some(lockdown) => lockdown.start(kind, command, inherited),
+            None => ChildProcess::spawn(kind, command),
+        });
+        let mut process = started.map_err(|error| {
             StartError::new(
                 kind,
                 error.kind(),
@@ -189,8 +195,7 @@ impl Launcher {
                 ),
             )
         })?;
-        lifetime::after_spawn(&child);
-        let mut process = ChildProcess::new(child, kind);
+        lifetime::after_spawn(&process);
 
         // From here the child exists, and every way out ends it.
         match self.finish_start(&mut process, meeting, lockdown, payload) {
@@ -210,7 +215,7 @@ impl Launcher {
         payload: P,
     ) -> Result<(), StartError> {
         let kind = process.kind();
-        meeting.child_exists(process.child()).map_err(|error| {
+        meeting.child_exists(process).map_err(|error| {
             StartError::new(
                 kind,
                 error.kind(),
@@ -221,7 +226,7 @@ impl Launcher {
             )
         })?;
         if let Some(lockdown) = lockdown {
-            lockdown.adopt(kind, process.child()).map_err(|error| {
+            lockdown.adopt(kind, process).map_err(|error| {
                 StartError::new(
                     kind,
                     error.kind(),

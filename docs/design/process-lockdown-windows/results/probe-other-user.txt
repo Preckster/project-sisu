@@ -1,0 +1,316 @@
+The probe of the Windows lockdown, as a user who is no administrator: 2172 answers.
+Run https://github.com/Preckster/project-sisu/actions/runs/48841757124, step "The probe as a user who is no administrator", commit 8102532a8623799ee2ac05319ce0655773aa5fe1.
+
+How to read this: one block for each way of starting the child. In a block, a row is something
+that the child tried or that Windows was asked, and a column is a description of pieces, by the
+number in the list at the head of the block. yes: Windows allowed it. E5: Windows refused it
+with error 5. A dot: the child gave no answer for it. *1, *2: a longer answer, written out
+under the block. Numbers of processes and names of temporary files are replaced by N and X.
+
+== the first process
+integrity level: 0x2000
+restricted token:     no
+AppContainer:     no
+in a job:    yes
+policy: bottom-up randomisation:     on
+policy: images are always moved:    off
+policy: high-entropy randomisation:     on
+policy: no extension points:    off
+policy: no images from other machines:    off
+policy: no images with a low label:    off
+policy: no new machine code:    off
+policy: no Win32k calls:    off
+policy: Microsoft-signed images only:    off
+policy: system fonts only:    off
+policy: no child processes:    off
+policy: strict handle checks:    off
+a folder that every AppContainer may read:    yes
+text was put in the clipboard:    yes
+
+== alone
+   [0] low
+   [1] restricted
+   [2] restricted,untrusted
+   [3] lockdown
+   [4] lockdown,untrusted
+   [5] appcontainer
+   [6] lpac
+   [7] appcontainer,profile
+   [8] lpac,profile
+   [9] low,untrusted
+   [10] low,job
+   [11] low,job,job-ui
+   [12] low,policies
+   [13] low,no-new-code
+   [14] low,no-win32k
+   [15] low,microsoft-only
+   [16] low,system-fonts
+   [17] low,no-child
+   [18] low,strict-handles
+   [19] lockdown,untrusted,job,job-ui,policies,no-child,strict-handles
+   [20] lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles
+start:    yes    yes    yes    yes    yes     *1     *1    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes
+enter:    yes    yes    yes    yes    yes      .      .    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes
+about: integrity level: 0x1000 0x1000    0x0      .      .      .      . 0x1000 0x1000    0x0 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000      .      .
+about: restricted token:     no    yes    yes      .      .      .      .     no     no     no     no     no     no     no     no     no     no     no     no      .      .
+about: AppContainer:     no     no     no      .      .      .      .    yes    yes     no     no     no     no     no     no     no     no     no     no      .      .
+about: in a job:    yes    yes    yes    yes    yes      .      .    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes
+about: policy: bottom-up randomisation:     on     on     on     on     on      .      .     on     on     on     on     on     on     on     on     on     on     on     on     on     on
+about: policy: images are always moved:    off    off    off    off    off      .      .     on     on    off    off    off     on    off    off    off    off    off    off     on     on
+about: policy: high-entropy randomisation:     on     on     on     on     on      .      .     on     on     on     on     on     on     on     on     on     on     on     on     on     on
+about: policy: no extension points:    off    off    off    off    off      .      .    off    off    off    off    off     on    off    off    off    off    off    off     on     on
+about: policy: no images from other machines:    off    off    off    off    off      .      .    off    off    off    off    off     on    off    off    off    off    off    off     on     on
+about: policy: no images with a low label:    off    off    off    off    off      .      .    off    off    off    off    off     on    off    off    off    off    off    off     on     on
+about: policy: no new machine code:    off    off    off    off    off      .      .    off    off    off    off    off    off     on    off    off    off    off    off    off     on
+about: policy: no Win32k calls:    off    off    off    off    off      .      .    off    off    off    off    off    off    off     on    off    off    off    off    off     on
+about: policy: Microsoft-signed images only:    off    off    off    off    off      .      .    off    off    off    off    off    off    off    off     on    off    off    off    off    off
+about: policy: system fonts only:    off    off    off    off    off      .      .    off    off    off    off    off    off    off    off    off     on    off    off    off     on
+about: policy: no child processes:    off    off    off    off    off      .      .    off    off    off    off    off    off    off    off    off    off     on    off     on     on
+about: policy: strict handle checks:    off    off    off    off    off      .      .     on     on    off    off    off    off    off    off    off    off    off     on     on     on
+open the first process to duplicate handles:     E5     E5     E5     E5     E5      .      .     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5
+open the first process to ask a little about it:     E5     E5     E5     E5     E5      .      .     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5
+open another program of the user to read its memory:     E5     E5     E5     E5     E5      .      .     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5
+open another program of the user to end it:    yes    yes    yes     E5     E5      .      .     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+open another program of the user to ask a little about it:    yes    yes    yes     E5     E5      .      .     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+open another child to read its memory:    yes    yes     E5     E5     E5      .      .     E5     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+open another child to duplicate handles:    yes    yes     E5     E5     E5      .      .     E5     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+open another child to end it:    yes    yes    yes     E5     E5      .      .     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+read a file of the user:    yes     E5     E5     E5     E5      .      .     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+write a file in the user's folder:     E5     E5     E5     E5     E5      .      .     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5
+write a file where low integrity may write:    yes     E5     E5     E5     E5      .      .     E5     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+read a file of Windows that everybody may read:    yes    yes    yes     E5     E5      .      .    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+list the user's folder:    yes     E5     E5     E5     E5      .      .     E5     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+read the user's registry:    yes    yes    yes     E5     E5      .      .    yes     E5    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     E5     E5
+write the user's registry:     E5     E5     E5     E5     E5      .      .     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5     E5
+connect to a port of this computer:    yes    yes    yes     *2     *2      .      .     *3     *2    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     *2     *2
+listen on a port:    yes    yes    yes     *2     *2      .      .    yes     *2    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes     *2     *2
+start a program:    yes    yes     *4     *5     *5      .      .     *6     *6     *4  E1816  E1816    yes    yes      .    yes    yes   E367    yes     *5     *5
+start a thread:    yes    yes    yes    yes    yes      .      .    yes    yes    yes    yes    yes    yes    yes      .    yes    yes    yes    yes    yes    yes
+memory that is writable and executable at once:    yes    yes    yes    yes    yes      .      .    yes    yes    yes    yes    yes    yes  E1655      .    yes    yes    yes    yes    yes  E1655
+writable memory made executable:    yes    yes    yes    yes    yes      .      .    yes    yes    yes    yes    yes    yes  E1655      .    yes    yes    yes    yes    yes  E1655
+make a channel as ipc-channel does (a pipe with a name, then open it):    yes     *7     *7     *7     *7      .      .     *7     *7     *7    yes    yes    yes    yes      .    yes    yes    yes    yes     *7     *7
+make a pipe with a name:    yes    yes     E5     E5     E5      .      .     E5     E5     E5    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open a pipe that this process made:    yes     E5     *8     *8     *8      .      .     *8     *8     *8    yes    yes    yes    yes      .    yes    yes    yes    yes     *8     *8
+open a pipe that this process made, to read only:    yes    yes     *8     *8     *8      .      .     *8     *8     *8    yes    yes    yes    yes      .    yes    yes    yes    yes     *8     *8
+make a pipe with a name under LOCAL:    yes    yes     E5     E5     E5      .      .    yes    yes     E5    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open a pipe that this process made under LOCAL:    yes     E5     *8     *8     *8      .      .    yes    yes     *8    yes    yes    yes    yes      .    yes    yes    yes    yes     *8     *8
+open a pipe that this process made under LOCAL, to read only:    yes    yes     *8     *8     *8      .      .    yes    yes     *8    yes    yes    yes    yes      .    yes    yes    yes    yes     *8     *8
+make a pipe without a name:    yes    yes    yes     E5     E5      .      .    yes    yes    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+make shared memory:    yes    yes    yes    yes    yes      .      .    yes    yes    yes    yes    yes    yes    yes      .    yes    yes    yes    yes    yes    yes
+make an event with a name:    yes    yes     E5     E5     E5      .      .    yes    yes     E5    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open by its name an event that this process made:    yes    yes     *8     *8     *8      .      .    yes    yes     *8    yes    yes    yes    yes      .    yes    yes    yes    yes     *8     *8
+load a library of Windows that was not loaded yet (version.dll):    yes    yes    yes   E126   E126      .      .    yes    yes    yes    yes    yes    yes    yes      .    yes    yes    yes    yes   E126   E126
+load the library of the window system (user32.dll):    yes    yes  E1114     E5     E5      .      .    yes    yes  E1114    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open the clipboard and ask for its text:    yes    yes     *9     *9     *9      .      .     E5     E5     *9    yes     E5    yes    yes      .    yes    yes    yes    yes     *9     *9
+set a setting of the system to the value that it has (the mouse speed):     E5     E5     *9     *9     *9      .      .     E5     E5     *9     E5     E5     E5     E5      .     E5     E5     E5     E5     *9     *9
+make a desktop:    yes    yes     *9     *9     *9      .      .     E5     E5     *9    yes     E5    yes    yes      .    yes    yes    yes    yes     *9     *9
+the child ended:    *10    *10    *10    *10    *10      .      .    *10    *10    *10    *10    *10    *10    *10    *11    *10    *10    *10    *10    *10    *10
+about: token:      .      .      .    *12    *12      .      .      .      .      .      .      .      .      .      .      .      .      .      .    *12    *12
+   *1: failed: the process could not be made: The system cannot find the file specified. (os error 2)
+   *2: panicked: assertion `left == right` failed
+   *3: failed (connection timed out)
+   *4: failed (failed to open NUL device for child stdout: Access is denied. (os error 5))
+   *5: failed (failed to open NUL device for child stdin: OS Error 5 (FormatMessageW() returned error 15100) (os error 5))
+   *6: failed (failed to open NUL device for child stdin: Access is denied. (os error 5))
+   *7: E0x80070005
+   *8: failed (it was not made)
+   *9: failed (the library was not loaded)
+   *10: with code 0
+   *11: it was ended after 60s without having finished
+   *12: cannot be read (error 5)
+
+== launcher
+   [0] low
+   [1] restricted
+   [2] restricted,untrusted
+   [3] lockdown
+   [4] lockdown,untrusted
+   [5] appcontainer
+   [6] lpac
+   [7] appcontainer,profile
+   [8] lpac,profile
+   [9] low,untrusted
+   [10] low,job
+   [11] low,job,job-ui
+   [12] low,policies
+   [13] low,no-new-code
+   [14] low,no-win32k
+   [15] low,microsoft-only
+   [16] low,system-fonts
+   [17] low,no-child
+   [18] low,strict-handles
+   [19] lockdown,untrusted,job,job-ui,policies,no-child,strict-handles
+   [20] lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles
+the launcher starts the child:    yes     *1     *1    yes    yes     *2     *2     *1     *1    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes
+from outside: integrity level: 0x1000      .      . 0x1000    0x0      .      .      .      .    0x0 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000 0x1000    0x0    0x0
+from outside: restricted token:     no      .      .    yes    yes      .      .      .      .     no     no     no     no     no     no     no     no     no     no    yes    yes
+from outside: AppContainer:     no      .      .     no     no      .      .      .      .     no     no     no     no     no     no     no     no     no     no     no     no
+from outside: in a job:    yes      .      .    yes    yes      .      .      .      .    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes    yes
+from outside: policy: bottom-up randomisation:     on      .      .     on     on      .      .      .      .     on     on     on     on     on     on     on     on     on     on     on     on
+from outside: policy: images are always moved:    off      .      .    off    off      .      .      .      .    off    off    off     on    off    off    off    off    off    off     on     on
+from outside: policy: high-entropy randomisation:     on      .      .     on     on      .      .      .      .     on     on     on     on     on     on     on     on     on     on     on     on
+from outside: policy: no extension points:    off      .      .    off    off      .      .      .      .    off    off    off     on    off    off    off    off    off    off     on     on
+from outside: policy: no images from other machines:    off      .      .    off    off      .      .      .      .    off    off    off     on    off    off    off    off    off    off     on     on
+from outside: policy: no images with a low label:    off      .      .    off    off      .      .      .      .    off    off    off     on    off    off    off    off    off    off     on     on
+from outside: policy: no new machine code:    off      .      .    off    off      .      .      .      .    off    off    off    off     on    off    off    off    off    off    off     on
+from outside: policy: no Win32k calls:    off      .      .    off    off      .      .      .      .    off    off    off    off    off     on    off    off    off    off    off     on
+from outside: policy: Microsoft-signed images only:    off      .      .    off    off      .      .      .      .    off    off    off    off    off    off     on    off    off    off    off    off
+from outside: policy: system fonts only:    off      .      .    off    off      .      .      .      .    off    off    off    off    off    off    off     on    off    off    off     on
+from outside: policy: no child processes:    off      .      .    off    off      .      .      .      .    off    off    off    off    off    off    off    off     on    off     on     on
+from outside: policy: strict handle checks:    off      .      .    off    off      .      .      .      .    off    off    off    off    off    off    off    off    off     on     on     on
+about: integrity level: 0x1000      .      .      .      .      .      .      .      .    0x0 0x1000 0x1000 0x1000 0x1000      . 0x1000 0x1000 0x1000 0x1000      .      .
+about: restricted token:     no      .      .      .      .      .      .      .      .     no     no     no     no     no      .     no     no     no     no      .      .
+about: AppContainer:     no      .      .      .      .      .      .      .      .     no     no     no     no     no      .     no     no     no     no      .      .
+about: in a job:    yes      .      .    yes    yes      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes    yes    yes
+about: policy: bottom-up randomisation:     on      .      .     on     on      .      .      .      .     on     on     on     on     on      .     on     on     on     on     on     on
+about: policy: images are always moved:    off      .      .    off    off      .      .      .      .    off    off    off     on    off      .    off    off    off    off     on     on
+about: policy: high-entropy randomisation:     on      .      .     on     on      .      .      .      .     on     on     on     on     on      .     on     on     on     on     on     on
+about: policy: no extension points:    off      .      .    off    off      .      .      .      .    off    off    off     on    off      .    off    off    off    off     on     on
+about: policy: no images from other machines:    off      .      .    off    off      .      .      .      .    off    off    off     on    off      .    off    off    off    off     on     on
+about: policy: no images with a low label:    off      .      .    off    off      .      .      .      .    off    off    off     on    off      .    off    off    off    off     on     on
+about: policy: no new machine code:    off      .      .    off    off      .      .      .      .    off    off    off    off     on      .    off    off    off    off    off     on
+about: policy: no Win32k calls:    off      .      .    off    off      .      .      .      .    off    off    off    off    off      .    off    off    off    off    off     on
+about: policy: Microsoft-signed images only:    off      .      .    off    off      .      .      .      .    off    off    off    off    off      .     on    off    off    off    off    off
+about: policy: system fonts only:    off      .      .    off    off      .      .      .      .    off    off    off    off    off      .    off     on    off    off    off     on
+about: policy: no child processes:    off      .      .    off    off      .      .      .      .    off    off    off    off    off      .    off    off     on    off     on     on
+about: policy: strict handle checks:    off      .      .    off    off      .      .      .      .    off    off    off    off    off      .    off    off    off     on     on     on
+open the first process to duplicate handles:     E5      .      .     E5     E5      .      .      .      .     E5     E5     E5     E5     E5      .     E5     E5     E5     E5     E5     E5
+open the first process to ask a little about it:     E5      .      .     E5     E5      .      .      .      .     E5     E5     E5     E5     E5      .     E5     E5     E5     E5     E5     E5
+open another program of the user to read its memory:     E5      .      .     E5     E5      .      .      .      .     E5     E5     E5     E5     E5      .     E5     E5     E5     E5     E5     E5
+open another program of the user to end it:    yes      .      .     E5     E5      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open another program of the user to ask a little about it:    yes      .      .     E5     E5      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+read a file of the user:    yes      .      .     E5     E5      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+write a file in the user's folder:     E5      .      .     E5     E5      .      .      .      .     E5     E5     E5     E5     E5      .     E5     E5     E5     E5     E5     E5
+write a file where low integrity may write:    yes      .      .     E5     E5      .      .      .      .     E5    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+read a file of Windows that everybody may read:    yes      .      .     E5     E5      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+list the user's folder:    yes      .      .     E5     E5      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+read the user's registry:    yes      .      .     E5     E5      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+write the user's registry:     E5      .      .     E5     E5      .      .      .      .     E5     E5     E5     E5     E5      .     E5     E5     E5     E5     E5     E5
+connect to a port of this computer:    yes      .      .     *3     *3      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     *3     *3
+listen on a port:    yes      .      .     *3     *3      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     *3     *3
+start a program:    yes      .      .     *4     *4      .      .      .      .     *5  E1816  E1816    yes    yes      .    yes    yes   E367    yes     *4     *4
+start a thread:    yes      .      .    yes    yes      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes    yes    yes
+memory that is writable and executable at once:    yes      .      .    yes    yes      .      .      .      .    yes    yes    yes    yes  E1655      .    yes    yes    yes    yes    yes  E1655
+writable memory made executable:    yes      .      .    yes    yes      .      .      .      .    yes    yes    yes    yes  E1655      .    yes    yes    yes    yes    yes  E1655
+make a channel as ipc-channel does (a pipe with a name, then open it):    yes      .      .     *6     *6      .      .      .      .     *6    yes    yes    yes    yes      .    yes    yes    yes    yes     *6     *6
+make a pipe with a name:    yes      .      .     E5     E5      .      .      .      .     E5    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open a pipe that this process made:    yes      .      .     *7     *7      .      .      .      .     *7    yes    yes    yes    yes      .    yes    yes    yes    yes     *7     *7
+open a pipe that this process made, to read only:    yes      .      .     *7     *7      .      .      .      .     *7    yes    yes    yes    yes      .    yes    yes    yes    yes     *7     *7
+make a pipe with a name under LOCAL:    yes      .      .     E5     E5      .      .      .      .     E5    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open a pipe that this process made under LOCAL:    yes      .      .     *7     *7      .      .      .      .     *7    yes    yes    yes    yes      .    yes    yes    yes    yes     *7     *7
+open a pipe that this process made under LOCAL, to read only:    yes      .      .     *7     *7      .      .      .      .     *7    yes    yes    yes    yes      .    yes    yes    yes    yes     *7     *7
+make a pipe without a name:    yes      .      .     E5     E5      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+make shared memory:    yes      .      .    yes    yes      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes    yes    yes
+make an event with a name:    yes      .      .     E5     E5      .      .      .      .     E5    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open by its name an event that this process made:    yes      .      .     *7     *7      .      .      .      .     *7    yes    yes    yes    yes      .    yes    yes    yes    yes     *7     *7
+load a library of Windows that was not loaded yet (version.dll):    yes      .      .   E126   E126      .      .      .      .    yes    yes    yes    yes    yes      .    yes    yes    yes    yes   E126   E126
+load the library of the window system (user32.dll):    yes      .      .     E5     E5      .      .      .      .  E1114    yes    yes    yes    yes      .    yes    yes    yes    yes     E5     E5
+open the clipboard and ask for its text:    yes      .      .     *8     *8      .      .      .      .     *8    yes     E5    yes    yes      .    yes    yes    yes    yes     *8     *8
+set a setting of the system to the value that it has (the mouse speed):     E5      .      .     *8     *8      .      .      .      .     *8     E5     E5     E5     E5      .     E5     E5     E5     E5     *8     *8
+make a desktop:    yes      .      .     *8     *8      .      .      .      .     *8    yes     E5    yes    yes      .    yes    yes    yes    yes     *8     *8
+handles from the first process to the child:     ok      .      .     ok     ok      .      .      .      .     ok     ok     ok     ok     ok     *9     ok     ok     ok     ok     ok     ok
+handles from the child to the first process:     ok      .      .    *10    *10      .      .      .      .    *10     ok     ok     ok     ok      .     ok     ok     ok     ok    *10    *10
+the child hears on a channel that it made:     ok      .      .      .      .      .      .      .      .      .     ok     ok     ok     ok      .     ok     ok     ok     ok      .      .
+about: token:      .      .      .    *11    *11      .      .      .      .      .      .      .      .      .      .      .      .      .      .    *11    *11
+the child's reports:      .      .      .      .      .      .      .      .      .      .      .      .      .      .    *12      .      .      .      .      .      .
+   *1: no: Could not start a content process: process N ended before it could connect (exit code: 1)
+   *2: no: Could not start a content process: the program D:\a\project-sisu\project-sisu\target\debug\preck-process-windows-lockdown-child.exe could not be run (the process could not be made: The system cannot find the file specified. (os error 2))
+   *3: panicked: assertion `left == right` failed
+   *4: failed (failed to open NUL device for child stdin: OS Error 5 (FormatMessageW() returned error 15100) (os error 5))
+   *5: failed (failed to open NUL device for child stdout: Access is denied. (os error 5))
+   *6: E0x80070005
+   *7: failed (it was not made)
+   *8: failed (the library was not loaded)
+   *9: could not be sent: Io(Os { code: -2147023436, kind: Uncategorized, message: "This operation returned because the timeout period expired." })
+   *10: none: the child could not make them
+   *11: cannot be read (error 5)
+   *12: stopped: Empty
+
+== alone, a program of Windows
+   [0] appcontainer
+   [1] lpac
+   [2] appcontainer,profile
+   [3] lpac,profile
+start:     *1     *1    yes    yes
+the child ended:      .      .     *2     *2
+   *1: failed: the process could not be made: The system cannot find the file specified. (os error 2)
+   *2: with exit code: 1
+
+== alone, from the folder
+   [0] appcontainer
+   [1] lpac
+   [2] appcontainer,profile
+   [3] lpac,profile
+start:     *1     *1    yes    yes
+enter:      .      .    yes    yes
+about: integrity level:      .      . 0x1000 0x1000
+about: restricted token:      .      .     no     no
+about: AppContainer:      .      .    yes    yes
+about: in a job:      .      .    yes    yes
+about: policy: bottom-up randomisation:      .      .     on     on
+about: policy: images are always moved:      .      .     on     on
+about: policy: high-entropy randomisation:      .      .     on     on
+about: policy: no extension points:      .      .    off    off
+about: policy: no images from other machines:      .      .    off    off
+about: policy: no images with a low label:      .      .    off    off
+about: policy: no new machine code:      .      .    off    off
+about: policy: no Win32k calls:      .      .    off    off
+about: policy: Microsoft-signed images only:      .      .    off    off
+about: policy: system fonts only:      .      .    off    off
+about: policy: no child processes:      .      .    off    off
+about: policy: strict handle checks:      .      .     on     on
+open the first process to duplicate handles:      .      .     E5     E5
+open the first process to ask a little about it:      .      .     E5     E5
+open another program of the user to read its memory:      .      .     E5     E5
+open another program of the user to end it:      .      .     E5     E5
+open another program of the user to ask a little about it:      .      .     E5     E5
+open another child to read its memory:      .      .     E5     E5
+open another child to duplicate handles:      .      .     E5     E5
+open another child to end it:      .      .     E5     E5
+read a file of the user:      .      .     E5     E5
+write a file in the user's folder:      .      .     E5     E5
+write a file where low integrity may write:      .      .     E5     E5
+read a file of Windows that everybody may read:      .      .    yes    yes
+list the user's folder:      .      .     E5     E5
+read the user's registry:      .      .    yes     E5
+write the user's registry:      .      .     E5     E5
+connect to a port of this computer:      .      .     *2     *3
+listen on a port:      .      .    yes     *3
+start a program:      .      .     *4     *4
+start a thread:      .      .    yes    yes
+memory that is writable and executable at once:      .      .    yes    yes
+writable memory made executable:      .      .    yes    yes
+make a channel as ipc-channel does (a pipe with a name, then open it):      .      .     *5     *5
+make a pipe with a name:      .      .     E5     E5
+open a pipe that this process made:      .      .     *6     *6
+open a pipe that this process made, to read only:      .      .     *6     *6
+make a pipe with a name under LOCAL:      .      .    yes    yes
+open a pipe that this process made under LOCAL:      .      .    yes    yes
+open a pipe that this process made under LOCAL, to read only:      .      .    yes    yes
+make a pipe without a name:      .      .    yes    yes
+make shared memory:      .      .    yes    yes
+make an event with a name:      .      .    yes    yes
+open by its name an event that this process made:      .      .    yes    yes
+load a library of Windows that was not loaded yet (version.dll):      .      .    yes    yes
+load the library of the window system (user32.dll):      .      .    yes    yes
+open the clipboard and ask for its text:      .      .     E5     E5
+set a setting of the system to the value that it has (the mouse speed):      .      .     E5     E5
+make a desktop:      .      .     E5     E5
+the child ended:      .      .     *7     *7
+   *1: failed: the process could not be made: The system cannot find the file specified. (os error 2)
+   *2: failed (connection timed out)
+   *3: panicked: assertion `left == right` failed
+   *4: failed (failed to open NUL device for child stdin: Access is denied. (os error 5))
+   *5: E0x80070005
+   *6: failed (it was not made)
+   *7: with code 0
+
+== launcher, from the folder
+   [0] appcontainer
+   [1] lpac
+   [2] appcontainer,profile
+   [3] lpac,profile
+the launcher starts the child:     *1     *1     *2     *2
+   *1: no: Could not start a content process: the program C:\Users\U\AppData\Local\Temp\.tmpX\preck-process-windows-lockdown-child.exe could not be run (the process could not be made: The system cannot find the file specified. (os error 2))
+   *2: no: Could not start a content process: process N ended before it could connect (exit code: 1)
+
