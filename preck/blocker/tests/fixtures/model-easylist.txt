@@ -3,5 +3,6 @@
 ! Licence: https://easylist.to/pages/licence.html
 ||ads.example^
 ||banners.example^$third-party
+||pictures.example^
 @@||ads.example/player.js
 ##.ad-banner
