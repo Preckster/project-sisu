@@ -332,7 +332,7 @@ The comparison's own tests run anywhere: `cargo test -p preck-uia-check`.
 
 ### The Windows download
 
-**What it is (issue #122).** For a push to `dev`, `Windows build and test` keeps the two programs it has just built as an artefact that a person can download without a development set-up: how to get it and how to run it is in [shell.md](shell.md#download-a-windows-build). This section is the rules it keeps and what was measured.
+**What it is (issue #122).** For a push to `dev`, `Windows build and test` keeps the two programs it has just built as an artefact that a person can download without a development set-up: how to get it and how to run it is in [shell.md](shell.md#download-a-windows-build). This section is the rules it keeps and what was measured. Every library in the download, with its version and licence, is listed in [licences-native.md](licences-native.md).
 
 **When.** The job has `PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}`, and the four steps that make the download carry `if: ${{ success() && env.PUBLISH == 'true' }}`. So it is made only for a push to `dev`, never for a pull request (a pull request runs the same job, and the four steps show as skipped), never for `main` (a release is a pull request into `main`, and the push to `main` that follows is the same code that `dev` already uploaded), and never for `servo-upstream`, which no trigger names. `success()` means that every step before them passed: the build, Servo's smoke test, the headless tests, the self-check of the window and every unit test. What is offered is what was tested.
 
