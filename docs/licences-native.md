@@ -75,21 +75,21 @@ What is **not** in the table, and why:
 
 ## 2. Linux (x86-64, glibc)
 
-Linux builds are made by the `Linux build and test` check and by the team's build container. **None is published**, and `./mach build` copies no library beside the program on Linux: the system supplies the shared libraries. So a Linux build today carries no licence duty for them. A Linux package or archive that is published later needs this section read again, and a decision on each library of 2.1 (the GStreamer question comes back with it).
+Linux builds are made by the `Linux build and test` check and by the team's build container. **None is published**, and `./mach build` copies no library beside the program on Linux: the system supplies the shared libraries. So a Linux build today carries no licence duty for them. A Linux package or archive that is published later needs this section read again, and a decision on each library of 2.1. It is made without GStreamer too (`./mach build --media-stack dummy`, [section 4](#4-gstreamer-the-decision)): the table below is for such a build, and the last two rows are what a build with GStreamer, the default of `./mach build` for `servoshell`, loads as well.
 
 ### 2.1 Libraries that the programs load from the system
 
-From `readelf -d` of a debug build of `servoshell` and `preck-shell` (the same list for both). These are the ones the programs name; their own dependencies (about 50 more in `ldd`: Mesa, X11, Wayland, GLib, FreeType, libpng, brotli and others) come with them.
+From `readelf -d` of a debug build of `servoshell` (`./mach build --media-stack dummy`) and of `preck-shell` (`./mach build -p preck-shell`), both built as a published build is, in the team's container on 11 December 2026. These are the ones the programs name; their own dependencies (about 50 more in `ldd`: Mesa, X11, Wayland, FreeType, libpng, brotli and others) come with them. Before issue #269 both programs also named GStreamer's seven libraries and GLib's three, which only a build made with GStreamer still does (the last two rows).
 
-| Library (file) | Licence | Taken from |
-| --- | --- | --- |
-| GStreamer: `libgstreamer-1.0.so.0`, `libgstbase-1.0.so.0`, `libgstapp-1.0.so.0`, `libgstaudio-1.0.so.0`, `libgstvideo-1.0.so.0`, `libgstgl-1.0.so.0`, `libgstplay-1.0.so.0` | LGPL 2.1 or later | The system (1.26 in the build container) |
-| GLib: `libglib-2.0.so.0`, `libgobject-2.0.so.0`, `libgio-2.0.so.0` | LGPL 2.1 or later | The system |
-| `libudev.so.1` | LGPL 2.1 or later | The system |
-| `libfontconfig.so.1` | The fontconfig licence (MIT-style) | The system |
-| `libz.so.1` | zlib licence | The system (`libz-sys` finds it with pkg-config) |
-| `libstdc++.so.6`, `libgcc_s.so.1` | GPL 3 with the GCC runtime library exception | The system |
-| `libc.so.6`, `libm.so.6` | LGPL 2.1 or later | The system |
+| Library (file) | Licence | Taken from | Named by |
+| --- | --- | --- | --- |
+| `libudev.so.1` | LGPL 2.1 or later | The system | `servoshell` only |
+| `libfontconfig.so.1` | The fontconfig licence (MIT-style) | The system | Both |
+| `libz.so.1` | zlib licence | The system (`libz-sys` finds it with pkg-config) | Both |
+| `libstdc++.so.6`, `libgcc_s.so.1` | GPL 3 with the GCC runtime library exception | The system | Both |
+| `libc.so.6`, `libm.so.6` | LGPL 2.1 or later | The system | Both |
+| GStreamer: `libgstreamer-1.0.so.0`, `libgstbase-1.0.so.0`, `libgstapp-1.0.so.0`, `libgstaudio-1.0.so.0`, `libgstvideo-1.0.so.0`, `libgstgl-1.0.so.0`, `libgstplay-1.0.so.0` | LGPL 2.1 or later | The system (1.26 in the build container) | A build with GStreamer only (`./mach build`; `./mach build -p preck-shell --features media-gstreamer`) |
+| GLib: `libglib-2.0.so.0`, `libgobject-2.0.so.0`, `libgio-2.0.so.0` | LGPL 2.1 or later | The system | The same builds |
 
 The X11, Wayland, xkbcommon, EGL and OpenGL libraries are opened at run time (`x11-dl`, `wayland-sys`, `xkbcommon-dl`, `libloading`), and come from the system or the graphics driver.
 
@@ -107,11 +107,11 @@ The same as [section 1.2](#12-code-compiled-into-the-programs), with these diffe
 
 ## 3. macOS
 
-macOS is not built, and no build is planned for the first release. `./mach build` there packages GStreamer's libraries into a `lib` folder (`package_gstreamer_dylibs` in `python/servo/gstreamer.py`), with the plug-ins of `components/servo/gstreamer_plugin_lists/macos.rs.in`. The same decision as for Windows ([section 4](#4-gstreamer-what-to-do)) holds for the first macOS build, and this page gets a macOS section before it.
+macOS is not built, and no build is planned for the first release. `./mach build` there packages GStreamer's libraries into a `lib` folder (`package_gstreamer_dylibs` in `python/servo/gstreamer.py`), with the plug-ins of `components/servo/gstreamer_plugin_lists/macos.rs.in`. The same decision as for Windows ([section 4](#4-gstreamer-the-decision)) holds for the first macOS build: it is made with `--media-stack dummy`, which also skips that packaging step, and this page gets a macOS section before it.
 
-## 4. GStreamer: what to do
+## 4. GStreamer: the decision
 
-**Recommendation (for the orchestrator to decide): leave GStreamer out of the first published build** (`--media-stack dummy`, which builds without the `media-gstreamer` feature and without the copying step), and ship the Windows zip without its 86 DLLs. The evidence follows. The decision is not made by this page.
+**Decision (the orchestrator, on issue #191, following the recommendation of this page's first version): published builds are made without GStreamer** (`--media-stack dummy`, which builds without the `media-gstreamer` feature and without the copying step). The Windows download holds five DLLs, not 91. Issue #269 made the build change; what it touched is at the end of this section. The rest of the section is the evidence for the decision, and what keeping GStreamer would still ask: it is kept so that the decision can be taken again when media comes back.
 
 ### 4.1 What the browser has with GStreamer, and what it loses without it
 
@@ -138,13 +138,15 @@ What the loss is worth is smaller than it looks, because the engine lacks what t
 
 - **No streaming API.** `MediaSource` is not in the engine: its type is commented out in `components/script_bindings/webidls/HTMLMediaElement.webidl` (line 8, `MediaStream /*or MediaSource */`) and `htmlmediaelement.rs` has a `TODO` for it (line 1864). The ROADMAP lists "Media Source Extensions for streaming sites" as work of the Rust media pipeline. A site that plays its video by feeding segments to `MediaSource` cannot play in this browser, with GStreamer or without it.
 - **No protected content.** There is no Encrypted Media Extensions (`MediaKeySystemAccess`), and the ROADMAP lists it as work to do. Sites with protected video cannot play either way.
-- **WebRTC is off** (`dom_webrtc_enabled: false` in `components/config/prefs.rs`). `gstdtls`, `gstnice`, `gstrtp`, `gstrtpmanager`, `gstwebrtc` and the OpenSSL DLLs are in the zip for a feature that is switched off.
+- **WebRTC is off** (`dom_webrtc_enabled: false` in `components/config/prefs.rs`). `gstdtls`, `gstnice`, `gstrtp`, `gstrtpmanager`, `gstwebrtc` and the OpenSSL DLLs were in the zip for a feature that is switched off.
 
 What GStreamer would still give, today, is a plain file in an `<audio>` or `<video>` element (a `src` that names an MP4, WebM or Ogg file, which is how a site serves a short clip or an animated picture), and Web Audio's decoding of a sound. Of the target sites ([compatibility-target-sites.csv](../compatibility-target-sites.csv)), the sites whose main product is video (YouTube, Netflix, Twitch, Spotify and the like) are known to play through `MediaSource` or protected playback, so they do not play now and do not start to play with GStreamer. What would play is the plain file: a clip in a GitHub issue or README, a video on a Wikipedia page, an animated clip on X or Reddit. **This split is from how those sites are known to serve video, and has not been measured here.** It can be measured when the first build runs those pages well enough to ask, and the decision can be taken again then; leaving GStreamer out of the first build does not close the door.
 
-### 4.2 What keeping it asks for under the LGPL
+### 4.2 What keeping it would ask for under the LGPL
 
-GStreamer (all the `gst*.dll` files), GLib, libintl, libnice and FFmpeg are under the LGPL 2.1 or later. A program that uses such a library, and is not itself under the LGPL, may be distributed on the terms of section 6 of the licence. As the build is made, they come to this:
+This is what the downloads up to the test release `v0.2.0-rc.1` carried, and what a build with GStreamer would still ask of whoever published it. A published build made as [section 1.1](#11-files-beside-the-programs) says carries none of it.
+
+GStreamer (all the `gst*.dll` files), GLib, libintl, libnice and FFmpeg are under the LGPL 2.1 or later. A program that uses such a library, and is not itself under the LGPL, may be distributed on the terms of section 6 of the licence. As that build was made, they came to this:
 
 1. **Carry the licence text, and a notice that the libraries are used and are covered by it.** Done: `licences\` holds `GStreamer-COPYING.txt`, `FFmpeg-COPYING.LGPLv2.1.txt` and `LGPL-2.1.txt`, and `README.txt` and `SOURCE.txt` say so. If the program shows copyright notices while it runs, as the licence page does, the notice of each library and a pointer to the licence goes among them: the page does not carry them now, so that would be added to `etc/about.hbs`.
 2. **Use a shared-library mechanism, and allow the user to replace the library with a changed version.** Done: the DLLs are separate files and `SOURCE.txt` says that they may be replaced. The terms of the work must then allow changing the work for one's own use and reverse engineering to debug such changes. The MPL 2.0 does; the terms of use that the project has not yet approved (#172) must not take that away.
@@ -163,19 +165,23 @@ And what it weighs: the GStreamer DLLs are 86 of the 91 DLLs, and in the 118 MB 
 | --- | --- | --- | --- |
 | **A. As it is now** | The 86 DLLs | Everything in 4.2: a source offer for nine projects at exact versions, a newer OpenSSL or no WebRTC plug-ins, the DTLS notice, the notices on the page, a view on patents, and terms of use that keep the replacement right | Plain-file audio and video, Web Audio decoding |
 | **B. GStreamer without FFmpeg** (drop `gstlibav.dll` and the five FFmpeg DLLs from the lists in `python/servo/gstreamer.py` and `components/servo/gstreamer_plugin_lists/common.rs.in`) | About 80 DLLs; 45.7 MB less | The same, less the patent question and FFmpeg's source offer | WebM (VP8, VP9), Ogg (Theora, Vorbis, Opus) and WAV; no H.264 or AAC, which most MP4 files need |
-| **C. No GStreamer** (`--media-stack dummy`) | 5 DLLs (ANGLE and the Microsoft runtime) | The LGPL duties are gone with the libraries; of section 1.1 only the ANGLE and Microsoft rows remain | No media. Nothing that plays today on the sites that stream is lost (4.1) |
+| **C. No GStreamer** (`--media-stack dummy`) — **chosen** | 5 DLLs (ANGLE and the Microsoft runtime) | The LGPL duties are gone with the libraries; of section 1.1 only the ANGLE and Microsoft rows remain | No media. Nothing that plays today on the sites that stream is lost (4.1) |
 
-**Why C for the first build.** It removes every cost of 4.2 in one step; what it loses is little on the sites that matter (4.1); GStreamer is to be replaced by a Rust pipeline in any case (ROADMAP, "Media"), which is when the media comes back, with MSE; and a test release with GStreamer is already public (below), so the first *release* is the right time to stop. If the owner wants plain-file media in the first build, B is the next best, and still needs the source offer (3 above), which the team has to be able to make before then.
+**Why C for the first build.** It removes every cost of 4.2 in one step; what it loses is little on the sites that matter (4.1); GStreamer is to be replaced by a Rust pipeline in any case (ROADMAP, "Media"), which is when the media comes back, with MSE; and a test release with GStreamer is already public (below), so the first *release* is the right time to stop. If the owner wants plain-file media in a later build, B is the next best, and still needs the source offer (3 above), which the team has to be able to make before then.
 
-**What has to be said about the test release that is out.** The pre-release `v0.2.0-rc.1` ("a test build", published 11 December 2026) carries all 86 GStreamer DLLs, with the licence texts and the index in `licences\`, but without a source offer by us. The LGPL asks for that source with anything that is published with these libraries, so point 3 of 4.2 is already open for that test release. If C is chosen, the zip stops carrying GStreamer from the next release; the test release can be left, or its assets replaced.
+**What has to be said about the test release that is out.** The pre-release `v0.2.0-rc.1` ("a test build", published 11 December 2026) carries all 86 GStreamer DLLs, with the licence texts and the index in `licences\`, but without a source offer by us. The LGPL asks for that source with anything that is published with these libraries, so point 3 of 4.2 is still open for that test release. The zip of the next release carries no GStreamer; the test release can be left, or its assets replaced. That is a decision for the owner and is not made here.
 
-**If C is chosen,** the build change goes in its own pull request after the decision (issue #191 says so). What it touches, from reading the code: `copy_windows_dlls_to_build_directory` in `python/servo/build_commands.py` copies GStreamer's DLLs on every Windows build, and is to get the test (`self.enable_media`) that the macOS branch of `run_post_build_tasks`, which calls it, already has; the release build is made with `.\mach build --media-stack dummy`, which `mach` turns into `--no-default-features --features default_base` for `servoshell`; for `preck-shell`, which names `media-gstreamer` among the engine features in `preck/shell/Cargo.toml`, the feature becomes one of `preck-shell` that the release build leaves off; the release workflow no longer runs `bootstrap-gstreamer`; and the download check in `etc/ci/collect-windows-build.ps1` and `licences\index.txt` (which names the GStreamer version) are made to accept a build without GStreamer. The test build and the `Windows build and test` check can keep GStreamer.
+**What issue #269 changed, to build C.**
+
+- `copy_windows_dlls_to_build_directory` in `python/servo/build_commands.py` takes `self.enable_media`, as the macOS branch of `run_post_build_tasks` already did, and copies no GStreamer DLL for a build made with `--media-stack dummy`.
+- `servoshell` is built with `.\mach build --media-stack dummy`, which `mach` turns into `--no-default-features --features default_base`. `preck-shell` and `preck-blocker` named `media-gstreamer` among the engine features in their `Cargo.toml`; they no longer do. `preck-shell` has a feature `media-gstreamer` of its own, **off by default**, so a plain `./mach build -p preck-shell` has no GStreamer either, and `--features media-gstreamer` turns it on for local media testing ([building.md](building.md#building-with-gstreamer)).
+- The `Windows build and test` check builds all three programs with `--media-stack dummy`, so that the download is what was tested; it still installs GStreamer, for the unit tests, which build and run the engine's GStreamer back end. The release workflow no longer runs `bootstrap-gstreamer`, builds with `--media-stack dummy`, and refuses a tag from before the change.
+- `etc/ci/collect-windows-build.ps1` lists the DLLs and fails the download if one is GStreamer's or comes only with it, if a file of the download is named for GStreamer, or if a program imports one of those DLLs. `docs/third-party-licences/windows-build/` keeps the ANGLE text and the index, which has two lines (and no GStreamer version any more); the other 18 texts were of libraries that no longer travel.
+- The probe of 4.1 is a page in the repository, `docs/media-probe/media-probe.html`, with the answers expected of a build without GStreamer. `etc/ci/check-media-probe.ps1` runs it in `Windows build and test`, and again on the collected copy of the download.
 
 ## 5. What is not settled
 
 - **The Microsoft runtime terms.** `licences\Microsoft-VC-Redist.txt` is a 187-byte pointer to `https://aka.ms/vs/17/redist.txt`, not the terms. Microsoft lets these DLLs travel with a program as "distributable code" under the terms of Visual Studio. Someone has to read those terms (the `redist.txt` of the Visual Studio on the runner) and the file in the download has to be the real text.
-- **The DTLS plug-in's own notice.** `gstdtls.dll` is BSD 2-clause (Ericsson AB, 2014), which asks that a binary reproduces the notice in its documentation. The folder has no text for it. Only needed if A or B is chosen.
-- **Versions not read from the DLL** (marked "recipe" or "not read" in 1.1): they come from Cerbero's recipes for 1.22.8, which already differ from the DLLs for FFmpeg and Opus, so each could differ.
 - **Which parts of SpiderMonkey are compiled** was read from the object files of a Linux debug build and the `moz.build` lists; the Windows build uses the same lists with platform files added. The Windows executable itself has not been taken apart.
 - **ANGLE's own `third_party`** (`vulkan-deps`, `zlib`): not checked for what goes into the two DLLs. The text that ships is ANGLE's own `LICENSE`.
 - **Builds with the `boa` feature**, and every feature that is off by default (WebXR through the OpenXR loader, the Android and OpenHarmony parts), have not been looked at.
@@ -186,7 +192,8 @@ And what it weighs: the GStreamer DLLs are 86 of the 91 DLLs, and in the 118 MB 
 From a Windows download (`$zip`):
 
 ```sh
-unzip -Z1 "$zip" | grep -i '\.dll$' | sort    # every name must be in section 1.1
+unzip -Z1 "$zip" | grep -i '\.dll$' | sort    # five names, every one in section 1.1
+unzip -Z1 "$zip" | grep -i -E '(^|/)(gst|avcodec|avformat|swresample)' # must print nothing: no GStreamer, no FFmpeg
 unzip -Z1 "$zip" | grep '^licences/' | sort   # every text must be in docs/third-party-licences/windows-build
 ```
 
