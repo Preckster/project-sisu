@@ -100,7 +100,7 @@ jobs:
       - name: Clippy of the stand-in on Boa (cargo clippy)
         run: >
           cargo clippy --locked --all-targets
-          -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa
+          -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa
           -- --deny warnings
 
       - name: Report disk and memory use
