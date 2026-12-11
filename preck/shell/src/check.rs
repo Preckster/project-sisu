@@ -359,6 +359,7 @@ impl Script {
             pages: None,
             screenshot,
             report: Vec::new(),
+            field: None,
             requested: Vec::new(),
             shown: None,
             blank_only: true,
