@@ -126,6 +126,21 @@ One server serves one session at a time and is one engine process: everything do
 
 **Stopping it.** Any of these stops the engine and deletes the profile: the shutdown request above, Ctrl-C, or `kill` (SIGTERM) of the `preck-headless webdriver` process. On Linux the engine is also ended when `preck-headless` itself dies in any way, including SIGKILL (the engine ignores SIGTERM, so it is sent SIGKILL by the kernel when its parent goes). On other systems a `preck-headless` that is killed with SIGKILL leaves the engine running. Stop that one with the shutdown request. After SIGKILL of `preck-headless` on any system, the profile stays in the temporary directory.
 
+### The licences and the address of the source
+
+```sh
+target/debug/preck-headless licences                  # writes LICENCES.html in the current directory
+target/debug/preck-headless licences --output FILE    # writes FILE (a name that ends in .html opens in any browser)
+target/debug/preck-headless licences --output -       # prints the page on standard output
+```
+
+A published build has to carry the licences of its parts and say where its source is (issue #190, from the licence review, #173). `licences` writes the page of third-party licences: the packages that `preck-headless` itself is built from, with their licences and their copyright notices, and the tag or commit that the source of the build is at. **The page is inside the program.** The command starts no engine, looks for no servoshell, opens no connection and needs no other file, so it works with no network and on a machine where nothing else has been installed. `--help` ends with the address of the source (`https://github.com/Preckster/project-sisu`) and names the command.
+
+- **A plain file beside the program.** A package holds the same page as a file, `LICENCES.html` (with several programs in one package, `LICENCES-<program>.html`), next to the program, for a person who has not started it (rule FN7 of [the first-run screen](design/first-run.md#52-the-rules)). The Windows download and the zip of a release get it from `etc/ci/collect-windows-build.ps1`. No package of `preck-headless` is made yet, so only the page that is inside the program exists today.
+- **The engine has a page of its own.** `preck-headless` starts a servoshell, which is another program, with its own page (`resources/resource_protocol/license.html`, shown by servoshell). A package that holds both holds both pages.
+- **How the page is made and kept true** is in [building.md](building.md#how-the-licence-pages-are-made): `preck/headless/LICENCES.html` is written by `cargo-about` from this program's own packages, and the `Dependencies` check fails when it is out of date.
+- **Tests.** `preck/headless/tests/licences.rs` runs the program as a person does and checks that the page that comes out names `servo` and `preck-headless`, that `--output -` prints it, that the help names `licences` and the address of the source, and that a mistake is a usage error. They are part of `cargo test -p preck-headless`.
+
 ## Isolation
 
 **The guarantee.** Every run starts its own engine process with its own, empty, throw-away profile. Two runs share no cookies, no local or session storage and no HTTP cache, and nothing a run does is read from or written to the user's own profile. Runs are checked one after another; running several at once has not been tested.
@@ -308,7 +323,7 @@ What each of them owes:
 - **The line is the same in the help, in the usage text and in the version output, and it is the last line,** so that it is still on the screen when the output has scrolled past. It is legal wording. Until a lawyer and the owner have approved it, it is a placeholder that says so in capitals, like the texts themselves.
 - **The texts are placeholders today.** Their drafts are not approved and are not in this repository. A build with the word PLACEHOLDER in either text, in either file or in the line must not be published: the release check of the first-run screen ([its rule FN9](design/first-run.md#52-the-rules) and [its test FT5](design/first-run.md#135-ft5-the-words)) covers this program too.
 - **The files and the commands give the same text.** A test compares what `terms` prints with `TERMS.txt`, and what `privacy` prints with `PRIVACY.txt`.
-- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well. That is #179.
+- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well: the command `licences` and the file `LICENCES.html` ([below](#the-licences-and-the-address-of-the-source)). That is #190; the terms and the privacy notice are not part of it.
 - **The program keeps no record** that anyone read or accepted anything. Each run has a throw-away profile ([Isolation](#isolation)), and nothing is sent.
 
 Whether notice of this kind is enough for this program is one of the two questions of the legal review that are left to a qualified lawyer (#172). If the answer asks for more, this section changes.

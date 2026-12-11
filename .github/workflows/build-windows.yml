@@ -506,6 +506,9 @@ jobs:
 
           preck-shell.exe    the browser window (address bar and the three buttons)
           servoshell.exe     the engine's own test shell
+          LICENCES-preck-shell.html
+                             the licences of the parts of the browser window, and where its
+                             source is; the window shows the same page: preck-shell.exe --licences
 
           Keep all the files together: the DLLs and the resources folder are needed.
           To test with a screen reader: servoshell.exe --pref accessibility_enabled=true

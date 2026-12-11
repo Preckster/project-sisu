@@ -14,8 +14,8 @@ use std::time::Duration;
 use preck_headless::error::{Error, Result, ResultExt};
 use preck_headless::load::{self, LoadOptions};
 use preck_headless::shell::{Shell, ShellOptions};
-use preck_headless::signal;
 use preck_headless::smoke::{self, SmokeOptions};
+use preck_headless::{licences, signal};
 
 const USAGE: &str = "\
 preck-headless: run the engine with no window, for scripts, tests and AI agents.
@@ -25,6 +25,7 @@ Usage:
   preck-headless element <URL|FILE> <CSS-SELECTOR>
   preck-headless webdriver [--port PORT] [--address IP]
   preck-headless smoke [--pages DIR] [--out DIR] [--skip-isolation]
+  preck-headless licences [--output FILE]
 
 Commands:
   load       Load a page in a new, isolated engine process. Write a screenshot (default
@@ -41,6 +42,10 @@ Commands:
              reach the port can drive the engine and read local files.
   smoke      Load the test pages and check them, then check that a second run shares nothing
              with the first. Exit code 0: all passed; 1: a check failed; 2: could not run.
+  licences   Write the page of third-party licences (HTML) to a file: the licences of the packages
+             this program is built from. It needs no network and no other file. The file is
+             LICENCES.html in the current directory unless --output names another; --output -
+             prints the page on standard output.
 
 Options for every command:
   --servoshell PATH    The servoshell to run. Default: $PRECK_SERVOSHELL, or the servoshell next
@@ -66,6 +71,12 @@ Options for every command:
 Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
                        run with the same DIR sees what this one left. For testing only.
+
+Source code: https://github.com/Preckster/project-sisu
+Licences: this program is made available by Preck.Dev under the Mozilla Public License 2.0. The
+command `licences` writes the page of the licences of the packages it is built from, with the tag or
+commit that its source is at. The engine is the servoshell that this program starts; it carries a
+page of its own.
 ";
 
 fn main() -> ExitCode {
@@ -95,6 +106,21 @@ fn main() -> ExitCode {
 }
 
 fn run(command: &str, mut args: Args) -> Result<ExitCode> {
+    // The page is part of this program: no engine, no options for one.
+    if command == "licences" {
+        let output = args
+            .value("--output")?
+            .unwrap_or_else(|| licences::FILE_NAME.into());
+        args.finish()?;
+        if output == "-" {
+            print!("{}", licences::PAGE);
+        } else {
+            licences::write_page(Path::new(&output)).context(format!("cannot write {output}"))?;
+            eprintln!("licences:   {output} ({} bytes)", licences::PAGE.len());
+            eprintln!("source:     {}", licences::SOURCE_ADDRESS);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let options = load_options(&mut args)?;
     match command {
         "load" => {

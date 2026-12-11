@@ -87,7 +87,7 @@ jobs:
       # DLLs this workflow does not copy, and the program would not start.
       - name: Check that the tag can be built by this workflow
         run: |
-          $missing = @('preck\shell\Cargo.toml', 'etc\ci\collect-windows-build.ps1', 'docs\third-party-licences\windows-build\index.txt') |
+          $missing = @('preck\shell\Cargo.toml', 'etc\ci\collect-windows-build.ps1', 'etc\ci\licence_pages.py', 'preck\shell\LICENCES.html', 'docs\third-party-licences\windows-build\index.txt') |
             Where-Object { -not (Test-Path $_) }
           if ($missing) {
             throw "The tag $env:TAG does not hold: $($missing -join ', '). It is from before the browser window or before this build existed, so no Windows zip can be made from it."
@@ -151,6 +151,19 @@ jobs:
 
           Invoke-WithRetry 'mach fetch' { .\mach fetch }
 
+      # The licence page is compiled into the program, so the tag goes into it before the build
+      # (issue #190; docs/releasing.md, step 2). The pages that are checked in say "named in the
+      # release that holds this build"; this puts the tag there. It needs no cargo-about: the
+      # Dependencies check has already shown that the pages are what cargo-about writes.
+      - name: Put the tag into the licence pages
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python etc\ci\licence_pages.py fill $env:TAG
+          if ($LASTEXITCODE -ne 0) { throw 'putting the tag into the licence pages failed' }
+          if (-not (Select-String -Path preck\shell\LICENCES.html -SimpleMatch "at the tag or commit $($env:TAG).")) {
+            throw "preck\shell\LICENCES.html does not name the tag $env:TAG"
+          }
+
       # A release build of the browser window only. Like the window's build in the Windows
       # check, it is built without crown (docs/shell.md), and without GStreamer
       # (`--media-stack dummy`: the window's `media-gstreamer` feature is off, and `mach` copies
@@ -192,6 +205,8 @@ jobs:
           browser and cannot yet run real web sites well.
 
           preck-shell.exe    the browser window
+          LICENCES.html      the licences of the parts it is built from, and the tag its source
+                             is at; the program shows the same page: preck-shell.exe --licences
 
           Keep all the files together: the DLLs and the resources folder are needed.
           How to run it, and what is known not to work: docs/shell.md in the repository.
@@ -244,9 +259,13 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'run-from-here'
           New-Item -ItemType Directory -Force $work | Out-Null
           Expand-Archive -Path $zip -DestinationPath $unzipped
-          $missing = 'preck-shell.exe', 'README.txt', 'LICENSE', 'SOURCE.txt', 'licences\index.txt', 'resources' |
+          $missing = 'preck-shell.exe', 'README.txt', 'LICENSE', 'LICENCES.html', 'SOURCE.txt', 'licences\index.txt', 'resources' |
             Where-Object { -not (Test-Path "$unzipped\$_") }
           if ($missing) { throw "The zip does not hold: $($missing -join ', ')" }
+          # The page of licences beside the program names this tag, and holds no placeholder (docs/releasing.md, step 2).
+          if (-not (Select-String -Path "$unzipped\LICENCES.html" -SimpleMatch "at the tag or commit $($env:TAG).") -or (Select-String -Path "$unzipped\LICENCES.html" -SimpleMatch 'PLACEHOLDER')) {
+            throw "LICENCES.html in the zip does not name the tag $env:TAG, or holds the word PLACEHOLDER"
+          }
           if (Test-Path "$unzipped\servoshell.exe") { throw 'The zip holds servoshell.exe (the empty file that the build needs), which it must not' }
           $gst = @(Get-ChildItem $unzipped -Recurse -File | Where-Object { $_.Name -like 'gst*' -or $_.Name -like 'avcodec-*' })
           if ($gst.Count -gt 0) { throw "The zip holds files of GStreamer or FFmpeg, which a published build must not (issue #269): $(($gst | ForEach-Object { $_.Name }) -join ', ')" }
