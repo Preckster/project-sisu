@@ -610,7 +610,7 @@ None of these can be run today: there is no blocker. Until there is, the model s
 
 ## 11. What this needs from the engine and the window
 
-The code was read on `dev` at commit `b13e58d922`, on 11 December 2026. The files named here were compared again at `8585112f8e` on the same day: one had changed, `prefetch.rs`, and still sends what it reads ahead through `FetchChannels::Prefetch`. It was read, not run, and only the files named were looked at.
+The code was read on `dev` at commit `b13e58d922`, on 11 December 2026. The files named here were compared again at `8585112f8e` on the same day: one had changed, `prefetch.rs`, and still sends what it reads ahead through `FetchChannels::Prefetch`. It was read, not run, and only the files named were looked at. **Since then** issue #249 has landed on `dev` (`cabf1b7`): `WebResourceRequest` carries `is_reading_ahead`, `is_background_refresh`, `keeps_connection_open`, `redirect_url` and `is_already_refused`, which are the fields that the second, fourth, fifth and sixth rows below say are missing; the blocker's hook (issue #248, `preck/blocker/src/hook.rs`) uses them. The table is left as it was written.
 
 | Needed for | What was found | What is missing |
 | --- | --- | --- |

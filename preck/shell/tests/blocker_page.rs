@@ -189,25 +189,23 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         "a stopped icon reached the server"
     );
 
-    // A redirect: the first request is let go and arrives; the engine then follows the redirect
-    // and the blocker is asked again, with the engine saying that it is a redirect (SN6).
-    let redirect = asked_about(&asked, "/redir.js");
+    // A redirect: the first request is let go and arrives; the engine then follows the redirect,
+    // and the blocker is asked about the address that the redirect points to, which is on a host
+    // that the lists stop (the site button's rule SN6, issue #249's `redirect_url`).
     assert!(reached("/redir.js"), "the request that redirects is let go");
+    let target = asked_about(&asked, "/after-redirect.js");
     assert!(
-        redirect.iter().any(|entry| entry.is_redirect),
-        "the redirect was not put to the blocker: {redirect:?}"
+        target.iter().any(|entry| entry.is_redirect),
+        "the address the redirect points to was not put to the blocker: {asked:?}"
     );
-    // #249: the window is handed the request's first address and not the one the redirect points
-    // to (section 11 of docs/design/blocker-lists.md), so the blocker is asked about
-    // `/redir.js` a second time and cannot stop `/after-redirect.js`, which is on a host that
-    // the lists stop. When the engine hands over the address, this becomes
-    // `assert!(!reached("/after-redirect.js"))` and the row of the table in section 11 goes.
+    assert!(target.iter().all(|entry| entry.answer == Answer::Stop));
     assert!(
-        redirect.iter().all(|entry| entry.answer == Answer::LetGo),
-        "until #249 the redirect is asked about by its first address"
+        !reached("/after-redirect.js"),
+        "the redirect's target, which the lists stop, reached the server"
     );
-    assert!(
-        reached("/after-redirect.js"),
-        "#249 has landed: the redirect's target is now stopped; change this test"
-    );
+    // The request that redirects is asked about once, as itself, and not again by its first
+    // address.
+    let redirect = asked_about(&asked, "/redir.js");
+    assert!(redirect.iter().all(|entry| !entry.is_redirect));
+    assert!(redirect.iter().all(|entry| entry.answer == Answer::LetGo));
 }

@@ -12,10 +12,9 @@
 //! Every one of them is stopped when the lists say so, and not every one of them is counted.
 //! This is the whole policy; the site button counts what it says.
 //!
-//! The engine does not tell the window which of the causes a request has: the fields that say so
-//! are issue #249's. Until they exist, `hook` hands every request over as [`Cause::Page`], which
-//! is right for the page's own requests and counts too much for the other two (the document's
-//! section 11, second row: "both are stopped correctly and counted wrongly").
+//! The engine says which of the causes a request has (`is_reading_ahead` and
+//! `is_background_refresh` of `WebResourceRequest`, issue #249), and `hook` hands it on. The
+//! engine does not yet say that a request is a service worker's: that feature is off (BQ10).
 
 use crate::request::Answer;
 

@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The blocker joined to the engine's request path (BQ1, BQ2, BQ5, BQ8).
+//! The blocker joined to the engine's request path (BQ1, BQ2, BQ3, BQ5, BQ6, BQ8, BQ12).
 //!
 //! The engine asks the window about every request that passes through `main_fetch`, before it
 //! hands the request on by its scheme (`components/net/request_interceptor.rs`): the window's
@@ -14,18 +14,21 @@
 //! preflight (BQ8: `http_fetch` makes a preflight only after `main_fetch` has asked). If it lets
 //! the request go, the load is dropped untouched and the engine goes on.
 //!
-//! **What the engine does not tell the window yet** (issue #249; the document's section 11):
+//! What the engine tells the window about a request (`WebResourceRequest`, issue #249) is used
+//! as follows:
 //!
-//! - whether the request is reading ahead or a background refresh (BQ3, BQ6): every request is
-//!   handed over as [`Cause::Page`], so these are stopped correctly and counted wrongly;
-//! - the address a redirect points to: the window is handed the request's first address, so a
-//!   redirect is asked about again with the address it started from (`is_redirect` says so);
-//! - a mark for a request the engine has already refused (BQ12);
-//! - a connection kept open (it arrives as a request for something else);
-//! - which document of the tab the request belongs to, and the page of a request that has no
-//!   referrer.
+//! - `is_reading_ahead` and `is_background_refresh` give the [`Cause`] of the request, so a stop
+//!   made while reading ahead or for a refresh is not counted (BQ3, BQ6);
+//! - `redirect_url` is the address a redirect points to: for a request that follows a redirect,
+//!   the blocker is asked about that address and not about the request's first one (the site
+//!   button's rule SN6);
+//! - `keeps_connection_open` makes the request one for a connection kept open (a WebSocket),
+//!   whose address the engine turned into an `http` one;
+//! - `is_already_refused` means that nothing will be sent whatever is answered: the blocker is
+//!   not asked, and nothing is counted (BQ12).
 //!
-//! Each of these is marked where it is used with `#249`.
+//! Still not told by the engine: which document of the tab a request belongs to, and a service
+//! worker's request (the feature is off, BQ10).
 
 use std::sync::{Arc, Mutex};
 
@@ -42,7 +45,8 @@ use crate::request::{Answer, Question, RequestKind};
 pub struct Asked {
     pub question: Question,
     pub answer: Answer,
-    /// The engine says that the request is a redirect (`WebResourceRequest::is_redirect`).
+    /// The engine says that the request follows a redirect, and the question is about the address
+    /// the redirect points to.
     pub is_redirect: bool,
     pub cause: Cause,
 }
@@ -78,7 +82,7 @@ impl Hook {
     /// `ServoDelegate::load_web_resource`.
     pub fn intercept(&self, load: WebResourceLoad) -> Answer {
         let Some(question) = question_for(&load.request) else {
-            // BQ5: the tab's own document, and what the library cannot name, is let go.
+            // BQ5: the tab's own document; BQ12: a request that is already refused.
             return Answer::LetGo;
         };
         let answer = self.blocker.ask(&question);
@@ -89,8 +93,7 @@ impl Hook {
                 question,
                 answer,
                 is_redirect: load.request.is_redirect,
-                // #249: the engine does not say whether it is reading ahead or refreshing.
-                cause: Cause::Page,
+                cause: cause_of(&load.request),
             });
         if answer == Answer::Stop {
             let url = load.request.url.clone().into_url();
@@ -100,21 +103,46 @@ impl Hook {
     }
 }
 
-/// The question for a request, or `None` if the blocker is not asked (BQ5: the tab's own
-/// document).
+/// Why the request was made (BQ3, BQ6).
+pub fn cause_of(request: &WebResourceRequest) -> Cause {
+    if request.is_reading_ahead {
+        Cause::ReadAhead
+    } else if request.is_background_refresh {
+        Cause::Refresh
+    } else {
+        // A service worker's request is not told apart; the feature is off.
+        Cause::Page
+    }
+}
+
+/// The question for a request, or `None` if the blocker is not asked: the tab's own document
+/// (BQ5), or a request that the engine has already refused (BQ12).
 pub fn question_for(request: &WebResourceRequest) -> Option<Question> {
-    if request.is_for_main_frame || request.destination == Destination::Document {
+    if request.is_for_main_frame ||
+        request.destination == Destination::Document ||
+        request.is_already_refused
+    {
         return None;
     }
-    let address = request.url.as_str();
+    // A request that follows a redirect is asked about by the address the redirect points to
+    // (the site button's rule SN6); its first address was asked about already.
+    let address = match (&request.redirect_url, request.is_redirect) {
+        (Some(target), true) => target.as_str(),
+        _ => request.url.as_str(),
+    };
     // The page that causes the request is its referrer. It can be empty, and then the request
-    // is asked about as the request's own site's (#249: "which document of the tab").
+    // is asked about as the request's own site's.
     let page = request
         .referrer_url
         .as_ref()
         .map(|url| url.as_str())
         .unwrap_or(address);
-    Some(Question::new(address, kind_of(request.destination), page))
+    let kind = if request.keeps_connection_open {
+        RequestKind::Connection
+    } else {
+        kind_of(request.destination)
+    };
+    Some(Question::new(address, kind, page))
 }
 
 /// What a request is for, from the engine's word for it (the site button's rule SE1 and BQ11).
@@ -131,8 +159,6 @@ pub fn kind_of(destination: Destination) -> RequestKind {
         Destination::Report => RequestKind::Report,
         // Nothing in the destination: a script's `fetch` or request in the background.
         Destination::None => RequestKind::Background,
-        // #249: a connection kept open arrives as one of these, with its scheme turned into
-        // `http`; the window is not told that it is one.
         _ => RequestKind::Other,
     }
 }
