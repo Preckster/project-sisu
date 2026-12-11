@@ -719,37 +719,197 @@ impl UserAgentPlatform {
 impl UserAgentPlatform {
     /// Convert this [`UserAgentPlatform`] into its corresponding `String` value, ie the
     /// default user-agent to use for this platform.
+    ///
+    /// This is the one place that builds the user agent (issue #220,
+    /// `docs/design/user-agent.md`). Its inputs are the system and the version, and
+    /// nothing else: not the protection mode, not the person, not the site. Everybody
+    /// who runs one version on one system sends the same string.
     pub fn to_user_agent_string(&self) -> String {
-        const SERVO_VERSION: &str = env!("CARGO_PKG_VERSION");
+        user_agent_string(
+            &self.system_token(),
+            env!("CARGO_PKG_VERSION"),
+            FIREFOX_COMPATIBILITY_VERSION,
+        )
+    }
+
+    /// What the user agent says about the system. It is as coarse as the systems
+    /// allow: the family and the kind of processor, and no version of the system
+    /// that is finer than the one that the family has frozen.
+    fn system_token(&self) -> String {
         match self {
             UserAgentPlatform::Desktop
                 if cfg!(all(target_os = "windows", target_arch = "x86_64")) =>
             {
-                format!(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; {ARCH}; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
+                format!("Windows NT 10.0; Win64; {ARCH}")
             },
             UserAgentPlatform::Desktop if cfg!(target_os = "macos") => {
-                format!(
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
+                "Macintosh; Intel Mac OS X 10.15".to_owned()
             },
-            UserAgentPlatform::Desktop => {
-                format!(
-                    "Mozilla/5.0 (X11; Linux {ARCH}; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
-            },
-            UserAgentPlatform::Android => {
-                format!(
-                    "Mozilla/5.0 (Android 10; Mobile; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
-            },
-            UserAgentPlatform::OpenHarmony => format!(
-                "Mozilla/5.0 (OpenHarmony; Mobile; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-            ),
-            UserAgentPlatform::Ios => format!(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-            ),
+            UserAgentPlatform::Desktop => format!("X11; Linux {ARCH}"),
+            UserAgentPlatform::Android => "Android 10; Mobile".to_owned(),
+            UserAgentPlatform::OpenHarmony => "OpenHarmony; Mobile".to_owned(),
+            UserAgentPlatform::Ios => "iPhone; CPU iPhone OS 18_6 like Mac OS X".to_owned(),
         }
+    }
+}
+
+/// The name that the browser gives itself to sites, in the user agent (issue #220).
+///
+/// The product has no name yet, so this is a neutral placeholder. It is the one place
+/// that holds the name: replace this constant and nothing else, and the tests below
+/// follow it. It must be a single token of the characters that HTTP allows in a
+/// product name (letters, digits, `-`, `.` and `_`), with no `/` and no space.
+pub const PRODUCT_TOKEN: &str = "UnnamedBrowser";
+
+/// The version of Firefox that the user agent names as a compatibility token, or
+/// `None` for a user agent that names no other browser.
+///
+/// Servo is not Firefox, and the user agent says so by naming the engine and the
+/// product. The token stays, with the version that the sites were measured against,
+/// because some of the target sites refuse or simplify their pages for a browser they
+/// do not know (Google's home pages, and the bot walls of Kohl's, NBA and Expedia, in the
+/// measurement of `docs/design/user-agent.md`). When the sites know the product, set this
+/// to `None`, run the measurement of the note again, and the user agent names only what
+/// it is. The version is kept at a recent release of Firefox and moves with it.
+pub const FIREFOX_COMPATIBILITY_VERSION: Option<&str> = Some("153.0");
+
+/// The user agent for a system and a version, in one of two forms.
+///
+/// With a compatibility version: `Mozilla/5.0 (SYSTEM; rv:F) Servo/V PRODUCT/V Firefox/F`.
+/// Without: `Mozilla/5.0 (SYSTEM) Servo/V PRODUCT/V`. `Mozilla/5.0` and the system are
+/// what every browser sends and what sites that read the string for the system look for;
+/// `Servo/V` and `PRODUCT/V` are the engine and the product, each with its version.
+fn user_agent_string(system: &str, version: &str, firefox_compatibility: Option<&str>) -> String {
+    let own = format!("Servo/{version} {PRODUCT_TOKEN}/{version}");
+    match firefox_compatibility {
+        Some(firefox) => format!("Mozilla/5.0 ({system}; rv:{firefox}) {own} Firefox/{firefox}"),
+        None => format!("Mozilla/5.0 ({system}) {own}"),
+    }
+}
+
+#[cfg(test)]
+mod user_agent_tests {
+    use super::*;
+
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    /// Every platform, so that the tests do not depend on the system that they run on
+    /// (the desktop's token is that of the system the test runs on).
+    fn every_platform() -> [UserAgentPlatform; 4] {
+        [
+            UserAgentPlatform::Desktop,
+            UserAgentPlatform::Android,
+            UserAgentPlatform::OpenHarmony,
+            UserAgentPlatform::Ios,
+        ]
+    }
+
+    #[test]
+    fn the_user_agent_names_the_engine_and_the_product() {
+        for platform in every_platform() {
+            let user_agent = platform.to_user_agent_string();
+            let system = platform.system_token();
+            let own = format!("Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION}");
+            assert!(user_agent.starts_with(&format!("Mozilla/5.0 ({system}")));
+            assert!(user_agent.contains(&format!(") {own}")), "{user_agent:?}");
+            assert_eq!(user_agent.matches(PRODUCT_TOKEN).count(), 1);
+            assert_eq!(user_agent.matches("Servo/").count(), 1);
+        }
+    }
+
+    #[test]
+    fn the_shipped_user_agent_has_the_form_that_was_measured() {
+        // The form of docs/design/user-agent.md, section 3, mode `compat`.
+        for platform in every_platform() {
+            let system = platform.system_token();
+            let firefox = FIREFOX_COMPATIBILITY_VERSION.expect("the measured form has the token");
+            assert_eq!(
+                platform.to_user_agent_string(),
+                format!(
+                    "Mozilla/5.0 ({system}; rv:{firefox}) Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION} Firefox/{firefox}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_only_other_browser_it_names_is_the_compatibility_token() {
+        for platform in every_platform() {
+            let user_agent = platform.to_user_agent_string();
+            for other in ["Gecko", "Chrome", "Safari", "AppleWebKit"] {
+                assert!(!user_agent.contains(other), "{user_agent:?} names {other}");
+            }
+            assert_eq!(
+                user_agent.matches("Firefox").count(),
+                usize::from(FIREFOX_COMPATIBILITY_VERSION.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_compatibility_token_it_names_no_other_browser_at_all() {
+        for platform in every_platform() {
+            let system = platform.system_token();
+            let user_agent = user_agent_string(&system, VERSION, None);
+            assert_eq!(
+                user_agent,
+                format!("Mozilla/5.0 ({system}) Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION}")
+            );
+            for other in ["Firefox", "Gecko", "rv:", "Chrome", "Safari"] {
+                assert!(!user_agent.contains(other), "{user_agent:?} names {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_compatibility_version_is_the_same_in_both_places_that_say_it() {
+        if let Some(firefox) = FIREFOX_COMPATIBILITY_VERSION {
+            // Major and minor, as Firefox writes it in its own string.
+            let (major, minor) = firefox.split_once('.').expect("MAJOR.MINOR");
+            assert!(major.parse::<u32>().is_ok() && minor.parse::<u32>().is_ok());
+            let user_agent = user_agent_string("X11; Linux x86_64", VERSION, Some(firefox));
+            assert!(user_agent.contains(&format!("; rv:{firefox})")));
+            assert!(user_agent.ends_with(&format!(" Firefox/{firefox}")));
+        }
+    }
+
+    #[test]
+    fn the_product_token_is_one_token() {
+        assert!(!PRODUCT_TOKEN.is_empty());
+        assert!(
+            PRODUCT_TOKEN
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')),
+            "{PRODUCT_TOKEN:?} must be one HTTP product name"
+        );
+    }
+
+    #[test]
+    fn the_string_is_a_valid_header_value() {
+        for platform in every_platform() {
+            for compatibility in [FIREFOX_COMPATIBILITY_VERSION, None] {
+                let user_agent =
+                    user_agent_string(&platform.system_token(), VERSION, compatibility);
+                // Printable ASCII, no line break.
+                assert!(user_agent.bytes().all(|b| (0x20..0x7f).contains(&b)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_user_agent_is_the_same_everywhere_it_is_read() {
+        // The preference that the net code and `navigator.userAgent` read, and the
+        // address `servo:default-user-agent`, all come from this one function, and it
+        // has no input that could make two people's strings differ: no mode, no
+        // profile, no site, no time.
+        let platform = UserAgentPlatform::default();
+        assert_eq!(
+            Preferences::default().user_agent,
+            platform.to_user_agent_string()
+        );
+        assert_eq!(
+            platform.to_user_agent_string(),
+            UserAgentPlatform::default().to_user_agent_string()
+        );
     }
 }
