@@ -88,6 +88,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_multiprocess(&server, &pages[0], &options.load));
         report(check_killed_engine(&server, &pages[0], &options.load));
     }
+    #[cfg(windows)]
+    if options.load.shell.sandbox {
+        report(check_test_token(&server, &pages[0], &options.load));
+    }
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
@@ -358,6 +362,78 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
                 end_content_processes(&content);
                 break;
             },
+        }
+    }
+    result
+}
+
+/// With `--sandbox` on Windows, the content processes must run under the test token of issue #91
+/// (docs/decisions/0004-windows-transport.md): at low integrity, and below servoshell, which is
+/// what stops them from opening it. The engine checks this itself when it starts a content
+/// process; here the levels are read from outside, by a program that is no part of the engine.
+/// That every page of the test passed in such a process is the other half: handles reach it
+/// through servoshell.
+#[cfg(windows)]
+fn check_test_token(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    use crate::shell::{LOW_INTEGRITY, integrity_level};
+
+    let mut result = CheckResult {
+        name: "lockdown: the content processes run at low integrity, below servoshell".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    // The levels are read while the engine runs: a process that has ended has none.
+    let levels = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let engine = run
+            .engine_process()
+            .ok_or_else(|| Error::new("servoshell is not running"))?;
+        let engine_level = integrity_level(engine)?;
+        let mut content = Vec::new();
+        for pid in run.content_processes()? {
+            content.push((pid, integrity_level(pid)?));
+        }
+        Ok((engine_level, content))
+    });
+    run.finish();
+    let (engine_level, content) = match levels {
+        Ok(levels) => levels,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not read the integrity levels: {error}"));
+            return result;
+        },
+    };
+    println!(
+        "        integrity levels: servoshell {engine_level:#x}, content processes {:x?}",
+        content.iter().map(|&(_, level)| level).collect::<Vec<_>>()
+    );
+    if content.is_empty() {
+        result.problems.push(
+            "servoshell was started with --sandbox, but it has no content process to look at"
+                .to_owned(),
+        );
+    }
+    for (pid, level) in content {
+        if level != LOW_INTEGRITY {
+            result.problems.push(format!(
+                "content process {pid} runs at integrity level {level:#x}, not at \
+                 {LOW_INTEGRITY:#x} (low): it is not under the test token"
+            ));
+        }
+        if level >= engine_level {
+            result.problems.push(format!(
+                "content process {pid} (level {level:#x}) is not below servoshell (level \
+                 {engine_level:#x}), so the level does not stop it from opening servoshell"
+            ));
         }
     }
     result
