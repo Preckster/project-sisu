@@ -28,7 +28,7 @@ pub const GO: &str = "Go to the typed address";
 pub const FOCUS_ADDRESS: &str = "Go to the address";
 pub const CANCEL: &str = "Put back the address";
 
-pub const ADDRESS: &str = "Address";
+pub const ADDRESS: &str = "";
 pub const ADDRESS_PLACEHOLDER: &str = "Type an address, then press Enter";
 pub const NOT_SECURE: &str = "Not secure";
 pub const NO_TITLE: &str = "New tab";
