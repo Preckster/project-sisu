@@ -15,7 +15,7 @@ The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("Wha
 | Check (the name branch protection uses) | Workflow file | What it looks at | Typical run time |
 | --- | --- | --- | --- |
 | `Style` | `.github/workflows/style.yml` | Servo's tidy lints, the formatting of Rust, Python and TOML files, the lists of files that call the JavaScript engine directly, the contrast of the window's colours, the claims the documents make about screen readers, and the licence header on every file of ours | 2 min 10 s |
-| `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock`; and that no code that a content process on Windows could reach calls `OpenProcess` | 1 min 15 s |
+| `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock`; that no code that a content process on Windows could reach calls `OpenProcess`; and that the three licence pages are what `cargo-about` writes for the current `Cargo.lock` | 1 min 15 s, and the licence pages add what is noted under [Dependencies](#dependencies) |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 | `Clippy` | `.github/workflows/clippy.yml` | Rust's lints (`./mach clippy`) over the whole workspace | 8 min |
 | `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests | 15 to 20 min |
@@ -94,6 +94,15 @@ The flags are the ones `./mach test-tidy` passes, so that the two never disagree
 - for a licence of the GPL family (GPL, LGPL, AGPL), has a decision record in `docs/decisions/` first, because such a licence may ask for more than a notice. A package that offers one of these next to a permissive licence (`MIT OR GPL-2.0-only`) does not need an entry: `cargo deny` takes the permissive choice.
 
 An entry that no package needs any more is taken out in the same way, in both files.
+
+**The licence pages are what `cargo-about` writes now.** The second-to-last step of the job is `python3 etc/ci/licence_pages.py check` (after its own `--self-test`, and after a step that installs `cargo-about` at the pinned version from the project's release, checked against a SHA-256 sum written in the workflow). The licence pages are checked in, one for each program that is published (issue #189; [building.md](building.md#how-the-licence-pages-are-made) says which and why they are checked in and not made in the build). The check:
+
+- **writes each page again** with `cargo about generate --locked --fail`, from the program's own manifest and features, and compares it with the file that is checked in. It fails, and prints the first lines that differ, if they are not the same. It also fails if a page does not hold what it must (`servo` in each; `iced` in the page of `preck-shell`), so that a page that came out empty or from the wrong manifest does not pass;
+- **writes, without keeping them, the page of a build with the `boa` feature and of one without it** (`preck-js`, which is where the feature is). The first must hold `boa_engine` with the line "Copyright (c) 2019 Jason Williams", and `wasmtime` with the text of the Apache License 2.0 with the LLVM exceptions; the second must hold neither. No program turns the feature on yet, so this is what shows that a program that does will list Boa;
+- **fails when `cargo-about` is not the version the tree is written for** (`CARGO_ABOUT_VERSION` in the script), because another version can write another page;
+- **needs no build.** It reads `Cargo.lock` and the manifests, and the crates in Cargo's cache; `cargo-deny` has put them there just before.
+
+A pull request that adds or updates a dependency, changes a feature of a published program, or changes `about.toml` or `etc/about.hbs`, and does not write the pages again, fails here. **Run it yourself:** `python3 etc/ci/licence_pages.py check`. **To make it pass,** `python3 etc/ci/licence_pages.py write` and commit the three pages. `python3 etc/ci/licence_pages.py fill <tag>` is not part of the check: a release build runs it to put its tag into the pages before it compiles (docs/releasing.md, step 2).
 
 **Advisories change without a change to our code.** The advisory database is fetched afresh at each run. A new advisory can turn this check red on a pull request that touches nothing. Deal with it in a pull request of its own: update the crate, or add the advisory number to `ignore` in `deny.toml` with a comment saying why it is safe, as Servo does.
 
