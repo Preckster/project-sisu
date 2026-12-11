@@ -1,16 +1,22 @@
 # The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
-# window as it opens on about:blank: the names and types of its controls, and nothing about where
-# they are. The step "Read the window through UI Automation" of `Windows build and test` reads
-# the running preck-shell.exe and fails if its tree differs from this file, saying which control
-# differs (docs/checks.md, "The window's tree on Windows"; issue #120).
+# window as it opens on about:blank (the step gives it that address; with none, the window opens
+# on the new tab page, named "New tab - Preck", with Reload greyed): the names and types of its
+# controls, and nothing about where they are. The step "Read the window through UI Automation"
+# of `Windows build and test` reads the running preck-shell.exe and fails if its tree differs
+# from this file, saying which control differs (docs/checks.md, "The window's tree on
+# Windows"; issue #120).
 #
 # A line is a control type (UI Automation's, as `uia-dump dump` prints it), a space, and the
 # name in double quotes. Two spaces of indentation put a control inside the one above it.
+# A text field may add `value="..."` after its name: what it holds as the window opens (the
+# address field holds the page's address, `about:blank`; issue #118). Where the caret and the
+# selection of the field are is not in this file, because it depends on where the keyboard has
+# been: the step checks that with `expect-caret` and `expect-selection`.
 # What Windows adds to every window itself (the title bar, the system menu and the three
 # buttons) is not listed: the check leaves out elements that name no UI framework.
 #
-# Change this file in the same pull request as a change to a control's name or type
-# (preck/shell/src/strings.rs, access.rs), and say why in the description. The same names
+# Change this file in the same pull request as a change to a control's name, type or starting
+# value (preck/shell/src/strings.rs, access.rs), and say why in the description. The same names
 # and roles are listed for the tests in docs/shell.md, "What the tree holds".
 Window "Preck"
   Tab "Tabs"
@@ -19,6 +25,6 @@ Window "Preck"
     Button "Back"
     Button "Forward"
     Button "Reload"
-    Edit "Address"
+    Edit "Address" value="about:blank"
   Image "Page"
   StatusBar "Status"

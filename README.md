@@ -233,7 +233,7 @@ flowchart TB
 | Part | Today | Replacement | State on `dev` |
 | --- | --- | --- | --- |
 | JavaScript and WebAssembly | SpiderMonkey (C++) | Boa and Wasmtime | Under way: the seam, Boa and Wasmtime behind a build feature, and a first slice with one test suite for both engines. Pages still run on SpiderMonkey ([plan](docs/design/boa-swap.md), [first slice](docs/design/boa-swap/stand-in-slice-1.md)) |
-| Text shaping | HarfBuzz (C++) | HarfRust | The default build already shapes with HarfRust, a change made by Servo. HarfBuzz is still in the tree as an opt-in build, and the two have been compared on the web platform tests and the target sites ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
+| Text shaping | HarfBuzz (C++) | HarfRust | The browser shapes with HarfRust, the only shaper since issue #70; HarfBuzz is out of the tree. The two were compared on the web platform tests and the target sites before it went ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
 | Fonts | FreeType (C), on Linux | Skrifa | Under way: since step 3 the default Linux build reads fonts (glyphs, advances, boxes, measurements) with Skrifa; FreeType is still there for the font list and for drawing in WebRender, and as an opt-in fall-back for one release (`--features freetype_backend`). Windows and macOS keep their own system backends ([plan](docs/design/fonts-skrifa.md)) |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Not started |
 | Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Not started |
@@ -253,6 +253,7 @@ All of them are in the folder [docs/design/](docs/design). The main ones:
 - [docs/design/first-run.md](docs/design/first-run.md): the specification of the screen before first use: the privacy notice and the terms, and the choice between the two protection modes.
 - [docs/design/own-requests.md](docs/design/own-requests.md): the specification of the requests the browser makes on its own, the check for updates and the updating of the blocker's lists: what each contains, when it is made, and how a test shows that it carries no identifier.
 - [docs/design/user-agent.md](docs/design/user-agent.md): what the engine says about itself to sites, the five strings tried on the 200 target sites, and where the string is set.
+- [docs/design/ux/settings.md](docs/design/ux/settings.md): the specification of Settings: the seven categories, what each setting says, its usual value in each protection mode and what leaves the computer because of it, how the search finds a setting, and how everything is put back.
 - [docs/design/accessibility-route.md](docs/design/accessibility-route.md) and [docs/design/accessibility-page-content.md](docs/design/accessibility-page-content.md): how a screen reader reaches the interface and the page on Windows, and what a page gives it today.
 - [docs/decisions/](docs/decisions): the decision records, among them how the fork is laid out and how `dev` and `main` are used.
 

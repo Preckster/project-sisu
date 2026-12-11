@@ -13,9 +13,8 @@
 
 use std::process::ExitCode;
 
-use preck_shaping_check::{
-    CASES, format_glyphs, harfbuzz_version, shape_with_harfbuzz, shape_with_harfrust,
-};
+use preck_shaping_check::{CASES, format_glyphs, shape_with_harfrust};
+use preck_shaping_check_harfbuzz::{harfbuzz_version, shape_with_harfbuzz};
 
 fn main() -> ExitCode {
     let golden = std::env::args()
@@ -30,9 +29,7 @@ fn main() -> ExitCode {
         println!(
             "# One line for each case: its name, a tab, then the glyphs as glyph=cluster@x_advance,y_advance+x_offset,y_offset."
         );
-        println!(
-            "# Do not edit by hand. Record it again with `cargo run -p preck-shaping-check --features harfbuzz -- --golden`."
-        );
+        println!("# Do not edit by hand. Record it again with `preck-shaping-compare --golden`.");
         for case in CASES {
             println!(
                 "{}\t{}",

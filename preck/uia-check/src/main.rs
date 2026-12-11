@@ -38,6 +38,13 @@
 //! - `set-value NAME VALUE`: type into it (the Value pattern).
 //! - `select-text NAME START END`: select its text from the character numbered START up to
 //!   the one numbered END (the Text pattern), as a screen reader does to move the caret.
+//! - `expect-value NAME VALUE`: fail unless the text field says it holds exactly VALUE, both
+//!   as its value (the Value pattern) and as its text (the Text pattern). It asks again for up
+//!   to three seconds, because the window answers on its own thread (issue #118).
+//! - `expect-caret NAME N`: fail unless the text field's caret is after the Nth character and
+//!   nothing is selected (the Text pattern; the same wait).
+//! - `expect-selection NAME START END`: fail unless the characters from START up to END are
+//!   selected in the text field (the Text pattern; the same wait).
 //! - `focus NAME`: give it the keyboard.
 //! - `focused`: print the element that has the keyboard.
 //! - `resize WIDTH HEIGHT`: change the size of the window, as a person dragging its edge
@@ -315,12 +322,72 @@ mod client {
                 .filter(|child| !text(unsafe { child.CurrentFrameworkId() }).is_empty())
                 .map(|child| self.controls(child))
                 .collect();
+            let value = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            }
+            .ok()
+            .map(|pattern| text(unsafe { pattern.CurrentValue() }));
             tree::Control {
                 kind: control_type_name(
                     unsafe { element.CurrentControlType() }.unwrap_or_default(),
                 ),
                 name: text(unsafe { element.CurrentName() }),
+                value,
                 children,
+            }
+        }
+
+        /// Asks the text field called `name` what it holds, again and again for up to three
+        /// seconds, until `holds` accepts the answer: the window answers a request made through
+        /// UI Automation on its own thread, a moment after the request returns. Gives the
+        /// field and what it said last, and whether that was accepted; `None` if no element
+        /// has the name.
+        fn read_field_until(
+            &self,
+            window: &Element,
+            name: &str,
+            holds: &dyn Fn(&Field) -> bool,
+        ) -> Option<(Element, Field, bool)> {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let element = self.find_named(window, name)?;
+                let field = read_field(&element);
+                let accepted = holds(&field);
+                if accepted || Instant::now() >= deadline {
+                    return Some((element, field, accepted));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// Prints whether the text field called `name` says what `holds` wants, and what a
+        /// screen reader is given when it does. `label` is the command as the log shows it,
+        /// `wanted` says what was wanted, in words.
+        fn check_field(
+            &self,
+            window: &Element,
+            label: &str,
+            name: &str,
+            wanted: &str,
+            holds: &dyn Fn(&Field) -> bool,
+        ) -> bool {
+            match self.read_field_until(window, name, holds) {
+                Some((element, _, true)) => {
+                    println!("uia-dump: PASS {label}: {wanted}");
+                    println!("uia-dump:      {}", self.describe(&element));
+                    true
+                },
+                Some((_, field, false)) => {
+                    println!(
+                        "uia-dump: FAIL {label}: wanted {wanted}; it says {}",
+                        field.said()
+                    );
+                    false
+                },
+                None => {
+                    println!("uia-dump: FAIL {label}: no element named {name:?}");
+                    false
+                },
             }
         }
 
@@ -408,6 +475,82 @@ mod client {
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
+        }
+    }
+
+    /// What a text field says it holds: through the Value pattern and through the Text pattern,
+    /// and where the selection is in the Text pattern's text, as a count of characters from its
+    /// start (the caret is a selection that starts and ends at the same place).
+    struct Field {
+        value: Option<String>,
+        text: Option<String>,
+        selection: Option<(usize, usize)>,
+    }
+
+    impl Field {
+        /// For a message: what the field said, in words.
+        fn said(&self) -> String {
+            let shown = |text: &Option<String>| match text {
+                Some(text) => format!("{text:?}"),
+                None => "nothing".to_owned(),
+            };
+            let place = match self.selection {
+                None => "no caret or selection".to_owned(),
+                Some((start, end)) if start == end => format!("the caret after character {start}"),
+                Some((start, end)) => format!("characters {start} to {end} selected"),
+            };
+            format!(
+                "value {}, text {}, {place}",
+                shown(&self.value),
+                shown(&self.text)
+            )
+        }
+    }
+
+    /// The number of characters of the document before one end of `selection`: the document is
+    /// copied and its end is moved to that end of the selection.
+    fn characters_before(
+        document: &IUIAutomationTextRange,
+        selection: &IUIAutomationTextRange,
+        end: TextPatternRangeEndpoint,
+    ) -> Option<usize> {
+        let range = unsafe { document.Clone() }.ok()?;
+        unsafe { range.MoveEndpointByRange(TextPatternRangeEndpoint_End, selection, end) }.ok()?;
+        Some(text(unsafe { range.GetText(-1) }).chars().count())
+    }
+
+    fn read_field(element: &Element) -> Field {
+        let value =
+            unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+                .ok()
+                .map(|pattern| text(unsafe { pattern.CurrentValue() }));
+        let pattern =
+            unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+                .ok();
+        let document = pattern
+            .as_ref()
+            .and_then(|pattern| unsafe { pattern.DocumentRange() }.ok());
+        let all = document
+            .as_ref()
+            .map(|document| text(unsafe { document.GetText(-1) }));
+        let selection = pattern
+            .as_ref()
+            .zip(document.as_ref())
+            .and_then(|(pattern, document)| {
+                let ranges = unsafe { pattern.GetSelection() }.ok()?;
+                if unsafe { ranges.Length() }.unwrap_or(0) == 0 {
+                    return None;
+                }
+                let selection = unsafe { ranges.GetElement(0) }.ok()?;
+                Some((
+                    characters_before(document, &selection, TextPatternRangeEndpoint_Start)?,
+                    characters_before(document, &selection, TextPatternRangeEndpoint_End)?,
+                ))
+            });
+        Field {
+            value,
+            text: all,
+            selection,
         }
     }
 
@@ -730,6 +873,55 @@ mod client {
                         None => println!("uia-dump: select-text {name:?} {start} {end}: FAILED"),
                     }
                     passed &= done.is_some();
+                },
+                "expect-value" => {
+                    let name = need(&mut args, "a name")?;
+                    let wanted = need(&mut args, "a value")?;
+                    let label = format!("expect-value {name:?} {wanted:?}");
+                    let holds = |field: &Field| {
+                        field.value.as_deref() == Some(wanted.as_str()) &&
+                            field.text.as_deref() == Some(wanted.as_str())
+                    };
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        "its value and its text are that",
+                        &holds,
+                    );
+                },
+                "expect-caret" => {
+                    let name = need(&mut args, "a name")?;
+                    let place: usize = need(&mut args, "a number")?
+                        .parse()
+                        .map_err(|_| "expect-caret needs a number of characters")?;
+                    let label = format!("expect-caret {name:?} {place}");
+                    let holds = |field: &Field| field.selection == Some((place, place));
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("the caret is after character {place}, with nothing selected"),
+                        &holds,
+                    );
+                },
+                "expect-selection" => {
+                    let name = need(&mut args, "a name")?;
+                    let start: usize = need(&mut args, "a start")?
+                        .parse()
+                        .map_err(|_| "expect-selection needs two numbers")?;
+                    let end: usize = need(&mut args, "an end")?
+                        .parse()
+                        .map_err(|_| "expect-selection needs two numbers")?;
+                    let label = format!("expect-selection {name:?} {start} {end}");
+                    let holds = |field: &Field| field.selection == Some((start, end));
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("characters {start} to {end} are selected"),
+                        &holds,
+                    );
                 },
                 "focus" => {
                     let name = need(&mut args, "a name")?;

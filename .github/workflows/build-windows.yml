@@ -199,6 +199,13 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # Issue #78: opening the window's own pages asks the engine for nothing (docs/shell.md).
+      - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check-start-pages --screenshot "$env:RUNNER_TEMP\preck-shell-start-pages.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-start-pages failed' }
+
       # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
@@ -207,6 +214,9 @@ jobs:
       # is: on the page when the window opens, and then, after UI Automation gives the keyboard to
       # the Reload button, the address bar, the tab and the page in turn, on each of them
       # (`expect-focused`), so that the tree's idea of the keyboard cannot drift from the window's.
+      # Since issue #118 it also works on the address field as a screen reader does: it sets a
+      # value from outside, selects text and puts the caret in it through UI Automation, and asks
+      # after each what the field says (`expect-value`, `expect-caret`, `expect-selection`).
       # `forbid` is the hook for the census rule of
       # issue #72 (no password characters and no hidden text in the tree): the page's tree is not
       # joined to the window yet (issue #119), so for now the words are looked for in the window's
@@ -225,7 +235,11 @@ jobs:
 
           $log = Join-Path $env:RUNNER_TEMP 'uia-shell.out'
           $err = Join-Path $env:RUNNER_TEMP 'uia-shell.err'
+          # The window is given about:blank. With no address it opens on the new tab page (issue
+          # #78), titled "New tab - Preck", with Reload greyed, so neither the expected tree nor
+          # the press of Reload below would mean what they are meant to.
           $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
+            -ArgumentList 'about:blank' `
             -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
           "preck-shell process: $($shell.Id)"
           $code = 2
@@ -240,7 +254,21 @@ jobs:
               focus 'New tab' expect-focused TabItem 'New tab' `
               focus Page expect-focused Image Page `
               invoke Reload sleep 1500 `
-              check-tree preck\shell\uia-expected-tree.txt
+              check-tree preck\shell\uia-expected-tree.txt `
+              set-value Address 'https://example.org/set-from-outside' `
+              expect-value Address 'https://example.org/set-from-outside' `
+              expect-caret Address 36 `
+              select-text Address 8 15 `
+              expect-selection Address 8 15 `
+              expect-focused Edit Address `
+              select-text Address 20 20 `
+              expect-caret Address 20 `
+              select-text Address 0 36 `
+              expect-selection Address 0 36 `
+              set-value Address 'about:blank' `
+              expect-value Address 'about:blank' `
+              expect-caret Address 11 `
+              dump
             $code = $LASTEXITCODE
           } finally {
             # /T ends the programs that preck-shell started as well.
@@ -291,7 +319,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
-      # only: the feature that builds HarfBuzz is off.
+      # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
       - name: Shaping check of preck-shaping-check (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:

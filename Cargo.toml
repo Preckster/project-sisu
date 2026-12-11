@@ -120,7 +120,6 @@ gstreamer-sys = "0.25"
 gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_18"] }
 half = "2"
-harfbuzz-sys = { version = "0.8", default-features = false }
 hashlink = "0.11"
 harfrust = "0.15"
 headers = "0.4"
@@ -488,6 +487,14 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# Our fork of WebRender, pinned by full revision: the branch `preck-0.70` of
+# Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
+# glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
+# docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
+webrender = { git = "https://github.com/Preckster/webrender", rev = "e259bdb86203eed0aca2a757e7e530e0265c0f92" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "e259bdb86203eed0aca2a757e7e530e0265c0f92" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "e259bdb86203eed0aca2a757e7e530e0265c0f92" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "e259bdb86203eed0aca2a757e7e530e0265c0f92" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

@@ -51,6 +51,47 @@ pub const OVERLAY_DEMO: &str = "This panel is drawn by the window, over the page
 pub const NOTHING_TYPED: &str = "Type an address.";
 pub const NOT_AN_ADDRESS: &str = "That is not an address. Type a web address such as example.org, or the path of a file. There is no search yet.";
 
+// The new tab page (section 5.5 of the UX direction).
+pub const NEW_TAB_SITES: &str = "Your sites";
+pub const NEW_TAB_NO_SITES: &str = "Nothing is here until you pin a site.";
+
+// The welcome page (section 5.13 of the UX direction). It has no donation line and no choice of
+// search engine, by the owner's decisions 4 and 2.
+pub const WELCOME_TAB: &str = "Welcome";
+pub const WELCOME_HEADING: &str = "Welcome";
+pub const WELCOME_BLOCKS: &str = "This browser blocks ads and trackers.";
+pub const WELCOME_SENDS_NOTHING: &str = "It sends nothing about you to the people who make it.";
+pub const WELCOME_HONEST: &str = "It tells sites honestly what it is.";
+pub const WELCOME_BROKEN: &str =
+    "Some sites will not work yet. The button at the left of the address says how to report one.";
+pub const WELCOME_OPTIONAL: &str =
+    "Two things you can do now, or never. Neither is chosen for you.";
+pub const WELCOME_BOOKMARKS: &str = "Bring in my bookmarks from a file";
+pub const WELCOME_DEFAULT_BROWSER: &str = "Make this my default browser";
+pub const WELCOME_CONTINUE: &str = "Continue";
+pub const WELCOME_KEYS: &str = "Tab moves between the choices and Continue. Space or Enter ticks or clears a choice, or presses Continue.";
+pub const BOOKMARKS_NOT_YET: &str = "Bringing in bookmarks from a file is not possible yet.";
+pub const DEFAULT_NOT_YET: &str = "Making this the default browser is not possible yet.";
+
+/// Every sentence of the two pages, so that a test can look at all of them at once.
+pub const START_PAGE_TEXT: [&str; 15] = [
+    NEW_TAB_SITES,
+    NEW_TAB_NO_SITES,
+    WELCOME_TAB,
+    WELCOME_HEADING,
+    WELCOME_BLOCKS,
+    WELCOME_SENDS_NOTHING,
+    WELCOME_HONEST,
+    WELCOME_BROKEN,
+    WELCOME_OPTIONAL,
+    WELCOME_BOOKMARKS,
+    WELCOME_DEFAULT_BROWSER,
+    WELCOME_CONTINUE,
+    WELCOME_KEYS,
+    BOOKMARKS_NOT_YET,
+    DEFAULT_NOT_YET,
+];
+
 /// What a control is, for whatever reads the interface to a person later.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
@@ -112,6 +153,20 @@ mod tests {
         assert_eq!(window_title(Some("Page one")), "Page one - Preck");
         assert_eq!(window_title(Some("")), "Preck");
         assert_eq!(window_title(None), "Preck");
+    }
+
+    #[test]
+    fn the_two_pages_name_no_product_and_never_mention_donations() {
+        for text in START_PAGE_TEXT {
+            let lower = text.to_lowercase();
+            // The codename is written in two pieces so that a search of the sources for it finds
+            // only real uses.
+            assert!(!lower.contains(concat!("si", "su")), "{text:?}");
+            assert!(!lower.contains("preck"), "{text:?}");
+            assert!(!lower.contains("donat"), "{text:?}");
+            assert!(!lower.contains("search engine"), "{text:?}");
+            assert!(!lower.contains("qwant"), "{text:?}");
+        }
     }
 
     #[test]

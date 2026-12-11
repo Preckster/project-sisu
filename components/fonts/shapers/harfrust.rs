@@ -104,6 +104,16 @@ pub(crate) struct Shaper {
 
 impl Shaper {
     pub(crate) fn new(font: &Font) -> Self {
+        // HarfRust is the only shaping backend. The preference is kept so that a command line or a
+        // script that names it still works; the values `harfbuzz` and `compare` are gone.
+        match servo_config::pref!(fonts_shaping_backend).as_ref() {
+            "" | "harfrust" => {},
+            pref => panic!(
+                "Invalid shaper {pref}. The only shaping backend is 'harfrust' (the value 'harfbuzz' \
+                and the value 'compare' were removed with HarfBuzz)."
+            ),
+        }
+
         Self {
             // Set points-per-em. If zero, performs no hinting in that direction.
             ppem: font.descriptor.pt_size.to_f64_px(),

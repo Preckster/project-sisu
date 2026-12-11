@@ -153,6 +153,42 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
 
+      # The test of issue #78 that opening the new tab page and the welcome page causes no
+      # network request (docs/shell.md). Both steps run the program as built, with its window, and
+      # fail if a request is made; nothing about them can be skipped by leaving a feature out of
+      # the unit tests. The first is the program's own check: it opens the welcome page, presses
+      # Tab (three times) and Space to reach and press Continue, which opens the new tab page, and fails
+      # if the engine is asked to load anything but about:blank or reports any other address.
+      - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
+
+      # The second asks the kernel: `strace` records every network system call of the program and
+      # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
+      # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do
+      # not. The runs: the new tab page, the welcome page, and the welcome page followed by
+      # Continue, with the new tab page after it.
+      - name: No network call while the window's own pages open (strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          for run in new-tab welcome continue; do
+            case "$run" in
+              new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              continue) args="--check-start-pages" ;;
+            esac
+            trace="$RUNNER_TEMP/preck-shell-$run.strace"
+            # shellcheck disable=SC2086
+            xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell $args
+            echo "$run: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+            if grep 'AF_INET' "$trace"; then
+              echo "::error::opening the $run page made a network call"
+              exit 1
+            fi
+          done
+
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: ./mach test-scripts
@@ -220,7 +256,7 @@ jobs:
         run: cargo test --locked -p preck-process
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
-      # only: the feature that builds HarfBuzz is off.
+      # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
       - name: Shaping check of preck-shaping-check (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
