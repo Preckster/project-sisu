@@ -132,6 +132,13 @@ jobs:
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: target/debug/preck-headless smoke
 
+      # The same test with the test lockdown of issue #92 on: a content process that opens a
+      # file or makes a socket gets an error (docs/design/process-lockdown-linux.md). Fonts reach
+      # it through the first process (issue #93), so every page must render as without.
+      - name: Headless smoke test, test lockdown (preck-headless smoke --sandbox)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: target/debug/preck-headless smoke --sandbox
+
       # The same test with every page in the servoshell process.
       - name: Headless smoke test, single process (preck-headless smoke --single-process)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
