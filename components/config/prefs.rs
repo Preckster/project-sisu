@@ -127,11 +127,9 @@ pub struct Preferences {
     pub fonts_monospace: String,
     pub fonts_default_size: u64,
     pub fonts_default_monospace_size: u64,
-    /// Shaping backend:
-    ///
-    /// - harfrust - Use HarfRust shaper
-    /// - harfbuzz - Use HarfBuzz shaper
-    /// - compare  - debug setting which runs both shaping backends, diffs output and compares performance.
+    /// Shaping backend. HarfRust is the only one, so the empty default and `harfrust` mean the
+    /// same; any other value stops the browser with a message when the first font is shaped.
+    /// (The values `harfbuzz` and `compare` were removed with HarfBuzz.)
     pub fonts_shaping_backend: String,
     /// The amount of time that a half cycle of a text caret blink takes in milliseconds.
     /// If this value is less than or equal to zero, then caret blink is disabled.

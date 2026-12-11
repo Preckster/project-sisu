@@ -7,7 +7,8 @@
 //! HarfRust against what HarfBuzz did. See `docs/design/shaping-harfrust.md`.
 //!
 //! The first group of tests needs only HarfRust and the golden file, so it runs in every build.
-//! The second group needs the feature `harfbuzz` and checks the golden file against a live HarfBuzz.
+//! The check of the golden file against a live HarfBuzz is in `docs/design/shaping-harfrust/measure/harfbuzz-side/`,
+//! outside the workspace.
 
 use preck_shaping_check::{
     CASES, Case, Dir, Glyph, format_glyphs, golden_path, read_golden, shape_with_harfrust,
@@ -193,30 +194,6 @@ fn directions_are_what_the_cases_say() {
                 "{}: clusters {clusters:?}",
                 case.name
             ),
-        }
-    }
-}
-
-#[cfg(feature = "harfbuzz")]
-mod with_harfbuzz {
-    use preck_shaping_check::{harfbuzz_version, shape_with_harfbuzz};
-
-    use super::*;
-
-    /// The golden file is what the HarfBuzz of this build gives, so it can be trusted to be HarfBuzz's.
-    #[test]
-    fn golden_file_is_what_harfbuzz_gives() {
-        let golden = golden();
-        for case in CASES {
-            let expected = &golden.iter().find(|(name, _)| name == case.name).unwrap().1;
-            let actual = format_glyphs(&shape_with_harfbuzz(case));
-            assert_eq!(
-                *expected,
-                actual,
-                "{}: HarfBuzz {} no longer gives the recorded result",
-                case.name,
-                harfbuzz_version()
-            );
         }
     }
 }

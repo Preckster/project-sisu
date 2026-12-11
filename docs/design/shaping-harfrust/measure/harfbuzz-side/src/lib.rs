@@ -4,7 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The HarfBuzz side: the same case, shaped through `harfbuzz-sys`.
+//! The HarfBuzz side of `preck-shaping-check`: the same case, shaped through `harfbuzz-sys`.
+//!
+//! This crate is outside the browser's workspace, so that no HarfBuzz is built with the browser
+//! (`docs/design/shaping-harfrust.md`, step 5). It is a measuring tool.
+
+#![allow(unsafe_code)]
 
 use std::ffi::{CStr, c_char, c_int, c_uint};
 use std::ptr;
@@ -20,18 +25,17 @@ use harfbuzz_sys::{
     hb_script_t, hb_segment_properties_t, hb_shape, hb_shape_plan_create, hb_shape_plan_destroy,
     hb_version_string,
 };
+use preck_shaping_check::bench::{SCALE, Workload};
+use preck_shaping_check::{Case, Dir, Glyph};
 
-use crate::bench::{SCALE, Workload};
-use crate::{Case, Dir, Glyph};
-
-pub(crate) fn version() -> String {
+pub fn harfbuzz_version() -> String {
     // SAFETY: `hb_version_string` returns a pointer to a static, nul-terminated string.
     unsafe { CStr::from_ptr(hb_version_string()) }
         .to_string_lossy()
         .into_owned()
 }
 
-pub(crate) fn shape(case: &Case) -> Vec<Glyph> {
+pub fn shape_with_harfbuzz(case: &Case) -> Vec<Glyph> {
     let data = case.font_data();
     let text = case.text.as_bytes();
 

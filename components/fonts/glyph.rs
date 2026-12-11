@@ -254,12 +254,12 @@ impl ShapedText {
         }
     }
 
-    /// This constructor turns shaping output from HarfBuzz into a glyph run to be
+    /// This constructor turns shaping output from HarfRust into a glyph run to be
     /// used by layout. The idea here is that we add each glyph to the [`ShapedText`]
     /// and track to which characters from the original string each glyph
-    /// corresponds. HarfBuzz will either give us glyphs that correspond to
+    /// corresponds. HarfRust will either give us glyphs that correspond to
     /// characters left-to-right or right-to-left. Each character can produce
-    /// multiple glyphs and multiple characters can produce one glyph. HarfBuzz just
+    /// multiple glyphs and multiple characters can produce one glyph. HarfRust just
     /// guarantees that the resulting character offsets are in monotone order.
     pub(crate) fn with_shaped_glyph_data(
         text: &str,
@@ -271,7 +271,7 @@ impl ShapedText {
             shaped_glyph_data.iter().collect::<Vec<_>>()
         );
 
-        // Note: Even if we set the `RTL_FLAG` in the options, Harfbuzz may still
+        // Note: Even if we set the `RTL_FLAG` in the options, HarfRust may still
         // give us shaped glyphs in left-to-right order. We need to look at the
         // actual cluster indices in the shaped run.
         let shaped_run_is_rtl = shaped_glyph_data.is_rtl();
@@ -288,7 +288,7 @@ impl ShapedText {
         }
 
         for mut shaped_glyph in shaped_glyph_data.iter() {
-            // The glyph "cluster" (HarfBuzz terminology) is the byte offset in the string that
+            // The glyph "cluster" (the shaper's term) is the byte offset in the string that
             // this glyph corresponds to. More than one glyph can share a cluster.
             let glyph_cluster = shaped_glyph.string_byte_offset;
 
@@ -309,7 +309,7 @@ impl ShapedText {
                     None
                 }
             }) else {
-                error!("HarfBuzz shaping results extended past character count");
+                error!("Shaping results extended past character count");
                 return glyph_store;
             };
 

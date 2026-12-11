@@ -19,7 +19,6 @@ libXcursor-devel
 libXmu-devel
 dbus-devel
 ncurses-devel
-harfbuzz-devel
 ccache
 clang
 clang-libs

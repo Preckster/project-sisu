@@ -291,7 +291,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
-      # only: the feature that builds HarfBuzz is off.
+      # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
       - name: Shaping check of preck-shaping-check (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:

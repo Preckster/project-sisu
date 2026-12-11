@@ -6,7 +6,7 @@
 - **Follows:** [`comparison.md`](comparison.md) (#67), which found that the `compare` timings of a debug build are not the speed of HarfRust, and that step 4 has to measure a release build
 - **Scripts and sources:** [`measure/`](measure/), next to this document, and the crate `preck/shaping-check` (the program `preck-shaping-bench`)
 
-Servo shapes text with HarfRust by default and keeps HarfBuzz as an opt-in back end. Before HarfBuzz is taken out of the tree, this document says whether HarfRust is fast enough. No file of Servo's is changed by this work. Two variants of the `compare` back end that explain a figure are kept as patches in `measure/` and are not applied ([3.2](#32-three-ways-of-timing-the-same-thing)).
+Servo shapes text with HarfRust by default and kept HarfBuzz as an opt-in back end. Before HarfBuzz was taken out of the tree (issue #70, 11 December 2026), this document said whether HarfRust is fast enough. The commands below that name `--features harfbuzz` or `fonts_shaping_backend=compare` need a commit before #70; `preck-shaping-bench` is now in `measure/harfbuzz-side/`. No file of Servo's is changed by this work. Two variants of the `compare` back end that explain a figure are kept as patches in `measure/` and are not applied ([3.2](#32-three-ways-of-timing-the-same-thing)).
 
 ## Result
 
