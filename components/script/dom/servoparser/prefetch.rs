@@ -11,7 +11,6 @@ use html5ever::tokenizer::{
     Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer as HtmlTokenizer,
 };
 use html5ever::{Attribute, LocalName, local_name};
-use js::jsapi::JSTracer;
 use markup5ever::TokenizerResult;
 use net_traits::request::{
     CorsSettings, CredentialsMode, Destination, ParserMetadata, Referrer, RequestClient,
@@ -51,10 +50,12 @@ impl Deref for TraceableTokenizer {
 
 #[expect(unsafe_code)]
 unsafe impl JSTraceable for TraceableTokenizer {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        unsafe { CustomTraceable::trace(&self.0, trc) }
-    }
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
+        mark_custom(&this.0);
+    });
 }
+
+js::impl_finalize!(TraceableTokenizer);
 
 #[expect(unsafe_code)]
 unsafe impl CustomTraceable for PrefetchSink {

@@ -18,5 +18,8 @@ proc-macro2 = { workspace = true }
 syn = { workspace = true }
 synstructure = { workspace = true }
 
+[dev-dependencies]
+prettyplease = { workspace = true }
+
 [lints]
 workspace = true

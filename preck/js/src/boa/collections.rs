@@ -19,8 +19,7 @@
 use std::ops::{Deref, DerefMut};
 use std::ptr;
 
-use super::gc::{GCMethods, Handle, Heap, Traceable};
-use super::jsapi::JSTracer;
+use super::gc::{Finalize, GCMethods, Handle, Heap, Traceable};
 
 /// A vector of items to be rooted with [`RootedVec`]. Guaranteed to be empty when not rooted.
 pub struct RootableVec<T: Traceable> {
@@ -34,16 +33,18 @@ impl<T: Traceable> RootableVec<T> {
     }
 }
 
-// SAFETY: a no-op, as that of `Heap` and for the same reason: the items hold their own counted
-// handles, and Boa's collector asks for nothing. It hands the call on, so that code which calls
-// `trace` on its fields compiles.
+// SAFETY: the vector is reported to the collector through its items, as it is on SpiderMonkey.
+// `mark` hands each of the three calls on to the vector, which hands them on to its items. A
+// `RootableVec` outside the collector is traced by nothing, and its items, which hold their own
+// counted handles, are roots; a `RootableVec` that is a field of an object in the collector is
+// traced with it.
 unsafe impl<T: Traceable> Traceable for RootableVec<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        // SAFETY: as for the caller.
-        unsafe { self.v.trace(trc) }
-    }
+    crate::custom_trace!(this, mark, {
+        mark(&this.v);
+    });
 }
 
+impl<T: Traceable> Finalize for RootableVec<T> {}
 /// A vector of items rooted for the lifetime `'a`: while it is alive, what its items point at
 /// is kept alive. Make one with `rooted_vec!`.
 pub struct RootedVec<'a, T: Traceable + 'static> {
@@ -146,15 +147,6 @@ where
         // SAFETY: the `Heap` is in the box, which does not move it and keeps it alive for as long
         // as the handle's lifetime, which borrows `self`.
         unsafe { (*self.ptr).handle() }
-    }
-}
-
-// SAFETY: a no-op like that of `Heap`; the contents are handed the call, so that code which
-// calls `trace` on its fields compiles.
-unsafe impl<T: Traceable + 'static> Traceable for RootedTraceableBox<T> {
-    unsafe fn trace(&self, trc: *mut JSTracer) {
-        // SAFETY: `ptr` points at the box's contents while `self` is alive.
-        unsafe { (*self.ptr).trace(trc) }
     }
 }
 

@@ -19,7 +19,7 @@ This is where the memory model of the plan ([`boa-swap.md`](../boa-swap.md), 4.1
 | What is a `Dom<T>` on Boa? | One `Gc<T>`, Boa's own counted handle, and nothing else: 8 bytes, with room for `None` in them. `DomRoot<T>` is the same handle under its other name (decision D3). |
 | `Gc<T>` or a pointer to the value? | `Gc<T>`, by the measurement in section 2. The pointer is slower where it differs (cloning and dropping, and every collection) and equal where it does not (dereferencing). |
 | What does that cost? | `DomSlice::as_ref_slice` cannot reinterpret the slice any more. Its counterpart allocates (about 8 ns more for a row of eight), and its 17 callers each change by a `&` or a local variable when `script` is built on Boa. |
-| What must a DOM struct promise? | Two `unsafe` traits, `DomStruct` and `Inherits<P>`, which `#[dom_struct]` writes from issue 10 on (section 3). |
+| What must a DOM struct promise? | Two `unsafe` traits, `DomStruct` and `Inherits<P>`, the first of which `#[dom_struct]` writes, and the second of which the binding generator will write (section 3; [`dom-structs.md`](dom-structs.md)). |
 | What guards against a forgotten trace? | It is a leak here, not a dangling pointer. `js::dom::live_objects()` counts DOM objects from `Dom::new` until the collector frees them (section 4). |
 
 ## 1. What is offered, beside Servo's `root.rs`
@@ -108,7 +108,7 @@ None of that is done here: `script` builds on Boa in milestone 4, and this issue
 
 ## 3. What a DOM struct promises
 
-Two `unsafe` traits, in `preck/js/src/boa/dom/inherit.rs`. Nobody is meant to write them by hand outside tests; `#[dom_struct]` writes them from issue 10 on.
+Two `unsafe` traits, in `preck/js/src/boa/dom/inherit.rs`. Nobody is meant to write them by hand outside tests. `#[dom_struct]` writes `DomStruct`, since issue 10 ([`dom-structs.md`](dom-structs.md)). It does not write `Inherits<P>`: the binding generator will, for every pair of an interface and one of its ancestors, as it writes `DerivedFrom` on SpiderMonkey, because only it knows which interfaces derive from which.
 
 **`DomStruct`** is for every struct that lives in the collector as a DOM object. It promises that the struct is `#[repr(C)]`; that its alignment is at most 16; and that a `&Self` is only handed out for a value that is in the collector.
 
@@ -117,7 +117,7 @@ Two `unsafe` traits, in `preck/js/src/boa/dom/inherit.rs`. Nobody is meant to wr
 
 **`Inherits<P>`** says that a struct starts with a `P`: `Element: Inherits<Node>`. It allows `upcast` always, and `downcast` when `Inherits::is_instance(&P)` says that the object is a `Self`.
 
-- The object has to answer `is_instance` itself. The allocation remembers how to trace and free the type it was made as, not what that type derives from. Servo's objects carry the number of their prototype in the `Reflector` they start with, and `Castable::is` compares it with the range of `Self` and its descendants; the impl that `#[dom_struct]` writes can do the same once issue 9 has the `Reflector`. The model in the tests keeps a kind in its `Node`.
+- The object has to answer `is_instance` itself. The allocation remembers how to trace and free the type it was made as, not what that type derives from. Servo's objects carry the number of their prototype in the `Reflector` they start with, and `Castable::is` compares it with the range of `Self` and its descendants; an impl that the binding generator writes can do the same once issue 9 has the `Reflector`. The model of `dom_handles.rs` keeps a kind in its `Node`; the model of `preck-dom-check` asks the prototype id of its reflector.
 - An impl is needed for every ancestor that a handle is cast to, as with `DerivedFrom`, whose impls the binding generator writes for every pair. That keeps the one type argument of `DomRoot::upcast::<Node>(..)`.
 
 ## 4. The count of live DOM objects
