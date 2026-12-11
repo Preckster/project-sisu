@@ -174,7 +174,7 @@ for ($i = 0; $i -lt 120 -and $script:hwnd -eq [IntPtr]::Zero; $i++) {
     Start-Sleep -Milliseconds 500
     $process.Refresh()
     if ($process.HasExited) { Say "the probe ended early with $($process.ExitCode)"; Get-Content $err | ForEach-Object { Say $_ }; exit 1 }
-    $script:hwnd = $process.MainWindowHandle
+    $script:hwnd = [W]::FindWindow($null, "Title bar probe ($Mode)")
 }
 if ($script:hwnd -eq [IntPtr]::Zero) { Say 'no window'; Stop-Process -Id $process.Id -Force; exit 1 }
 Start-Sleep -Seconds 3
@@ -199,12 +199,12 @@ $points = @{}
 if ($Mode -eq 'system') {
     # Scan the title bar from left to right, asking Windows what is at each place.
     $y = $vis.Top + [int](12 * $scale)
-    $ranges = [ordered]@{}
+    $ranges = @{}
     for ($x = $r.Left; $x -lt $r.Right; $x++) {
         $code = Hit $x $y
         if (-not $ranges.Contains($code)) { $ranges[$code] = @($x, $x) } else { $ranges[$code][1] = $x }
     }
-    foreach ($code in $ranges.Keys) {
+    foreach ($code in ($ranges.Keys | Sort-Object { $ranges[$_][0] })) {
         Say "scan of the system title bar at y=${y}: $(HitName $code) from x=$($ranges[$code][0]) to x=$($ranges[$code][1])"
     }
     $mid = { param($code) if ($ranges.Contains($code)) { [int](($ranges[$code][0] + $ranges[$code][1]) / 2) } else { $null } }
