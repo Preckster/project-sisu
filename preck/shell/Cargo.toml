@@ -82,6 +82,9 @@ servo = { workspace = true, optional = true, features = [
     "testbinding",
 ] }
 tempfile = { workspace = true, optional = true }
+# What counts as one character of the address field: Iced's text field counts grapheme clusters
+# with this crate, and the tree must count the same ones (`src/field.rs`).
+unicode-segmentation = { workspace = true }
 url = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

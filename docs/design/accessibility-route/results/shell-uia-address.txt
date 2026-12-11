@@ -1,0 +1,117 @@
+What UI Automation says about the address field of preck-shell, and what happens when it is set and
+selected from outside (issue #118). The output of the step "Read the window through UI Automation
+(uia-dump)" of "Windows build and test", which is a permanent step of the workflow, run on the pull
+request that made this file.
+
+run:         https://github.com/Preckster/project-sisu/actions/runs/48734895498
+             "Windows build and test" on pull request #228 (job 149812808225), commit
+             644b624f6e, which differs from the commit that has this file only in the documents.
+what it is:  every line of the step's output from "preck-shell process: ..." to the last line that
+             preck-shell printed as an error, in the order the log has them. Only the time stamp at the
+             start of each line and the carriage return at its end were removed; nothing else was cut
+             or changed. (The step is also where the window's tree is compared with
+             preck/shell/uia-expected-tree.txt: its PASS lines are the first lines below the dump of
+             the whole tree.)
+the part to read: the lines from  uia-dump: set-value "Address" ...  on. Each uia-dump line that starts
+             with PASS is a check; the line under it is the address field as UI Automation describes it
+             after that check: Value is the Value pattern, "Text text=" is the Text pattern's whole text,
+             caret-after is the number of characters before the start of the selection, and selected is
+             what is selected. Last, the whole tree again.
+caveat:      this is what UI Automation is given, not what NVDA or Narrator say.
+
+preck-shell process: 7132
+uia-dump: window "Preck" of process 7132
+uia-dump: the tree
+  Window "Preck" said-as="region" aria-role="region" at=(26,26) size=1116x839 framework="preck-shell on Iced"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Preck"] at=(50,29) size=1084x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(34,34) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke, ExpandCollapse=collapsed] at=(34,34) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(995,27) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1042,27) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1088,27) size=47x30
+    Tab "Tabs" said-as="tab" aria-role="tablist" at=(44,67) size=72x24 framework="preck-shell on Iced"
+      TabItem "New tab" said-as="tab item" aria-role="tab" focusable patterns=[SelectionItem=true] at=(44,67) size=72x24 framework="preck-shell on Iced"
+    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(40,101) size=1088x40 framework="preck-shell on Iced"
+      Button "Back" said-as="button" aria-role="button" disabled at=(44,106) size=52x32 framework="preck-shell on Iced"
+      Button "Forward" said-as="button" aria-role="button" disabled at=(110,106) size=77x32 framework="preck-shell on Iced"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(202,106) size=68x32 framework="preck-shell on Iced"
+      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="about:blank", Text text="about:blank" caret-after=0 selected=""] at=(284,105) size=839x32 framework="preck-shell on Iced"
+    Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(44,152) size=1080x694 framework="preck-shell on Iced"
+    StatusBar "Status" said-as="status" aria-role="status" live=polite at=(0,0) size=0x0 framework="preck-shell on Iced"
+uia-dump: PASS check-tree preck\shell\uia-expected-tree.txt: every control has the name and the type that the file expects
+uia-dump: PASS forbid "secret": no name, value or text of any element holds it
+uia-dump: PASS forbid "invisible": no name, value or text of any element holds it
+uia-dump: PASS forbid "hidden-aria": no name, value or text of any element holds it
+uia-dump: PASS expect-focused Image "Page": the keyboard is on it
+uia-dump:      Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(44,152) size=1080x694 framework="preck-shell on Iced"
+uia-dump: focus "Reload": done
+uia-dump: PASS expect-focused Button "Reload": the keyboard is on it
+uia-dump:      Button "Reload" said-as="button" aria-role="button" focusable HAS-KEYBOARD patterns=[Invoke] at=(202,106) size=68x32 framework="preck-shell on Iced"
+uia-dump: focus "Address": done
+uia-dump: PASS expect-focused Edit "Address": the keyboard is on it
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="about:blank", Text text="about:blank" caret-after=0 selected="about:blank"] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: focus "New tab": done
+uia-dump: PASS expect-focused TabItem "New tab": the keyboard is on it
+uia-dump:      TabItem "New tab" said-as="tab item" aria-role="tab" focusable HAS-KEYBOARD patterns=[SelectionItem=true] at=(44,67) size=72x24 framework="preck-shell on Iced"
+uia-dump: focus "Page": done
+uia-dump: PASS expect-focused Image "Page": the keyboard is on it
+uia-dump:      Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(44,152) size=1080x694 framework="preck-shell on Iced"
+uia-dump: invoke "Reload": done
+uia-dump: PASS check-tree preck\shell\uia-expected-tree.txt: every control has the name and the type that the file expects
+uia-dump: set-value "Address" to "https://example.org/set-from-outside": done
+uia-dump: PASS expect-value "Address" "https://example.org/set-from-outside": its value and its text are that
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/set-from-outside", Text text="https://example.org/set-from-outside" caret-after=36 selected=""] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: PASS expect-caret "Address" 36: the caret is after character 36, with nothing selected
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/set-from-outside", Text text="https://example.org/set-from-outside" caret-after=36 selected=""] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: select-text "Address" 8 15: asked for "example"
+uia-dump: PASS expect-selection "Address" 8 15: characters 8 to 15 are selected
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/set-from-outside", Text text="https://example.org/set-from-outside" caret-after=8 selected="example"] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: PASS expect-focused Edit "Address": the keyboard is on it
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/set-from-outside", Text text="https://example.org/set-from-outside" caret-after=8 selected="example"] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: select-text "Address" 20 20: asked for ""
+uia-dump: PASS expect-caret "Address" 20: the caret is after character 20, with nothing selected
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/set-from-outside", Text text="https://example.org/set-from-outside" caret-after=20 selected=""] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: select-text "Address" 0 36: asked for "https://example.org/set-from-outside"
+uia-dump: PASS expect-selection "Address" 0 36: characters 0 to 36 are selected
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="https://example.org/set-from-outside", Text text="https://example.org/set-from-outside" caret-after=0 selected="https://example.org/set-from-outside"] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: set-value "Address" to "about:blank": done
+uia-dump: PASS expect-value "Address" "about:blank": its value and its text are that
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="about:blank", Text text="about:blank" caret-after=11 selected=""] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: PASS expect-caret "Address" 11: the caret is after character 11, with nothing selected
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="about:blank", Text text="about:blank" caret-after=11 selected=""] at=(284,105) size=839x32 framework="preck-shell on Iced"
+uia-dump: the tree
+  Window "Preck" said-as="region" aria-role="region" at=(26,26) size=1116x839 framework="preck-shell on Iced"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Preck"] at=(50,29) size=1084x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(34,34) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke, ExpandCollapse=collapsed] at=(34,34) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(995,27) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1042,27) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1088,27) size=47x30
+    Tab "Tabs" said-as="tab" aria-role="tablist" at=(44,67) size=72x24 framework="preck-shell on Iced"
+      TabItem "New tab" said-as="tab item" aria-role="tab" focusable patterns=[SelectionItem=true] at=(44,67) size=72x24 framework="preck-shell on Iced"
+    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(40,101) size=1088x40 framework="preck-shell on Iced"
+      Button "Back" said-as="button" aria-role="button" disabled at=(44,106) size=52x32 framework="preck-shell on Iced"
+      Button "Forward" said-as="button" aria-role="button" disabled at=(110,106) size=77x32 framework="preck-shell on Iced"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(202,106) size=68x32 framework="preck-shell on Iced"
+      Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="about:blank", Text text="about:blank" caret-after=11 selected=""] at=(284,105) size=839x32 framework="preck-shell on Iced"
+    Image "Page" said-as="image" aria-role="img" focusable at=(44,152) size=1080x694 framework="preck-shell on Iced"
+    StatusBar "Status" said-as="status" aria-role="status" live=polite at=(0,0) size=0x0 framework="preck-shell on Iced"
+--- what preck-shell printed
+--- what preck-shell printed as errors
+preck-shell: AccessKit's adapter is attached to the window
+preck-shell: the window's tree was handed to the adapter: Waiting
+preck-shell: an assistive tool asked for the window's tree
+preck-shell: the window's tree was handed to the adapter: Sent
+preck-shell: an assistive tool moved the keyboard to Button(Reload)
+preck-shell: an assistive tool moved the keyboard to Address
+preck-shell: an assistive tool moved the keyboard to Tab(0)
+preck-shell: an assistive tool moved the keyboard to Page
+preck-shell: an assistive tool moved the keyboard to Button(Reload)
+preck-shell: an assistive tool pressed "navigation.reload"
+preck-shell: an assistive tool moved the keyboard to Address
+preck-shell: an assistive tool put a text of 36 characters in the address field
+preck-shell: an assistive tool moved the caret of the address field to 8..15
+preck-shell: an assistive tool moved the caret of the address field to 20..20
+preck-shell: an assistive tool moved the caret of the address field to 0..36
+preck-shell: an assistive tool moved the keyboard to Address
+preck-shell: an assistive tool put a text of 11 characters in the address field
