@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 These fonts test how a font backend of `servo-fonts` handles fonts with embedded
 bitmaps (colour emoji): the test in `preck/fonts-check` loads each of them through the
 FreeType backend and the Skrifa backend and compares what they say

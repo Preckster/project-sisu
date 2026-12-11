@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Commands and keys: the one table
 
 Issue #73, follow-up 2 of [`ux-direction.md`](../ux-direction.md) (section 10). Every action of the browser window is a named command with a default key on Windows and on Linux. This page is the list of them, and the key that Firefox and Chrome use for the same thing. `preck/shell/src/commands.rs` holds the same table as code, and a unit test reads this page and fails when the two differ, so one cannot change without the other.

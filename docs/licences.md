@@ -24,7 +24,11 @@ The files that this project wrote are under the [Mozilla Public License 2.0](../
 - JSON and CSV data;
 - golden files;
 - pictures;
-- the two test fonts that this project made itself, `preck-bitmap-cbdt.ttf` and `preck-bitmap-sbix.ttf` in `components/fonts/tests/support/bitmap-strikes`.
+- the two test fonts that this project made itself, `preck-bitmap-cbdt.ttf` and `preck-bitmap-sbix.ttf` in `components/fonts/tests/support/bitmap-strikes`;
+- the diffs (`.patch`) that a measurement ran with, kept beside the document that reports it, and the lock file that Cargo writes for a throwaway measuring crate;
+- test input that a parser reads and whose every line is part of the test, such as the made-up filter lists under `preck/blocker/tests/fixtures`.
+
+[The `Style` check](checks.md#style) holds every file of ours to this: a file of ours has the header, or is covered by a line of `etc/ci/licence_header_exceptions.txt` that says which of these kinds it is.
 
 ## Servo's files
 

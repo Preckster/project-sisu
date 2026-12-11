@@ -1,0 +1,39 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The files of ours (in the checkout, not in Servo's branch `servo-upstream`)
+# that carry no licence header, and why. One line for each pattern:
+#
+#     pattern | reason
+#
+# A pattern is matched against the whole path from the root of the checkout,
+# and `*` also crosses `/`. Binary files need no line: the check skips a file
+# that holds a zero byte. etc/ci/check_licence_headers.py fails on a file of
+# ours that has no header and that no line covers, and on a line that covers no
+# file any more. Do not add a line to get the check to pass: put the header on
+# the file (CONTRIBUTING.md, "Licence and file header"). A line is for a file
+# that cannot hold a comment, which docs/licences.md names, or for a file that
+# came from another project, which docs/licences.md lists. See docs/checks.md.
+
+# Kinds of file that cannot carry a header (docs/licences.md, "Our own files").
+# Their notice is the one in that document.
+*.gitignore | `.gitignore` files cannot hold the header
+*.json | JSON data
+*.csv | CSV data
+docs/design/*/results/* | result files: what a measurement or a test run printed, kept beside the document that reports it
+docs/design/*/model/expected.txt | expected output that a model's own run is compared with
+docs/design/accessibility-page-content/census/expected-tree.txt | expected output that the page census is compared with
+preck/shell/uia-expected-tree.txt | expected output that the `uia-dump` check is compared with
+preck/shaping-check/golden/* | golden file: what HarfBuzz gave, which the shaping tests compare with
+docs/design/shaping-harfrust/measure/*.patch | the diff that a measurement ran with, kept beside the document that reports it; a header would not be part of the patch
+docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that Cargo writes
+
+# Files from other projects, which keep the licence they came with (docs/licences.md).
+components/fonts/tests/support/*/OFL.txt | licence text of the font project, unchanged
+docs/third-party-licences/windows-build/*-* | licence texts of the libraries that travel with the Windows download, taken from those projects; only index.txt is ours and has the header
+
+# Made-up inputs of tests.
+preck/blocker/tests/fixtures/model-*.txt | made-up filter lists that the tests parse; their own `! Title` and `! Licence` lines are part of what is tested, so a header would change the test

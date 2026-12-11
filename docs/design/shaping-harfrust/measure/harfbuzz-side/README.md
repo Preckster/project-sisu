@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The HarfBuzz side of `preck-shaping-check`
 
 This crate is a measuring tool, and **it is not part of the browser**. Until issue #70 the HarfBuzz parts lived in `preck/shaping-check` behind a feature called `harfbuzz`. They were moved here so that `cargo tree` for the browser's workspace lists no `harfbuzz-sys` (the plan, `docs/design/shaping-harfrust.md`, step 5). The `[workspace]` table in `Cargo.toml` keeps this crate out of the root workspace, so the root `Cargo.lock` has no entry for it. Its own `Cargo.lock` is kept next to it, so that a run is repeatable.

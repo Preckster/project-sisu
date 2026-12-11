@@ -1,3 +1,9 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Places where the words "accessible" or "screen-reader ready", or "works with" and the name of a
 # screen reader, are used, and why none of them is a claim that pages are any of these (issue
 # #159). etc/ci/check_accessibility_claims.py fails on any other place, and on a line here that
