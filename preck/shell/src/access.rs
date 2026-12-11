@@ -66,7 +66,7 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Tab(index) => NodeId(TAB_FIRST + index as u64),
         Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
         Focus::Address => ADDRESS,
-        Focus::Page => PAGE,
+        Focus::Page | Focus::Stop(_) => PAGE,
     }
 }
 
@@ -167,6 +167,9 @@ pub struct State {
     pub not_secure: bool,
     /// What the panel over the page says, if it is shown.
     pub status: Option<String>,
+    /// How many stops the page has when it is one of the window's own pages (`start_page.rs`):
+    /// the keyboard goes through them where it goes through the page. None on a page of the web.
+    pub page_stops: usize,
     /// The control that has the keyboard. It is always one that the window has: see
     /// [`Focus::settled`].
     pub focus: Focus,
@@ -488,6 +491,7 @@ mod tests {
             address: "http://example.org/".to_owned(),
             not_secure: true,
             status: Some("Loading...".to_owned()),
+            page_stops: 0,
             focus: Focus::Page,
         }
     }

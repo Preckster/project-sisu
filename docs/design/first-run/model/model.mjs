@@ -74,7 +74,10 @@ export const STRINGS = {
   cmp_http_pf: "Tried with encryption first; opened without it only after you agree",
   cmp_blocking: "Blocking ads and trackers",
   cmp_blocking_both: "On",
-  cmp_makers: "Sent to the makers of this browser",
+  // Section 6.4, changed after the specification of own requests (#218): the
+  // row has the words "about you" of `s2_intro`. Without them it would say that
+  // nothing at all is sent, which a check for updates makes untrue.
+  cmp_makers: "Sent about you to the makers of this browser",
   cmp_makers_both: "Nothing",
 };
 

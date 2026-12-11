@@ -433,6 +433,11 @@ const words = (keys) => keys.map((k) => STRINGS[k]).join(" ").split(/\s+/).lengt
 const sentences = ["uf_1", "uf_2", "uf_3", "pf_1", "pf_2", "pf_3", "pf_warning", "quit_note", "no_choice", "quit_note_again"].flatMap((k) => STRINGS[k].split(/(?<=\.) /));
 const longest = Math.max(...sentences.map((sentence) => sentence.split(/\s+/).length));
 check(longest <= 25, "a sentence of a description is longer than 25 words");
+// Section 6.4 and FX5, after the specification of own requests (#218): the last
+// row of the comparison claims what the sentence above the choices claims, in
+// the same words. A row without "about you" would claim that nothing is sent.
+const claim = "about you to the makers of this browser";
+check(STRINGS.s2_intro.includes(claim) && STRINGS.cmp_makers.includes(claim), "the comparison's row about the makers does not have the words of the sentence above the choices");
 
 section("Check");
 console.log(

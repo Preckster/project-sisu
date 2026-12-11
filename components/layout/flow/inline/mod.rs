@@ -22,7 +22,7 @@
 //!
 //! During the last part of this phase, whitespace is collapsed and text is segmented into
 //! [`TextRun`]s based on script, chosen font, and line breaking opportunities. In addition, default
-//! fonts are selected for every inline box. Each segment of text is shaped using HarfBuzz and
+//! fonts are selected for every inline box. Each segment of text is shaped using HarfRust and
 //! turned into a series of glyphs, which all have a size and a position relative to the origin of
 //! the [`TextRun`] (calculated in later phases).
 //!

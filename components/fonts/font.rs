@@ -635,11 +635,6 @@ impl Font {
             })
             .collect()
     }
-
-    #[cfg(feature = "harfbuzz")]
-    pub(crate) fn variations(&self) -> &[Variation] {
-        &self.variations
-    }
 }
 
 /// This is a port of `SynthesizeVerticalMetricFromHorizontalMetric` from Gecko.
