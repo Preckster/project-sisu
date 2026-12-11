@@ -130,7 +130,12 @@ const OUTER: [&str; 9] = [
     "boa",
 ];
 #[cfg(not(feature = "boa"))]
-const OUTER: [&str; 4] = ["--package", "preck-js-check", "--package", "preck-dom-check"];
+const OUTER: [&str; 4] = [
+    "--package",
+    "preck-js-check",
+    "--package",
+    "preck-dom-check",
+];
 
 /// Has Cargo say where the crates are; once for all tests.
 ///
