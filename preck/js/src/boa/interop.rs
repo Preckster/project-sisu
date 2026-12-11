@@ -33,6 +33,17 @@ pub fn object_to_pointer(cx: &mut JSContext, object: &JsObject) -> *mut JSObject
     object_to_raw(&object_box(object, &realm))
 }
 
+/// The same as [`object_to_pointer`], for a native function of Boa, which has Boa's own
+/// context and no `JSContext` (the one behind it is borrowed by the call that is running the
+/// script). The realm is the context's current one.
+///
+/// Script that registers a function with a DOM object (`addEventListener`) reaches the object's
+/// `Heap` through a native function, so this is the step that the native function takes.
+pub fn object_to_pointer_in(context: &mut Context, object: &JsObject) -> *mut JSObject {
+    let realm = context.realm().clone();
+    object_to_raw(&object_box(object, &realm))
+}
+
 /// The object of the engine that `pointer` points at.
 ///
 /// # Safety
