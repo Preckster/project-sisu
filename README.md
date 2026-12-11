@@ -251,6 +251,7 @@ All of them are in the folder [docs/design/](docs/design). The main ones:
 - [docs/design/ux-direction.md](docs/design/ux-direction.md): how the major browsers work, the direction for our interface, and the owner's decisions on it.
 - [docs/design/ux/address-field.md](docs/design/ux/address-field.md) and [docs/design/ux/site-button.md](docs/design/ux/site-button.md): the specifications of the address field, and of the site button and its panel.
 - [docs/design/first-run.md](docs/design/first-run.md): the specification of the screen before first use: the privacy notice and the terms, and the choice between the two protection modes.
+- [docs/design/own-requests.md](docs/design/own-requests.md): the specification of the requests the browser makes on its own, the check for updates and the updating of the blocker's lists: what each contains, when it is made, and how a test shows that it carries no identifier.
 - [docs/design/accessibility-route.md](docs/design/accessibility-route.md) and [docs/design/accessibility-page-content.md](docs/design/accessibility-page-content.md): how a screen reader reaches the interface and the page on Windows, and what a page gives it today.
 - [docs/decisions/](docs/decisions): the decision records, among them how the fork is laid out and how `dev` and `main` are used.
 
