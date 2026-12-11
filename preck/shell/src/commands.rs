@@ -14,7 +14,7 @@
 use crate::strings;
 
 /// Something a person can ask the window to do.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Command {
     Back,
     Forward,

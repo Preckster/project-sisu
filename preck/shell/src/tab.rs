@@ -73,6 +73,11 @@ impl Tabs {
             .expect("the list always has its active tab")
     }
 
+    /// The number of the active tab in the list, counted from 0.
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
     pub fn active_mut(&mut self) -> &mut Tab {
         self.list
             .get_mut(self.active)
@@ -95,6 +100,7 @@ mod tests {
         assert!(!tabs.is_empty());
         tabs.active_mut().address = "https://example.org/".to_string();
         assert_eq!(tabs.active().address, "https://example.org/");
+        assert_eq!(tabs.active_index(), 0);
     }
 
     #[test]

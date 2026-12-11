@@ -7948,6 +7948,9 @@ dependencies = [
 name = "preck-shell"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+ "accesskit_windows",
  "dpi",
  "euclid",
  "iced",

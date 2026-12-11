@@ -145,6 +145,7 @@ ok: the typed address loaded: Page two 0.222825
 ok: back returned to the first page
 ok: forward returned to the second page
 ok: reload ran the page again: Page two 0.897433
+ok: the accessibility tree has a node for each of the 7 controls
 ok: a screenshot of the window, 1100x800 pixels, is in shell.png
 preck-shell: the check passed
 ```
@@ -158,6 +159,60 @@ The automated checks run it, in the Linux job in a virtual display.
 The address bar's list of suggestions, the site panel, permission prompts and menus all cover part of the page, so the way the page's picture gets into the window must not put the page above the interface. Here it does not: the page is an image inside Iced's own drawing (see below), so any Iced element can be drawn over it.
 
 The window shows one such element, a panel in the bottom left corner of the page. It says "Loading..." while a page loads, and the message when an address is refused or when the engine could not start. In the self-check's screenshot it is shown on purpose, with a line saying what it is, so that the screenshot is a record that the interface can draw over a live page. The page under it is the second test page, which the engine drew.
+
+## What a screen reader is given
+
+Iced tells the system nothing about what is in its window, so a screen reader would find a title bar and nothing else. The route chosen for this ([`design/accessibility-route.md`](design/accessibility-route.md), issue #72) leaves Iced as it is, unpatched, and puts AccessKit beside it: the window describes itself as a tree, and AccessKit's adapter for Windows hands that tree to UI Automation, the interface that NVDA and Narrator read applications through. This is pieces 1 and 2 of section 5.3 of that document (issue #116).
+
+- **The join** is `preck/shell/src/bridge.rs`. On Windows it attaches AccessKit's `SubclassingAdapter` to the window that Iced opened. The adapter must be attached before the window is first shown, so the window is opened hidden and shown once the adapter is there (`bridge::HIDE_UNTIL_INSTALLED`; on other systems the window is shown at once). Requests from a screen reader come back as ordinary messages of the window, the path a mouse click takes. On other systems there is no adapter yet, and nothing reads the window.
+- **The tree** is `preck/shell/src/access.rs`. It knows nothing of Iced or of Windows: the window's state and the places of its parts go in, and AccessKit's tree comes out, so its tests need neither the window nor the engine. Names and roles are not read from Iced, which has none. They come from the words the window draws (`Command::label`, `strings`) and from the roles in `strings::CONTROLS`.
+- **One state.** The window is drawn from the same `access::State` that the tree is made from (`App::access_state` in `app.rs`), so that the tree cannot say a button can be pressed while the window draws it greyed out.
+- **The places** come from asking Iced where the parts of the window are (an `Operation`, Iced's way of asking all widgets a question; `Survey` in `app.rs`), after each change. Iced's buttons and text pass no identifier to such a question, so each is wrapped in a container that has one.
+
+What the tree holds, for the window as it opens (the control types are those of UI Automation, which is what `uia-dump` prints):
+
+| Part | Name | Role in the tree | UI Automation type | Notes |
+| --- | --- | --- | --- | --- |
+| The window | the window's title | Window | Window | |
+| The row of tabs | Tabs | TabList | Tab | |
+| A tab | the words on it (`New tab`, or the page's title) | Tab | TabItem | selected when it is the active one |
+| The toolbar | Navigation | Toolbar | ToolBar | holds the four controls below, and the warning when there is one |
+| Back, Forward, Reload | their labels | Button | Button | can be pressed (the Invoke pattern); disabled while Back or Forward has nowhere to go |
+| The address bar | Address | TextInput | Edit | holds the address as its value, and as text |
+| The warning for `http:` addresses | `Not secure` | Label | Text | only while the address is not encrypted |
+| The page | Page | Image | Image | a picture, which is all the window knows of it |
+| The panel over the page | Status | Status | StatusBar | a polite live region; its text is a child, and is there only while the panel is shown |
+
+**What is checked.** The tests of `access.rs` read the tree back with AccessKit's own reader, the library every adapter reads a tree with. They fail when a control of `strings::CONTROLS` has no node with its role (and, except for a tab, its name), when a button has no node, when a node that a person meets has no name, or when a command has neither a button nor a note that it has none. `preck-shell --check` makes the tree from the live window at its end and fails if a control has no node. On Windows, `uia-dump` (the UI Automation client of the trial, `design/accessibility-route/probe/src/bin/uia-dump.rs`) reads what UI Automation sees: see [the dump](#the-dump-from-the-windows-runner).
+
+**What is not there yet,** because each is another piece of work in `design/accessibility-route.md` (section 5.3):
+
+- Keyboard focus for every control (piece 3). The tree says the window has the keyboard, in one place (`access::FOCUS`), and the buttons offer no focus action.
+- The address bar's caret and selection, and typing into it from outside (piece 4). The tree holds its text and its value, nothing more.
+- The page (piece 5). The node named Page is where Servo's tree of the page will hang, and `bridge::publish` takes a list of updates so that the page's trees can follow the window's.
+- A check that stays (piece 6, issue #120). The dump below is from a run on a branch, not from a step of the checks.
+- Nobody has listened to a screen reader read this. What the dump shows is what UI Automation offers, not what NVDA or Narrator say ([section 8 of the route](design/accessibility-route.md#8-what-a-person-has-to-try-by-hand)).
+
+### The dump from the Windows runner
+
+The trial of the route has a UI Automation client, `uia-dump`, that reads a window as a screen reader would. This is what it found in the window of `preck-shell` on GitHub's `windows-2022` runner (run [48668227152](https://github.com/Preckster/project-sisu/actions/runs/48668227152), a throwaway branch that is the code of this change plus one step that reads the window; the whole output is [`design/accessibility-route/results/shell-uia.txt`](design/accessibility-route/results/shell-uia.txt)). The system's own title bar is left out; the window opened on `about:blank`, so Back and Forward have nowhere to go. Positions and sizes are cut from the lines.
+
+```text
+Window "Preck" said-as="region" aria-role="region" focusable HAS-KEYBOARD
+  Tab "Tabs" said-as="tab" aria-role="tablist"
+    TabItem "New tab" said-as="tab item" aria-role="tab" patterns=[SelectionItem=true]
+  ToolBar "Navigation" said-as="tool bar" aria-role="toolbar"
+    Button "Back" said-as="button" aria-role="button" disabled
+    Button "Forward" said-as="button" aria-role="button" disabled
+    Button "Reload" said-as="button" aria-role="button" patterns=[Invoke]
+    Edit "Address" said-as="edit" aria-role="textbox" patterns=[Value="about:blank", Text text="about:blank"]
+  Image "Page" said-as="image" aria-role="img"
+  StatusBar "Status" said-as="status" aria-role="status" live=polite
+```
+
+The client then checked nine things, and all passed: a `Tab` named "Tabs", a `TabItem` named "New tab", a `ToolBar` named "Navigation", a `Button` named "Back", "Forward" and "Reload", an `Edit` named "Address", an `Image` named "Page" and a `StatusBar` named "Status". Each is a name and a type as a screen reader pairs them: "Back, button", "Address, edit". It also pressed Reload through the Invoke pattern, and the window logged `an assistive tool pressed "navigation.reload"`, so a request from outside reaches the window's own command. Iced is Iced 0.14.0 from crates.io, as in `Cargo.lock`, with no `[patch]` entry.
+
+Two things in it are not the window's doing. The window itself comes out as a "region", as it did for the trial's probe and for servoshell: AccessKit's Windows adapter gives a window that role. And the page is an image because nothing is joined on yet (piece 5).
 
 ## How the page gets into the window
 
@@ -228,7 +283,7 @@ Some small things were done now so that the interface that follows does not have
 - **One name.** The application's name is one constant (`strings::APP_NAME`). Every word the window shows is in `preck/shell/src/strings.rs`, so that it can be translated.
 - **Commands.** The keys above, and the self-check, send commands from one list (`commands.rs`), with a name, a label and keys for each.
 - **Tabs.** The window holds a list of tabs (`tab.rs`), always one long. The page, address, whether the address was edited, and the message about it belong to the tab. The engine shows one page, so a second tab would need a second page in the engine.
-- **Names and roles.** Every control has a name and a role in `strings::CONTROLS` (Back, button; Address, text field; and so on), and the buttons have tooltips. Nothing reads the table yet: **Iced cannot be read by a screen reader today**, so this is where an accessibility tree would start. A trial of that is a follow-up.
+- **Names and roles.** Every control has a name and a role in `strings::CONTROLS` (Back, button; Address, text field; and so on), and the buttons have tooltips. The window's accessibility tree is made from that table and from the commands' labels: see [What a screen reader is given](#what-a-screen-reader-is-given).
 - **Sizes in one place** (`look.rs`).
 - **The interface sends nothing.** The only network requests the program makes are those the engine makes for the page that was asked for: the address typed, the one given on the command line, and what that page loads. The window has no icon service, no suggestions, no search and no check for updates; the package has no HTTP client of its own (its dependencies are Iced, the engine, and image, url, dpi and tempfile). `preck-shell` with no address opens `about:blank`.
 - **The address bar** selects all of its text when it gets the focus from a command, says "Not secure" for `http:` and refuses a word that is not an address with a message (no search).
@@ -246,6 +301,7 @@ Some small things were done now so that the interface that follows does not have
 | Builds and unit tests | GitHub's `ubuntu-24.04` and `windows-2022` runners, in the checks of this pull request (on every commit of the pull request; the last one before the merge with `dev` of 10 December 2026 was run 48535463032 for Linux and 48535462987 for Windows, and each later commit has its own runs) | All six checks passed. `preck-shell` built on both (without `--use-crown`, see [Building](#linux)), and its unit tests passed on both. |
 | The self-check | The Linux check (in `xvfb-run`) and the Windows check (on the runner's own desktop session, with no virtual display) | Passed on both: the five steps and the screenshot, 1100x800. **So the window opened, loaded pages and went back, forward and reloaded on Windows, with the engine drawing in software.** What the Windows run does not show is a person's mouse and keyboard, and a real graphics card. |
 | The Windows download (issue #122) | Two trial runs of the Windows check on a branch (run 48628292808, and run 48647563265 for the licence files), with the upload switched on for that branch | Both programs ran from the collected copy, with a bare `PATH`: `servoshell.exe` exited with code 0 on the self-closing page and `preck-shell.exe --check` passed. The first artefact was 223,196,299 bytes (123 files); the one with the licence files is 223,353,720 bytes, and 699,941,136 bytes unpacked in 147 files. A push to `dev` itself could not be tried before the merge. |
+| The accessibility tree (issue #116): the window's controls as UI Automation sees them | A Windows run (48668227152) of a throwaway branch: the code of this change plus a step that starts `preck-shell.exe` and reads its window with `uia-dump` | Every control was found by name and type, and pressing Reload from outside reached the window ([the dump](#the-dump-from-the-windows-runner)). On Linux, the self-check makes the tree from the live window and finds a node for each control. **Not tested:** what NVDA or Narrator say, and anything that needs the keyboard focus, the address bar's caret or the page (pieces 3 to 5). |
 | **Not tested** | A real screen, a graphics card, Wayland, a HiDPI display, macOS, Windows by hand, and the download on a real Windows machine (SmartScreen, an unpacked folder double-clicked). | |
 
 ## Changes outside `preck/shell`
@@ -254,8 +310,8 @@ No file of Servo's own components (`components/`, `ports/`, `ffi/`, `tests/`) wa
 
 | File | Change | Why |
 | --- | --- | --- |
-| `Cargo.lock` | New entries: `preck-shell`, Iced 0.14 and what it needs (about 50 packages, listed under `iced*` and its dependencies). | A new package and its dependencies. Iced's `wgpu` renderer is not built, but its packages are in the lock file because Iced's manifest names them. |
-| `Cargo.toml` (root) | Three entries in `[profile.dev.package]`: `tiny-skia`, `tiny-skia-path`, `iced_tiny_skia` with `opt-level = 3`. | Without them, drawing one window took about 590 ms in a debug build, which makes the window unusable. The same block Servo has for `crypto-bigint`, `sha1` and `sha2`. They also make Servo's own use of `tiny-skia` (SVG) faster in debug builds. |
+| `Cargo.lock` | New entries: `preck-shell`, Iced 0.14 and what it needs (about 50 packages, listed under `iced*` and its dependencies). Since issue #116, three more names in the entry of `preck-shell`: `accesskit`, `accesskit_consumer` and `accesskit_windows`. | A new package and its dependencies. Iced's `wgpu` renderer is not built, but its packages are in the lock file because Iced's manifest names them. The three AccessKit packages were already in the lock file, at the versions Servo uses, so no package was added for #116. |
+| `Cargo.toml` (root) | Three entries in `[profile.dev.package]`: `tiny-skia`, `tiny-skia-path`, `iced_tiny_skia` with `opt-level = 3`. Since issue #116, one line in `[workspace.dependencies]`: `accesskit_windows = "0.35"`. | Without the first three, drawing one window took about 590 ms in a debug build, which makes the window unusable. The same block Servo has for `crypto-bigint`, `sha1` and `sha2`. They also make Servo's own use of `tiny-skia` (SVG) faster in debug builds. The last is the version the lock file already holds, named once for the workspace as `accesskit` and `accesskit_consumer` are. |
 | `deny.toml` | Five names added to the duplicate-crate allow-list: `ctor`, `font-types`, `fontdb`, `harfrust`, `kurbo`. | Iced's text and drawing crates use other versions of them than Servo does (`fontdb`, `harfrust` and `font-types` through `cosmic-text`; `kurbo` through `iced_tiny_skia`; `ctor` through `softbuffer`). Without the entries the dependency check fails. Each can go when the two sides use the same version. |
 | `.github/workflows/build-linux.yml`, `build-windows.yml` | Three steps in each: build `preck-shell`, run the self-check, run its unit tests. | The acceptance criterion that it builds in the Linux and Windows checks. |
 | `docs/checks.md` | The same steps, listed. | The page says what each job does. |

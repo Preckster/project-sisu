@@ -14,6 +14,7 @@
 //! `cargo test -p preck-shell --no-default-features` tests, quickly and on any system:
 //!
 //! * [`address`] reads what is typed in the address bar.
+//! * [`access`] is the accessibility tree: the name and role of every control of the window.
 //! * [`check`] is the self-check script behind `preck-shell --check`.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
@@ -28,7 +29,10 @@
 //! * [`engine`] is the only code that touches the embedding API.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
+//! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
+//!   Automation, through AccessKit's adapter).
 
+pub mod access;
 pub mod address;
 pub mod check;
 pub mod cli;
@@ -41,6 +45,8 @@ pub mod tab;
 
 #[cfg(feature = "window")]
 pub mod app;
+#[cfg(feature = "window")]
+pub mod bridge;
 #[cfg(feature = "window")]
 pub mod engine;
 #[cfg(feature = "window")]
