@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The browser window
 
 `preck-shell` is the first slice of the browser's interface: a window that shows a page, with an address bar and Back, Forward and Reload buttons. The window is written from scratch in [Iced](https://iced.rs), a native Rust toolkit. The engine is Servo, used through its embedding API, in the same process. The roadmap puts the interface under *Engine, Architecture (Interface)*.

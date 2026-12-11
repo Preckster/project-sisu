@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The first slice of the stand-in on Boa
 
 - **Issue:** [#39](https://github.com/Preckster/project-sisu/issues/39), issue 6 of milestone 1 in [the plan](../boa-swap.md#6-the-first-milestone-as-issues)
