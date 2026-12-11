@@ -15,4 +15,4 @@
   three lists, as the first version of this crate reads it. It is kept so that every later version
   can be shown to read it (BF1, test BT8). Do not regenerate it to make a test pass: a version that
   cannot read it is a version that breaks the one file for everybody. It was made with
-  `UPDATE_GOLDEN=1 cargo test -p preck-blocker --test lifecycle`.
+  `UPDATE_GOLDEN=1 cargo test -p preck-blocker --test lifecycle`. It was made again once, on 11 December 2026, before any release, when pull request #256 changed the model's lists (a rule in EasyList, and the makers' list withdrawing it with `$badfilter`).

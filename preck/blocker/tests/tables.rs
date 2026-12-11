@@ -52,6 +52,8 @@ fn the_questions_of_section_5_3() {
         ("https://later.example/x.js", Script, "https://news.example/", Answer::LetGo),
         ("https://example.org/app.js", Script, "https://example.org/", Answer::LetGo),
         ("stun:stun.ads.example:3478", Other, "https://news.example/", Answer::LetGo),
+        // BL7: a rule of EasyList stops it, and the makers' own list withdraws the rule.
+        ("https://pictures.example/p.png", Image, "https://shop.example/", Answer::LetGo),
     ];
     for (address, kind, page, expected) in questions {
         let got = rules.ask(&Question::new(*address, *kind, *page));
