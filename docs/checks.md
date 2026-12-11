@@ -86,7 +86,7 @@ cargo deny --locked --all-features check licenses    # one of the four, for spee
 Signed-off-by: Your Name <you@example.org>
 ```
 
-The line must have a name and an address in angle brackets. The check does not compare it with the author of the commit.
+The line must have a name and an address in angle brackets. Which name and address to use is in `CONTRIBUTING.md`, under "Sign-off": a name you are known by and an email address you control, and a GitHub no-reply address is accepted. The check does not compare the line with the author of the commit.
 
 **Which commits it looks at.** Only the pull request's own commits: those reachable from the tip of the branch that are not reachable from the base branch (`dev`, or `main` for a release) and not reachable from `servo-upstream`. Servo's history is never looked at: of the 59,811 commits in `main` when the fork was made, only 12,820 carry a sign-off, and none of them is ours to change (decision record, section 1, and the entry for #4 under "Consequences for other issues"). Merge commits made by a person inside the pull request count, and need a sign-off like any other.
 
