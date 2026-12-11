@@ -14,10 +14,10 @@
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 
 use ipc_channel::ipc::IpcSender;
-use preck_process::{ChildKind, Lockdown};
+use preck_process::{ChildKind, ChildProcess, Lockdown};
 use serde::{Deserialize, Serialize};
 
 /// The environment variable by which the lockdown's `prepare` tells the child where the log is.
@@ -115,7 +115,7 @@ impl Lockdown for RecordingLockdown {
         Ok(())
     }
 
-    fn adopt(&self, _kind: ChildKind, _child: &Child) -> io::Result<()> {
+    fn adopt(&self, _kind: ChildKind, _child: &ChildProcess) -> io::Result<()> {
         log(&self.log, "launcher: adopt");
         Ok(())
     }

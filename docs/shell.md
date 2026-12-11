@@ -219,6 +219,16 @@ The check sends the same commands that the address bar's Enter key, the three bu
 
 The automated checks run it, in the Linux job in a virtual display.
 
+### The content blocker (issue #248)
+
+```sh
+target/debug/preck-shell --lists lists.gz example.org
+```
+
+`--lists FILE` starts the content blocker (`preck/blocker`, the specification is [`design/blocker-lists.md`](design/blocker-lists.md)) with the lists file `FILE`. The blocker reads and checks the file in a thread of its own; the engine is started at once, and every request that a page causes waits until the blocker can answer (BQ1), so a page that the window opens at its start is not a way round it. The window waits for that on the thread that handles its events, so on the first page after a start it does not answer for as long as the rules take to build: about 76 ms in a release build and about 1 s in a debug build, measured with 6.7 MB of made-up lists (decision record 0005). The page of a request is its referrer, or, when a referrer policy such as `no-referrer` left that empty, the tab's address. Each request is then put to the blocker before anything is sent: if the lists stop it, the load is cancelled, and no connection is made and no host name looked up. Without `--lists` nothing is blocked, because **no lists file is shipped with the program yet** (BL5: the answers of the legal counsel come first, and the file's notices part is issue #252); the window does not yet say that it is not blocking, which is the site button's rule SE6. A file that cannot be read, or that fails one of the checks of section 7 of the specification, is reported on the standard error, and the window goes on without blocking.
+
+The engine tells the window what the blocker needs to know about each request (issue #249): whether it is reading ahead or a refresh in the background (a stop of either is not counted), the address a redirect points to (the blocker is asked about that address), a connection kept open, and a request that the engine has already refused (the blocker is not asked). Which document of the tab a request belongs to, and a service worker's requests, it does not tell yet. The page test that loads a page with a tracker, an icon and a redirect is `cargo test -p preck-shell --test blocker_page` ([checks](checks.md#tests-of-each-crate)).
+
 ## The interface over the page
 
 The address bar's list of suggestions, the site panel, permission prompts and menus all cover part of the page, so the way the page's picture gets into the window must not put the page above the interface. Here it does not: the page is an image inside Iced's own drawing (see below), so any Iced element can be drawn over it.

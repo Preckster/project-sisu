@@ -281,6 +281,8 @@ The failures of this run, grouped by the issue that will fix them, are the work 
 ok    lockdown: the content processes run at low integrity, below servoshell
 ```
 
+**Pieces of the Windows lockdown, to try.** With the environment variable `PRECK_WINDOWS_LOCKDOWN` set, `--sandbox` on Windows puts the pieces that it names on each content process in place of the test token (issue #96, [design/process-lockdown-windows.md](design/process-lockdown-windows.md#35-asking-for-pieces)), as in `PRECK_WINDOWS_LOCKDOWN=low,job,job-ui,policies,no-child,strict-handles`. They are a test tool too: not a security boundary, and not audited. A value that names something that is no piece starts no content process. Under most of the pieces today's engine does not open a page, which is what that note found; its [section 5.7](design/process-lockdown-windows.md#57-the-engine-under-the-pieces) says under which it does.
+
 ## The terms of use and the privacy notice
 
 **None of this is built yet.** It is what a build of `preck-headless` owes before it is published for anyone to download. (Changed after the legal review of the first-run screen, #172: this section is new, and issue #175 asked for it.) A build that a developer makes from this repository, which is the only kind there is today, has none of it.

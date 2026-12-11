@@ -35,6 +35,7 @@ window = [
     "dep:euclid",
     "dep:iced",
     "dep:image",
+    "dep:preck-blocker",
     "dep:rustls",
     "dep:servo",
     "dep:tempfile",
@@ -64,6 +65,8 @@ iced = { version = "0.14", optional = true, default-features = false, features =
     "x11",
 ] }
 image = { workspace = true, optional = true }
+# The content blocker (issue #248): every request of a page is put to it before it is sent.
+preck-blocker = { workspace = true, optional = true, features = ["engine"] }
 rustls = { workspace = true, optional = true, features = ["aws-lc-rs"] }
 # The engine features are close to the ones servoshell turns on in a default build, and are
 # listed in full and not cut down, so that the engine is built in the configuration its own
@@ -107,3 +110,9 @@ windows = { workspace = true, features = [
 
 [lints]
 workspace = true
+
+# The page test of the content blocker (issue #248): a page with a tracker, an icon and a redirect,
+# loaded in the engine, from a server of its own on the loopback address.
+[[test]]
+name = "blocker_page"
+required-features = ["window"]

@@ -38,6 +38,9 @@ Options:
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
+  --lists FILE         Put every request of a page to the content blocker, with the lists file
+                       FILE (the form of docs/design/blocker-lists.md). Without it nothing is
+                       blocked: no lists file is shipped with the program yet.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
@@ -63,6 +66,8 @@ pub struct Options {
     pub check_start_pages: bool,
     pub screenshot: Option<PathBuf>,
     pub stats: bool,
+    /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
+    pub lists: Option<PathBuf>,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
     /// Which colours to draw the window in: the system's choice, or one of the three variants.
@@ -78,6 +83,7 @@ impl Default for Options {
             check_start_pages: false,
             screenshot: None,
             stats: false,
+            lists: None,
             size: (1100, 800),
             colours: Choice::System,
         }
@@ -103,6 +109,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--welcome" => options.welcome = true,
             "--check-start-pages" => options.check_start_pages = true,
             "--stats" => options.stats = true,
+            "--lists" => {
+                let path = args
+                    .next()
+                    .ok_or("--lists needs the path of a lists file")?;
+                options.lists = Some(PathBuf::from(path));
+            },
             "--screenshot" => {
                 let path = args.next().ok_or("--screenshot needs a file name")?;
                 options.screenshot = Some(PathBuf::from(path));
@@ -226,6 +238,16 @@ mod tests {
         assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
+    }
+
+    #[test]
+    fn a_lists_file_is_given_with_its_path() {
+        let Ok(Command::Run(options)) = parse_all(&["--lists", "lists.gz", "example.org"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.lists, Some(PathBuf::from("lists.gz")));
+        assert_eq!(Options::default().lists, None);
+        assert!(parse_all(&["--lists"]).is_err());
     }
 
     #[test]

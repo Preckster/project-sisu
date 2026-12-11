@@ -407,6 +407,16 @@ jobs:
           cargo test --locked --manifest-path ../ipc-channel-fork/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'cargo test of the ipc-channel fork failed' }
 
+      # The content blocker (issue #248, docs/design/blocker-lists.md). The same tests as on
+      # Linux: the crate has nothing that is particular to a system.
+      - name: Unit tests of preck-blocker (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-blocker
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-blocker failed' }
+
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child, so this is also a test of
       # the transport that starts content processes on Windows. Among them are the tests of the

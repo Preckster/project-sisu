@@ -14,14 +14,17 @@
 //! * [`enter`] is the other end: the first thing a child does.
 //! * [`Lockdown`] is the hook. Linux has a test lockdown, `LinuxLockdown` (issue #92,
 //!   `docs/design/process-lockdown-linux.md`), and Windows a test token, `WindowsTestToken`
-//!   (issue #91, `docs/decisions/0004-windows-transport.md`); the Windows lockdown is issue #96.
+//!   (issue #91, `docs/decisions/0004-windows-transport.md`), and the pieces of the Windows
+//!   lockdown, to be tried, `WindowsLockdown` (issue #96,
+//!   `docs/design/process-lockdown-windows.md`).
 //! * On Windows a child inherits its first channel, and the handles that it sends and receives
 //!   afterwards pass through the process that started it (issue #91, the same record). The
 //!   module `first_channel` is where the systems differ.
 //!
 //! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
 //!
-//! 1. the launcher calls [`Lockdown::prepare`], starts the child, then calls [`Lockdown::adopt`];
+//! 1. the launcher calls [`Lockdown::prepare`], starts the child with [`Lockdown::start`], then
+//!    calls [`Lockdown::adopt`];
 //! 2. the child connects and says so; **nothing has been sent to it yet**;
 //! 3. the launcher tells the child to begin; the child calls [`Lockdown::enter`] and says that it
 //!    has;
@@ -32,6 +35,8 @@
 //! same.
 
 mod child;
+#[cfg(any(windows, test))]
+mod command_line;
 mod error;
 mod first_channel;
 mod kind;
@@ -47,6 +52,10 @@ mod process;
 mod protocol;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_create;
+#[cfg(windows)]
+mod windows_lockdown;
 
 use serde::{Deserialize, Serialize};
 
@@ -59,10 +68,12 @@ pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use crate::linux::LinuxLockdown;
-pub use crate::lockdown::{Lockdown, lockdown_for_this_system};
+pub use crate::lockdown::{Inherited, Lockdown, lockdown_for_this_system};
 pub use crate::process::ChildProcess;
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;
+#[cfg(windows)]
+pub use crate::windows_lockdown::WindowsLockdown;
 
 /// What a child is sent to run: everything it needs that the launcher knows (its channels, the
 /// options and preferences), as one value. It crosses the process boundary, so it is serialised
