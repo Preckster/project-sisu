@@ -15,6 +15,9 @@
 
 pub mod context;
 pub mod conversions;
+// `Gc::from_ref`, which the handles are built on, is offered on 64-bit targets only.
+#[cfg(target_pointer_width = "64")]
+pub mod dom;
 pub mod error;
 pub mod gc;
 pub mod glue;

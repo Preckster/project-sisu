@@ -1,0 +1,112 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The count of live DOM objects, and the one place where a DOM object is allocated.
+//!
+//! A forgotten trace is a leak on Boa, not a dangling pointer (the plan, 4.1), so the guard
+//! against it is a count: how many DOM objects of this thread have been allocated and not yet
+//! freed. It goes up in [`Dom::new`](super::Dom::new) and down when the collector frees the
+//! allocation, which is later than the drop of the last handle: an object that nothing refers
+//! to is counted until a collection has run. A thread that has dropped its roots and collected
+//! must read zero (issue 14 of `docs/design/boa-swap/milestone-2.md` makes that a check).
+//!
+//! The count is kept in debug builds, which is what tests are, and in any build with the feature
+//! `dom-live-count` of `preck-js`. A release build without the feature keeps none and allocates
+//! the value as it is. The feature exists so that the cost can be measured: build the same
+//! release program with and without it (`preck/js/examples/dom_handles.rs` does).
+
+use boa_gc::{Gc, Trace};
+
+/// The number of DOM objects of the calling thread that [`Dom::new`](super::Dom::new) has
+/// allocated and the collector has not freed yet, or `None` in a build that does not count (a
+/// release build without the feature `dom-live-count`).
+///
+/// An object that nothing refers to any more is still counted until a collection frees it.
+#[must_use]
+pub fn live_objects() -> Option<usize> {
+    #[cfg(any(debug_assertions, feature = "dom-live-count"))]
+    {
+        Some(counted::live())
+    }
+    #[cfg(not(any(debug_assertions, feature = "dom-live-count")))]
+    {
+        None
+    }
+}
+
+/// Puts `value` into the collector, as the one allocation of a DOM object, and counts it where
+/// the build counts.
+#[cfg(any(debug_assertions, feature = "dom-live-count"))]
+pub(super) fn allocate<T: Trace + 'static>(value: T) -> Gc<T> {
+    let counted = Gc::new(counted::Counted::new(value));
+    // SAFETY: `Counted<T>` is `#[repr(transparent)]` over a `T`, so the allocation holds a `T`
+    // at the place where a `Gc<T>` looks for it. Tracing, finalizing and dropping go on using
+    // the functions of `Counted<T>`, which the allocation remembers (`Gc::cast_unchecked`), and
+    // that is how its `Drop` gets to count down.
+    unsafe { Gc::cast_unchecked::<T>(counted) }
+}
+
+/// Puts `value` into the collector, as the one allocation of a DOM object. This build does not
+/// count.
+#[cfg(not(any(debug_assertions, feature = "dom-live-count")))]
+pub(super) fn allocate<T: Trace + 'static>(value: T) -> Gc<T> {
+    Gc::new(value)
+}
+
+#[cfg(any(debug_assertions, feature = "dom-live-count"))]
+mod counted {
+    use std::cell::Cell;
+
+    use boa_gc::{Finalize, Trace, Tracer};
+
+    // A number with no destructor, so it can be read and written at any point in the life of
+    // the thread, also while the collector frees what is left as the thread ends.
+    thread_local!(static LIVE: Cell<usize> = const { Cell::new(0) });
+
+    pub(super) fn live() -> usize {
+        LIVE.get()
+    }
+
+    /// The value of a counted allocation. It is the value and nothing else, so a handle to the
+    /// allocation can be read as a handle to the value.
+    #[repr(transparent)]
+    pub(super) struct Counted<T>(T);
+
+    impl<T> Counted<T> {
+        pub(super) fn new(value: T) -> Counted<T> {
+            LIVE.set(LIVE.get() + 1);
+            Counted(value)
+        }
+    }
+
+    impl<T> Drop for Counted<T> {
+        fn drop(&mut self) {
+            LIVE.set(LIVE.get() - 1);
+        }
+    }
+
+    impl<T: Trace> Finalize for Counted<T> {}
+
+    // SAFETY: the one thing in a `Counted` is the value, and each method hands the call on to
+    // it. `run_finalizer` must be handed on too: it is where the handles of a value that is
+    // being swept are given back (`Gc::drop` does nothing during a sweep).
+    unsafe impl<T: Trace> Trace for Counted<T> {
+        unsafe fn trace(&self, tracer: &mut Tracer) {
+            // SAFETY: as for the caller, which is the collector.
+            unsafe { Trace::trace(&self.0, tracer) }
+        }
+
+        unsafe fn trace_non_roots(&self) {
+            // SAFETY: as above.
+            unsafe { Trace::trace_non_roots(&self.0) }
+        }
+
+        fn run_finalizer(&self) {
+            Finalize::finalize(self);
+            Trace::run_finalizer(&self.0);
+        }
+    }
+}
