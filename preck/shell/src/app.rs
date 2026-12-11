@@ -27,8 +27,7 @@ use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::{Stack, button, column, container, operation, row, text, text_input, tooltip};
 use iced::window::{self, Screenshot};
 use iced::{
-    Element, Fill, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse, system,
-    theme,
+    Element, Fill, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse, system, theme,
 };
 use tempfile::TempDir;
 use url::Url;

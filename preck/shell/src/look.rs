@@ -171,9 +171,10 @@ mod tests {
 
     #[test]
     fn the_sizes_are_what_the_file_says() {
-        assert!(TARGET >= 24.0, "WCAG 2.2, success criterion 2.5.8");
-        assert!(RING_WIDTH >= 2.0);
-        assert!(CHROME_HEIGHT > 0);
+        // Checked when this is compiled, since the sizes are constants.
+        const { assert!(TARGET >= 24.0, "WCAG 2.2, success criterion 2.5.8") };
+        const { assert!(RING_WIDTH >= 2.0) };
+        const { assert!(CHROME_HEIGHT > 0) };
     }
 
     #[test]
