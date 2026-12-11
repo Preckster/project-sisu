@@ -10,6 +10,10 @@
 // of the document's section 10 exist.
 //
 // Each part is marked with the rules of the document that it carries out.
+//
+// Changed after the legal review of #222's questions (issue #252): the notices of
+// the lists file, what a release may hold, what the job writes down and keeps, and
+// the checks of a release. The parts that are new say so.
 
 import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -194,19 +198,33 @@ export function inFirstFile(candidate) {
 export const FIRST_FILE = CANDIDATES.filter((candidate) => inFirstFile(candidate).in).map((candidate) => candidate.id);
 
 // BL5: a release goes out only with a lists file whose every list has its questions
-// answered in writing. answered is the set of question numbers that have been.
-export function releaseMayHold(candidate, answered) {
+// answered in writing, and only when the things those answers ask for are built. answered
+// is the set of question numbers that have been; built says whether what the answers
+// ask for is built (changed after the legal review: the second half is new).
+export const ANSWERED_TODAY = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+export const BUILT_TODAY = false;
+export function releaseMayHold(candidate, answered, built) {
   if (!inFirstFile(candidate).in) return { may: false, why: inFirstFile(candidate).why };
   if (candidate.questions === null) return { may: false, why: "no: its questions were not worked out (BL5)" };
   const open = candidate.questions.filter((question) => !answered.has(question));
   if (open.length > 0) {
     return { may: false, why: `no: question${open.length > 1 ? "s" : ""} ${open.join(", ")} of section 12 ${open.length > 1 ? "are" : "is"} not answered in writing (BL5)` };
   }
+  if (built !== true) return { may: false, why: "no: its questions have written answers, and the things those answers ask for are not built (BL5)" };
   return { may: true, why: "yes" };
 }
 
 // BL7: the makers' own list mends, and does nothing else. Returns what is wrong with it.
-export function ownListProblems(text) {
+// others is the names of the other lists in the file: a rule that repeats another
+// list's rule in order to withdraw it says where the rule comes from, which is the
+// list's name with its licence in brackets (changed after the legal review).
+// "a rule of <name> (<licence>)": the name of a list, and something in the brackets
+const namesList = (comment, name) => {
+  const words = `a rule of ${name} (`;
+  const at = comment.indexOf(words);
+  return at >= 0 && /^[^()]+\)/.test(comment.slice(at + words.length));
+};
+export function ownListProblems(text, others = []) {
   const problems = [];
   const lines = text.split("\n").map((line) => line.trim());
   lines.forEach((line, i) => {
@@ -216,8 +234,37 @@ export function ownListProblems(text) {
     if (withdraws && line.startsWith("@@")) problems.push(`it withdraws a rule that lets a request go: ${line}`);
     if (stops && !/^\|\|[a-z0-9.-]+\.invalid\^$/.test(line)) problems.push(`it stops a request to a real host: ${line}`);
     if (!stops && !/^! #[0-9]+/.test(lines[i - 1] ?? "")) problems.push(`no issue is named for: ${line}`);
+    if (withdraws && !others.some((name) => namesList(lines[i - 1] ?? "", name))) problems.push(`it does not say which list the rule it withdraws comes from: ${line}`);
   });
   return problems;
+}
+
+// BL8 (changed after the legal review): what the page of licences and notices shows for the
+// lists in use, read from the table of contents. The words are the legal counsel's where
+// they are whole sentences; how the lines are laid out is a proposal for #179.
+export const PAGE_WORDS = {
+  title: "Blocking lists",
+  opening:
+    "The blocker reads lists that other people write. They are not part of the browser's program: each is a separate work under its own licence, and is here exactly as its publisher put it out. Their publishers have nothing to do with this browser and have not approved it. The lists come without any warranty, to the extent the law permits. You may copy them and pass them on as their licences allow.",
+  used: "Passed on unchanged. This browser uses its rules that stop a request or let one go, and no others.",
+  button: "[Show the GNU General Public License, version 3]",
+};
+export function licencesPage(lists) {
+  const out = [PAGE_WORDS.title, "", PAGE_WORDS.opening, ""];
+  for (const list of lists) {
+    const day = list.fetched.slice(0, 10);
+    out.push(list.name, `  ${list.copyright}`);
+    if (list.id === "own") {
+      out.push(`  Licence: ${list.licence} (${list.licence_at})`, `  From ${list.source}, as it was on ${day}.`);
+    } else {
+      out.push(`  Licence: ${list.licence}. Its publisher says so at ${list.licence_at}`);
+      if (list.second_licence_at) out.push(`  Its second licence: ${list.second_licence_at}`);
+      out.push(`  From ${list.source}, as it was on ${day}. ${PAGE_WORDS.used}`, `  The files it is put together from: ${list.files_at}`);
+    }
+    out.push("");
+  }
+  out.push(PAGE_WORDS.button);
+  return out;
 }
 
 // BL6: both protection modes use the same lists (rule FP2 of the first-run screen).
@@ -359,6 +406,98 @@ export function buildBlocker(texts) {
   };
 }
 
+// ---------- BF2, BJ8: the notices (new after the legal review) ----------
+
+// The one licence text that the notices end with. Its length and SHA-256 are those of
+// the text at this address on 11 December 2026 (measured.json has them).
+export const LICENCE_TEXT = {
+  name: "GNU General Public License, version 3",
+  address: "https://www.gnu.org/licenses/gpl-3.0.txt",
+  bytes: 35149,
+  sha256: "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+};
+
+// The fixed words of the notices. They are the legal counsel's, not this model's:
+// they are copied here as they were given, and are changed by pull request only.
+export const NOTICE_WIDTH = 78;
+export const NOTICE_WORDS = {
+  title: "NOTICES FOR THE LISTS IN THIS FILE",
+  opening: [
+    "This file holds filter lists that other people write, and one short list written by the makers of this browser. Each list stands in this file exactly as its publisher put it out, on the day that the table of contents names for it: nothing was taken out, nothing was added, and nothing was put in another order. Each list is a separate work under its own licence. Standing in one file with the others changes the licence of none of them. The licences of the lists apply to the lists. They do not apply to the browser, which is a separate work under the Mozilla Public License 2.0.",
+    "You may copy each list and pass it on, changed or unchanged, as its licence allows. Nothing in this file, and no terms of the makers of this browser, limits what those licences allow.",
+    "The lists come WITHOUT ANY WARRANTY, to the extent permitted by applicable law; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See sections 15 and 16 of the GNU General Public License below. The publishers of the lists have nothing to do with this browser and have not approved it.",
+  ],
+  questions: "Questions about the lists in this file and their licences go to the makers of this browser at",
+  divider: "-".repeat(72),
+};
+// One form of paragraph for each publisher in the job's table. The values come from
+// the list's row; the words between them are fixed.
+export const NOTICE_PARAGRAPHS = {
+  "The EasyList authors (https://easylist.to/)": (row) => [
+    row.copyright,
+    "Licensed, at your choice, under the GNU General Public License, version 3 or any later version, or under the Creative Commons Attribution-ShareAlike 3.0 Unported licence or any later version.",
+    `Where its publisher says so: ${row.licence_at}`,
+    "The GNU General Public License, version 3: at the end of these notices.",
+    `The Creative Commons licence: ${row.second_licence_at}`,
+    `Copied unchanged from: ${row.source}`,
+    `The files it is put together from: ${row.files_at}`,
+  ],
+  "The uBlock Origin project (https://github.com/uBlockOrigin/uAssets)": (row) => [
+    row.copyright,
+    "Licensed under the GNU General Public License, version 3.",
+    `Where its publisher says so: ${row.licence_at}`,
+    "The GNU General Public License, version 3: at the end of these notices.",
+    `Copied unchanged from: ${row.source}`,
+    "That is the form in which its publisher puts the list out for blockers.",
+    `The files it is put together from, with every comment, are in the folders "filters" and "templates" of ${row.files_at}`,
+  ],
+  "The makers of this browser": (row) => [row.copyright, "Licensed under the Mozilla Public License 2.0.", `The licence: ${row.licence_at}`, `From the browser's repository: ${row.files_at}`],
+};
+
+// Lines of at most NOTICE_WIDTH characters, broken at spaces. A word that is longer
+// than a line (an address) stands on a line of its own and is never cut.
+export function wrap(text, indent = "") {
+  const lines = [];
+  let line = indent;
+  for (const word of text.split(" ")) {
+    if (line.length > indent.length && line.length + 1 + word.length > NOTICE_WIDTH) {
+      lines.push(line);
+      line = indent;
+    }
+    line += (line.length > indent.length ? " " : "") + word;
+  }
+  lines.push(line);
+  return lines;
+}
+
+// What the job's table has to hold of a list before its paragraph can be written (BJ2).
+const NOTICE_FIELDS = ["name", "publisher", "copyright", "licence_at", "source", "files_at"];
+// The publishers whose lists have a second licence: their rows need its address as well.
+const TWO_LICENCES = new Set(["The EasyList authors (https://easylist.to/)"]);
+
+// BJ8: the notices, written from the rows of the lists that are in the file and from
+// the fixed words, and ended with the licence text. The text goes in only if it is the
+// expected one, byte for byte; a row that lacks a value, or whose publisher has no form
+// of paragraph, stops the writing. contact is where questions go.
+export function buildNotices(rows, licenceText, { expected = LICENCE_TEXT, contact = "PLACEHOLDER: an address for such questions." } = {}) {
+  const licence = Buffer.from(licenceText);
+  if (licence.length !== expected.bytes || sha256(licence) !== expected.sha256) throw new Error("the licence text that the job holds is not the expected one");
+  const out = [NOTICE_WORDS.title, ""];
+  for (const paragraph of NOTICE_WORDS.opening) out.push(...wrap(paragraph), "");
+  for (const row of rows) {
+    const form = NOTICE_PARAGRAPHS[row.publisher];
+    if (NOTICE_FIELDS.some((field) => typeof row[field] !== "string" || row[field] === "")) throw new Error(`the row of ${row.id} lacks something that the notices name`);
+    if (!form) throw new Error(`the fixed words have no paragraph for the publisher of ${row.id}`);
+    if (TWO_LICENCES.has(row.publisher) && !isWebAddress(row.second_licence_at)) throw new Error(`the row of ${row.id} lacks something that the notices name`);
+    const lines = form(row);
+    out.push(row.name);
+    for (const line of lines) out.push(...wrap(line, "  "));
+    out.push("");
+  }
+  out.push(...wrap(`${NOTICE_WORDS.questions} ${contact}`), "", NOTICE_WORDS.divider, "");
+  return Buffer.concat([Buffer.from(`${out.join("\n")}\n`, "utf8"), licence]);
+}
+
 // ---------- BF1 to BF6: the form of the lists file ----------
 
 export const FORMAT = 1;
@@ -370,31 +509,39 @@ export const LIMITS = {
   examples: 32, // BC5
 };
 // BC6: what the browser shows of a list, and so what every list has to have
-const SHOWN_FIELDS = ["name", "publisher", "licence", "licence_at", "source"];
+// (changed after the legal review: the copyright line and where the list's files are)
+const SHOWN_FIELDS = ["name", "publisher", "copyright", "licence", "licence_at", "source", "files_at"];
 
 // BF2 to BF5: one line that names the form, one line that is the table of contents,
-// then every list as its publisher put it out, byte for byte, one after another;
-// and the whole packed with gzip.
-export function buildFile({ date, lists, examples }, { pack = true, firstLine = FIRST_LINE, tamper = null } = {}) {
+// then the notices, then every list as its publisher put it out, byte for byte, one
+// after another; and the whole packed with gzip. (Changed after the legal review: the
+// notices are new, and so are three entries of a list: copyright, second_licence_at,
+// which only a list with a second licence has, and files_at.)
+export function buildFile({ date, lists, examples, notices }, { pack = true, firstLine = FIRST_LINE, tamper = null } = {}) {
   const bodies = lists.map((list) => Buffer.from(list.text, "utf8"));
+  const parts = { notices: Buffer.from(notices) };
   const contents = {
     format: FORMAT,
     date,
+    notices: { length: parts.notices.length, sha256: sha256(parts.notices) },
     lists: lists.map((list, i) => ({
       id: list.id,
       name: list.name,
       publisher: list.publisher,
+      copyright: list.copyright,
       licence: list.licence,
       licence_at: list.licence_at,
+      ...(list.second_licence_at ? { second_licence_at: list.second_licence_at } : {}),
       source: list.source,
+      files_at: list.files_at,
       fetched: list.fetched,
       length: bodies[i].length,
       sha256: sha256(bodies[i]),
     })),
     examples,
   };
-  if (tamper) tamper(contents, bodies);
-  const unpacked = Buffer.concat([Buffer.from(`${firstLine}\n${JSON.stringify(contents)}\n`, "utf8"), ...bodies]);
+  if (tamper) tamper(contents, bodies, parts);
+  const unpacked = Buffer.concat([Buffer.from(`${firstLine}\n${JSON.stringify(contents)}\n`, "utf8"), parts.notices, ...bodies]);
   return pack ? gzipSync(unpacked, { level: 9 }) : unpacked;
 }
 
@@ -450,9 +597,18 @@ export function checkFile(bytes, { named, inUse = null, limits = LIMITS }) {
   for (const example of contents.examples) {
     if (!isRecord(example) || !isWebAddress(example.address) || !isWebAddress(example.page) || typeof example.for !== "string" || !["stop", "let go"].includes(example.answer)) return unreadable;
   }
+  // (changed after the legal review) a file whose table of contents names no notices is not used
+  if (!isRecord(contents.notices) || !Number.isInteger(contents.notices.length) || contents.notices.length < 1 || typeof contents.notices.sha256 !== "string") {
+    return no("BC5", "its table of contents names no notices (BC5)");
+  }
   if (contents.date !== named.date) return no("BC5", "its date is not the one the index names (BC5)");
   const lengths = no("BC5", "the lengths in its table of contents do not fit the file (BC5)");
   let at = secondEnd + 1;
+  // (changed after the legal review) the lengths include the notices, which stand before the lists
+  if (at + contents.notices.length > unpacked.length) return lengths;
+  const noticeBytes = unpacked.subarray(at, at + contents.notices.length);
+  at += contents.notices.length;
+  if (sha256(noticeBytes) !== contents.notices.sha256) return no("BC5", "its notices are not those that its table of contents names (BC5)");
   const bodies = [];
   for (const list of contents.lists) {
     if (at + list.length > unpacked.length) return lengths;
@@ -463,11 +619,17 @@ export function checkFile(bytes, { named, inUse = null, limits = LIMITS }) {
   }
   if (at !== unpacked.length) return lengths;
 
-  // BC6: every list can be shown, and is text
+  // BC6: the notices and every list can be shown, and are text
+  let notices;
+  try {
+    notices = new TextDecoder("utf-8", { fatal: true }).decode(noticeBytes);
+  } catch {
+    return no("BC6", "its notices are not text (BC6)");
+  }
   const texts = [];
   for (const [i, list] of contents.lists.entries()) {
-    if (SHOWN_FIELDS.some((field) => typeof list[field] !== "string" || list[field] === "")) {
-      return no("BC6", `the list ${list.id} lacks something that has to be shown: its name, its publisher, its licence, where that licence is stated or where the list came from (BC6)`);
+    if (SHOWN_FIELDS.some((field) => typeof list[field] !== "string" || list[field] === "") || (list.second_licence_at !== undefined && !isWebAddress(list.second_licence_at))) {
+      return no("BC6", `the list ${list.id} lacks something that has to be shown: its name, its publisher, its copyright line, its licence, where that licence is stated, where the list came from or where its files are (BC6)`);
     }
     try {
       texts.push(new TextDecoder("utf-8", { fatal: true }).decode(bodies[i]));
@@ -487,7 +649,7 @@ export function checkFile(bytes, { named, inUse = null, limits = LIMITS }) {
     }
   }
   if (!answers.has("stop") || !answers.has("let go")) return no("BC8", "it has no example of each answer (BC8)");
-  return { used: true, rule: null, why: "every check passed", date: contents.date, lists: contents.lists, texts, blocker };
+  return { used: true, rule: null, why: "every check passed", date: contents.date, lists: contents.lists, texts, notices, blocker };
 }
 
 // BC1, BC7, BC10: whether a lists file that the index names is fetched at all.
@@ -524,7 +686,12 @@ export const JOB = {
 // today (or to { failed: true }); previous is the last published lists file, as { lists, sha256 }.
 // keeps(texts) says whether the job's own requests come out right (BJ6). forTests builds
 // the second file, for test builds only, from every row (BJ2).
-export function runJob({ rows, fetched, previous, keeps = () => true, forTests = false }) {
+// (Changed after the legal review.) licenceText is the licence text that the job holds,
+// and expected what it has to be (BJ8). A row with stateOf names the repository whose
+// state is written down with each copy of the list (BJ11); what came today then has
+// repositoryState. repositories says, for each repository that the job keeps a copy of,
+// whether the copy could be brought up to date today (BJ11).
+export function runJob({ rows, fetched, previous, keeps = () => true, forTests = false, licenceText, expected = LICENCE_TEXT, repositories = {}, contact }) {
   const lastGood = (id) => previous.lists.find((list) => list.id === id) ?? null;
   const out = [];
   for (const row of rows) {
@@ -540,9 +707,10 @@ export function runJob({ rows, fetched, previous, keeps = () => true, forTests =
     else if (got.title !== row.name) hold("its header names another list (BJ4)");
     else if (got.licenceLine !== row.licenceLine) hold("the licence line in its header has changed (BJ4)");
     else if (got.stated !== row.stated) hold("what stands at the address where its licence is stated has changed (BJ4)");
+    else if (row.stateOf && !got.repositoryState) hold("the state of its publisher's repository at that moment could not be read (BJ11)");
     else if (before && got.text.length < before.text.length * JOB.shrink) hold("it has lost more than half of its length since its last good copy (BJ5)");
     else if (before && got.text.length > before.text.length * JOB.grow) hold("it has more than doubled since its last good copy (BJ5)");
-    else out.push({ id: row.id, from: "today", text: got.text, why: "" });
+    else out.push({ id: row.id, from: "today", text: got.text, why: "", state: row.stateOf ? got.repositoryState : null });
   }
   // BJ6: the job's own requests. First on the last good copies alone; then with today's
   // copy of one list at a time in their midst; then on the whole of what is left.
@@ -561,17 +729,107 @@ export function runJob({ rows, fetched, previous, keeps = () => true, forTests =
     }
   }
   const texts = out.filter((entry) => entry.text !== null).map((entry) => entry.text);
-  // BJ8: what is in the file: the lists, and what the table of contents shows of each
-  const shown = rows.filter((row) => out.some((entry) => entry.id === row.id && entry.text !== null)).map((row) => [row.id, row.name, row.licence ?? "", row.licenceLine]);
-  const whole = sha256(Buffer.from(JSON.stringify([shown, texts]), "utf8"));
+  // BJ8: what is in the file: the lists, what the table of contents shows of each, and the notices
+  const inTheFile = rows.filter((row) => out.some((entry) => entry.id === row.id && entry.text !== null));
+  const shown = inTheFile.map((row) => [row.id, row.name, row.licence ?? "", row.licenceLine, row.copyright ?? "", row.second_licence_at ?? "", row.files_at ?? ""]);
+  let notices = null;
+  let noNotices = null;
+  if (texts.length > 0) {
+    try {
+      notices = buildNotices(inTheFile, licenceText, { expected, ...(contact ? { contact } : {}) });
+    } catch (error) {
+      noNotices = error.message;
+    }
+  }
+  const whole = sha256(Buffer.from(JSON.stringify([shown, texts, notices ? sha256(notices) : ""]), "utf8"));
   if (publish === null) {
     if (texts.length === 0) publish = { new: false, why: "there is no list to put in a file" };
     else if (!keeps(texts)) publish = { new: false, why: "together, today's copies give wrong answers although each alone does not, and a person looks (BJ6)" };
+    else if (noNotices) publish = { new: false, why: `the notices cannot be written: ${noNotices}, and a person looks (BJ8)` };
     else if (whole === previous.sha256) publish = { new: false, why: "nothing changed (BJ8)" };
     else if (forTests) publish = { new: true, why: "a file for test builds, which goes to no host and into no release (BJ2)" };
     else publish = { new: true, why: "a new lists file, for the index (BJ8)" };
   }
-  return { lists: out, publish, sha256: whole };
+  // BJ11: what the job writes down of the run, and whom it tells
+  const record = out.filter((entry) => entry.text !== null).map((entry) => ({ id: entry.id, from: entry.from, sha256: sha256(Buffer.from(entry.text, "utf8")), state: entry.from === "today" ? (entry.state ?? null) : (previous.lists.find((list) => list.id === entry.id)?.state ?? null) }));
+  const told = Object.entries(repositories).filter(([, copy]) => !copy.updated).map(([name]) => `the copy of the repository ${name} could not be brought up to date (BJ11)`);
+  return { lists: out, publish, sha256: whole, notices: publish.new ? notices : null, record, told };
+}
+
+// BJ9 (changed after the legal review): how long a published lists file is kept. offers is
+// every way the file is or was offered, on the host or inside a release, each with the
+// last day it was offered, or null while it still is. Returns the day after which the file
+// need not be kept, or null while it is still offered somewhere.
+export const KEEP = { fileYears: 3, recordYears: 10 };
+const yearsAfter = (day, years) => {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCFullYear(date.getUTCFullYear() + years);
+  return date.toISOString().slice(0, 10);
+};
+export function fileKeptUntil(offers) {
+  if (offers.length === 0) throw new Error("a published file was offered somewhere");
+  if (offers.some((offer) => offer.until === null)) return null;
+  return yearsAfter(offers.map((offer) => offer.until).sort().pop(), KEEP.fileYears);
+}
+export const recordKeptUntil = (day) => yearsAfter(day, KEEP.recordYears);
+
+// BT7 (changed after the legal review): the checks of a release, as far as the lists go.
+// pkg is the package: files, each { name, kind, bytes } with kind "program", "lists",
+// "licence-text", "compiled-lists" or "other"; licenceField, the text of the package's
+// licence field, or null where the format has none; components, the SHA-256 written
+// down in the component list. rows is the job's table. Returns what is wrong.
+export const LICENCE_IDS = {
+  "GNU General Public License version 3 or later, or Creative Commons Attribution-ShareAlike 3.0 Unported or later, at your choice": "(GPL-3.0-or-later OR CC-BY-SA-3.0)",
+  "GNU General Public License version 3": "GPL-3.0-only",
+  "Mozilla Public License 2.0": "MPL-2.0",
+};
+// The terms of a licence field that are joined by AND, outside brackets.
+export function fieldTerms(field) {
+  const terms = [];
+  let depth = 0;
+  let term = "";
+  for (const word of field.split(" ")) {
+    if (word === "AND" && depth === 0) {
+      terms.push(term.trim());
+      term = "";
+      continue;
+    }
+    depth += (word.match(/\(/g) ?? []).length - (word.match(/\)/g) ?? []).length;
+    term += ` ${word}`;
+  }
+  terms.push(term.trim());
+  return terms;
+}
+export function releaseProblems(pkg, { rows, expected = LICENCE_TEXT }) {
+  const problems = [];
+  const lists = pkg.files.filter((file) => file.kind === "lists");
+  if (lists.length !== 1) return ["the lists file is not in the package as one file of its own (BJ10)"];
+  const file = lists[0].bytes;
+  const result = checkFile(file, { named: pkg.named });
+  if (!result.used) return [`the lists file fails a check of section 7: ${result.why}`];
+  const programs = pkg.files.filter((entry) => entry.kind === "program");
+  if (programs.some((program) => program.bytes.includes(file) || result.texts.some((text) => program.bytes.includes(Buffer.from(text, "utf8"))))) problems.push("the lists are built into the program (BJ10)");
+  if (pkg.files.some((entry) => entry.kind === "compiled-lists")) problems.push("a compiled copy of the lists is in the package (BF6)");
+  for (const list of result.lists) {
+    const row = rows.find((entry) => entry.id === list.id);
+    if (!row || !row.cleared) problems.push(`the list ${list.id} is in the file although its row is not cleared (BL5)`);
+  }
+  const noticeBytes = Buffer.from(result.notices, "utf8");
+  const end = noticeBytes.subarray(Math.max(0, noticeBytes.length - expected.bytes));
+  if (end.length !== expected.bytes || sha256(end) !== expected.sha256) problems.push("the notices in the lists file do not end with the licence text (BF2)");
+  for (const list of result.lists) {
+    if (!result.notices.includes(`\n${list.name}\n  ${wrap(list.copyright, "  ")[0].trim()}`)) problems.push(`the notices have no paragraph for the list ${list.id} (BJ8)`);
+  }
+  if (result.notices.slice(0, Math.max(0, result.notices.length - expected.bytes)).includes("PLACEHOLDER") || JSON.stringify(result.lists).includes("PLACEHOLDER")) problems.push("a PLACEHOLDER is left in the notices or in the table of contents (BT7)");
+  if (!pkg.files.some((entry) => entry.kind === "licence-text" && entry.bytes.length === expected.bytes && sha256(entry.bytes) === expected.sha256)) problems.push("the licence text is not among the package's licence texts with the expected SHA-256 (BT7)");
+  if (pkg.licenceField !== null) {
+    for (const list of result.lists) {
+      const id = LICENCE_IDS[list.licence];
+      if (!id || !fieldTerms(pkg.licenceField).includes(id)) problems.push(`the package's licence field does not name the licence of the list ${list.id} (BT7)`);
+    }
+  }
+  if (!pkg.components.includes(sha256(file))) problems.push("the SHA-256 of the lists file is not in the component list (BJ10)");
+  return [...new Set(problems)];
 }
 
 // BJ7: a held list is somebody's task.
