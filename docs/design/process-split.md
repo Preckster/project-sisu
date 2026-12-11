@@ -430,7 +430,7 @@ Security-critical: second review. Each content process gets channels of its own,
 - [ ] The same for a `file:` request from a page that is not a `file:` page, and for clipboard reads without a user action.
 - [ ] A table in the pull request lists every message type that crosses the boundary and says whether it is checked, with the unchecked ones filed as follow-ups.
 
-**12. The Windows lockdown (phase 2 of the roadmap).**
+**12. The Windows lockdown (phase 2 of the roadmap).** (The design, the probe and the plan of the audit are in issue #96: [process-lockdown-windows.md](process-lockdown-windows.md). The lockdown itself is not built: `--sandbox` on Windows is still the test token of issue 7, and what is in the way is that note's [work list](process-lockdown-windows.md#7-the-work-list).)
 Listed for completeness; it starts when issues 6 and 7 are done. AppContainer or a restricted token, a job object, the mitigation policies, and the ban on new machine code once the content process holds no SpiderMonkey.
 - [ ] A design document with a probe like this one, run on a Windows runner.
 - [ ] The independent audit the roadmap asks for is planned before anything is called security-first.

@@ -1,0 +1,169 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# A RECORD, NOT A WORKFLOW. GitHub runs only the files in .github/workflows/, so nothing
+# here runs. This is the workflow that ran the probe of the Windows lockdown as the runner's
+# administrator and as a user who is no administrator (run 48866970265 of
+# docs/design/process-lockdown-windows.md, section 4), as it stood on the scratch branch
+# scratch/96-windows-lockdown, which was never merged. To run it again: copy it into
+# .github/workflows/ on a branch of that name that will not be merged, and push.
+#
+# The probe of the Windows lockdown (preck/process/tests/windows_lockdown.rs) on a Windows
+# runner, without the build of the engine: a few minutes, where the Windows check takes more
+# than half an hour.
+
+name: Scratch 96
+
+on:
+  push:
+    branches: [scratch/96-windows-lockdown]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: The probe of the Windows lockdown
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain that rust-toolchain.toml names, without the components that only the
+      # build of the engine needs.
+      - name: Install the Rust toolchain
+        run: |
+          $channel = [regex]::Match((Get-Content rust-toolchain.toml -Raw), 'channel = "([^"]+)"').Groups[1].Value
+          if (-not $channel) { throw 'no channel in rust-toolchain.toml' }
+          rustup toolchain install $channel --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          "RUSTUP_TOOLCHAIN=$channel" | Add-Content -Path $env:GITHUB_ENV
+          rustup run $channel rustc --version
+
+      - name: The runner
+        run: |
+          (Get-CimInstance Win32_OperatingSystem) | Format-List Caption, Version, BuildNumber
+          "session: $((Get-Process -Id $PID).SessionId); interactive: $([Environment]::UserInteractive)"
+          whoami /user
+          whoami /groups
+          whoami /priv
+          "TEMP: $env:TEMP"
+          "checkout: $PWD"
+          icacls .
+          icacls $env:TEMP
+
+      - name: The probe (cargo test -p preck-process --test windows_lockdown)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-process --test windows_lockdown -- --nocapture --test-threads=1
+          "ended with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'the probe failed' }
+
+      - name: The other tests of preck-process
+        if: ${{ !cancelled() }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-process -- --nocapture --skip what_a_child_can_still_do_under_each_piece
+          "ended with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
+
+      # The same probe as a user who is no administrator. The runner's own user is the
+      # built-in administrator and runs at high integrity, which the first process of a browser
+      # does not. A user is made for this run, on a machine that is thrown away afterwards; its
+      # password is random, stays in this step, and is never printed. The step may fail without
+      # failing the run: whether it ran is read from its own lines.
+      - name: The probe as a user who is no administrator
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          $letters = (48..57) + (65..90) + (97..122)
+          $password = -join ($letters | Get-Random -Count 28 | ForEach-Object { [char]$_ })
+          $secure = ConvertTo-SecureString ($password + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name 'preckprobe' -Password $secure -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member 'preckprobe'
+          $credential = [System.Management.Automation.PSCredential]::new('preckprobe', $secure)
+
+          $test = Get-ChildItem target\debug\deps\windows_lockdown-*.exe |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+          if (-not $test) { throw 'the test program was not found' }
+          $folder = Join-Path $env:RUNNER_TEMP 'standard-user'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+
+          # A process that is started for another user inherits the environment of this one,
+          # with this user's folders in it. The other user's own folders are put in their place
+          # before the probe starts, by a script that the other user can read.
+          $public = 'C:\Users\Public\preck-probe'
+          New-Item -ItemType Directory -Path $public | Out-Null
+          $script = Join-Path $public 'run.ps1'
+          @'
+          param($Test)
+          $own = [Environment]::GetFolderPath('UserProfile')
+          $env:USERPROFILE = $own
+          $env:LOCALAPPDATA = Join-Path $own 'AppData\Local'
+          $env:APPDATA = Join-Path $own 'AppData\Roaming'
+          $env:TEMP = Join-Path $own 'AppData\Local\Temp'
+          $env:TMP = $env:TEMP
+          $env:USERNAME = [Environment]::UserName
+          "user: $env:USERNAME; profile: $env:USERPROFILE; temp: $env:TEMP (there: $(Test-Path $env:TEMP))"
+          & $Test --nocapture --test-threads=1
+          exit $LASTEXITCODE
+          '@ | Set-Content -Path $script
+
+          $who = Start-Process -FilePath whoami.exe -ArgumentList '/groups' `
+            -Credential $credential -LoadUserProfile -WorkingDirectory 'C:\Users\Public' `
+            -RedirectStandardOutput (Join-Path $folder 'who.txt') `
+            -RedirectStandardError (Join-Path $folder 'who-err.txt') -Wait -PassThru
+          "whoami ended with $($who.ExitCode)"
+          Get-Content (Join-Path $folder 'who.txt')
+          Get-Content (Join-Path $folder 'who-err.txt')
+
+          # The lines are printed as they come, and the pass is ended here after 25 minutes, so
+          # that a pass that waits on its children still leaves what it found in the log.
+          $outFile = Join-Path $folder 'out.txt'
+          $process = Start-Process -FilePath pwsh.exe `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, $test.FullName `
+            -Credential $credential -LoadUserProfile -WorkingDirectory 'C:\Users\Public' `
+            -RedirectStandardOutput $outFile `
+            -RedirectStandardError (Join-Path $folder 'err.txt') -PassThru
+          $null = $process.Handle
+          $printed = 0
+          $deadline = (Get-Date).AddMinutes(25)
+          while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+            if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)]; $printed = $lines.Count }
+          }
+          if ($process.HasExited) {
+            $code = $process.ExitCode
+          } else {
+            taskkill /PID $process.Id /T /F | Out-Null
+            $code = 'no exit code: this step ended it after 25 minutes'
+          }
+          Start-Sleep -Seconds 2
+          $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+          if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)] }
+          "the probe as a user who is no administrator ended with $code"
+          '--- standard error'
+          Get-Content (Join-Path $folder 'err.txt')
+          if ("$code" -ne '0') { throw 'the probe failed as a user who is no administrator' }
+
+      - name: What is still running
+        if: ${{ always() }}
+        run: |
+          Get-Process | Where-Object { $_.ProcessName -like 'preck-process*' } | Format-Table Id, ProcessName, StartTime
