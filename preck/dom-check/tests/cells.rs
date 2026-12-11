@@ -27,7 +27,7 @@
 
 use boa_engine::gc::force_collect;
 use dom_struct::dom_struct;
-use js::dom::{Dom, DomOnceCell, DomRefCell, DomRoot, MutNullableDom, live_objects};
+use js::dom::{Dom, DomOnceCell, DomRefCell, DomRoot, MutNullableDom, live_objects, testing};
 use malloc_size_of_derive::MallocSizeOf;
 use preck_dom_check::model::{Canary, was_dropped};
 use preck_dom_check::{
@@ -72,20 +72,11 @@ fn live() -> usize {
     )
 }
 
-/// Runs `test` on a thread of its own, and then checks on that thread that nothing it made is
-/// alive.
+/// Runs `test` on a thread of its own, and then shuts the thread down and checks that nothing it
+/// made is alive (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce() + Send + 'static) {
-    let result = std::thread::spawn(move || {
-        assert_eq!(live(), 0, "a new thread has no DOM object");
-        test();
-        force_collect();
-        assert_eq!(live(), 0, "the test leaves a DOM object alive");
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    testing::on_a_thread_of_its_own(test);
 }
 
 /// Appends `child` as the last child of `parent`: the child's parent, the parent's first child

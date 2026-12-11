@@ -24,7 +24,7 @@ A reference that may cross threads and keeps its object alive (79 uses in 36 fil
 | When does a sweep run? | At each `Trusted::new`, and where the script thread calls `js::dom::sweep_trusted()`: once per turn of the event loop. |
 | When is the object freed? | By the first collection after the sweep that follows the last drop. Not by the drop itself. A test shows each step. |
 | What does `root()` do on another thread? | Panics, as `script_bindings/refcounted.rs:110-115` asserts. The thread is named by a number from a counter, not by the address of its thread-local, which a later thread may reuse. |
-| What is empty after `shutdown`? | The table, if the thread calls `js::dom::destruct_trusted()` first. Issue 14 puts that call into the one function that ends a thread. |
+| What is empty after `shutdown`? | The table, if the thread calls `js::dom::destruct_trusted()` first. `js::dom::shut_down_thread` ([`teardown.md`](teardown.md), issue 14) does that as a step of the thread's shutdown. |
 
 ## 1. What is offered
 

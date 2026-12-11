@@ -33,7 +33,7 @@ use std::{fmt, ptr};
 
 use boa_engine::gc::{GcRefCell, control, empty_trace, force_collect};
 use boa_engine::prelude::{Finalize, Trace};
-use js::dom::{Dom, DomRoot, DomSlice, DomStruct, Inherits, live_objects};
+use js::dom::{Dom, DomRoot, DomSlice, DomStruct, Inherits, live_objects, testing};
 
 thread_local! {
     /// The names of the objects of this thread that have been freed.
@@ -160,21 +160,11 @@ fn live() -> usize {
     )
 }
 
-/// Runs `test` on a thread of its own, and then checks on that thread that nothing it made is
-/// alive: every test must have dropped its handles by the time it returns. (Issue 14 of the
-/// milestone makes this the check of every thread that ends.)
+/// Runs `test` on a thread of its own, and then shuts the thread down and checks that nothing it
+/// made is alive: every test must have dropped its handles by the time it returns (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce() + Send + 'static) {
-    let result = std::thread::spawn(move || {
-        assert_eq!(live(), 0, "a new thread has no DOM object");
-        test();
-        force_collect();
-        assert_eq!(live(), 0, "the test leaves a DOM object alive");
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    testing::on_a_thread_of_its_own(test);
 }
 
 fn hash_of(value: &impl Hash) -> u64 {
