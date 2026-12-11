@@ -361,33 +361,41 @@ jobs:
           Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue | Stop-Process -Force
           exit 0
 
-      # An empty page ten times under --sandbox, as the administrator, as section 5.7 of the
-      # design note did under each shape, with the count of the line about a receiver that
-      # the transport's set does not know.
-      - name: An empty page ten times under --sandbox
+      # An empty page thirty times under --sandbox and thirty times without it, as the
+      # administrator, with the count of the line about a receiver that the transport's set
+      # does not know (section 5.7 of the design note), and the whole log of a run that did not
+      # end with exit code 0. Without --sandbox is there to tell what the pieces do from what
+      # the engine does anyway.
+      - name: An empty page thirty times, under --sandbox and without it
         if: ${{ matrix.version == 'as it is' }}
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
           $out = Join-Path $env:RUNNER_TEMP 'engine-out.txt'
           $err = Join-Path $env:RUNNER_TEMP 'engine-err.txt'
-          $outcomes = @()
-          $unknown = 0
-          foreach ($time in 1..10) {
-            $process = Start-Process -FilePath target\debug\servoshell.exe `
-              -ArgumentList '--headless', '--multiprocess', '--sandbox', '--exit', 'about:blank' `
-              -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
-            $null = $process.Handle
-            if ($process.WaitForExit(90000)) {
-              $outcomes += "$($process.ExitCode)"
-            } else {
-              taskkill /PID $process.Id /T /F | Out-Null
-              $outcomes += 'ended by this step after 90 s'
+          foreach ($option in 'sandbox', 'none') {
+            $arguments = @('--headless', '--multiprocess')
+            if ($option -eq 'sandbox') { $arguments += '--sandbox' }
+            $arguments += @('--exit', 'about:blank')
+            $outcomes = @()
+            $unknown = 0
+            foreach ($time in 1..30) {
+              $process = Start-Process -FilePath target\debug\servoshell.exe -ArgumentList $arguments `
+                -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+              $null = $process.Handle
+              if ($process.WaitForExit(90000)) {
+                $code = "$($process.ExitCode)"
+              } else {
+                taskkill /PID $process.Id /T /F | Out-Null
+                $code = 'ended by this step after 90 s'
+              }
+              $outcomes += $code
+              $log = @(Get-Content $out, $err)
+              $unknown += @($log | Where-Object { $_ -like "*receiver it doesn't know about*" }).Count
+              $lines = if ($code -eq '0') { 3 } else { 400 }
+              $log | Select-Object -First $lines | ForEach-Object { "engine-log|option: $option, run $time, ended with $code|$_" }
             }
-            $log = @(Get-Content $out, $err)
-            $unknown += @($log | Where-Object { $_ -like "*receiver it doesn't know about*" }).Count
-            $log | Select-Object -First 40 | ForEach-Object { "engine-log|run $time|$_" }
+            "engine|${{ matrix.version }}|administrator|an empty page, 30 times, option: $option|exit codes: $($outcomes -join ' ')"
+            "engine|${{ matrix.version }}|administrator|lines about a receiver that the set does not know, in those 30 runs, option: $option|$unknown"
           }
-          "engine|${{ matrix.version }}|administrator|an empty page, 10 times|exit codes: $($outcomes -join ' ')"
-          "engine|${{ matrix.version }}|administrator|lines about a receiver that the set does not know, in 10 runs|$unknown"
           exit 0
