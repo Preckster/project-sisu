@@ -28,9 +28,14 @@
 //! What is *not* here yet, because it is another piece of work (issues of their own):
 //!
 //! * where each character of the address is on screen (a magnifier that follows the caret
-//!   needs it; Iced does not say, see `docs/shell.md`);
-//! * the page (piece 5): [`PAGE`] is the node under which Servo's tree of the page will be
-//!   grafted. Until then it is a picture named "Page", which is what the window knows of it.
+//!   needs it; Iced does not say, see `docs/shell.md`).
+//!
+//! The page (piece 5, issue #119) is here. [`PAGE`] is a group named "Page". Once an assistive
+//! tool has asked for the tree, and the engine has been told to build the page's own tree
+//! (`State::page_tree`), the node [`PAGE_GRAFT`] below it is where that tree hangs: it is
+//! *grafted* there, in AccessKit's word, and an assistive tool finds the page's headings and
+//! links inside the window's own tree. Until then the group has nothing in it. `page_tree.rs`
+//! reads the joined trees.
 //!
 //! Keyboard focus is piece 3 and is here: the tree says which control has the keyboard (the one of
 //! [`State::focus`], found by [`node_of`]), and every control that can take it says so, by the
@@ -57,8 +62,15 @@ pub const FORWARD: NodeId = NodeId(11);
 pub const RELOAD: NodeId = NodeId(12);
 pub const ADDRESS: NodeId = NodeId(13);
 pub const NOT_SECURE: NodeId = NodeId(14);
-/// The area of the window where the page is. Piece 5 grafts the page's own tree here.
+/// The area of the window where the page is: a group named "Page". The page's own tree hangs
+/// below it, at [`PAGE_GRAFT`], when there is one.
 pub const PAGE: NodeId = NodeId(30);
+/// Holds the graft. It is hidden while the window shows one of its own pages instead of a page
+/// of the web, so that the engine's blank page behind it is not offered to anyone.
+pub const PAGE_HOLDER: NodeId = NodeId(31);
+/// The node that the engine's tree of the page is grafted onto (`State::page_tree`). It has no
+/// children of its own: AccessKit puts the page's root in its place.
+pub const PAGE_GRAFT: NodeId = NodeId(32);
 pub const STATUS: NodeId = NodeId(40);
 pub const STATUS_TEXT: NodeId = NodeId(41);
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
@@ -161,6 +173,20 @@ impl Default for Layout {
     }
 }
 
+/// The tree of the page that the engine builds for an assistive tool, as far as the window's own
+/// tree is concerned (issue #119).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageTree {
+    /// The id the engine gave the page's tree: the window's tree hangs it from [`PAGE_GRAFT`].
+    pub id: TreeId,
+    /// Whether the engine has sent the first tree of the page. The keyboard cannot be put on
+    /// the graft before: AccessKit stops the program when it is asked for a focus that is not
+    /// there.
+    pub sent: bool,
+    /// Whether a page of the web is what the window shows, and not one of its own pages.
+    pub shown: bool,
+}
+
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -188,6 +214,9 @@ pub struct State {
     /// The control that has the keyboard. It is always one that the window has: see
     /// [`Focus::settled`].
     pub focus: Focus,
+    /// The page's own tree, once an assistive tool has asked for it. `None` for as long as none
+    /// has: the engine builds nothing for nobody.
+    pub page_tree: Option<PageTree>,
 }
 
 impl State {
@@ -215,7 +244,7 @@ pub fn role_of(role: strings::Role) -> Role {
         strings::Role::TextField => Role::TextInput,
         strings::Role::Tab => Role::Tab,
         strings::Role::Status => Role::Status,
-        strings::Role::Image => Role::Image,
+        strings::Role::Group => Role::Group,
     }
 }
 
@@ -341,13 +370,27 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         nodes.push((NOT_SECURE, warning));
     }
 
-    // The page. A picture the engine made, named for what it is. Piece 5 turns this node into
-    // the place where Servo's tree of the page hangs.
+    // The page. A group named for what it is, with nothing in it until an assistive tool has
+    // asked for the page's tree. Then the tree hangs below it (piece 5, issue #119).
     let mut page = Node::new(role_named(strings::PAGE));
     page.set_label(strings::PAGE);
     set_bounds(&mut page, layout, Part::Page);
     page.add_action(Action::Focus);
+    if state.page_tree.is_some() {
+        page.set_children(vec![PAGE_HOLDER]);
+    }
     nodes.push((PAGE, page));
+    if let Some(tree) = state.page_tree {
+        let mut holder = Node::new(Role::GenericContainer);
+        if !tree.shown {
+            holder.set_hidden();
+        }
+        holder.set_children(vec![PAGE_GRAFT]);
+        nodes.push((PAGE_HOLDER, holder));
+        let mut graft = Node::new(Role::GenericContainer);
+        graft.set_tree_id(tree.id);
+        nodes.push((PAGE_GRAFT, graft));
+    }
 
     // The status line. A polite live region: a screen reader says its text aloud when it
     // changes, without the person having to go and look. The text is a child, because that is
@@ -378,7 +421,20 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         tree_id: TreeId::ROOT,
         // The keyboard is where the window's own idea of it says. A control that has gone (a
         // button that has just been disabled) is replaced first, so the node always exists.
-        focus: node_of(state.focus.settled(state)),
+        // When the page has it and the page's tree has been sent, it is on the graft, which
+        // is how a reader finds it on the node of the page that has it.
+        focus: keyboard_node(state),
+    }
+}
+
+/// The node that has the keyboard in the window's tree: the control's own, or, when the page has
+/// it and the page's tree is there to hold it, the node the page's tree hangs from, so that a
+/// reader finds the keyboard on the element of the page that has it.
+fn keyboard_node(state: &State) -> NodeId {
+    let focus = state.focus.settled(state);
+    match state.page_tree {
+        Some(tree) if focus == Focus::Page && tree.shown && tree.sent => PAGE_GRAFT,
+        _ => node_of(focus),
     }
 }
 
@@ -546,6 +602,7 @@ mod tests {
             status: Some("Loading...".to_owned()),
             page_stops: 0,
             focus: Focus::Page,
+            page_tree: None,
         }
     }
 
@@ -863,7 +920,7 @@ mod tests {
         let roles: Vec<Role> = root.children().map(|child| child.role()).collect();
         assert_eq!(
             roles,
-            [Role::TabList, Role::Toolbar, Role::Image, Role::Status]
+            [Role::TabList, Role::Toolbar, Role::Group, Role::Status]
         );
         let toolbar = root.children().nth(1).expect("the toolbar");
         let toolbar_roles: Vec<Role> = toolbar.children().map(|child| child.role()).collect();
@@ -919,7 +976,7 @@ mod tests {
         // A window opens with the keyboard on the page.
         let tree = read(&state(), &layout());
         let focus = tree.state().focus().expect("a focused node");
-        assert_eq!(focus.role(), Role::Image);
+        assert_eq!(focus.role(), Role::Group);
         assert_eq!(focus.label().as_deref(), Some("Page"));
     }
 
@@ -1219,6 +1276,109 @@ mod tests {
                 focus: 10
             })
         );
+    }
+
+    #[test]
+    fn with_no_page_tree_the_page_group_is_empty() {
+        let tree = read(&state(), &layout());
+        let tree_state = tree.state();
+        let page = tree_state
+            .node_by_tree_local_id(PAGE, TreeId::ROOT)
+            .expect("the page");
+        assert_eq!(page.role(), Role::Group);
+        assert_eq!(page.children().count(), 0);
+        assert!(
+            tree_state
+                .node_by_tree_local_id(PAGE_GRAFT, TreeId::ROOT)
+                .is_none()
+        );
+    }
+
+    fn page_tree(sent: bool, shown: bool) -> Option<PageTree> {
+        Some(PageTree {
+            id: TreeId(accesskit::Uuid::from_bytes([9; 16])),
+            sent,
+            shown,
+        })
+    }
+
+    #[test]
+    fn a_page_tree_hangs_from_the_graft_below_the_page_group() {
+        let mut state = state();
+        state.page_tree = page_tree(false, true);
+        let tree = read(&state, &layout());
+        let tree_state = tree.state();
+        let graft = tree_state
+            .node_by_tree_local_id(PAGE_GRAFT, TreeId::ROOT)
+            .expect("the graft");
+        assert!(graft.is_graft());
+        assert_eq!(
+            graft.data().tree_id(),
+            page_tree(false, true).map(|tree| tree.id)
+        );
+        let page = tree_state
+            .node_by_tree_local_id(PAGE, TreeId::ROOT)
+            .expect("the page");
+        assert_eq!(page.role(), Role::Group);
+        assert_eq!(page.label().as_deref(), Some("Page"));
+        // Windows' own controls stay where they were, and the page is still the third.
+        let roles: Vec<Role> = tree_state
+            .root()
+            .children()
+            .map(|child| child.role())
+            .collect();
+        assert_eq!(
+            roles,
+            [Role::TabList, Role::Toolbar, Role::Group, Role::Status]
+        );
+        // The graft exists before the page's first tree: the engine's trees may follow at once.
+        assert_eq!(
+            missing_controls(&build(&state, &layout())),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn the_keyboard_goes_to_the_graft_only_when_the_page_has_it_and_its_tree_is_there() {
+        let mut state = state();
+        // The page's tree is asked for but has not arrived: the keyboard stays on the group.
+        state.page_tree = page_tree(false, true);
+        assert_eq!(focused(&state).0, PAGE);
+        // Arrived: AccessKit would stop the program if the keyboard were on a graft with no tree,
+        // which is why it was not put there before. Here nothing of the page is in the reader,
+        // so the reader's focus is the graft's place; what matters is the id in the update.
+        state.page_tree = page_tree(true, true);
+        assert_eq!(build(&state, &layout()).focus, PAGE_GRAFT);
+        // A window's own page is what is shown: the engine's blank page behind it has nothing
+        // to give the keyboard to.
+        state.page_tree = page_tree(true, false);
+        assert_eq!(build(&state, &layout()).focus, PAGE);
+        // Another control has it: it stays there.
+        state.page_tree = page_tree(true, true);
+        state.focus = Focus::Address;
+        assert_eq!(build(&state, &layout()).focus, ADDRESS);
+    }
+
+    #[test]
+    fn the_graft_is_hidden_while_the_window_shows_one_of_its_own_pages() {
+        let mut state = state();
+        state.page_tree = page_tree(true, false);
+        let tree = read(&state, &layout());
+        let holder = tree
+            .state()
+            .node_by_tree_local_id(PAGE_HOLDER, TreeId::ROOT)
+            .expect("the holder");
+        assert!(holder.is_hidden());
+        state.page_tree = page_tree(true, true);
+        // The keyboard is not on the page here: AccessKit stops at a focused graft whose tree it
+        // has not been given, and this test gives it none.
+        state.focus = Focus::Address;
+        let tree = read(&state, &layout());
+        let holder = tree
+            .state()
+            .node_by_tree_local_id(PAGE_HOLDER, TreeId::ROOT)
+            .expect("the holder");
+        assert!(!holder.is_hidden());
     }
 
     #[test]

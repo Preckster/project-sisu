@@ -86,11 +86,17 @@
 //! [`WeakRef`], [`MutableWeakRef`], [`WeakRefVec`] and [`DOMTracker`] are in `weak.rs`, on
 //! Boa's `WeakGc`. The design is in `docs/design/boa-swap/weak-refs.md`.
 //!
+//! # `Trusted<T>` (issue 13)
+//!
+//! A reference that may cross threads and keeps its object alive (`trusted.rs`). Its table is on
+//! the owning thread, holds strong handles, and is swept by a call of the script thread's own
+//! ([`sweep_trusted`]), because Boa has no callback before a collection. The file explains it.
+//!
 //! # What is not here yet
 //!
 //! The cells that DOM objects keep handles in (`MutNullableDom`, `DomRefCell`) and `UnrootedDom`
-//! are issue 11, `Trusted` issue 13. (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`,
-//! issue 10, are in `macros.rs` and in `js::custom_trace!`.)
+//! are issue 11. (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`, issue 10, are in
+//! `macros.rs` and in `js::custom_trace!`.)
 
 mod handle;
 mod inherit;
@@ -98,6 +104,7 @@ mod live;
 mod macros;
 mod reflector;
 mod slice;
+mod trusted;
 mod weak;
 mod world;
 mod wrap;
@@ -110,6 +117,7 @@ pub use self::reflector::{
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
 };
 pub use self::slice::{DomSlice, RefSlice};
+pub use self::trusted::{Trusted, destruct_trusted, sweep_trusted, trusted_entries};
 pub use self::weak::{
     DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
 };

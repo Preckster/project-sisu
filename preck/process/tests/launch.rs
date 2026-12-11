@@ -168,8 +168,8 @@ fn a_lockdown_that_fails_in_the_child_stops_the_payload() {
 }
 
 /// `--sandbox` on a build that has no lockdown for this system is an error that says so, and
-/// nothing is started. Linux has one now (issue #92), so the test takes the lockdown away, as the
-/// builds for the other systems have none.
+/// nothing is started. Linux has one now (issue #92), and Windows a test token (issue #91), so the
+/// test takes the lockdown away, as the builds for the other systems have none.
 #[test]
 fn a_lockdown_that_is_asked_for_and_not_there_is_an_error_and_starts_nothing() {
     let directory = tempfile::tempdir().unwrap();

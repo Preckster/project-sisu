@@ -645,7 +645,7 @@ fn a_tracker_visits_the_objects_that_are_alive() {
         seen.sort_unstable();
         assert_eq!(seen, ["one", "three"]);
 
-        // A tracker in a DOM object is traced as one: freed with its owner, ephemerons too.
+        // Once the objects are dropped and collected, the tracker has nothing left to visit.
         drop(one);
         drop(three);
         force_collect();

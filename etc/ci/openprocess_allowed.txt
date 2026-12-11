@@ -1,0 +1,34 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Where the word `OpenProcess` (or `NtOpenProcess`, `ZwOpenProcess`) may stand
+# in the source of the workspace and of the crates that it depends on for
+# Windows, and why a content process cannot reach a call to it from there. One
+# line for each place:
+#
+#     crate | files inside the crate (a pattern; `*` also crosses `/`) | reason
+#
+# etc/ci/check_no_openprocess.py fails when the word is found in a file that no
+# line covers, and when a line covers nothing any more. Do not add a line to get
+# the check to pass: a content process is to run under a token that cannot open
+# another process, so a call that it can reach is a fault to remove. A line is
+# for a place that is a declaration and not a call, or that only a program
+# other than a content process runs, and its reason says which.
+# See docs/checks.md and docs/decisions/0004-windows-transport.md.
+
+# Crates of bindings. They declare every function of Windows, and a declaration
+# calls nothing. A crate that called the function would have the word in its
+# own source, and the check would find it there.
+winapi | src/um/processthreadsapi.rs | The declaration of OpenProcess in a crate of bindings; not a call.
+windows | src/Windows/Wdk/System/Threading/mod.rs | The declarations of NtOpenProcess and ZwOpenProcess in a crate of bindings; not calls.
+windows | src/Windows/Win32/System/Threading/mod.rs | The declaration of OpenProcess in a crate of bindings; not a call.
+windows-sys | src/Windows/Wdk/System/SystemServices/mod.rs | The declarations of NtOpenProcess and ZwOpenProcess in a crate of bindings; not calls.
+windows-sys | src/Windows/Wdk/System/Threading/mod.rs | The declarations of NtOpenProcess and ZwOpenProcess in a crate of bindings; not calls.
+windows-sys | src/Windows/Win32/System/Threading/mod.rs | The declaration of OpenProcess in a crate of bindings; not a call.
+
+# Test programs of ours. Neither is ever a content process.
+preck-headless | src/shell.rs | The headless test program reads the integrity level of the engine's processes from outside, for `smoke --sandbox`. It starts servoshell; it is never a content process and is not built into one.
+preck-process | test-support/token_child.rs | The probe of the tests in `tests/windows_token.rs`: a test program that tries the call on the process that started it, to show that the test token refuses it.

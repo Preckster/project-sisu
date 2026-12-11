@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+  The second page that the plan in docs/design/fonts-skrifa.md renders before and after step 4: glyphs
+  that are bitmaps, not outlines. It uses the three test fonts of components/fonts/tests/support/
+  bitmap-strikes (a subset of Noto Color Emoji, and two small fonts with several strikes each), loaded
+  as web fonts, at sizes below, at and above their strikes, under a scale and a rotation, and in
+  synthetic bold. Render it with `preck/fonts-check/render-text-page.py --page bitmaps OUTPUT.png`.
+
+  Of the three web fonts only the `sbix` one loads (the title says which did not); the two `CBDT` fonts are
+  rejected by the browser's web font reader, and the colour emoji are then drawn from the system's own emoji
+  font, so that the page has `sbix` bitmaps from the test font and `CBDT` bitmaps from the system.
+-->
+<meta charset="utf-8">
+<title>Bitmap glyphs: fonts not checked</title>
+<script>
+  // The title says whether the three web fonts loaded, as the title of text.html does for its
+  // four. They have no letters in common with a fallback font, so the page asks the font loading
+  // API: "fonts not checked" until all the faces of the page have finished loading, then "all 3
+  // font families loaded" or how many did.
+  window.addEventListener("load", function () {
+    var started = Date.now();
+    var timer = setInterval(function () {
+      var faces = Array.from(document.fonts);
+      var loaded = faces.filter(function (face) { return face.status === "loaded"; });
+      var pending = faces.filter(function (face) { return face.status === "loading" || face.status === "unloaded"; });
+      if (pending.length === 0 || Date.now() - started > 5000) {
+        clearInterval(timer);
+        var failed = faces.filter(function (face) { return face.status !== "loaded"; })
+          .map(function (face) { return face.family.replace(/"/g, ""); });
+        document.title = "Bitmap glyphs: " + (loaded.length === 3 && faces.length === 3 ?
+          "all 3 font families loaded" : loaded.length + " of 3 font families loaded" +
+          (failed.length ? " (not loaded: " + failed.join(", ") + ")" : ""));
+      }
+    }, 100);
+  });
+</script>
+<style>
+  @font-face { font-family: "Check Emoji"; src: url("../../../components/fonts/tests/support/bitmap-strikes/NotoColorEmoji-subset.ttf"); }
+  @font-face { font-family: "Check CBDT"; src: url("../../../components/fonts/tests/support/bitmap-strikes/preck-bitmap-cbdt.ttf"); }
+  @font-face { font-family: "Check Sbix"; src: url("../../../components/fonts/tests/support/bitmap-strikes/preck-bitmap-sbix.ttf"); }
+  html { background: #fff; color: #000; }
+  body { margin: 8px; font-family: sans-serif; line-height: 1.2; }
+  p { margin: 0 0 4px 0; white-space: nowrap; }
+  .emoji { font-family: "Check Emoji"; }
+  .cbdt { font-family: "Check CBDT"; }
+  .sbix { font-family: "Check Sbix"; }
+  span.turned { display: inline-block; transform: rotate(12deg); margin: 0 12px; }
+  span.scaled { display: inline-block; transform: scale(1.5); transform-origin: 0 100%; margin-right: 40px; }
+</style>
+<p class="emoji"><span style="font-size: 12px">😀👍❤</span> <span style="font-size: 16px">😀👍❤</span> <span style="font-size: 24px">😀👍❤</span> <span style="font-size: 48px">😀👍❤</span> <span style="font-size: 109px">😀👍</span></p>
+<p class="cbdt"><span style="font-size: 12px">ABCD</span> <span style="font-size: 16px">ABCD</span> <span style="font-size: 20px">ABCD</span> <span style="font-size: 24px">ABCD</span> <span style="font-size: 32px">ABCD</span> <span style="font-size: 40px">ABCD</span> <span style="font-size: 64px">ABCD</span></p>
+<p class="sbix"><span style="font-size: 12px">ABCD</span> <span style="font-size: 16px">ABCD</span> <span style="font-size: 20px">ABCD</span> <span style="font-size: 24px">ABCD</span> <span style="font-size: 32px">ABCD</span> <span style="font-size: 40px">ABCD</span> <span style="font-size: 64px">ABCD</span></p>
+<p class="emoji" style="font-size: 32px"><span class="turned">😀👍❤</span><span class="scaled">😀👍❤</span><b>😀👍❤</b></p>
+<p class="cbdt" style="font-size: 24px"><span class="turned">ABCD</span><span class="scaled">ABCD</span><b>ABCD</b></p>
+<p class="sbix" style="font-size: 24px"><span class="turned">ABCD</span><span class="scaled">ABCD</span><b>ABCD</b></p>

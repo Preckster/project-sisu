@@ -10,10 +10,10 @@ use std::io;
 
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 
-use crate::Payload;
 use crate::kind::{ChildKind, Confinement};
 use crate::lockdown::{Lockdown, lockdown_for_this_system};
 use crate::protocol::{FromChild, ToChild};
+use crate::{Payload, first_channel};
 
 /// A child that is connected, locked down if it was to be, and has its payload, but has not yet
 /// said that it has started.
@@ -50,7 +50,8 @@ pub fn enter<P: Payload>(token: String) -> io::Result<Bootstrap<P>> {
     enter_with(token, lockdown.as_deref())
 }
 
-/// The first thing a child does: connect to the launcher that started it named by `token`, enter
+/// The first thing a child does: reach the launcher that started it with what `token` says (on
+/// Windows the two handles that the child inherited, elsewhere the name of a connection), enter
 /// the lockdown if the launcher says so, and only then receive what it is to run.
 ///
 /// Nothing is received before the lockdown has been entered. A lockdown that fails, or that is
@@ -60,8 +61,8 @@ pub fn enter_with<P: Payload>(
     token: String,
     lockdown: Option<&dyn Lockdown>,
 ) -> io::Result<Bootstrap<P>> {
+    let connection = first_channel::connect::<P>(&token)?;
     let (to_child, from_launcher) = ipc::channel::<ToChild<P>>()?;
-    let connection = IpcSender::<FromChild<P>>::connect(token)?;
     send_to_launcher(&connection, FromChild::Connected(to_child))?;
 
     let (kind, confinement) = match receive(&from_launcher)? {

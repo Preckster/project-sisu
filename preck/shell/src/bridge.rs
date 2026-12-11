@@ -92,6 +92,14 @@ pub fn publish(updates: Vec<TreeUpdate>) -> Published {
     platform::publish(updates)
 }
 
+/// Gives the adapter trees of the page, which the engine sent, in the order it sent them. Call
+/// it on the thread that owns the window, after the window's own tree with the node that they
+/// hang from has been given (`publish`): a tree of a page that no node of the window holds
+/// stops AccessKit.
+pub fn publish_page(updates: Vec<TreeUpdate>) -> Published {
+    platform::publish_page(updates)
+}
+
 #[cfg(windows)]
 mod platform {
     use std::cell::{Cell, RefCell};
@@ -190,6 +198,39 @@ mod platform {
             Published::Waiting
         }
     }
+
+    /// Trees of the page, after the window's own tree has been used. They are not kept for a
+    /// later assistive tool: the window makes its own tree again when one asks, and the engine
+    /// is asked for the page's tree again then.
+    pub fn publish_page(updates: Vec<TreeUpdate>) -> Published {
+        if ADAPTER.with_borrow(|slot| slot.is_none()) {
+            return Published::NoAdapter;
+        }
+        if !STARTED.get() {
+            return Published::Waiting;
+        }
+        let mut sent = false;
+        for update in updates {
+            let mut used = false;
+            let events = ADAPTER.with_borrow_mut(|slot| {
+                slot.as_mut().and_then(|adapter| {
+                    adapter.update_if_active(|| {
+                        used = true;
+                        update
+                    })
+                })
+            });
+            sent |= used;
+            if let Some(events) = events {
+                events.raise();
+            }
+        }
+        if sent {
+            Published::Sent
+        } else {
+            Published::Waiting
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -204,6 +245,10 @@ mod platform {
     }
 
     pub fn publish(_updates: Vec<TreeUpdate>) -> Published {
+        Published::NoAdapter
+    }
+
+    pub fn publish_page(_updates: Vec<TreeUpdate>) -> Published {
         Published::NoAdapter
     }
 }

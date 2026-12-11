@@ -117,13 +117,18 @@ pub(crate) struct ServoShellPreferences {
     pub memory_output: bool,
 }
 
+/// The address servoshell starts on when it is given none (issue #219). It is both
+/// the fallback of the positional `url` of [`CmdArgs`] and the default `homepage`.
+/// `about:blank` is built in, so starting on it makes no request.
+pub(crate) const START_URL: &str = "about:blank";
+
 impl Default for ServoShellPreferences {
     fn default() -> Self {
         Self {
             clean_shutdown: false,
             device_pixel_ratio_override: None,
             headless: false,
-            homepage: "https://servo.org".into(),
+            homepage: START_URL.into(),
             initial_window_size: Size2D::new(1024, 740),
             no_native_titlebar: true,
             screen_size_override: None,
@@ -530,10 +535,11 @@ struct CmdArgs {
     /// Ask for the test lockdown of content processes, with `--multiprocess`. On Linux a content
     /// process then cannot open files, make sockets or start programs (each fails with an error,
     /// and the log says what was asked for), and it also cannot make new machine code where the
-    /// engine allows that. It is a test tool, not a security boundary. On a system with no
-    /// lockdown yet, a content process that is asked to be locked down is not started, and
-    /// servoshell says so and ends. Without `--multiprocess` (or in a build without it) there are
-    /// no content processes to lock down, and servoshell says so and ends.
+    /// engine allows that. On Windows it then runs under a test token (low integrity), with which
+    /// it cannot open the first process. Both are test tools, not security boundaries. On a
+    /// system with no lockdown yet, a content process that is asked to be locked down is not
+    /// started, and servoshell says so and ends. Without `--multiprocess` (or in a build without
+    /// it) there are no content processes to lock down, and servoshell says so and ends.
     #[bpaf(short('S'), long)]
     sandbox: bool,
 
@@ -603,8 +609,9 @@ struct CmdArgs {
     #[bpaf(long)]
     zealous_gc: bool,
 
-    /// The url we should load.
-    #[bpaf(positional("URL"), fallback(String::from("https://www.servo.org")))]
+    /// The url we should load. With none, servoshell starts on `about:blank`: it
+    /// loads nothing that the person did not ask for.
+    #[bpaf(positional("URL"), fallback(String::from(START_URL)))]
     url: String,
 }
 
@@ -968,6 +975,27 @@ fn test_parse(arg: &str) -> (Opts, Preferences, ServoShellPreferences) {
             unreachable!("We always have valid preference in our test cases")
         },
     }
+}
+
+#[test]
+fn starts_on_about_blank_with_no_address() {
+    // Issue #219: with no address servoshell loads nothing that was not asked for.
+    let (_, _, servoshell_preferences) = test_parse("");
+    assert_eq!(servoshell_preferences.url.as_deref(), Some("about:blank"));
+    assert_eq!(ServoShellPreferences::default().homepage, "about:blank");
+    let initial_url = crate::parser::get_default_url(
+        servoshell_preferences.url.as_deref(),
+        "/fake/cwd",
+        |_| false,
+        &servoshell_preferences,
+    );
+    assert_eq!(initial_url.as_str(), "about:blank");
+    // An address that is given still wins.
+    let (_, _, servoshell_preferences) = test_parse("https://example.net");
+    assert_eq!(
+        servoshell_preferences.url.as_deref(),
+        Some("https://example.net")
+    );
 }
 
 #[test]
