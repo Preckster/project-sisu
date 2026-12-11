@@ -569,7 +569,10 @@ mod tests {
     fn the_start_page_check_fails_when_the_engine_is_asked_for_an_address() {
         // The opening of the welcome page loads an address (a request to the internet).
         let mut script = Script::start_pages(None);
-        let asked = vec![BLANK_PAGE.to_string(), "http://127.0.0.1:18093/".to_string()];
+        let asked = vec![
+            BLANK_PAGE.to_string(),
+            "http://127.0.0.1:18093/".to_string(),
+        ];
         observe(&mut script, &asked, StartPage::Welcome);
         match script.poll(&blank(), 1, 0) {
             Some(Action::Finish(Err(message))) => {

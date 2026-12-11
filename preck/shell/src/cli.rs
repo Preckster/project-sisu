@@ -118,8 +118,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 .to_string(),
         );
     }
-    if options.check_start_pages &&
-        (options.address.is_some() || options.check || options.welcome)
+    if options.check_start_pages && (options.address.is_some() || options.check || options.welcome)
     {
         return Err(
             "--check-start-pages opens the welcome page itself: leave the address, --check and \
@@ -198,7 +197,8 @@ mod tests {
 
     #[test]
     fn the_start_page_check_is_asked_for_alone() {
-        let Ok(Command::Run(options)) = parse_all(&["--check-start-pages", "--screenshot", "a.png"])
+        let Ok(Command::Run(options)) =
+            parse_all(&["--check-start-pages", "--screenshot", "a.png"])
         else {
             panic!("expected a run");
         };

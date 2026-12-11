@@ -10,8 +10,10 @@
 //! `docs/design/first-run.md` says how the welcome page is reached. Both are drawn by the window
 //! (`start_view.rs`), not by the engine, which is what makes the first rule of section 5.1 true of
 //! them: *opening them sends nothing*. No address is loaded, no icon is fetched, and there is no
-//! image or font to download. [`open`] is the one place that says so, and its tests are the test
-//! that opening either page causes no network request.
+//! image or font to download. [`open`] is the one place that says so. Its tests only read that
+//! rule; the test that the window follows it is `preck-shell --check-start-pages` (`check.rs`),
+//! which opens the real window on both pages, and, in the Linux check, `strace` on the same runs
+//! (`docs/shell.md`).
 //!
 //! This file is plain data and rules, with no window in it, so its tests need neither Iced nor the
 //! engine. Every word is in `strings.rs`.
