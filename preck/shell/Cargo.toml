@@ -74,6 +74,7 @@ servo = { workspace = true, optional = true, features = [
     "js_jit",
     "media-gstreamer",
     "multiprocess",
+    "skrifa_backend",
     "testbinding",
 ] }
 tempfile = { workspace = true, optional = true }
