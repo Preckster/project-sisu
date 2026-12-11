@@ -34,3 +34,6 @@ docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that C
 # Files from other projects, which keep the licence they came with (docs/licences.md).
 components/fonts/tests/support/*/OFL.txt | licence text of the font project, unchanged
 docs/third-party-licences/windows-build/*-* | licence texts of the libraries that travel with the Windows download, taken from those projects; only index.txt is ours and has the header
+
+# Made-up inputs of tests.
+preck/blocker/tests/fixtures/model-*.txt | made-up filter lists that the tests parse; their own `! Title` and `! Licence` lines are part of what is tested, so a header would change the test
