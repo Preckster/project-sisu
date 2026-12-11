@@ -13,11 +13,14 @@
 //! object with its own data, one that holds a handle back to the object that holds it, behind a
 //! `Heap`. Milestone 2's wrappers (`js::dom`) will use the same step inside this crate.
 
+use std::ptr::NonNull;
+
+use boa_engine::Context;
 use boa_engine::object::JsObject;
 
 use super::context::JSContext;
 use super::jsapi::JSObject;
-use super::object::{object_box, object_to_raw};
+use super::object::{object_box, object_from_raw, object_to_raw};
 
 /// The pointer for `object`, in the realm that `cx` is in.
 ///
@@ -28,4 +31,23 @@ use super::object::{object_box, object_to_raw};
 pub fn object_to_pointer(cx: &mut JSContext, object: &JsObject) -> *mut JSObject {
     let realm = cx.state().ctx.realm().clone();
     object_to_raw(&object_box(object, &realm))
+}
+
+/// The object of the engine that `pointer` points at.
+///
+/// # Safety
+/// `pointer` must point at a live object that this crate made (`object_to_pointer`, a function
+/// of `wrappers2` that returns an object, or a wrapper of `js::dom`), and something must keep
+/// the object alive (a root, a `Heap`) until this call returns.
+pub unsafe fn pointer_to_object(pointer: NonNull<JSObject>) -> JsObject {
+    // SAFETY: as for the caller.
+    unsafe { object_from_raw(pointer) }.obj.clone()
+}
+
+/// Boa's own context, behind a `JSContext`.
+///
+/// For code that runs a script or makes an object of the engine itself, as the tests of
+/// `js::dom` do. It borrows the `JSContext`, so nothing else can use it meanwhile.
+pub fn context(cx: &mut JSContext) -> &mut Context {
+    &mut cx.state().ctx
 }

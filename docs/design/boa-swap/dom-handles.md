@@ -58,7 +58,7 @@ The module is `js::dom`, under the feature `boa` and on 64-bit targets only (sec
 | --- | --- |
 | `Dom::as_unrooted`, `DomRoot::as_unrooted` (212, 344) | Issue 11, with `UnrootedDom`. |
 | `MallocSizeOf for Dom<T>` and `for DomRoot<T>` (159, 349) | Milestone 3's version of `root.rs`: `preck-js` does not depend on `malloc_size_of`. |
-| `MaybeUnreflectedDom`, `reflect_with`, `rooted_heap_handle` (247 to 298, 486) | Issue 9. |
+| `MaybeUnreflectedDom`, `reflect_with`, `rooted_heap_handle` (247 to 298, 486) | Issue 9, in `js::dom` too: [`dom-wrappers.md`](dom-wrappers.md). |
 | `Root<T>`, `StableTraceObject`, `RootCollection`, `STACK_ROOTS`, `trace_roots` (26 to 130, 399 to 460) | No counterpart. There is no list of roots: Boa finds them by counting. Milestone 3's version of `root.rs` leaves them out. |
 
 ## 2. A `Gc<T>`, not a pointer to the value

@@ -210,7 +210,11 @@ jobs:
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
       # of its controls with preck/shell/uia-expected-tree.txt, and fails, saying which control
-      # differs, if one lost its name or its type. `forbid` is the hook for the census rule of
+      # differs, if one lost its name or its type. Since issue #117 it also asks where the keyboard
+      # is: on the page when the window opens, and then, after UI Automation gives the keyboard to
+      # the Reload button, the address bar, the tab and the page in turn, on each of them
+      # (`expect-focused`), so that the tree's idea of the keyboard cannot drift from the window's.
+      # `forbid` is the hook for the census rule of
       # issue #72 (no password characters and no hidden text in the tree): the page's tree is not
       # joined to the window yet (issue #119), so for now the words are looked for in the window's
       # own tree, and the page's address goes here when it is. The program and anything it started
@@ -241,6 +245,11 @@ jobs:
               dump `
               check-tree preck\shell\uia-expected-tree.txt `
               forbid secret forbid invisible forbid hidden-aria `
+              expect-focused Image Page `
+              focus Reload expect-focused Button Reload `
+              focus Address expect-focused Edit Address `
+              focus 'New tab' expect-focused TabItem 'New tab' `
+              focus Page expect-focused Image Page `
               invoke Reload sleep 1500 `
               check-tree preck\shell\uia-expected-tree.txt
             $code = $LASTEXITCODE
@@ -262,7 +271,7 @@ jobs:
             throw "The step left $($left.Count) process(es) running ($(($left | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')); they have been ended."
           }
           if ($code -eq 1) {
-            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If the change to the window is meant, change preck/shell/uia-expected-tree.txt in the same pull request.'
+            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If a control was changed on purpose, change preck/shell/uia-expected-tree.txt in the same pull request. A line that says expect-focused means that the tree and the window disagree about where the keyboard is: see docs/checks.md.'
           }
           if ($code -ne 0) { throw "uia-dump ended with $code" }
 

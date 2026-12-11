@@ -137,9 +137,9 @@ pub enum Stop {
     Continue,
 }
 
-/// The stops of `page`, in order. The address field comes before the first and after the last, so
-/// Tab goes round and the focus is never stuck. The new tab page has a stop for each pinned site,
-/// and so none when there is none.
+/// The stops of `page`, in order. In `focus.rs` the keyboard goes through them where it goes
+/// through the page: after the address field, and then on to the first tab. The new tab page has a
+/// stop for each pinned site, and so none when there is none.
 pub fn stops(page: StartPage, sites: usize) -> Vec<Stop> {
     match page {
         StartPage::NewTab => (0..sites).map(Stop::Site).collect(),
@@ -148,24 +148,6 @@ pub fn stops(page: StartPage, sites: usize) -> Vec<Stop> {
             Stop::Choice(Choice::DefaultBrowser),
             Stop::Continue,
         ],
-    }
-}
-
-/// Where Tab goes. `None` is the address field; `Some(n)` is the nth stop of the page, of `count`.
-pub fn focus_next(current: Option<usize>, count: usize) -> Option<usize> {
-    match current {
-        None if count > 0 => Some(0),
-        Some(index) if index + 1 < count => Some(index + 1),
-        _ => None,
-    }
-}
-
-/// Where Shift+Tab goes.
-pub fn focus_previous(current: Option<usize>, count: usize) -> Option<usize> {
-    match current {
-        None if count > 0 => Some(count - 1),
-        Some(index) if index > 0 && index < count => Some(index - 1),
-        _ => None,
     }
 }
 
@@ -248,36 +230,6 @@ mod tests {
             stops(StartPage::NewTab, 2),
             vec![Stop::Site(0), Stop::Site(1)]
         );
-    }
-
-    #[test]
-    fn tab_goes_round_and_comes_back_to_the_address_field() {
-        let count = 3;
-        let mut at = None;
-        let mut seen = Vec::new();
-        for _ in 0..count + 1 {
-            at = focus_next(at, count);
-            seen.push(at);
-        }
-        assert_eq!(seen, vec![Some(0), Some(1), Some(2), None]);
-    }
-
-    #[test]
-    fn shift_tab_goes_round_the_other_way() {
-        let count = 3;
-        let mut at = None;
-        let mut seen = Vec::new();
-        for _ in 0..count + 1 {
-            at = focus_previous(at, count);
-            seen.push(at);
-        }
-        assert_eq!(seen, vec![Some(2), Some(1), Some(0), None]);
-    }
-
-    #[test]
-    fn with_no_stop_tab_stays_in_the_address_field() {
-        assert_eq!(focus_next(None, 0), None);
-        assert_eq!(focus_previous(None, 0), None);
     }
 
     #[test]

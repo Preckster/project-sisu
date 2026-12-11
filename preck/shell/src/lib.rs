@@ -18,6 +18,7 @@
 //! * [`check`] is the self-check script behind `preck-shell --check`.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
+//! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`look`] has the sizes.
 //! * [`page`] is what the window knows about the page.
 //! * [`start_page`] is the new tab page and the welcome page, as data and rules.
@@ -38,6 +39,7 @@ pub mod address;
 pub mod check;
 pub mod cli;
 pub mod commands;
+pub mod focus;
 pub mod look;
 pub mod page;
 pub mod start_page;

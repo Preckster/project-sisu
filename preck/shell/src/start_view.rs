@@ -38,21 +38,22 @@ fn heading<'a, M: 'a>(words: &'static str) -> Element<'a, M> {
     text(words).size(look::HEADING).font(BOLD).into()
 }
 
-/// A stop of the keyboard. The focus is shown by a ring in the text colour, 2 pixels wide, which
-/// is as visible as the text itself. The ring is there, transparent, when the stop has no focus,
-/// so that nothing moves when the focus does. Colour is not the only sign of it: the ring is also
-/// a shape that is not there otherwise.
+/// A stop of the keyboard. It is drawn as the controls of the window are (`app.rs`, `ring`): a
+/// ring of `look::RING_COLOUR`, 2 pixels wide. The ring is there, transparent, when the stop has
+/// no focus, so that nothing moves when the focus does. Colour is not the only sign of it: the
+/// ring is also a shape that is not there otherwise.
 fn stop<'a, M: 'a>(body: impl Into<Element<'a, M>>, focused: bool) -> Element<'a, M> {
+    let [red, green, blue] = look::RING_COLOUR;
     container(body)
-        .padding(look::RING_GAP)
-        .style(move |theme: &Theme| container::Style {
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(move |_theme: &Theme| container::Style {
             border: Border {
                 color: if focused {
-                    theme.palette().text
+                    Color::from_rgb8(red, green, blue)
                 } else {
                     Color::TRANSPARENT
                 },
-                width: look::RING,
+                width: look::RING_WIDTH,
                 radius: look::RING_RADIUS.into(),
             },
             ..container::Style::default()

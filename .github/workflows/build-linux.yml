@@ -157,7 +157,7 @@ jobs:
       # network request (docs/shell.md). Both steps run the program as built, with its window, and
       # fail if a request is made; nothing about them can be skipped by leaving a feature out of
       # the unit tests. The first is the program's own check: it opens the welcome page, presses
-      # Shift+Tab and Space to reach and press Continue, which opens the new tab page, and fails
+      # Tab (three times) and Space to reach and press Continue, which opens the new tab page, and fails
       # if the engine is asked to load anything but about:blank or reports any other address.
       - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}

@@ -31,6 +31,9 @@
 //! - `expect TYPE NAME`: fail unless an element has this control type (`Button`, `Edit`,
 //!   `Text`…) and this name. Prints the name and the type as a screen reader pairs them.
 //! - `expect-heading NAME`: fail unless an element with this name says it is a heading.
+//! - `expect-focused TYPE NAME`: fail unless the element that has the keyboard has this control
+//!   type and this name. The keyboard is asked for again for up to three seconds, because the
+//!   window answers a request for it on its own thread (issue #117, `docs/checks.md`).
 //! - `invoke NAME`: press it (the Invoke pattern).
 //! - `set-value NAME VALUE`: type into it (the Value pattern).
 //! - `select-text NAME START END`: select its text from the character numbered START up to
@@ -586,6 +589,56 @@ mod client {
                         },
                         None => {
                             println!("uia-dump: FAIL expect-heading {name:?}: not found");
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-focused" => {
+                    // The window answers a request for the keyboard on its own thread, so the
+                    // element that has the keyboard is asked for again, for up to three seconds,
+                    // before it is judged.
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    let outcome: Result<Element, String> = loop {
+                        let focused = unsafe { client.automation.GetFocusedElement() }.ok();
+                        let here = focused.as_ref().map(|element| {
+                            (
+                                control_type_name(
+                                    unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                                ),
+                                text(unsafe { element.CurrentName() }),
+                            )
+                        });
+                        if let (Some(element), Some((found_type, found_name))) = (&focused, &here) &&
+                            *found_type == wanted_type &&
+                            *found_name == name
+                        {
+                            break Ok(element.clone());
+                        }
+                        if Instant::now() >= deadline {
+                            break Err(match here {
+                                Some((found_type, found_name)) => {
+                                    format!("{found_type} {found_name:?}")
+                                },
+                                None => "no element".to_owned(),
+                            });
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    };
+                    match outcome {
+                        Ok(element) => {
+                            println!(
+                                "uia-dump: PASS expect-focused {wanted_type} {name:?}: the \
+                                 keyboard is on it"
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        Err(found) => {
+                            println!(
+                                "uia-dump: FAIL expect-focused {wanted_type} {name:?}: the \
+                                 keyboard is on {found}"
+                            );
                             passed = false;
                         },
                     }

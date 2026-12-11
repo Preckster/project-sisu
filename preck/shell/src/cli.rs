@@ -22,17 +22,20 @@ Options:
                        its hand-over. It cannot be combined with an address or with --check: the
                        window has one tab, and the welcome page is the first of two.
   --check              Run the self-check: load two test pages, type the address of the second,
-                       go back, go forward and reload, and compare what the engine reports with
-                       what each step should cause. Prints one line per step. Exit code 0: every
-                       step did what it should; 1: one did not, or the check timed out.
+                       go back, go forward and reload, then press Tab through every control
+                       and F6 between the interface and the page, and compare what the engine
+                       and the window report with what each step should cause. Prints one line
+                       per step. Exit code 0: every step did what it should; 1: one did not, or
+                       the check timed out.
   --check-start-pages  Run the check that opening the window's own pages causes no network
-                       request: open the welcome page, press Shift+Tab and Space to reach and
-                       press Continue, which opens the new tab page. Exit code 0 only if the
+                       request: open the welcome page, press Tab three times and Space to reach
+                       and press Continue, which opens the new tab page. Exit code 0 only if the
                        engine was asked for about:blank and nothing else, and reported nothing
                        else, all the way. Cannot be combined with an address, --check or
                        --welcome.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
-                       --check: once the check has finished).
+                       --check: once the check has finished, and also one PNG for each control
+                       that has the keyboard, named for it: shell.png gives shell-back.png).
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --size WxH           The size of the window in logical pixels. Default 1100x800.

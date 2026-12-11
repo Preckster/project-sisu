@@ -1,86 +1,148 @@
-What UI Automation finds in the window of preck-shell, with AccessKit joined to it (issue #116).
+What UI Automation finds in the window of preck-shell, and where the keyboard is (issues #116 and #117).
+This replaces the dump of issue #116 (it is in the history of this file); the tree is the same, with
+keyboard focus added: every control Tab stops at is "focusable", and the one that has the keyboard says so.
 
-run:         https://github.com/Preckster/project-sisu/actions/runs/48668227152
-             "Windows build and test" on the throwaway branch trial/116-uia-dump, never merged
-             (job 149586975928), commit 82c1f7eec28a4e11aa6202d31b00b78037c230ae
-code:        branch feat/116-accesskit-shell at b2e842ce55aac1a7a19ca8974245ed51b9a2d414 (the pull request's code), plus one
-             step on the trial branch that reads the window. The step is in the trial branch only:
-             it builds uia-dump, the client of docs/design/accessibility-route/probe/src/bin/uia-dump.rs,
-             on its own; starts target\debug\preck-shell.exe with no address (it opens about:blank);
-             and runs, in this order:
-                 uia-dump --pid PROCESS --wait 120 dump
-                     expect Tab Tabs  expect TabItem "New tab"  expect ToolBar Navigation
-                     expect Button Back  expect Button Forward  expect Button Reload
-                     expect Edit Address  expect Image Page  expect StatusBar Status
-                     invoke Reload sleep 1500  dump
-runner:      windows-2022, image 20261207.389.1, Windows Server 2022
+run:         https://github.com/Preckster/project-sisu/actions/runs/48702288840
+             "Windows build and test" on the throwaway branch trial/117-uia-dump, never merged
+             (job 149704624761), commit 18dff8b105da4c8da5918c9ed668b3b16caadfbf
+code:        the pull request's code (preck/shell and the documents) plus, on the trial branch only, the
+             workflow's trigger and one step that reads the window. The step builds uia-dump, the client of
+             docs/design/accessibility-route/probe/src/bin/uia-dump.rs, on its own; starts
+             target\debug\preck-shell.exe with no address (it opens about:blank); and runs, in this order:
+                 1. uia-dump --pid PROCESS --wait 120 dump, the nine expects of issue #116
+                    (Tab Tabs, TabItem "New tab", ToolBar Navigation, Button Back, Forward and Reload,
+                    Edit Address, Image Page, StatusBar Status), and focused
+                 2. focus Reload, Address, "New tab" and Page, one after the other, each followed by
+                    focused (the keyboard moved as a screen reader moves it: UI Automation's SetFocus,
+                    which AccessKit turns into the action Focus), and a dump
+                 3. focus Reload, then real key presses sent to the desktop of the runner with
+                    SendKeys: Tab, Tab, Shift+Tab, F6, each followed by focused
+runner:      windows-2022, image 20261111.635, Windows Server 2022
 iced:        0.14.0 from crates.io, not patched (Cargo.lock; no [patch] anywhere)
-result:      all nine expects PASS, "invoke Reload" done, uia-dump ended with 0.
+result:      all nine expects PASS. The keyboard was on the page when the window opened, and followed every
+             move: from outside, to Reload, Address, the tab and the page; and with real keys, from Reload,
+             Tab to Address, Tab to Page, Shift+Tab to Address, F6 to Page. uia-dump ended with 0.
              The title bar and its four elements are the system's, not the window's.
              "Status" has a size of 0x0 because the status panel is not drawn while it has
              nothing to say, so the window has no place to give it.
+             "Back" and "Forward" are disabled (nowhere to go on about:blank), so they are not focusable
+             and Tab skips them.
              The log's time stamps were removed. Nothing else was changed.
 ------------------------------------------------------------------------------------------------
-preck-shell process: 7908
-uia-dump: window "Preck" of process 7908
+preck-shell process: 7992
+uia-dump: window "Preck" of process 7992
 uia-dump: the tree
-  Window "Preck" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(52,52) size=1116x839 framework="preck-shell on Iced"
+  Window "Preck" said-as="region" aria-role="region" at=(52,52) size=1116x839 framework="preck-shell on Iced"
     TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Preck"] at=(76,55) size=1084x28
       MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(60,60) size=22x22
         MenuItem "System" said-as="menu item" focusable patterns=[Invoke, ExpandCollapse=collapsed] at=(60,60) size=22x22
       Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(1021,53) size=47x30
       Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1068,53) size=46x30
       Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1114,53) size=47x30
-    Tab "Tabs" said-as="tab" aria-role="tablist" at=(66,89) size=72x24 framework="preck-shell on Iced"
-      TabItem "New tab" said-as="tab item" aria-role="tab" patterns=[SelectionItem=true] at=(66,89) size=72x24 framework="preck-shell on Iced"
-    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(66,119) size=1088x32 framework="preck-shell on Iced"
-      Button "Back" said-as="button" aria-role="button" disabled at=(66,120) size=52x32 framework="preck-shell on Iced"
-      Button "Forward" said-as="button" aria-role="button" disabled at=(124,120) size=77x32 framework="preck-shell on Iced"
-      Button "Reload" said-as="button" aria-role="button" patterns=[Invoke] at=(208,120) size=68x32 framework="preck-shell on Iced"
-      Edit "Address" said-as="edit" aria-role="textbox" patterns=[Value="about:blank", Text text="about:blank"] at=(282,119) size=871x32 framework="preck-shell on Iced"
-    Image "Page" said-as="image" aria-role="img" at=(66,158) size=1088x718 framework="preck-shell on Iced"
+    Tab "Tabs" said-as="tab" aria-role="tablist" at=(70,93) size=72x24 framework="preck-shell on Iced"
+      TabItem "New tab" said-as="tab item" aria-role="tab" focusable patterns=[SelectionItem=true] at=(70,93) size=72x24 framework="preck-shell on Iced"
+    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(66,127) size=1088x40 framework="preck-shell on Iced"
+      Button "Back" said-as="button" aria-role="button" disabled at=(70,132) size=52x32 framework="preck-shell on Iced"
+      Button "Forward" said-as="button" aria-role="button" disabled at=(136,132) size=77x32 framework="preck-shell on Iced"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(228,132) size=68x32 framework="preck-shell on Iced"
+      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="about:blank", Text text="about:blank"] at=(310,131) size=839x32 framework="preck-shell on Iced"
+    Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(70,178) size=1080x694 framework="preck-shell on Iced"
     StatusBar "Status" said-as="status" aria-role="status" live=polite at=(0,0) size=0x0 framework="preck-shell on Iced"
 uia-dump: PASS expect Tab "Tabs": name and type as a screen reader pairs them: "Tabs, tab"
-uia-dump:      Tab "Tabs" said-as="tab" aria-role="tablist" at=(66,89) size=72x24 framework="preck-shell on Iced"
+uia-dump:      Tab "Tabs" said-as="tab" aria-role="tablist" at=(70,93) size=72x24 framework="preck-shell on Iced"
 uia-dump: PASS expect TabItem "New tab": name and type as a screen reader pairs them: "New tab, tab item"
-uia-dump:      TabItem "New tab" said-as="tab item" aria-role="tab" patterns=[SelectionItem=true] at=(66,89) size=72x24 framework="preck-shell on Iced"
+uia-dump:      TabItem "New tab" said-as="tab item" aria-role="tab" focusable patterns=[SelectionItem=true] at=(70,93) size=72x24 framework="preck-shell on Iced"
 uia-dump: PASS expect ToolBar "Navigation": name and type as a screen reader pairs them: "Navigation, tool bar"
-uia-dump:      ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(66,119) size=1088x32 framework="preck-shell on Iced"
+uia-dump:      ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(66,127) size=1088x40 framework="preck-shell on Iced"
 uia-dump: PASS expect Button "Back": name and type as a screen reader pairs them: "Back, button"
-uia-dump:      Button "Back" said-as="button" aria-role="button" disabled at=(66,120) size=52x32 framework="preck-shell on Iced"
+uia-dump:      Button "Back" said-as="button" aria-role="button" disabled at=(70,132) size=52x32 framework="preck-shell on Iced"
 uia-dump: PASS expect Button "Forward": name and type as a screen reader pairs them: "Forward, button"
-uia-dump:      Button "Forward" said-as="button" aria-role="button" disabled at=(124,120) size=77x32 framework="preck-shell on Iced"
+uia-dump:      Button "Forward" said-as="button" aria-role="button" disabled at=(136,132) size=77x32 framework="preck-shell on Iced"
 uia-dump: PASS expect Button "Reload": name and type as a screen reader pairs them: "Reload, button"
-uia-dump:      Button "Reload" said-as="button" aria-role="button" patterns=[Invoke] at=(208,120) size=68x32 framework="preck-shell on Iced"
+uia-dump:      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(228,132) size=68x32 framework="preck-shell on Iced"
 uia-dump: PASS expect Edit "Address": name and type as a screen reader pairs them: "Address, edit"
-uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" patterns=[Value="about:blank", Text text="about:blank"] at=(282,119) size=871x32 framework="preck-shell on Iced"
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="about:blank", Text text="about:blank"] at=(310,131) size=839x32 framework="preck-shell on Iced"
 uia-dump: PASS expect Image "Page": name and type as a screen reader pairs them: "Page, image"
-uia-dump:      Image "Page" said-as="image" aria-role="img" at=(66,158) size=1088x718 framework="preck-shell on Iced"
+uia-dump:      Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(70,178) size=1080x694 framework="preck-shell on Iced"
 uia-dump: PASS expect StatusBar "Status": name and type as a screen reader pairs them: "Status, status"
 uia-dump:      StatusBar "Status" said-as="status" aria-role="status" live=polite at=(0,0) size=0x0 framework="preck-shell on Iced"
-uia-dump: invoke "Reload": done
+uia-dump: the keyboard is on: Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(70,178) size=1080x694 framework="preck-shell on Iced"
+uia-dump: window "Preck" of process 7992
+uia-dump: focus "Reload": done
+uia-dump: the keyboard is on: Button "Reload" said-as="button" aria-role="button" focusable HAS-KEYBOARD patterns=[Invoke] at=(228,132) size=68x32 framework="preck-shell on Iced"
+uia-dump: focus "Address": done
+uia-dump: the keyboard is on: Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="about:blank", Text text="about:blank"] at=(310,131) size=839x32 framework="preck-shell on Iced"
+uia-dump: focus "New tab": done
+uia-dump: the keyboard is on: TabItem "New tab" said-as="tab item" aria-role="tab" focusable HAS-KEYBOARD patterns=[SelectionItem=true] at=(70,93) size=72x24 framework="preck-shell on Iced"
+uia-dump: focus "Page": done
+uia-dump: the keyboard is on: Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(70,178) size=1080x694 framework="preck-shell on Iced"
 uia-dump: the tree
-  Window "Preck" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(52,52) size=1116x839 framework="preck-shell on Iced"
+  Window "Preck" said-as="region" aria-role="region" at=(52,52) size=1116x839 framework="preck-shell on Iced"
     TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Preck"] at=(76,55) size=1084x28
       MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(60,60) size=22x22
         MenuItem "System" said-as="menu item" focusable patterns=[Invoke, ExpandCollapse=collapsed] at=(60,60) size=22x22
       Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(1021,53) size=47x30
       Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1068,53) size=46x30
       Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1114,53) size=47x30
-    Tab "Tabs" said-as="tab" aria-role="tablist" at=(66,89) size=72x24 framework="preck-shell on Iced"
-      TabItem "New tab" said-as="tab item" aria-role="tab" patterns=[SelectionItem=true] at=(66,89) size=72x24 framework="preck-shell on Iced"
-    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(66,119) size=1088x32 framework="preck-shell on Iced"
-      Button "Back" said-as="button" aria-role="button" disabled at=(66,120) size=52x32 framework="preck-shell on Iced"
-      Button "Forward" said-as="button" aria-role="button" disabled at=(124,120) size=77x32 framework="preck-shell on Iced"
-      Button "Reload" said-as="button" aria-role="button" patterns=[Invoke] at=(208,120) size=68x32 framework="preck-shell on Iced"
-      Edit "Address" said-as="edit" aria-role="textbox" patterns=[Value="about:blank", Text text="about:blank"] at=(282,119) size=871x32 framework="preck-shell on Iced"
-    Image "Page" said-as="image" aria-role="img" at=(66,158) size=1088x718 framework="preck-shell on Iced"
+    Tab "Tabs" said-as="tab" aria-role="tablist" at=(70,93) size=72x24 framework="preck-shell on Iced"
+      TabItem "New tab" said-as="tab item" aria-role="tab" focusable patterns=[SelectionItem=true] at=(70,93) size=72x24 framework="preck-shell on Iced"
+    ToolBar "Navigation" said-as="tool bar" aria-role="toolbar" at=(66,127) size=1088x40 framework="preck-shell on Iced"
+      Button "Back" said-as="button" aria-role="button" disabled at=(70,132) size=52x32 framework="preck-shell on Iced"
+      Button "Forward" said-as="button" aria-role="button" disabled at=(136,132) size=77x32 framework="preck-shell on Iced"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(228,132) size=68x32 framework="preck-shell on Iced"
+      Edit "Address" said-as="edit" aria-role="textbox" focusable patterns=[Value="about:blank", Text text="about:blank"] at=(310,131) size=839x32 framework="preck-shell on Iced"
+    Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(70,178) size=1080x694 framework="preck-shell on Iced"
     StatusBar "Status" said-as="status" aria-role="status" live=polite at=(0,0) size=0x0 framework="preck-shell on Iced"
+uia-dump: window "Preck" of process 7992
+uia-dump: focus "Reload": done
+uia-dump: the keyboard is on: Button "Reload" said-as="button" aria-role="button" focusable HAS-KEYBOARD patterns=[Invoke] at=(228,132) size=68x32 framework="preck-shell on Iced"
+SendKeys {TAB}
+uia-dump: window "Preck" of process 7992
+uia-dump: the keyboard is on: Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="about:blank", Text text="about:blank"] at=(310,131) size=839x32 framework="preck-shell on Iced"
+SendKeys {TAB}
+uia-dump: window "Preck" of process 7992
+uia-dump: the keyboard is on: Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(70,178) size=1080x694 framework="preck-shell on Iced"
+SendKeys +{TAB}
+uia-dump: window "Preck" of process 7992
+uia-dump: the keyboard is on: Edit "Address" said-as="edit" aria-role="textbox" focusable HAS-KEYBOARD patterns=[Value="about:blank", Text text="about:blank"] at=(310,131) size=839x32 framework="preck-shell on Iced"
+SendKeys {F6}
+uia-dump: window "Preck" of process 7992
+uia-dump: the keyboard is on: Image "Page" said-as="image" aria-role="img" focusable HAS-KEYBOARD at=(70,178) size=1080x694 framework="preck-shell on Iced"
 --- what preck-shell printed
 --- what preck-shell printed as errors
 preck-shell: AccessKit's adapter is attached to the window
 preck-shell: the window's tree was handed to the adapter: Waiting
 preck-shell: an assistive tool asked for the window's tree
 preck-shell: the window's tree was handed to the adapter: Sent
-preck-shell: an assistive tool pressed "navigation.reload"
+preck-shell: an assistive tool moved the keyboard to Button(Reload)
+preck-shell: an assistive tool moved the keyboard to Address
+preck-shell: an assistive tool moved the keyboard to Tab(0)
+preck-shell: an assistive tool moved the keyboard to Page
+preck-shell: an assistive tool moved the keyboard to Button(Reload)
 uia-dump ended with 0
+--- preck-shell --check on the same runner, in the step before (its screenshots are not kept):
+ok: the first page loaded: Page one 0.980915
+ok: the typed address loaded: Page two 0.220411
+ok: back returned to the first page
+ok: forward returned to the second page
+ok: reload ran the page again: Page two 0.151957
+ok: the first page's address, typed again, loaded
+ok: back from the third page: both Back and Forward are possible
+ok: Tab moved the keyboard to the tab
+ok: a screenshot of the window, 1100x800 pixels, is in preck-shell-check-tab.png
+ok: Tab moved the keyboard to the Back button
+ok: a screenshot of the window, 1100x800 pixels, is in preck-shell-check-back.png
+ok: Tab moved the keyboard to the Forward button
+ok: a screenshot of the window, 1100x800 pixels, is in preck-shell-check-forward.png
+ok: Tab moved the keyboard to the Reload button
+ok: a screenshot of the window, 1100x800 pixels, is in preck-shell-check-reload.png
+ok: Tab moved the keyboard to the address field
+ok: a screenshot of the window, 1100x800 pixels, is in preck-shell-check-address.png
+ok: Tab moved the keyboard to the page
+ok: a screenshot of the window, 1100x800 pixels, is in preck-shell-check-page.png
+ok: Shift+Tab moved the keyboard to the address field
+ok: F6 moved the keyboard to the page
+ok: F6 moved the keyboard to the address field
+ok: a screenshot of the window, 1100x800 pixels, is in preck-shell-check.png
+ok: the accessibility tree has a node for each of the 7 controls
+preck-shell: the check passed

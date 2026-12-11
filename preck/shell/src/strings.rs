@@ -27,6 +27,10 @@ pub const RELOAD: &str = "Reload";
 pub const GO: &str = "Go to the typed address";
 pub const FOCUS_ADDRESS: &str = "Go to the address";
 pub const CANCEL: &str = "Put back the address";
+pub const NEXT_CONTROL: &str = "Go to the next control";
+pub const PREVIOUS_CONTROL: &str = "Go to the previous control";
+pub const SWITCH_PANE: &str = "Switch between the interface and the page";
+pub const PRESS_FOCUSED: &str = "Press the button that has the keyboard";
 
 pub const ADDRESS: &str = "Address";
 pub const ADDRESS_PLACEHOLDER: &str = "Type an address, then press Enter";
