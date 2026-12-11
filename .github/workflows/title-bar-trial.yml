@@ -1,0 +1,95 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# A RECORD, NOT A WORKFLOW. GitHub runs only the files in .github/workflows/,
+# so nothing here runs. This is the workflow that ran the trial of issue #80,
+# as it stood on the trial's branch, which was never merged. It builds the
+# probe of docs/design/ux/title-bar/ on Windows, starts it in each of its three
+# modes, and does to its window what a person does to a title bar
+# (trial/drive.ps1). docs/design/ux/title-bar.md says how to run it again.
+
+name: Title bar trial (throwaway)
+
+on:
+  push:
+    branches: [trial/80-title-bar]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: title-bar-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Title bar trial (throwaway)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      PROBE: docs/design/ux/title-bar/probe
+      TRIAL: docs/design/ux/title-bar/trial
+      RESULTS: ${{ github.workspace }}/title-bar-results
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the machine
+        run: |
+          cargo +stable --version
+          [System.Environment]::OSVersion.VersionString
+          "Session: $((Get-Process -Id $PID).SessionId); interactive: $([Environment]::UserInteractive)"
+          Add-Type -AssemblyName System.Windows.Forms
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen
+          "Screen: $($screen.Bounds.Width) x $($screen.Bounds.Height)"
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object ProductName, CurrentBuild, UBR, DisplayVersion | Format-List
+
+      - name: Build the probe
+        run: |
+          cargo +stable build --manifest-path "$env:PROBE/Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+
+      - name: Build the UI Automation client of the browser's own check
+        run: |
+          cargo +stable build --locked -p preck-uia-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+
+      - name: Do to each of the three windows what a person does to a title bar
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:RESULTS | Out-Null
+          $probe = (Resolve-Path "$env:PROBE/target/debug/title-bar-probe.exe").Path
+          $uia = (Resolve-Path 'target/debug/uia-dump.exe').Path
+          foreach ($mode in 'system', 'iced', 'frame') {
+            "=== $mode ==="
+            & "$env:TRIAL/drive.ps1" -Probe $probe -Mode $mode -Out $env:RESULTS -Uia $uia
+            Get-Process -Name title-bar-probe -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+
+      - name: Collect what was printed into one file
+        if: ${{ !cancelled() }}
+        run: |
+          Get-ChildItem $env:RESULTS -Filter '*-drive.txt' | ForEach-Object { "##### $($_.Name)"; Get-Content $_.FullName }
+
+      - name: Keep the pictures, the logs and the probe
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: title-bar-trial
+          path: |
+            title-bar-results
+            docs/design/ux/title-bar/probe/target/debug/title-bar-probe.exe
+          if-no-files-found: error
+          retention-days: 90
