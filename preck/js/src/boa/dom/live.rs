@@ -37,6 +37,34 @@ pub fn live_objects() -> Option<usize> {
     }
 }
 
+/// The number of wrappers (the objects of the engine that [`wrap`](super::wrap) makes) of the
+/// calling thread that have been made and not freed yet, or `None` in a build that does not
+/// count. It is kept where [`live_objects`] is, and for the same reason: a wrapper that is never
+/// freed is a leak.
+#[must_use]
+pub fn live_wrappers() -> Option<usize> {
+    #[cfg(any(debug_assertions, feature = "dom-live-count"))]
+    {
+        Some(counted::wrappers())
+    }
+    #[cfg(not(any(debug_assertions, feature = "dom-live-count")))]
+    {
+        None
+    }
+}
+
+/// Counts a wrapper as made. Used by the data of a wrapper.
+pub(super) fn wrapper_made() {
+    #[cfg(any(debug_assertions, feature = "dom-live-count"))]
+    counted::wrapper_made();
+}
+
+/// Counts a wrapper as freed. Used by the data of a wrapper, in its `Drop`.
+pub(super) fn wrapper_freed() {
+    #[cfg(any(debug_assertions, feature = "dom-live-count"))]
+    counted::wrapper_freed();
+}
+
 /// Puts `value` into the collector, as the one allocation of a DOM object, and counts it where
 /// the build counts.
 #[cfg(any(debug_assertions, feature = "dom-live-count"))]
@@ -65,9 +93,22 @@ mod counted {
     // A number with no destructor, so it can be read and written at any point in the life of
     // the thread, also while the collector frees what is left as the thread ends.
     thread_local!(static LIVE: Cell<usize> = const { Cell::new(0) });
+    thread_local!(static WRAPPERS: Cell<usize> = const { Cell::new(0) });
 
     pub(super) fn live() -> usize {
         LIVE.get()
+    }
+
+    pub(super) fn wrappers() -> usize {
+        WRAPPERS.get()
+    }
+
+    pub(super) fn wrapper_made() {
+        WRAPPERS.set(WRAPPERS.get() + 1);
+    }
+
+    pub(super) fn wrapper_freed() {
+        WRAPPERS.set(WRAPPERS.get().saturating_sub(1));
     }
 
     /// The value of a counted allocation. It is the value and nothing else, so a handle to the
