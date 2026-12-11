@@ -23,7 +23,9 @@ on:
         type: string
 
 # The one permission that this workflow needs more than the others: to attach files to
-# a release. Nothing else is granted.
+# a release. Nothing else is granted. The token is given (as GH_TOKEN) only to the two
+# steps that run `gh`, never to the steps that run the build, whose scripts and build
+# scripts come from the tag and its dependencies.
 permissions:
   contents: write
 
@@ -49,7 +51,6 @@ jobs:
       # The runner's own LLVM (20.1), the version Servo's workflows install.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
-      GH_TOKEN: ${{ github.token }}
     defaults:
       run:
         shell: pwsh
@@ -60,6 +61,7 @@ jobs:
       # and never written into a command.
       - name: Read the tag and check that its release exists
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG_GIVEN: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -253,6 +255,8 @@ jobs:
       # failure (or for the same tag a second time) leaves one zip and one checksum, from
       # the same run.
       - name: Attach the zip and the SHA-256 file to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'release-files'
