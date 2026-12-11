@@ -16,10 +16,14 @@
 //!
 //! A refusal at compile time can only be seen by compiling something, so each test runs `rustc`
 //! on a small program, against the crates as Cargo built them for this test: the macros, `js` and
-//! `preck_dom_check`. Where those are, Cargo is asked, through the JSON messages of `cargo
-//! build`; the test does not look into the target directory itself. `cargo test` has built the
-//! library with the same profile and features just before, so that call compiles nothing. Run
-//! with `-- --nocapture` to see what `rustc` said.
+//! `preck_dom_check`. Where those are, Cargo is asked, through the JSON messages of `cargo test
+//! --no-run`, and the test does not look into the target directory itself. The call has exactly
+//! the packages, features and targets of the `cargo test` that is running this test (they are in
+//! `OUTER`, and must be kept in step with `.github/workflows/build-linux.yml`), so Cargo finds
+//! every unit built already and compiles nothing. A call with other packages or targets, such as
+//! `cargo build -p preck-dom-check --lib`, unifies the features of the dependencies differently
+//! and so builds them again: on SpiderMonkey that took ten minutes in CI. Run with
+//! `-- --nocapture` to see what `rustc` said.
 
 use std::collections::HashMap;
 use std::fs;
@@ -109,32 +113,43 @@ fn built_from(messages: &str) -> Built {
     }
 }
 
-/// Has Cargo build the crates and say where they are; once for all tests.
+/// The packages and features of the `cargo test` that runs this test, as the workflow and
+/// `docs/checks.md` write them. They are the whole of what makes the call in `built` find every
+/// unit built already: another set unifies the features of the dependencies differently, and
+/// builds them again.
+#[cfg(feature = "boa")]
+const OUTER: [&str; 9] = [
+    "--package",
+    "preck-js",
+    "--package",
+    "preck-js-check",
+    "--package",
+    "preck-dom-check",
+    "--no-default-features",
+    "--features",
+    "boa",
+];
+#[cfg(not(feature = "boa"))]
+const OUTER: [&str; 4] = ["--package", "preck-js-check", "--package", "preck-dom-check"];
+
+/// Has Cargo say where the crates are; once for all tests.
 ///
-/// The profile is `test` and the features are those of this test, so that it is the build that
-/// `cargo test` made before it started this test.
+/// `cargo test --no-run` with the arguments of `OUTER` makes the same units as the run that is
+/// running this test, finds them built, and prints one message for each. It builds nothing.
 fn built() -> &'static Built {
     static BUILT: OnceLock<Built> = OnceLock::new();
     BUILT.get_or_init(|| {
         let mut cargo = Command::new(env!("CARGO"));
         cargo
-            .args(["build", "--locked", "--profile", "test"])
-            .args([
-                "--package",
-                "preck-dom-check",
-                "--lib",
-                "--message-format=json",
-            ]);
-        if cfg!(feature = "boa") {
-            cargo.args(["--no-default-features", "--features", "boa"]);
-        }
+            .args(["test", "--locked", "--no-run", "--message-format=json"])
+            .args(OUTER);
         let output = cargo
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .output()
             .expect("cargo runs");
         assert!(
             output.status.success(),
-            "cargo could not build preck-dom-check:\n{}",
+            "cargo could not find the crates of preck-dom-check:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
         let built = built_from(&String::from_utf8_lossy(&output.stdout));

@@ -205,6 +205,8 @@ jobs:
 
       # The test suite of issue #39 (docs/design/boa-swap/stand-in-slice-1.md): the same source,
       # built and run once with each JavaScript engine. `./mach test-unit` does not cover it.
+      # The packages and features of both steps are repeated in `OUTER` of
+      # preck/dom-check/tests/compile_fail.rs; change them together.
       - name: JavaScript engine tests with SpiderMonkey (cargo test)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
