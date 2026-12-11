@@ -18,11 +18,24 @@ publish = false
 name = "preck_process"
 path = "src/lib.rs"
 
+[features]
+# Set by an engine that makes machine code at run time (SpiderMonkey with its JIT), so that the
+# Linux lockdown does not ban new machine code (PR_SET_MDWE) in a child that could not run under
+# the ban. Servo's `js_jit` turns it on. Without it the ban is on.
+engine-makes-machine-code = []
+
 # The child that the tests start. It stands in for servoshell: a program that the embedder names
 # (gap G14 of docs/design/process-split.md) and that calls `preck_process::enter_with` at once.
 [[bin]]
 name = "preck-process-test-child"
 path = "test-support/child.rs"
+test = false
+
+# The child of the Linux lockdown's tests (issue #92): it enters the lockdown, then tries to open a
+# file, make sockets, start a program and map executable memory, and reports what came back.
+[[bin]]
+name = "preck-process-lockdown-child"
+path = "test-support/lockdown_child.rs"
 test = false
 
 [dependencies]
@@ -32,6 +45,9 @@ serde = { workspace = true, features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
+# The system call filter of the Linux test lockdown (issue #92). Pure Rust: it compiles the filter
+# itself and needs no C library. Its only dependency is `libc`.
+seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

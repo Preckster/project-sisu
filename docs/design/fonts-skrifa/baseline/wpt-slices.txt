@@ -21,3 +21,10 @@ freetype run 2 A: 248 s, ended 2026-12-10 22:49
 freetype run 2 B: 150 s, ended 2026-12-10 23:16
 skrifa    run 2 A: 259 s, ended 2026-12-10 23:52
 skrifa    run 2 B: 137 s, ended 2026-12-11 00:11
+Step 3 (issue #105), commit 7a9a5cbecedd0aabe82d6616a2f4d649327124dc; slices as above, one after the other, with other jobs taking the lock in between.
+skrifa default run 1 A: 261 s, ended 2026-12-11 03:47
+skrifa default run 1 B: 154 s, ended 2026-12-11 04:15
+freetype fall-back  A: 267 s, ended 2026-12-11 04:27
+freetype fall-back  B: 154 s, ended 2026-12-11 04:41
+skrifa default run 2 A: 242 s, ended 2026-12-11 05:04
+skrifa default run 2 B: 175 s, ended 2026-12-11 05:24

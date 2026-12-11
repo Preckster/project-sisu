@@ -114,6 +114,23 @@ impl<T: DomStruct> Dom<T> {
 }
 
 impl<T: Trace + 'static> Dom<T> {
+    /// The handle as one to another type, with no check.
+    ///
+    /// This is for `js::dom`'s own code, which reads a handle to any DOM object as a handle to
+    /// the `Reflector` that the object starts with, and back (`DomObject`).
+    ///
+    /// # Safety
+    /// The object must be a `P` or start with one (a `P` at offset 0), and `P` must be aligned
+    /// to 16 at most, so that the value is at the same place in the allocation under either
+    /// type.
+    pub(super) unsafe fn cast_unchecked<P: Trace + 'static>(this: Dom<T>) -> Dom<P> {
+        let Dom { handle } = this;
+        // SAFETY: as for the caller.
+        Dom {
+            handle: unsafe { Gc::cast_unchecked::<P>(handle) },
+        }
+    }
+
     /// The address of the object. It does not move for as long as it is alive.
     pub fn as_ptr(&self) -> *const T {
         ptr::from_ref::<T>(&self.handle)

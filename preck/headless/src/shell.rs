@@ -59,6 +59,11 @@ pub struct ShellOptions {
     /// not in threads of the one servoshell process. On by default; `--single-process` turns it
     /// off.
     pub multiprocess: bool,
+    /// Ask for the test lockdown of content processes (servoshell's `--sandbox`, issue #92). On
+    /// Linux a content process then cannot open files, make sockets or start programs, and its
+    /// standard error, which is servoshell's log, says what it asked for. It needs
+    /// `multiprocess`. Off by default.
+    pub sandbox: bool,
 }
 
 impl Default for ShellOptions {
@@ -71,6 +76,7 @@ impl Default for ShellOptions {
             listen: IpAddr::V4(Ipv4Addr::LOCALHOST),
             start_timeout: Duration::from_secs(60),
             multiprocess: true,
+            sandbox: false,
         }
     }
 }
@@ -81,6 +87,7 @@ pub struct Shell {
     port: u16,
     listen: IpAddr,
     multiprocess: bool,
+    sandbox: bool,
     log_path: PathBuf,
     _scratch: TempDir,
 }
@@ -137,6 +144,9 @@ impl Shell {
         if options.multiprocess {
             command.arg("--multiprocess");
         }
+        if options.sandbox {
+            command.arg("--sandbox");
+        }
         command
             .arg("about:blank")
             .env("HOME", dir_of("home"))
@@ -160,6 +170,7 @@ impl Shell {
             port,
             listen: options.listen,
             multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             log_path,
             _scratch: scratch,
         };
@@ -312,6 +323,30 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         self.kill();
+        self.report_refusals();
+    }
+}
+
+impl Shell {
+    /// With the test lockdown on, say on standard error what it refused in this run: the lines of
+    /// the log that begin with `preck-lockdown:`, and the panics that followed, since a refusal
+    /// that the engine does not expect usually ends in one. They are the work list of issues #93
+    /// and #94 (docs/design/process-lockdown-linux.md), so they must not be lost with the profile.
+    fn report_refusals(&self) {
+        if !self.sandbox {
+            return;
+        }
+        let text = fs::read_to_string(&self.log_path).unwrap_or_default();
+        // With PRECK_LOCKDOWN_STACKS set, the child also writes the stack of each refusal, one
+        // frame to a line, ending in the address in brackets.
+        let stacks = std::env::var_os("PRECK_LOCKDOWN_STACKS").is_some_and(|value| value != "0");
+        for line in text.lines().filter(|line| {
+            line.starts_with("preck-lockdown:") ||
+                line.contains("panicked at") ||
+                (stacks && line.contains(" [0x"))
+        }) {
+            eprintln!("servoshell log: {line}");
+        }
     }
 }
 

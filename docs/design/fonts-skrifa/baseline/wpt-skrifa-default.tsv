@@ -1,0 +1,20 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Web platform tests of the text directories, Skrifa as the default (./mach build), run 1.
+# Commit 7a9a5cbecedd0aabe82d6616a2f4d649327124dc (the code of the pull request for issue #105, on dev 181627de), debug build of servoshell.
+# Tests chosen by tests/wpt/include.ini (4,847 test ids); the directories were named on the command line, which also runs 280 more in css/css-inline, left out here.
+# Columns: see the docstring of docs/design/boa-swap/measure/wpt_summary.py, and baseline/README.md.
+# Made with: python3 docs/design/boa-swap/measure/wpt_summary.py --depth 2 --only <ids> <the logs of the slices>
+directory	tests	passed	subtests	sub_passed	timeout	crash	seconds
+css/WOFF2	298	292	0	0	0	0	166
+css/css-font-loading	39	26	250	184	1	1	23
+css/css-fonts	579	362	8706	5999	4	0	265
+css/css-inline	172	96	611	338	0	0	57
+css/css-text	2089	1456	4853	3510	1	0	668
+css/css-text-decor	396	179	1376	940	0	0	120
+css/css-writing-modes	1274	600	419	259	0	1	382
+TOTAL	4847	3011	16215	11230	6	2	1682

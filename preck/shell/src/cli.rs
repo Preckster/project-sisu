@@ -18,11 +18,14 @@ ADDRESS is a web address, or the path of a file. With none, the window opens on 
 
 Options:
   --check              Run the self-check: load two test pages, type the address of the second,
-                       go back, go forward and reload, and compare what the engine reports with
-                       what each step should cause. Prints one line per step. Exit code 0: every
-                       step did what it should; 1: one did not, or the check timed out.
+                       go back, go forward and reload, then press Tab through every control
+                       and F6 between the interface and the page, and compare what the engine
+                       and the window report with what each step should cause. Prints one line
+                       per step. Exit code 0: every step did what it should; 1: one did not, or
+                       the check timed out.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
-                       --check: once the check has finished).
+                       --check: once the check has finished, and also one PNG for each control
+                       that has the keyboard, named for it: shell.png gives shell-back.png).
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --size WxH           The size of the window in logical pixels. Default 1100x800.

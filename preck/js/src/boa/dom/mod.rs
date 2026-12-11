@@ -71,20 +71,44 @@
 //! `Gc::from_ref` exists on 64-bit targets only (on a 32-bit target the place of the value in
 //! its allocation depends on its alignment), and so does this module.
 //!
+//! # Wrappers, worlds and the reflector (issue 9)
+//!
+//! A DOM object starts with a [`Reflector`], which holds the object's wrappers: the page world's
+//! in a slot of its own, made when the object is reflected ([`MaybeUnreflectedDom`], decision
+//! D4), and the other worlds' in a small table, made when a script in that world first asks.
+//! A world is a realm with a number and a table of prototypes in its host data
+//! ([`install_world`]); [`wrap`] gives the wrapper for the world of the current realm. A wrapper
+//! holds a handle to the DOM object and the realm it was made in; the DOM object holds its
+//! wrappers. The design is in `docs/design/boa-swap/dom-wrappers.md`.
+//!
 //! # What is not here yet
 //!
-//! Wrappers, worlds and the `Reflector` are issue 9. The cells that DOM objects keep handles in
-//! (`MutNullableDom`, `DomRefCell`) and `UnrootedDom` are issue 11, weak references issue 12,
-//! `Trusted` issue 13. (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`, issue 10, are in
-//! `macros.rs` and in `js::custom_trace!`.)
+//! The cells that DOM objects keep handles in (`MutNullableDom`, `DomRefCell`) and `UnrootedDom`
+//! are issue 11, weak references issue 12, `Trusted` issue 13. (`#[dom_struct]` and
+//! `JSTraceable` on Boa's `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
 
 mod handle;
 mod inherit;
 mod live;
 mod macros;
+mod reflector;
 mod slice;
+mod world;
+mod wrap;
 
 pub use self::handle::{Dom, DomRoot, MAX_ALIGN};
 pub use self::inherit::{DomStruct, Inherits};
-pub use self::live::live_objects;
+pub use self::live::{live_objects, live_wrappers};
+pub use self::reflector::{
+    AssociatedMemory, AssociatedMemorySize, DomObject, HasPrototype, PAGE_WORLD,
+    PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
+};
 pub use self::slice::{DomSlice, RefSlice};
+pub use self::world::{
+    ContextAccess, install_world, set_world_document, set_world_prototype, world_document,
+    world_number, world_prototype,
+};
+pub use self::wrap::{
+    MaybeUnreflectedDom, reflect_dom_object, unwrap_dom, unwrap_dom_value, wrap, wrap_object,
+    wrapper_realm, wrapper_world,
+};
