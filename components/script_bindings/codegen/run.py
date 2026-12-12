@@ -43,8 +43,8 @@ def main() -> None:
     # Do not ascend above the target dir, because it may not be called target
     # or even have a parent (see CARGO_TARGET_DIR).
     doc_servo = os.path.join(out_dir, "..", "..", "..", "..", "doc")
-    webidls_dir = os.path.join(SCRIPT_BINDINGS_ROOT, "webidls")
-    config_file = "Bindings.conf"
+    webidls_dir = args.webidls
+    config_file = args.conf
 
     import WebIDL
     from backend import for_engine
@@ -53,6 +53,10 @@ def main() -> None:
 
     parser = WebIDL.Parser(make_dir(os.path.join(out_dir, "cache")))
     webidls = [name for name in os.listdir(webidls_dir) if name.endswith(".webidl")]
+    if args.sort_webidls:
+        # The order of a directory differs between file systems, and the order that the files are parsed in
+        # changes the output (members of partial interfaces). The tests need an output that does not.
+        webidls.sort()
     for webidl in webidls:
         filename = os.path.join(webidls_dir, webidl)
         with open(filename, "r", encoding="utf-8") as f:
@@ -157,7 +161,22 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--engine", choices=ENGINES, default="spidermonkey", help="the JavaScript engine the glue is written for"
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--webidls", default=os.path.join(SCRIPT_BINDINGS_ROOT, "webidls"), help="the directory of the .webidl files"
+    )
+    parser.add_argument(
+        "--conf", default=os.path.join(SCRIPT_PATH, "Bindings.conf"), help="the configuration file of the interfaces"
+    )
+    parser.add_argument(
+        "--sort-webidls",
+        action="store_true",
+        help="read the .webidl files in the order of their names, not the order of the directory",
+    )
+    args = parser.parse_args()
+    # The generator changes to its own directory, so the paths must not depend on where it was started.
+    for name in ("css_properties_json", "out_dir", "webidls", "conf"):
+        setattr(args, name, os.path.join(os.getcwd(), getattr(args, name)))
+    return args
 
 
 def make_dir(path: str)-> str:
