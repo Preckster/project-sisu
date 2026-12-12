@@ -44,14 +44,16 @@
 use std::collections::HashMap;
 
 use accesskit::{
-    Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, TreeId, TreeInfo,
-    TreeUpdate,
+    Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled, TreeId,
+    TreeInfo, TreeUpdate,
 };
 
 use crate::commands::Command;
 use crate::field::{self, Caret};
 use crate::focus::Focus;
-use crate::strings::{self, Control};
+use crate::panel::{Control, Panel, Row, View};
+use crate::site_button::Button;
+use crate::strings::{self, Control as Kind};
 
 /// The window itself: the root of the tree.
 pub const WINDOW: NodeId = NodeId(1);
@@ -61,7 +63,10 @@ pub const BACK: NodeId = NodeId(10);
 pub const FORWARD: NodeId = NodeId(11);
 pub const RELOAD: NodeId = NodeId(12);
 pub const ADDRESS: NodeId = NodeId(13);
-pub const NOT_SECURE: NodeId = NodeId(14);
+/// The site button, at the left end of the address field (`docs/design/ux/site-button.md`, rule
+/// SB1): its name, its description and whether its panel is open are all that is said of it. The
+/// words "Not secure" and the number beside its shape are part of it (rule SA3), not nodes.
+pub const SITE_BUTTON: NodeId = NodeId(14);
 /// The area of the window where the page is: a group named "Page". The page's own tree hangs
 /// below it, at [`PAGE_GRAFT`], when there is one.
 pub const PAGE: NodeId = NodeId(30);
@@ -73,6 +78,18 @@ pub const PAGE_HOLDER: NodeId = NodeId(31);
 pub const PAGE_GRAFT: NodeId = NodeId(32);
 pub const STATUS: NodeId = NodeId(40);
 pub const STATUS_TEXT: NodeId = NodeId(41);
+/// The panel of the site button, and the heading in it that has the keyboard when it opens (rules
+/// SA4 and SK1).
+pub const PANEL: NodeId = NodeId(50);
+pub const PANEL_HEADING: NodeId = NodeId(51);
+/// The nodes of the panel's controls: one for each [`Control`], so that a request from an
+/// assistive tool names the control whatever the panel shows now.
+const PANEL_CONTROL: u64 = 3000;
+/// The rows of the list behind "Show" are the controls `Site(index)`, from this one on.
+const PANEL_SITE: u64 = 3100;
+/// The other nodes of the panel (its text, its groups, the addresses of the list) are numbered
+/// from this one, in the order they are drawn.
+const PANEL_OTHER: u64 = 5000;
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
 pub const TAB_FIRST: u64 = 100;
 /// The text of the address field is in nodes of its own, from this one on: one for every
@@ -88,8 +105,43 @@ pub fn node_of(focus: Focus) -> NodeId {
     match focus {
         Focus::Tab(index) => NodeId(TAB_FIRST + index as u64),
         Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
+        Focus::Site => SITE_BUTTON,
         Focus::Address => ADDRESS,
         Focus::Page | Focus::Stop(_) => PAGE,
+        Focus::Heading => PANEL_HEADING,
+        Focus::Panel(control) => control_node(control),
+    }
+}
+
+/// The node of a control of the panel.
+pub fn control_node(control: Control) -> NodeId {
+    NodeId(match control {
+        Control::Switch => PANEL_CONTROL,
+        Control::Show => PANEL_CONTROL + 1,
+        Control::Reload => PANEL_CONTROL + 2,
+        Control::StepOne => PANEL_CONTROL + 3,
+        Control::Back => PANEL_CONTROL + 4,
+        Control::CopyList => PANEL_CONTROL + 5,
+        Control::UpdateList => PANEL_CONTROL + 6,
+        Control::Site(index) => PANEL_SITE + index as u64,
+    })
+}
+
+/// The control of the panel that a node stands for, if it is one.
+pub fn control_of(node: NodeId) -> Option<Control> {
+    let id = node.0;
+    if (PANEL_SITE..PANEL_OTHER).contains(&id) {
+        return Some(Control::Site(usize::try_from(id - PANEL_SITE).ok()?));
+    }
+    match id.checked_sub(PANEL_CONTROL)? {
+        0 => Some(Control::Switch),
+        1 => Some(Control::Show),
+        2 => Some(Control::Reload),
+        3 => Some(Control::StepOne),
+        4 => Some(Control::Back),
+        5 => Some(Control::CopyList),
+        6 => Some(Control::UpdateList),
+        _ => None,
     }
 }
 
@@ -100,8 +152,17 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     if node == ADDRESS {
         return Some(Focus::Address);
     }
+    if node == SITE_BUTTON {
+        return Some(Focus::Site);
+    }
     if node == PAGE {
         return Some(Focus::Page);
+    }
+    if node == PANEL_HEADING {
+        return Some(Focus::Heading);
+    }
+    if let Some(control) = control_of(node) {
+        return Some(Focus::Panel(control));
     }
     if let Some(command) = command_of(node) {
         return Some(Focus::Button(command));
@@ -117,8 +178,9 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
 pub const BUTTONS: [Command; 3] = [Command::Back, Command::Forward, Command::Reload];
 
 /// The node of the button that sends a command. A command with no button of its own (it is a
-/// key, or the address field's) has none. The match is complete on purpose: a command that is
-/// added must be given a place here, or the program does not compile.
+/// key, or the address field's, or the site button's, which has a node of its own) has none. The
+/// match is complete on purpose: a command that is added must be given a place here, or the
+/// program does not compile.
 pub fn button_node(command: Command) -> Option<NodeId> {
     match command {
         Command::Back => Some(BACK),
@@ -130,7 +192,9 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::NextControl |
         Command::PreviousControl |
         Command::SwitchPane |
-        Command::PressFocused => None,
+        Command::PressFocused |
+        Command::ShowSiteInformation |
+        Command::ToggleBlocking => None,
     }
 }
 
@@ -149,11 +213,16 @@ pub enum Part {
     Toolbar,
     /// A button of the toolbar.
     Button(Command),
+    /// The site button, the number and the words beside its shape included.
+    Site,
     Address,
-    NotSecure,
     Page,
     /// The panel over the page's corner. It is there only while it has something to say.
     Status,
+    /// The panel of the site button, its heading, and a control of it.
+    Panel,
+    PanelHeading,
+    PanelControl(Control),
 }
 
 /// Where the parts are, in Iced's logical pixels from the top left of the window's content.
@@ -204,8 +273,11 @@ pub struct State {
     /// has asked its field. It is a count of characters as `field.rs` counts them, and is kept
     /// inside the address when the tree is made.
     pub caret: Option<Caret>,
-    /// Whether the address is one that is not encrypted, and the window says so.
-    pub not_secure: bool,
+    /// What the site button shows and says: its shape, the number and the words beside it, and
+    /// its description.
+    pub site: Button,
+    /// The panel of the site button, while it is open.
+    pub panel: Option<Panel>,
     /// What the panel over the page says, if it is shown.
     pub status: Option<String>,
     /// How many stops the page has when it is one of the window's own pages (`start_page.rs`):
@@ -232,7 +304,9 @@ impl State {
             Command::NextControl |
             Command::PreviousControl |
             Command::SwitchPane |
-            Command::PressFocused => false,
+            Command::PressFocused |
+            Command::ShowSiteInformation |
+            Command::ToggleBlocking => false,
         }
     }
 }
@@ -252,7 +326,7 @@ pub fn role_of(role: strings::Role) -> Role {
 fn role_named(name: &str) -> Role {
     strings::CONTROLS
         .iter()
-        .find(|control: &&Control| control.name == name)
+        .find(|control: &&Kind| control.name == name)
         .map_or(Role::GenericContainer, |control| role_of(control.role))
 }
 
@@ -268,7 +342,11 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if layout.scale != 1.0 {
         window.set_transform(Affine::scale(layout.scale));
     }
-    window.set_children(vec![TAB_LIST, TOOLBAR, PAGE, STATUS]);
+    let mut window_children = vec![TAB_LIST, TOOLBAR, PAGE, STATUS];
+    if state.panel.is_some() {
+        window_children.push(PANEL);
+    }
+    window.set_children(window_children);
     let mut nodes = vec![(WINDOW, window)];
 
     // The row of tabs. The name of each tab is the words drawn on it.
@@ -297,18 +375,16 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         nodes.push((id, tab));
     }
 
-    // The toolbar: the buttons, the address field and, when it applies, the warning.
+    // The toolbar: the buttons, then the site button, then the address field (rule SB1 and the
+    // order of section 9.1).
     let mut toolbar = Node::new(Role::Toolbar);
     toolbar.set_label(strings::NAVIGATION);
     set_bounds(&mut toolbar, layout, Part::Toolbar);
-    let mut toolbar_children: Vec<NodeId> = BUTTONS
+    let toolbar_children: Vec<NodeId> = BUTTONS
         .into_iter()
         .filter_map(button_node)
-        .chain([ADDRESS])
+        .chain([SITE_BUTTON, ADDRESS])
         .collect();
-    if state.not_secure {
-        toolbar_children.push(NOT_SECURE);
-    }
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
 
@@ -329,6 +405,22 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         }
         nodes.push((id, button));
     }
+
+    // The site button (rules SA1 and SA3). Its name never changes; what it knows is in its
+    // description, and the number and the words beside its shape are in the description and in
+    // no node of their own. It says whether its panel is open.
+    let mut site = Node::new(Role::Button);
+    site.set_label(strings::BUTTON_NAME);
+    if !state.site.description.is_empty() {
+        site.set_description(state.site.description.clone());
+    }
+    site.set_expanded(state.panel.is_some());
+    site.add_action(Action::Expand);
+    site.add_action(Action::Collapse);
+    site.add_action(Action::Click);
+    site.add_action(Action::Focus);
+    set_bounds(&mut site, layout, Part::Site);
+    nodes.push((SITE_BUTTON, site));
 
     // The address field: its value, its text, the caret and the selection, and what a screen
     // reader may do to it. It can take the keyboard, have its whole value replaced (as a person
@@ -361,13 +453,6 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         // field.
         set_bounds(&mut run, layout, Part::Address);
         nodes.push((NodeId(ADDRESS_TEXT + index as u64), run));
-    }
-
-    if state.not_secure {
-        let mut warning = Node::new(Role::Label);
-        warning.set_value(strings::NOT_SECURE);
-        set_bounds(&mut warning, layout, Part::NotSecure);
-        nodes.push((NOT_SECURE, warning));
     }
 
     // The page. A group named for what it is, with nothing in it until an assistive tool has
@@ -411,6 +496,10 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         None => nodes.push((STATUS, status)),
     }
 
+    if let Some(panel) = &state.panel {
+        panel_nodes(panel, layout, &mut nodes);
+    }
+
     TreeUpdate {
         nodes,
         tree: Some(TreeInfo {
@@ -425,6 +514,133 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         // is how a reader finds it on the node of the page that has it.
         focus: keyboard_node(state),
     }
+}
+
+/// The nodes of the panel of the site button (rules SA4, SA5, SA8 and SA9): a dialog named "Site
+/// information", whose description is the first line about the connection and the sentence about
+/// blocking; the heading, which has the keyboard when the panel opens; and a group for each
+/// section, named as the specification names them. The rows are made from the same data the
+/// window draws them from, so that what is drawn and what is said cannot differ.
+fn panel_nodes(panel: &Panel, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let mut next = PANEL_OTHER;
+    let mut fresh = || {
+        next += 1;
+        NodeId(next)
+    };
+
+    let mut dialog = Node::new(Role::Dialog);
+    dialog.set_label(strings::BUTTON_NAME);
+    dialog.set_description(panel.description.clone());
+    set_bounds(&mut dialog, layout, Part::Panel);
+    let mut children = vec![PANEL_HEADING];
+
+    // Rule SK1: the heading is where the keyboard is when the panel opens, and where a screen
+    // reader should start reading. It is not a control, and it can take the keyboard.
+    let mut heading = Node::new(Role::Heading);
+    heading.set_label(panel.heading.clone());
+    heading.set_level(1);
+    heading.add_action(Action::Focus);
+    set_bounds(&mut heading, layout, Part::PanelHeading);
+    nodes.push((PANEL_HEADING, heading));
+    for line in &panel.under_heading {
+        let id = fresh();
+        let mut text = Node::new(Role::Label);
+        text.set_value(line.clone());
+        set_bounds(&mut text, layout, Part::Panel);
+        nodes.push((id, text));
+        children.push(id);
+    }
+
+    for section in &panel.sections {
+        let group_id = fresh();
+        // Rule SA9: the list behind "Show" is a list; every other section is a group.
+        let mut group = Node::new(match panel.view {
+            View::List => Role::List,
+            View::Main => Role::Group,
+        });
+        group.set_label(section.name.clone());
+        if let Some(description) = &section.description {
+            group.set_description(description.clone());
+        }
+        set_bounds(&mut group, layout, Part::Panel);
+        let mut rows = Vec::new();
+        for row in &section.rows {
+            let (id, node) = match row {
+                Row::Text(text) => {
+                    let mut node = Node::new(Role::Label);
+                    node.set_value(text.clone());
+                    set_bounds(&mut node, layout, Part::Panel);
+                    (fresh(), node)
+                },
+                Row::Title(title) => {
+                    let mut node = Node::new(Role::Heading);
+                    node.set_label(title.clone());
+                    node.set_level(2);
+                    set_bounds(&mut node, layout, Part::Panel);
+                    (fresh(), node)
+                },
+                Row::Switch {
+                    label,
+                    on,
+                    description,
+                } => {
+                    // Rule SA8: the switch has its own type, the name never changes, and its
+                    // state is on or off. The words drawn in it are its state, not its name.
+                    let mut node = Node::new(Role::Switch);
+                    node.set_label(*label);
+                    node.set_description(description.clone());
+                    node.set_toggled(Toggled::from(*on));
+                    node.add_action(Action::Click);
+                    node.add_action(Action::Focus);
+                    set_bounds(&mut node, layout, Part::PanelControl(Control::Switch));
+                    (control_node(Control::Switch), node)
+                },
+                Row::Button {
+                    control,
+                    name,
+                    description,
+                    expanded,
+                    ..
+                } => {
+                    let mut node = Node::new(Role::Button);
+                    node.set_label(name.clone());
+                    if let Some(description) = description {
+                        node.set_description(description.clone());
+                    }
+                    if let Some(expanded) = expanded {
+                        node.set_expanded(*expanded);
+                        node.add_action(Action::Expand);
+                        node.add_action(Action::Collapse);
+                    }
+                    node.add_action(Action::Click);
+                    node.add_action(Action::Focus);
+                    set_bounds(&mut node, layout, Part::PanelControl(*control));
+                    (control_node(*control), node)
+                },
+                Row::Address {
+                    kind,
+                    address,
+                    times,
+                } => {
+                    let mut node = Node::new(Role::ListItem);
+                    let mut name = format!("{kind}, {address}");
+                    if let Some(times) = times {
+                        name.push_str(&format!(", {times}"));
+                    }
+                    node.set_label(name);
+                    set_bounds(&mut node, layout, Part::Panel);
+                    (fresh(), node)
+                },
+            };
+            rows.push(id);
+            nodes.push((id, node));
+        }
+        group.set_children(rows);
+        nodes.push((group_id, group));
+        children.push(group_id);
+    }
+    dialog.set_children(children);
+    nodes.push((PANEL, dialog));
 }
 
 /// The node that has the keyboard in the window's tree: the control's own, or, when the page has
@@ -578,6 +794,9 @@ mod tests {
     use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 
     use super::*;
+    use crate::panel::Facts;
+    use crate::site::Connection;
+    use crate::site_button::Blocking;
 
     struct NoChanges;
 
@@ -598,7 +817,8 @@ mod tests {
             can_reload: true,
             address: "http://example.org/".to_owned(),
             caret: None,
-            not_secure: true,
+            site: crate::site_button::button(Connection::NotEncrypted, Some(Blocking::On), 3),
+            panel: None,
             status: Some("Loading...".to_owned()),
             page_stops: 0,
             focus: Focus::Page,
@@ -622,8 +842,8 @@ mod tests {
                     Part::Button(Command::Reload),
                     rect(146.0, 40.0, 210.0, 72.0),
                 ),
-                (Part::Address, rect(216.0, 40.0, 780.0, 72.0)),
-                (Part::NotSecure, rect(786.0, 46.0, 890.0, 66.0)),
+                (Part::Site, rect(216.0, 40.0, 340.0, 72.0)),
+                (Part::Address, rect(346.0, 40.0, 780.0, 72.0)),
                 (Part::Page, rect(6.0, 82.0, 900.0, 600.0)),
                 (Part::Status, rect(12.0, 560.0, 200.0, 590.0)),
             ]),
@@ -716,7 +936,8 @@ mod tests {
 
     #[test]
     fn every_command_has_a_button_or_says_it_has_none() {
-        // The commands with no button are the keys and the address field's own Enter.
+        // The commands with no button of the toolbar are the keys, the address field's own Enter,
+        // and the two of the site button, which has a node of its own.
         let without: Vec<Command> = Command::ALL
             .into_iter()
             .filter(|command| button_node(*command).is_none())
@@ -730,7 +951,9 @@ mod tests {
                 Command::NextControl,
                 Command::PreviousControl,
                 Command::SwitchPane,
-                Command::PressFocused
+                Command::PressFocused,
+                Command::ShowSiteInformation,
+                Command::ToggleBlocking
             ]
         );
         for command in Command::ALL {
@@ -808,16 +1031,194 @@ mod tests {
         assert!(node(RELOAD).data().supports_action(Action::Click));
     }
 
+    /// The node of the update with this role and name.
+    fn node_named<'a>(update: &'a TreeUpdate, role: Role, name: &str) -> &'a Node {
+        &update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(name))
+            .unwrap_or_else(|| panic!("no {role:?} named {name:?}\n{}", outline(update)))
+            .1
+    }
+
+    fn open_panel(state: &mut State, view: View, count: u32) {
+        let page = Facts {
+            address: "https://www.example.org/guide/start",
+            connection: Connection::Encrypted,
+            blocking: Some(Blocking::On),
+            count,
+            waiting: None,
+            view,
+            list: None,
+            open: &[],
+        };
+        state.panel = Some(Panel::new(&page));
+    }
+
     #[test]
-    fn the_warning_is_there_only_when_the_address_is_not_secure() {
+    fn the_site_button_has_its_name_and_its_description_and_nothing_beside_it() {
+        // Rules SA1 and SA3: the name never changes; the words "Not secure" and the number are
+        // part of the button, and in no node of their own.
+        let state = state();
+        let update = build(&state, &layout());
+        let button = node_named(&update, Role::Button, "Site information");
+        assert_eq!(
+            button.description(),
+            Some(
+                "Not secure. The connection to this site is not encrypted. Blocking is on. 3 requests blocked on this page."
+            )
+        );
+        assert_eq!(button.is_expanded(), Some(false));
+        assert!(button.supports_action(Action::Click));
+        assert!(button.supports_action(Action::Focus));
+        for (_, node) in &update.nodes {
+            assert!(
+                node.value() != Some(strings::NOT_SECURE) && node.label() != Some("Not secure"),
+                "the words are not an element of their own"
+            );
+        }
+        // The toolbar's order: Back, Forward, Reload, the site button, the address field.
+        let toolbar = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == TOOLBAR)
+            .expect("the toolbar");
+        assert_eq!(
+            toolbar.1.children(),
+            [BACK, FORWARD, RELOAD, SITE_BUTTON, ADDRESS]
+        );
+        // Whatever the page, the tree is one AccessKit's reader accepts.
+        read(&state, &layout());
+    }
+
+    #[test]
+    fn the_site_button_says_when_its_panel_is_open() {
         let mut state = state();
-        assert!(named(&everything(&state), Role::Label, strings::NOT_SECURE));
-        state.not_secure = false;
-        assert!(!named(
-            &everything(&state),
-            Role::Label,
-            strings::NOT_SECURE
-        ));
+        open_panel(&mut state, View::Main, 11);
+        let update = build(&state, &layout());
+        assert_eq!(
+            node_named(&update, Role::Button, "Site information").is_expanded(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn the_panel_is_a_dialog_with_a_heading_groups_and_a_switch() {
+        let mut state = state();
+        open_panel(&mut state, View::Main, 11);
+        state.focus = Focus::Heading;
+        let update = build(&state, &layout());
+        // Rule SA4: a dialog named "Site information", described by the first line about the
+        // connection and the sentence about blocking.
+        let dialog = node_named(&update, Role::Dialog, "Site information");
+        assert_eq!(
+            dialog.description(),
+            Some("The connection is encrypted. Blocking is on. 11 requests blocked on this page.")
+        );
+        // The heading is the site name, has the keyboard, and the window's tree says so.
+        assert_eq!(
+            node_named(&update, Role::Heading, "example.org").label(),
+            Some("example.org")
+        );
+        assert_eq!(update.focus, PANEL_HEADING);
+        for group in [
+            "Connection",
+            "Blocking",
+            "What this site may do",
+            "Site not working?",
+        ] {
+            node_named(&update, Role::Group, group);
+        }
+        // Rule SA8: the switch has its own type, a name that does not change, and a state.
+        let switch = node_named(&update, Role::Switch, "Block ads and trackers on this site");
+        assert_eq!(switch.toggled(), Some(Toggled::True));
+        assert_eq!(
+            switch.description(),
+            Some("Changing this reloads the page.")
+        );
+        // Rule SA5: "Show" is named for the word that is drawn, and the sentence beside it is its
+        // description.
+        let show = node_named(&update, Role::Button, "Show what was blocked");
+        assert_eq!(show.description(), Some("11 requests blocked on this page"));
+        // The window's tree and the panel's are one tree that the reader accepts, with the
+        // keyboard on each control in turn.
+        for control in state.panel.as_ref().expect("a panel").controls() {
+            state.focus = Focus::Panel(control);
+            assert_eq!(build(&state, &layout()).focus, control_node(control));
+            read(&state, &layout());
+        }
+    }
+
+    #[test]
+    fn the_list_of_what_was_blocked_is_a_list_of_buttons_and_items() {
+        use preck_blocker::policy::Cause;
+        use preck_blocker::{Answer, RequestKind};
+
+        use crate::counter::Counter;
+        let mut counter = Counter::new();
+        for _ in 0..3 {
+            counter.answered(
+                Cause::Page,
+                Answer::Stop,
+                RequestKind::Image,
+                "https://tracker.example/pixel.gif?n=1",
+            );
+        }
+        let list = counter.list();
+        let open = [0];
+        let page = Facts {
+            address: "https://example.org/",
+            connection: Connection::Encrypted,
+            blocking: Some(Blocking::On),
+            count: counter.count(),
+            waiting: None,
+            view: View::List,
+            list: Some(&list),
+            open: &open,
+        };
+        let mut state = state();
+        state.panel = Some(Panel::new(&page));
+        let update = build(&state, &layout());
+        // Rule SA9.
+        let list_node = node_named(&update, Role::List, "Blocked on this page");
+        assert_eq!(
+            list_node.description(),
+            Some("3 requests to 1 site were blocked on this page.")
+        );
+        let site = node_named(&update, Role::Button, "tracker.example, 3 requests");
+        assert_eq!(site.is_expanded(), Some(true));
+        node_named(
+            &update,
+            Role::ListItem,
+            "image, https://tracker.example/pixel.gif?n=1, 3 times",
+        );
+        read(&state, &layout());
+    }
+
+    #[test]
+    fn a_control_of_the_panel_and_its_node_stand_for_each_other() {
+        for control in [
+            Control::Switch,
+            Control::Show,
+            Control::Reload,
+            Control::StepOne,
+            Control::Back,
+            Control::CopyList,
+            Control::UpdateList,
+            Control::Site(0),
+            Control::Site(7),
+        ] {
+            assert_eq!(control_of(control_node(control)), Some(control));
+            assert_eq!(
+                focus_of(control_node(control), 1),
+                Some(Focus::Panel(control))
+            );
+        }
+        assert_eq!(focus_of(SITE_BUTTON, 1), Some(Focus::Site));
+        assert_eq!(focus_of(PANEL_HEADING, 1), Some(Focus::Heading));
+        // The dialog is not a control, and the nodes of the address field's text are not either.
+        assert_eq!(control_of(PANEL), None);
+        assert_eq!(control_of(NodeId(ADDRESS_TEXT)), None);
     }
 
     #[test]
@@ -930,8 +1331,8 @@ mod tests {
                 Role::Button,
                 Role::Button,
                 Role::Button,
-                Role::TextInput,
-                Role::Label
+                Role::Button,
+                Role::TextInput
             ]
         );
     }
@@ -960,7 +1361,6 @@ mod tests {
         let mut state = state();
         let mut tree = read(&state, &layout());
         state.address = "https://example.com/two".to_owned();
-        state.not_secure = false;
         state.status = None;
         state.can_go_forward = true;
         tree.update_and_process_changes(build(&state, &layout()), &mut NoChanges);
@@ -1000,6 +1400,7 @@ mod tests {
             (Focus::Button(Command::Back), "Back"),
             (Focus::Button(Command::Forward), "Forward"),
             (Focus::Button(Command::Reload), "Reload"),
+            (Focus::Site, "Site information"),
             (Focus::Address, "Address"),
             (Focus::Page, "Page"),
         ];
@@ -1043,7 +1444,7 @@ mod tests {
 
     #[test]
     fn a_node_that_is_not_a_control_does_not_take_the_keyboard() {
-        for node in [WINDOW, TAB_LIST, TOOLBAR, NOT_SECURE, STATUS, STATUS_TEXT] {
+        for node in [WINDOW, TAB_LIST, TOOLBAR, STATUS, STATUS_TEXT, PANEL] {
             assert_eq!(focus_of(node, 1), None, "{node:?}");
         }
         assert_eq!(focus_of(NodeId(ADDRESS_TEXT), 1), None);

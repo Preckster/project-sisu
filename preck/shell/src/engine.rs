@@ -35,6 +35,7 @@ use servo::{
 use url::Url;
 
 use crate::page::PageState;
+use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
 /// A mouse button on the page.
@@ -94,6 +95,9 @@ struct Shared {
     tree_updates: RefCell<Vec<TreeUpdate>>,
     /// How many tree updates the engine has sent in all, taken or not.
     tree_updates_sent: Cell<u64>,
+    /// What the window has to know for the site button, in the order it happened: a new document
+    /// starts, and the blocker answers a request (`site_state.rs`).
+    seen: RefCell<Vec<Seen>>,
 }
 
 impl Shared {
@@ -125,6 +129,10 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Started {
+            // A new document replaces the one on screen (the site button's rule SN3).
+            self.0.seen.borrow_mut().push(Seen::NewDocument);
+        }
         if status == LoadStatus::Complete {
             self.0.loads.set(self.0.loads.get() + 1);
         }
@@ -156,7 +164,14 @@ impl WebViewDelegate for Delegate {
             // The tab's address is the page of a request whose referrer a referrer policy left
             // empty.
             let tab = webview.url().map(|url| url.to_string());
-            hook.intercept(load, tab.as_deref());
+            if let Some(asked) = hook.intercept_asked(load, tab.as_deref()) {
+                self.0.seen.borrow_mut().push(Seen::Answered {
+                    cause: asked.cause,
+                    answer: asked.answer,
+                    kind: asked.question.kind,
+                    address: asked.question.address,
+                });
+            }
         }
     }
 }
@@ -259,6 +274,12 @@ impl Engine {
     /// The content blocker this engine puts every request to, if it has one.
     pub fn blocker(&self) -> Option<&Hook> {
         self.blocker.as_ref()
+    }
+
+    /// What happened since the last call that the site button counts, in order: new documents,
+    /// and the blocker's answers to the page's requests.
+    pub fn take_seen(&self) -> Vec<Seen> {
+        self.shared.seen.take()
     }
 
     /// Lets the engine do the work that is waiting. Call it after every wake-up.

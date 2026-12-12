@@ -14,7 +14,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::{Action as AccessAction, ActionData, ActionRequest, Rect, TextSelection, TreeId};
@@ -24,7 +24,9 @@ use iced::advanced::widget::operation::{Outcome, TextInput};
 use iced::advanced::widget::{self, Operation};
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
-use iced::widget::{Stack, button, column, container, operation, row, text, text_input, tooltip};
+use iced::widget::{
+    Space, Stack, button, column, container, mouse_area, operation, row, text, text_input, tooltip,
+};
 use iced::window::{self, Screenshot};
 use iced::{
     Element, Fill, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse, system, theme,
@@ -35,7 +37,7 @@ use tempfile::TempDir;
 use url::Url;
 
 use crate::access::{self, Layout, Part};
-use crate::address::{is_unencrypted, parse_address};
+use crate::address::parse_address;
 use crate::bridge::{self, FromPlatform};
 use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
@@ -46,11 +48,15 @@ use crate::focus::{self, Focus};
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
 use crate::paint::Paint;
+use crate::panel::{Control, Row};
+use crate::site::site_key;
+use crate::site_state::{Pressed, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
+use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, Tabs};
 use crate::watch::watched;
-use crate::{appearance, look, start_view, strings};
+use crate::{appearance, look, site_view, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -80,7 +86,6 @@ const ADDRESS_ID: &str = "address";
 // The ids of the other parts of the window whose place the accessibility tree reports. Iced's
 // buttons and text do not pass an id to a survey, so each is wrapped in a container that has one.
 const TOOLBAR_ID: &str = "toolbar";
-const NOT_SECURE_ID: &str = "not-secure";
 const PAGE_ID: &str = "page";
 const STATUS_ID: &str = "status";
 
@@ -90,14 +95,21 @@ fn tab_id(index: usize) -> widget::Id {
 }
 
 /// The parts whose place is asked for, each with the id it has in Iced.
-fn surveyed_parts(tabs: usize) -> Vec<(widget::Id, Part)> {
+fn surveyed_parts(tabs: usize, panel: Option<&crate::panel::Panel>) -> Vec<(widget::Id, Part)> {
     let mut parts = vec![
         (widget::Id::new(TOOLBAR_ID), Part::Toolbar),
         (widget::Id::new(ADDRESS_ID), Part::Address),
-        (widget::Id::new(NOT_SECURE_ID), Part::NotSecure),
+        (widget::Id::new(site_view::BUTTON_ID), Part::Site),
         (widget::Id::new(PAGE_ID), Part::Page),
         (widget::Id::new(STATUS_ID), Part::Status),
     ];
+    if let Some(panel) = panel {
+        parts.push((widget::Id::new(site_view::PANEL_ID), Part::Panel));
+        parts.push((widget::Id::new(site_view::HEADING_ID), Part::PanelHeading));
+        for control in panel.controls() {
+            parts.push((site_view::control_id(control), Part::PanelControl(control)));
+        }
+    }
     for command in access::BUTTONS {
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
@@ -341,6 +353,12 @@ enum Message {
     Command(Command),
     /// A button was clicked: the keyboard goes to it, and its command is run.
     Pressed(Command),
+    /// The site button was pressed: the panel opens, or closes if it was open.
+    SiteButton,
+    /// A control of the panel was pressed.
+    PanelPressed(Control),
+    /// A click outside the panel, which closes it and does nothing else (section 9.3).
+    ClosePanel,
     /// A key was pressed that may be a shortcut.
     Key(Shortcut),
     /// The left mouse button was pressed somewhere in the window.
@@ -401,6 +419,17 @@ struct App {
     page_size: Option<Size>,
     /// What the window tells screen readers.
     access: Access,
+    /// The site button and its panel: what was blocked on the page, and the choices of the
+    /// person (`site_state.rs`).
+    site: SiteState,
+    /// Set if the blocker could not start, so that the button says that blocking does not work
+    /// (rule SE6).
+    blocker_failed: Option<Arc<AtomicBool>>,
+    /// The picture of the button's shape, kept while what it is made from stays the same.
+    shape: Option<(site_view::ShapeKey, Handle)>,
+    /// The panel was closed because the page changed under it (rule SP3), and the status says
+    /// so until the next key or click.
+    panel_closed_by_page: bool,
     /// The control that has the keyboard (`focus.rs`). It may name a control that has just gone;
     /// [`App::access_state`] gives the one that really has it.
     focus: Focus,
@@ -422,24 +451,35 @@ struct App {
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
 /// thread of its own, and every request of the first page waits until it can answer (BQ1), so
-/// the engine can be started at once.
-fn start_blocker(options: &Options) -> Option<Hook> {
-    let path = options.lists.as_ref()?;
+/// the engine can be started at once. Also makes what the site button knows ([`SiteState`]): the
+/// hook is told not to ask the blocker about a page of a site where blocking is off (rule SE4),
+/// and the flag is set if the blocker could not start, so that the button says so (rule SE6).
+fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<AtomicBool>>) {
+    let profile = options.profile.as_ref().map(Profile::new);
+    let Some(path) = options.lists.as_ref() else {
+        // Without a lists file nothing is blocked, and the button says that blocking is off for
+        // all sites (rule SE5).
+        return (None, SiteState::new(SwitchBlocker::Off, profile), None);
+    };
+    let site = SiteState::new(SwitchBlocker::On, profile);
     // A file that cannot be read is named by nothing, and the start says why it failed.
     let source = Source::from_file(path).unwrap_or_else(|_| Source {
         path: path.clone(),
         named: Named::of(b"", ""),
     });
     let blocker = Blocker::start(vec![source], None);
-    // The site button says that blocking does not work (its rule SE6); it is not built yet, so
-    // until it is the standard error does.
-    let waiter = blocker.clone();
+    let failed = Arc::new(AtomicBool::new(false));
+    let (waiter, flag) = (blocker.clone(), failed.clone());
     std::thread::spawn(move || {
         if let State::NotWorking(why) = waiter.wait_for_start() {
             eprintln!("preck-shell: the content blocker is not working, nothing is blocked: {why}");
+            flag.store(true, Ordering::SeqCst);
+            wake();
         }
     });
-    Some(Hook::new(blocker))
+    let shared = site.shared();
+    let hook = Hook::new(blocker).with_exception(Arc::new(move |page| shared.is_off_for(page)));
+    (Some(hook), site, Some(failed))
 }
 
 /// Opens the window and runs until it is closed. Returns when the window is gone.
@@ -473,6 +513,7 @@ impl App {
             dark: false,
             contrast: appearance::contrast(),
         };
+        let (hook, site, blocker_failed) = start_blocker(&options);
         let mut app = App {
             engine: None,
             problem: None,
@@ -486,6 +527,10 @@ impl App {
             scale: 1.0,
             page_size: None,
             access: Access::default(),
+            site,
+            blocker_failed,
+            shape: None,
+            panel_closed_by_page: false,
             focus: Focus::default(),
             system,
             paint: Paint::new(look::Colours::new(
@@ -511,7 +556,7 @@ impl App {
                 .saturating_sub(look::CHROME_HEIGHT)
                 .max(1),
         );
-        match Engine::with_blocker(wake, size, 1.0, start, start_blocker(&app.options)) {
+        match Engine::with_blocker(wake, size, 1.0, start, hook) {
             Ok(engine) => app.engine = Some(engine),
             Err(error) => {
                 eprintln!("preck-shell: {error}");
@@ -609,6 +654,22 @@ impl App {
         }
     }
 
+    /// The address of the page on screen, which the site button speaks of. It is not what is
+    /// typed in the address field: a person who is typing another address has not left the page.
+    /// A page of the window's own has its own address.
+    fn page_address(&self) -> String {
+        let tab = self.tabs.active();
+        match tab.content {
+            Content::Start(_) => tab.address.clone(),
+            Content::Web => tab
+                .page
+                .url
+                .clone()
+                .filter(|url| url != "about:blank")
+                .unwrap_or_else(|| tab.address.clone()),
+        }
+    }
+
     /// What the panel over the page says, if it is shown.
     fn status_text(&self) -> Option<String> {
         let tab = self.tabs.active();
@@ -616,6 +677,8 @@ impl App {
             Some(strings::OVERLAY_DEMO.to_string())
         } else if let Some(problem) = &self.problem {
             Some(problem.clone())
+        } else if self.panel_closed_by_page {
+            Some(strings::PANEL_CLOSED_PAGE_CHANGED.to_string())
         } else if let Some(notice) = &tab.notice {
             Some(notice.clone())
         } else if tab.content == Content::Web &&
@@ -644,7 +707,8 @@ impl App {
             can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
             caret: self.access.caret,
-            not_secure: is_unencrypted(&tab.address),
+            site: self.site.button(&self.page_address()),
+            panel: self.site.panel(&self.page_address()),
             status: self.status_text(),
             page_stops: self.page_stops().len(),
             focus: Focus::default(),
@@ -698,6 +762,8 @@ impl App {
             Some(Command::GoToAddress) => match self.access_state().focus {
                 Focus::Button(command) => self.press(command),
                 Focus::Stop(index) => self.activate(index),
+                Focus::Site => self.toggle_site_panel(),
+                Focus::Panel(control) => self.panel_press(control),
                 _ => Task::none(),
             },
             Some(command) => self.run(command),
@@ -724,7 +790,10 @@ impl App {
     fn survey(&mut self) -> Task<Message> {
         self.access.surveyed = Some(self.surveyable_state());
         widget::operate(Survey {
-            wanted: surveyed_parts(self.tabs.len()),
+            wanted: surveyed_parts(
+                self.tabs.len(),
+                self.site.panel(&self.page_address()).as_ref(),
+            ),
             found: Surveyed::default(),
         })
         .map(Message::Surveyed)
@@ -849,6 +918,59 @@ impl App {
             return self.page_action(request);
         }
         match request.action {
+            AccessAction::Click if request.target_node == access::SITE_BUTTON => {
+                eprintln!("preck-shell: an assistive tool pressed the site button");
+                self.toggle_site_panel()
+            },
+            // The button keeps a state (its panel is open or not), so UI Automation gives it
+            // Expand and Collapse and no Invoke: a request that the panel be in the state it is
+            // in already does nothing.
+            AccessAction::Expand | AccessAction::Collapse
+                if request.target_node == access::SITE_BUTTON =>
+            {
+                let wanted = request.action == AccessAction::Expand;
+                if wanted == self.site.is_open() {
+                    return Task::none();
+                }
+                eprintln!(
+                    "preck-shell: an assistive tool {} the site panel",
+                    if wanted { "opened" } else { "closed" }
+                );
+                self.toggle_site_panel()
+            },
+            // A row of the list of what was blocked opens and closes its addresses the same way.
+            AccessAction::Expand | AccessAction::Collapse
+                if access::control_of(request.target_node).is_some() =>
+            {
+                let Some(control) = access::control_of(request.target_node) else {
+                    return Task::none();
+                };
+                let wanted = request.action == AccessAction::Expand;
+                if self.panel_row_expanded(control) == Some(wanted) {
+                    return Task::none();
+                }
+                self.panel_press(control)
+            },
+            AccessAction::Click
+                if self.site.is_open() && access::control_of(request.target_node).is_some() =>
+            {
+                let control = access::control_of(request.target_node);
+                match control {
+                    Some(control)
+                        if self
+                            .access_state()
+                            .panel
+                            .is_some_and(|panel| panel.controls().contains(&control)) =>
+                    {
+                        eprintln!(
+                            "preck-shell: an assistive tool pressed {:?} of the panel",
+                            control.id()
+                        );
+                        self.panel_press(control)
+                    },
+                    _ => Task::none(),
+                }
+            },
             AccessAction::Click => match access::command_of(request.target_node) {
                 Some(command) if self.access_state().enabled(command) => {
                     eprintln!(
@@ -953,8 +1075,19 @@ impl App {
         Subscription::batch(subscriptions)
     }
 
+    /// Makes the picture of the button's shape again if what it is made from has changed: the
+    /// shape, the scale of the window, or the colours.
+    fn refresh_shape(&mut self) {
+        let shape = self.site.button(&self.page_address()).shape;
+        let key = site_view::shape_key(self.paint, shape, self.scale);
+        if self.shape.as_ref().map(|(cached, _)| cached) != Some(&key) {
+            self.shape = Some((key, site_view::shape_handle(key)));
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        self.refresh_shape();
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -988,12 +1121,26 @@ impl App {
             },
             Message::Command(command) => self.run(command),
             Message::Pressed(command) => {
-                // A click puts the keyboard on the button, and presses it.
+                // A click puts the keyboard on the button, and presses it. A click on another
+                // control closes the panel without taking the keyboard back to its own button
+                // (rule SK3).
+                self.site.close_panel();
                 let moved = self.set_focus(Focus::Button(command));
                 Task::batch([moved, self.run(command)])
             },
-            Message::Key(shortcut) => self.key(shortcut),
+            Message::SiteButton => self.toggle_site_panel(),
+            Message::PanelPressed(control) => self.panel_press(control),
+            Message::ClosePanel => {
+                // A click outside the panel closes it and does nothing else (section 9.3).
+                self.site.close_panel();
+                self.set_focus(Focus::Site)
+            },
+            Message::Key(shortcut) => {
+                self.panel_closed_by_page = false;
+                self.key(shortcut)
+            },
             Message::MousePressed => {
+                self.panel_closed_by_page = false;
                 // A click takes the keyboard from a stop of the window's own page, as it does
                 // from a button.
                 if matches!(self.focus, Focus::Stop(_)) {
@@ -1006,6 +1153,9 @@ impl App {
                 // click anywhere else. The window's own idea of it follows. A click on a button
                 // or on the page says so itself, and comes to the same.
                 if focused {
+                    // The field took the keyboard from a click on itself: the panel is closed,
+                    // and the keyboard is not taken back to the site button (rule SK3).
+                    self.site.close_panel();
                     self.focus = Focus::Address;
                 } else if self.focus == Focus::Address {
                     self.focus = Focus::Page;
@@ -1136,6 +1286,7 @@ impl App {
         // The row where tabs will go. It is its own part of the layout, so that moving it into the
         // title bar later is a change to this one row. It shows the one tab there is.
         let focus = state.focus;
+        let shape_key = site_view::shape_key(paint, state.site.shape, self.scale);
         let tab_row =
             row(state
                 .tabs
@@ -1173,6 +1324,16 @@ impl App {
                 state.enabled(Command::Reload),
                 focus == Focus::Button(Command::Reload)
             ),
+            site_view::site_button(
+                paint,
+                &state.site,
+                match &self.shape {
+                    Some((cached, handle)) if *cached == shape_key => handle.clone(),
+                    _ => site_view::shape_handle(shape_key),
+                },
+                focus == Focus::Site,
+                Message::SiteButton,
+            ),
             ring(
                 paint,
                 watched(
@@ -1191,14 +1352,6 @@ impl App {
         ]
         .spacing(look::GAP)
         .align_y(iced::Center);
-        let toolbar = if state.not_secure {
-            toolbar.push(
-                container(text(strings::NOT_SECURE).size(look::SMALL_TEXT))
-                    .id(widget::Id::new(NOT_SECURE_ID)),
-            )
-        } else {
-            toolbar
-        };
         let toolbar = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
             .width(Fill);
@@ -1223,6 +1376,20 @@ impl App {
             },
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
+        if let Some(open) = &state.panel {
+            // A click outside the panel closes it and is passed on to nothing (section 9.3); the
+            // panel hangs below the toolbar, and the button that opened it stays in view.
+            page = page.push(
+                mouse_area(container(Space::new()).width(Fill).height(Fill))
+                    .on_press(Message::ClosePanel),
+            );
+            page = page.push(
+                container(site_view::panel(paint, open, focus, Message::PanelPressed))
+                    .padding(look::GAP)
+                    .align_left(Fill)
+                    .align_top(Fill),
+            );
+        }
         if let Some(status) = state.status {
             page = page.push(
                 container(
@@ -1261,6 +1428,17 @@ impl App {
             return Task::none();
         };
         engine.spin();
+        // What the blocker stopped, and the documents that began, for the site button's count.
+        for seen in engine.take_seen() {
+            self.site.see(seen);
+        }
+        if self
+            .blocker_failed
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            self.site.set_blocker(SwitchBlocker::Unavailable);
+        }
         // What the engine has to say of the page's tree is handed over first, so that the
         // window's own tree, if it changes with it, follows.
         self.forward_page_updates();
@@ -1294,6 +1472,7 @@ impl App {
             });
         }
         let tab = self.tabs.active_mut();
+        let url_before = tab.page.url.clone();
         if page.url != tab.page.url &&
             let Some(url) = &page.url
         {
@@ -1320,7 +1499,17 @@ impl App {
             }
         }
         tab.page = page;
-
+        // A page of another site replaces the one the panel was about: the panel closes and says
+        // so (rule SP3).
+        let url_now = self.tabs.active().page.url.clone();
+        if self.site.is_open() &&
+            url_before != url_now &&
+            site_key(url_before.as_deref().unwrap_or_default()) !=
+                site_key(url_now.as_deref().unwrap_or_default())
+        {
+            self.site.close_panel();
+            self.panel_closed_by_page = true;
+        }
         if self.script.is_some() && self.started.elapsed() > CHECK_TIMEOUT {
             let waiting_for = self.script.as_ref().map_or("nothing", Script::waiting_for);
             return self.perform(Action::Finish(Err(format!(
@@ -1491,20 +1680,40 @@ impl App {
             Command::NextControl |
             Command::PreviousControl |
             Command::SwitchPane => {
+                // F6 and Ctrl+L close the panel and move on (section 9.1): the keyboard is not
+                // taken back to the site button (rule SK3).
+                if matches!(command, Command::FocusAddress | Command::SwitchPane) {
+                    self.site.close_panel();
+                }
                 // These move the keyboard. Where it goes is `focus.rs`' to say.
                 if let Some(next) = focus::after(command, &self.access_state()) {
                     return self.set_focus(next);
                 }
             },
-            Command::PressFocused => {
-                if let Some(button) = self.access_state().focus.button() {
-                    return self.press(button);
-                }
-                if let Focus::Stop(index) = self.access_state().focus {
-                    return self.activate(index);
+            Command::PressFocused => match self.access_state().focus {
+                Focus::Button(button) => return self.press(button),
+                Focus::Stop(index) => return self.activate(index),
+                Focus::Site => return self.toggle_site_panel(),
+                Focus::Panel(control) => return self.panel_press(control),
+                _ => {},
+            },
+            Command::ShowSiteInformation => return self.toggle_site_panel(),
+            Command::ToggleBlocking => {
+                if self.site.turn(&self.page_address()) &&
+                    let Some(engine) = &self.engine
+                {
+                    engine.reload();
                 }
             },
             Command::Cancel => {
+                // Escape: from the list of what was blocked to the panel, and from the panel
+                // out of it, with the keyboard on the control it came from (section 9.1).
+                if self.site.is_open() {
+                    return match self.site.escape() {
+                        Some(control) => self.set_focus(Focus::Panel(control)),
+                        None => self.set_focus(Focus::Site),
+                    };
+                }
                 let tab = self.tabs.active_mut();
                 if tab.address_edited || tab.notice.is_some() {
                     tab.restore_address();
@@ -1512,6 +1721,63 @@ impl App {
             },
         }
         Task::none()
+    }
+
+    /// Opens the panel of the site button, with the keyboard on its heading (rule SK1), or closes
+    /// it if it is open, with the keyboard back on the button (rule SK3).
+    fn toggle_site_panel(&mut self) -> Task<Message> {
+        if self.site.is_open() {
+            self.site.close_panel();
+            return self.set_focus(Focus::Site);
+        }
+        self.site.open_panel();
+        self.panel_closed_by_page = false;
+        self.set_focus(Focus::Heading)
+    }
+
+    /// Whether the row of the panel's list for this control is open, if it is a row that opens.
+    fn panel_row_expanded(&self, control: Control) -> Option<bool> {
+        let panel = self.access_state().panel?;
+        panel
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .find_map(|row| match row {
+                Row::Button {
+                    control: row_control,
+                    expanded,
+                    ..
+                } if *row_control == control => *expanded,
+                _ => None,
+            })
+    }
+
+    /// A control of the panel was pressed, with the mouse, a key or an assistive tool.
+    fn panel_press(&mut self, control: Control) -> Task<Message> {
+        let address = self.page_address();
+        let pressed = self.site.press(control, &address);
+        // Where the keyboard goes: into the list, to its "Back"; out of it, to "Show" (section
+        // 9.1); and otherwise it stays where it was pressed.
+        let focus = match control {
+            Control::Show | Control::UpdateList => Focus::Panel(Control::Back),
+            Control::Back => Focus::Panel(Control::Show),
+            other => Focus::Panel(other),
+        };
+        let moved = self.set_focus(focus);
+        let task = match pressed {
+            Pressed::Nothing => Task::none(),
+            Pressed::Reload => {
+                if let Some(engine) = &self.engine {
+                    engine.reload();
+                }
+                Task::none()
+            },
+            Pressed::Copy(text) => {
+                self.tabs.active_mut().notice = Some(strings::LIST_COPIED.to_owned());
+                iced::clipboard::write(text)
+            },
+        };
+        Task::batch([moved, task])
     }
 
     fn submit_address(&mut self) {
@@ -1699,9 +1965,13 @@ fn focus_task(focus: Focus) -> Task<Message> {
             operation::focus(ADDRESS_ID),
             operation::select_all(ADDRESS_ID),
         ]),
-        Focus::Tab(_) | Focus::Button(_) | Focus::Stop(_) | Focus::Page => {
-            widget::operate(widget::operation::focusable::unfocus::<Message>())
-        },
+        Focus::Tab(_) |
+        Focus::Button(_) |
+        Focus::Site |
+        Focus::Heading |
+        Focus::Panel(_) |
+        Focus::Stop(_) |
+        Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
     }
 }
 

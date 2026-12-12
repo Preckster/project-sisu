@@ -38,6 +38,13 @@ pub enum Command {
     /// Press the button that has the keyboard (Space; Enter does the same, and is also
     /// [`Command::GoToAddress`] in the address field).
     PressFocused,
+    /// Open the site button's panel, or close it if it is open (rule SB11 and section 9.1 of
+    /// `docs/design/ux/site-button.md`). The button sends it. It has no key of its own: none is
+    /// proposed there, and Enter or Space on the button does the same.
+    ShowSiteInformation,
+    /// Turn blocking off for this site, or on again (rules SW1 and SW3): what the switch of the
+    /// panel does. It has no key of its own either.
+    ToggleBlocking,
 }
 
 /// A key that is not a letter or a digit.
@@ -111,10 +118,12 @@ const NEXT_KEYS: [Shortcut; 1] = [plain(Key::Tab)];
 const PREVIOUS_KEYS: [Shortcut; 1] = [shift(Key::Tab)];
 const SWITCH_KEYS: [Shortcut; 1] = [plain(Key::F6)];
 const PRESS_KEYS: [Shortcut; 1] = [plain(Key::Space)];
+/// The commands of the site button have no key of their own (section 9.1 of its specification).
+const NO_KEYS: [Shortcut; 0] = [];
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 10] = [
+    pub const ALL: [Command; 12] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -125,6 +134,8 @@ impl Command {
         Command::PreviousControl,
         Command::SwitchPane,
         Command::PressFocused,
+        Command::ShowSiteInformation,
+        Command::ToggleBlocking,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -140,6 +151,8 @@ impl Command {
             Command::PreviousControl => "focus.previous",
             Command::SwitchPane => "focus.switch",
             Command::PressFocused => "focus.press",
+            Command::ShowSiteInformation => "site.information",
+            Command::ToggleBlocking => "site.blocking",
         }
     }
 
@@ -156,6 +169,8 @@ impl Command {
             Command::PreviousControl => strings::PREVIOUS_CONTROL,
             Command::SwitchPane => strings::SWITCH_PANE,
             Command::PressFocused => strings::PRESS_FOCUSED,
+            Command::ShowSiteInformation => strings::SHOW_SITE_INFORMATION,
+            Command::ToggleBlocking => strings::TOGGLE_BLOCKING,
         }
     }
 
@@ -172,6 +187,7 @@ impl Command {
             Command::PreviousControl => &PREVIOUS_KEYS,
             Command::SwitchPane => &SWITCH_KEYS,
             Command::PressFocused => &PRESS_KEYS,
+            Command::ShowSiteInformation | Command::ToggleBlocking => &NO_KEYS,
         }
     }
 
@@ -278,6 +294,10 @@ mod tests {
     }
 
     fn parse_shortcuts(cell: &str) -> Result<Vec<Shortcut>, String> {
+        // A command with no key says so: the commands of the site button (its section 9.1).
+        if cell == "None" {
+            return Ok(Vec::new());
+        }
         cell.split(", ").map(parse_shortcut).collect()
     }
 
@@ -499,14 +519,32 @@ mod tests {
     }
 
     #[test]
-    fn names_are_unique_and_every_command_has_a_key_and_a_label() {
+    fn names_are_unique_and_every_command_has_a_label_and_a_key_but_two() {
         let mut names = Vec::new();
+        let mut without_a_key = Vec::new();
         for command in Command::ALL {
             assert!(!names.contains(&command.name()));
             names.push(command.name());
             assert!(!command.label().is_empty());
-            assert!(!command.shortcuts().is_empty());
+            if command.shortcuts().is_empty() {
+                without_a_key.push(command);
+            }
         }
+        // The two commands of the site button have no key of their own, and say so in the table
+        // (section 9.1 of its specification proposes none).
+        assert_eq!(
+            without_a_key,
+            [Command::ShowSiteInformation, Command::ToggleBlocking]
+        );
+    }
+
+    #[test]
+    fn the_site_commands_have_their_words_and_a_hint_with_no_key() {
+        assert_eq!(Command::ShowSiteInformation.hint(), "Show site information");
+        assert_eq!(
+            Command::ToggleBlocking.hint(),
+            "Turn blocking off (or on) for this site"
+        );
     }
 
     #[test]

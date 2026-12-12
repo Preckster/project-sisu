@@ -31,6 +31,8 @@ pub const NEXT_CONTROL: &str = "Go to the next control";
 pub const PREVIOUS_CONTROL: &str = "Go to the previous control";
 pub const SWITCH_PANE: &str = "Switch between the interface and the page";
 pub const PRESS_FOCUSED: &str = "Press the button that has the keyboard";
+pub const SHOW_SITE_INFORMATION: &str = "Show site information";
+pub const TOGGLE_BLOCKING: &str = "Turn blocking off (or on) for this site";
 
 pub const ADDRESS: &str = "Address";
 pub const ADDRESS_PLACEHOLDER: &str = "Type an address, then press Enter";
@@ -91,6 +93,182 @@ pub const START_PAGE_TEXT: [&str; 15] = [
     BOOKMARKS_NOT_YET,
     DEFAULT_NOT_YET,
 ];
+
+/// The site button and its panel (`docs/design/ux/site-button.md`). The words are the
+/// specification's, and every one of them is here, so that a person who translates the window finds
+/// them in one place (rule SP10).
+pub const BUTTON_NAME: &str = "Site information";
+pub const MORE_THAN_99: &str = "99+";
+
+// The connection (section 4.2).
+pub const CONNECTION_ENCRYPTED: &str = "The connection is encrypted.";
+pub const CONNECTION_ENCRYPTED_MORE: &str = "What you send and receive cannot be read or changed on the way. This says nothing about who runs the site.";
+pub const CONNECTION_NOT_ENCRYPTED: &str = "The connection is not encrypted.";
+pub const CONNECTION_NOT_ENCRYPTED_MORE: &str = "Anyone on the network between you and this site can read and change what you send and receive. Do not type passwords or card numbers here.";
+pub const CONNECTION_THIS_COMPUTER_MORE: &str =
+    "This page comes from this computer, so nothing travels over a network.";
+pub const CONNECTION_UNVERIFIED: &str =
+    "The connection is encrypted, but the site's certificate could not be checked.";
+pub const CONNECTION_UNVERIFIED_MORE: &str =
+    "You chose to go on. This site may not be the one its address names.";
+pub const CONNECTION_WEAK: &str = "The connection is encrypted with an outdated method.";
+pub const CONNECTION_WEAK_MORE: &str =
+    "Someone on the network may be able to read or change what you send and receive.";
+pub const CONNECTION_FILE: &str = "This page is a file on this computer.";
+pub const CONNECTION_BROWSER: &str = "This page is part of the browser.";
+pub const NOT_OVER_A_NETWORK: &str = "It was not loaded over a network.";
+pub const CONNECTION_DATA: &str = "This page was written into its own address.";
+pub const CONNECTION_DATA_MORE: &str = "It does not come from a site.";
+pub const CONNECTION_UNKNOWN_MAKER: &str = "This page was made by another page.";
+pub const CONNECTION_UNKNOWN_MAKER_MORE: &str = "Where that page came from is not known.";
+pub const CONNECTION_FAILED: &str = "This page could not be loaded.";
+
+pub fn nothing_from_is_on_screen(host: &str) -> String {
+    format!("Nothing from {host} is on screen.")
+}
+
+// What the button says about the connection and about blocking, for assistive tools and the
+// tooltip (rule SA1). The four sentences about a connection that is not secure are the ones the
+// address field's description uses (rule SA2).
+pub const DESCRIPTION_NOT_ENCRYPTED: &str =
+    "Not secure. The connection to this site is not encrypted.";
+pub const DESCRIPTION_THIS_COMPUTER: &str =
+    "Not secure. The connection is not encrypted. This page comes from this computer.";
+pub const DESCRIPTION_UNVERIFIED: &str = "Not secure. The site's certificate could not be checked.";
+pub const DESCRIPTION_WEAK: &str =
+    "Not secure. The connection is encrypted with an outdated method.";
+pub const DESCRIPTION_BLOCKING_ON: &str = "Blocking is on.";
+pub const DESCRIPTION_BLOCKING_OFF_HERE: &str = "Blocking is off for this site.";
+pub const DESCRIPTION_BLOCKING_OFF_EVERYWHERE: &str = "Blocking is off for all sites.";
+pub const DESCRIPTION_BLOCKING_NOT_WORKING: &str = "Blocking is not working.";
+
+/// A whole number as the interface in English writes it: 1,204.
+pub fn grouped(number: u32) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// "1 request" and "11 requests": a form for one and a form for many (rule SP10).
+pub fn requests(count: u32) -> String {
+    if count == 1 {
+        "1 request".to_owned()
+    } else {
+        format!("{} requests", grouped(count))
+    }
+}
+
+pub fn blocking_is_on_and_blocked(count: u32) -> String {
+    format!(
+        "{DESCRIPTION_BLOCKING_ON} {} blocked on this page.",
+        requests(count)
+    )
+}
+
+pub fn requests_blocked_on_this_page(count: u32) -> String {
+    format!("{} blocked on this page", requests(count))
+}
+
+// The headings of the panel for a page that is not from a site (section 5.3).
+pub const HEADING_FILE: &str = "File on this computer";
+pub const HEADING_BROWSER: &str = "Page of the browser";
+pub const HEADING_NO_SITE: &str = "Page without a site";
+pub const HEADING_NOT_LOADED: &str = "Page not loaded";
+
+pub fn you_are_on(host: &str) -> String {
+    format!("You are on {host}")
+}
+
+// The sections of the panel, which are groups with names (rule SA4).
+pub const SECTION_CONNECTION: &str = "Connection";
+pub const SECTION_BLOCKING: &str = "Blocking";
+pub const SECTION_MAY_DO: &str = "What this site may do";
+pub const SECTION_NOT_WORKING: &str = "Site not working?";
+
+// Blocking (section 5.4).
+pub const SWITCH_LABEL: &str = "Block ads and trackers on this site";
+pub const SWITCH_ON: &str = "On";
+pub const SWITCH_OFF: &str = "Off";
+pub const CHANGING_RELOADS: &str = "Changing this reloads the page.";
+pub const SHOW: &str = "Show";
+pub const SHOW_NAME: &str = "Show what was blocked";
+pub const ROW_NOTHING_BLOCKED: &str = "Nothing blocked on this page so far.";
+pub const ROW_NOTHING_ON_THIS_SITE: &str = "Nothing is blocked on this site.";
+pub const ROW_OFF_EVERYWHERE: &str = "Blocking is turned off for all sites.";
+pub const ROW_NOT_WORKING: &str = "Blocking is not working: its lists could not be loaded.";
+pub const WAITING_NOW_OFF: &str =
+    "This page was loaded with blocking on. Reload it to load what was blocked.";
+pub const WAITING_NOW_ON: &str =
+    "This page was loaded with blocking off. Reload it to block what it loads.";
+pub const WAITING_FORM_OFF: &str = "Blocking is now off for this site. This page was not reloaded, because that would send your form again.";
+pub const WAITING_FORM_ON: &str = "Blocking is now on for this site. This page was not reloaded, because that would send your form again.";
+pub const RELOAD_AND_SEND: &str = "Reload and send the form again";
+
+// What this site may do (section 5.5). Nothing is remembered yet, and the site has to ask.
+pub const MAY_DO_NOTHING: &str = "Nothing beyond showing its pages. It has to ask first.";
+
+// Site not working? (section 5.6). Step 2 belongs to the report of the broken-site flow.
+pub const STEP_ONE_NUMBER: &str = "1.";
+pub const STEP_ONE_BUTTON: &str = "Turn blocking off for this site and reload";
+pub const STEP_ONE_ALREADY_OFF: &str = "1. Blocking is already off for this site.";
+pub const STEP_ONE_NOT_ON: &str = "1. Blocking is not on.";
+
+// The list behind "Show" (section 8).
+pub const LIST_TITLE: &str = "Blocked on this page";
+pub const UPDATE_LIST: &str = "Update list";
+pub const COPY_LIST: &str = "Copy list";
+
+pub fn blocked_summary(requests_blocked: u32, sites: u32) -> String {
+    let sites_words = if sites == 1 {
+        "1 site".to_owned()
+    } else {
+        format!("{} sites", grouped(sites))
+    };
+    let was = if requests_blocked == 1 { "was" } else { "were" };
+    format!(
+        "{} to {sites_words} {was} blocked on this page.",
+        requests(requests_blocked)
+    )
+}
+
+pub fn and_more_not_listed(count: u32) -> String {
+    format!("and {} more that are not listed", grouped(count))
+}
+
+pub fn times(count: u32) -> String {
+    format!("{} times", grouped(count))
+}
+
+pub fn more_blocked_since(count: u32) -> String {
+    format!(
+        "{} more blocked since this list was opened.",
+        grouped(count)
+    )
+}
+
+/// The name of a site's row in the list (rule SA9): "tracker.example, 6 requests".
+pub fn site_row_name(site: &str, count: u32) -> String {
+    format!("{site}, {}", requests(count))
+}
+
+// What the panel announces after the person's own actions, without moving the keyboard (rule SA6).
+pub fn blocking_turned(site: &str, off: bool, reloading: bool) -> String {
+    let state = if off { "off" } else { "on" };
+    if reloading {
+        format!("Blocking is {state} for {site}. Reloading the page.")
+    } else {
+        format!("Blocking is {state} for {site}. The page was not reloaded.")
+    }
+}
+
+pub const LIST_COPIED: &str = "List copied.";
+pub const PANEL_CLOSED_PAGE_CHANGED: &str = "Site information closed. The page changed.";
 
 /// What a control is, for whatever reads the interface to a person later.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
