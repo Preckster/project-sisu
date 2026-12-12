@@ -152,6 +152,11 @@ impl Runtime {
             ctx: Context::default(),
             pending_exception: None,
         });
+        // The realm that the context starts in, so that `AutoRealm::new` on its global enters it
+        // from another realm.
+        let global = state.ctx.global_object();
+        let realm = state.ctx.realm().clone();
+        super::object::register_realm(&mut state.ctx, &global, &realm);
         // With the feature `gc-stress`, the thread is in the mode that collects at every
         // allocation from here on (`js::dom::start_thread`). Not before: the thousands of objects
         // that Boa makes for its built-ins are not what the mode is for.
@@ -181,8 +186,9 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         // Boa frees what is left while the thread's other state is being destroyed, and a
         // thread must not be left with live objects (the plan, 4.1: "Leaving a thread in
-        // order"). So the table of boxes goes, the context goes, and everything is collected.
-        super::object::clear_object_boxes();
+        // order"). So what the thread holds for pointers (the realms and the strings that were
+        // handed out) goes, the context goes, and everything is collected.
+        super::object::clear_thread_state();
         super::roots::clear();
         // SAFETY: dropped here and nowhere else; `cx` is not used again.
         unsafe { ManuallyDrop::drop(&mut self.state) };
@@ -227,7 +233,7 @@ pub mod wrappers2 {
     use super::super::jsapi::{
         GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption, RealmOptions, Value,
     };
-    use super::super::object::{ClassData, object_box, object_to_raw};
+    use super::super::object::{ClassData, object_to_raw, register_realm};
     use super::super::roots;
     use super::super::value::{from_jsval, set_pending, to_jsval};
 
@@ -262,7 +268,8 @@ pub mod wrappers2 {
         let old = ctx.enter_realm(realm.clone());
         let global = ctx.global_object();
         ctx.enter_realm(old);
-        object_to_raw(&object_box(&global, &realm))
+        register_realm(ctx, &global, &realm);
+        object_to_raw(&global)
     }
 
     /// Makes an object like `{}` in the current realm.
@@ -272,8 +279,7 @@ pub mod wrappers2 {
     pub unsafe fn JS_NewPlainObject(cx: &mut JSContext) -> *mut JSObject {
         let ctx = &mut cx.state().ctx;
         let object = JsObject::with_object_proto(ctx.intrinsics());
-        let realm = ctx.realm().clone();
-        object_to_raw(&object_box(&object, &realm))
+        object_to_raw(&object)
     }
 
     /// Makes an object of a class in the current realm. Boa calls the class's `finalize` when it
@@ -285,9 +291,9 @@ pub mod wrappers2 {
     pub unsafe fn JS_NewObject(cx: &mut JSContext, clasp: *const JSClass) -> *mut JSObject {
         let ctx = &mut cx.state().ctx;
         let prototype = ctx.intrinsics().constructors().object().prototype();
-        let object = JsObject::from_proto_and_data(prototype, ClassData::new(clasp));
         let realm = ctx.realm().clone();
-        object_to_raw(&object_box(&object, &realm))
+        let object = ClassData::object(clasp, realm, prototype);
+        object_to_raw(&object)
     }
 
     /// Reads a property. Returns false, with an exception pending, if reading fails.
@@ -395,7 +401,5 @@ pub mod wrappers2 {
         let pointer = std::ptr::NonNull::new(handle.get()).expect("the object is not null");
         // SAFETY: the caller promises that the object is alive.
         unsafe { super::super::object::object_from_raw(pointer) }
-            .obj
-            .clone()
     }
 }
