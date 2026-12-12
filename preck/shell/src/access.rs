@@ -53,9 +53,10 @@ use crate::field::{self, Caret};
 use crate::focus::Focus;
 use crate::notice::{Row as LineRow, Screen};
 use crate::panel::{Control, Panel, Row, View};
+use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
-use crate::strings::{self, Control as Kind};
+use crate::strings::{self, Control as Kind, broken as strings_broken};
 
 /// The window itself: the root of the tree.
 pub const WINDOW: NodeId = NodeId(1);
@@ -95,6 +96,21 @@ const OURS_BUTTON: u64 = 200_000;
 /// The sentences of the page of ours and what stands under its buttons, in the order they are
 /// drawn: `OURS_TEXT + the number of the text`.
 const OURS_TEXT: u64 = 300_000;
+/// The report page (`report_page.rs`): a document named by its heading. Its stops (the group of
+/// choices, the field, the ticks, the report's text and the buttons) have the nodes of
+/// [`ours_button_node`], by their number, since the keyboard goes through the stops of a page of
+/// the window's own in the same way (`Focus::Stop`).
+pub const REPORT: NodeId = NodeId(80);
+/// The group of choices "What goes wrong?" and the group of ticks "Add to the report" are the
+/// stops' own nodes; the choices are nodes of their own, `REPORT_RADIO + the number of the choice`.
+const REPORT_RADIO: u64 = 600_000;
+/// The sentences of the report page, `REPORT_TEXT + the number of the sentence`.
+const REPORT_TEXT: u64 = 700_000;
+/// The group that holds the ticks, "Add to the report".
+const REPORT_ADD: NodeId = NodeId(81);
+/// "Copied. Nothing was sent.", a status.
+const REPORT_COPIED: NodeId = NodeId(82);
+const REPORT_COPIED_TEXT: NodeId = NodeId(83);
 /// The panel of the site button, and the heading in it that has the keyboard when it opens (rules
 /// SA4 and SK1).
 pub const PANEL: NodeId = NodeId(50);
@@ -160,6 +176,14 @@ pub fn ours_button_of(node: NodeId) -> Option<usize> {
         .flatten()
 }
 
+/// The number of the choice of the report page that a node stands for, if it is one.
+pub fn report_radio_of(node: NodeId) -> Option<usize> {
+    let index = node.0.checked_sub(REPORT_RADIO)?;
+    (index < REPORT_TEXT - REPORT_RADIO)
+        .then(|| usize::try_from(index).ok())
+        .flatten()
+}
+
 /// The node of a control of the panel.
 pub fn control_node(control: Control) -> NodeId {
     NodeId(match control {
@@ -167,6 +191,7 @@ pub fn control_node(control: Control) -> NodeId {
         Control::Show => PANEL_CONTROL + 1,
         Control::Reload => PANEL_CONTROL + 2,
         Control::StepOne => PANEL_CONTROL + 3,
+        Control::StepTwo => PANEL_CONTROL + 7,
         Control::Back => PANEL_CONTROL + 4,
         Control::CopyList => PANEL_CONTROL + 5,
         Control::UpdateList => PANEL_CONTROL + 6,
@@ -185,6 +210,7 @@ pub fn control_of(node: NodeId) -> Option<Control> {
         1 => Some(Control::Show),
         2 => Some(Control::Reload),
         3 => Some(Control::StepOne),
+        7 => Some(Control::StepTwo),
         4 => Some(Control::Back),
         5 => Some(Control::CopyList),
         6 => Some(Control::UpdateList),
@@ -213,6 +239,10 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if let Some(index) = line_button_of(node) {
         return Some(Focus::Line(index));
+    }
+    // A choice of the report page: the keyboard goes to the group, which is the first stop.
+    if report_radio_of(node).is_some() {
+        return Some(Focus::Stop(0));
     }
     if let Some(index) = ours_button_of(node) {
         return Some(Focus::Stop(index));
@@ -369,6 +399,9 @@ pub struct State {
     /// The page of ours that stands in the place of the engine's page for a load that failed, if
     /// one is shown (`notice.rs`). Its buttons are the stops of the page.
     pub ours: Option<Screen>,
+    /// The report page, if the tab shows it (`report_page.rs`). Its stops are the stops of the
+    /// page.
+    pub report: Option<ReportScreen>,
     /// How many stops the page has when it is one of the window's own pages (`start_page.rs`):
     /// the keyboard goes through them where it goes through the page. None on a page of the web.
     pub page_stops: usize,
@@ -443,6 +476,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     window_children.push(PAGE);
     if state.ours.is_some() {
         window_children.push(OURS);
+    }
+    if state.report.is_some() {
+        window_children.push(REPORT);
     }
     window_children.push(STATUS);
     if state.panel.is_some() {
@@ -612,6 +648,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         panel_nodes(panel, layout, &mut nodes);
     }
     notice_nodes(state, layout, &mut nodes);
+    report_nodes(state, layout, &mut nodes);
 
     TreeUpdate {
         nodes,
@@ -995,6 +1032,134 @@ fn notice_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>)
     }
 }
 
+/// The nodes of the report page (rules NA1 to NA4 and NA5 of `docs/design/ux/broken-site.md`, and
+/// the table of its section 13): a document named by its heading, whose description is its
+/// sentences; the group of choices "What goes wrong?", each choice a radio button; the field
+/// "Describe it, if you like"; the group of ticks "Add to the report", each a check box; the
+/// report's text, a read-only field whose value is the report; the buttons; and the status
+/// "Copied. Nothing was sent." once "Copy the report" was pressed. The stops are the nodes of
+/// [`ours_button_node`], by their number.
+fn report_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let Some(screen) = &state.report else {
+        return;
+    };
+    let mut document = Node::new(Role::Document);
+    document.set_label(screen.heading);
+    document.set_description(screen.description_of_page());
+    set_bounds(&mut document, layout, Part::Ours);
+    let mut children = Vec::new();
+    for (at, sentence) in screen.sentences.iter().enumerate() {
+        let id = NodeId(REPORT_TEXT + at as u64);
+        let mut node = Node::new(Role::Label);
+        node.set_value(sentence.clone());
+        set_bounds(&mut node, layout, Part::Ours);
+        nodes.push((id, node));
+        children.push(id);
+    }
+    let mut ticks = Vec::new();
+    for (index, stop) in screen.stops.iter().enumerate() {
+        let id = ours_button_node(index);
+        let part = Part::OursButton(index);
+        match *stop {
+            ReportStop::Problems => {
+                let mut group = Node::new(Role::RadioGroup);
+                group.set_label(strings_broken::REP_PROBLEM);
+                group.add_action(Action::Focus);
+                set_bounds(&mut group, layout, part);
+                let mut choices = Vec::new();
+                for (at, (problem, chosen)) in screen.problems.iter().enumerate() {
+                    let choice = NodeId(REPORT_RADIO + at as u64);
+                    let mut radio = Node::new(Role::RadioButton);
+                    radio.set_label(problem.words());
+                    radio.set_toggled(Toggled::from(*chosen));
+                    radio.add_action(Action::Click);
+                    radio.add_action(Action::Focus);
+                    set_bounds(&mut radio, layout, part);
+                    nodes.push((choice, radio));
+                    choices.push(choice);
+                }
+                group.set_children(choices);
+                nodes.push((id, group));
+                children.push(id);
+            },
+            ReportStop::Describe => {
+                let mut field = Node::new(Role::TextInput);
+                field.set_label(strings_broken::REP_DESCRIBE);
+                field.set_description(strings_broken::REP_DESCRIBE_NOTE);
+                field.set_value(screen.description.clone());
+                field.add_action(Action::Focus);
+                field.add_action(Action::SetValue);
+                set_bounds(&mut field, layout, part);
+                nodes.push((id, field));
+                children.push(id);
+            },
+            ReportStop::Tick(tick) => {
+                let chosen = screen
+                    .ticks
+                    .iter()
+                    .any(|(set, ticked)| *set == tick && *ticked);
+                let mut node = Node::new(Role::CheckBox);
+                node.set_label(tick.words());
+                node.set_toggled(Toggled::from(chosen));
+                node.add_action(Action::Click);
+                node.add_action(Action::Focus);
+                set_bounds(&mut node, layout, part);
+                nodes.push((id, node));
+                ticks.push(id);
+            },
+            ReportStop::Text => {
+                // The group of ticks comes before the report's text in the tree, as on the page.
+                if !ticks.is_empty() {
+                    let mut group = Node::new(Role::Group);
+                    group.set_label(strings_broken::REP_ADD);
+                    group.set_children(std::mem::take(&mut ticks));
+                    set_bounds(&mut group, layout, Part::Ours);
+                    nodes.push((REPORT_ADD, group));
+                    children.push(REPORT_ADD);
+                }
+                // A read-only field: its value is the report, and a change of it is not
+                // announced (NA4).
+                let mut field = Node::new(Role::MultilineTextInput);
+                field.set_label(strings_broken::REP_TEXT);
+                field.set_description(strings_broken::REP_TEXT_NOTE);
+                field.set_read_only();
+                field.set_value(screen.text.clone());
+                field.add_action(Action::Focus);
+                set_bounds(&mut field, layout, part);
+                nodes.push((id, field));
+                children.push(id);
+            },
+            ReportStop::Copy | ReportStop::Form | ReportStop::List | ReportStop::Private => {
+                let mut button = Node::new(Role::Button);
+                button.set_label(ReportScreen::button_words(*stop).unwrap_or_default());
+                if let Some(note) = screen.note_of(*stop) {
+                    button.set_description(note);
+                }
+                button.add_action(Action::Click);
+                button.add_action(Action::Focus);
+                set_bounds(&mut button, layout, part);
+                nodes.push((id, button));
+                children.push(id);
+                if *stop == ReportStop::Copy && screen.copied {
+                    // A status that is spoken, once (NA3).
+                    let mut status = Node::new(Role::Status);
+                    status.set_live(Live::Polite);
+                    status.set_children(vec![REPORT_COPIED_TEXT]);
+                    set_bounds(&mut status, layout, Part::Ours);
+                    let mut text = Node::new(Role::Label);
+                    text.set_value(strings_broken::REP_COPIED);
+                    set_bounds(&mut text, layout, Part::Ours);
+                    nodes.push((REPORT_COPIED, status));
+                    nodes.push((REPORT_COPIED_TEXT, text));
+                    children.push(REPORT_COPIED);
+                }
+            },
+        }
+    }
+    document.set_children(children);
+    nodes.push((REPORT, document));
+}
+
 /// The node that has the keyboard in the window's tree: the control's own, or, when the page has
 /// it and the page's tree is there to hold it, the node the page's tree hangs from, so that a
 /// reader finds the keyboard on the element of the page that has it.
@@ -1007,12 +1172,17 @@ fn keyboard_node(state: &State) -> NodeId {
     {
         return settings_node(index);
     }
-    // A stop of the page of ours is one of its buttons.
+    // A stop of the page of ours is one of its buttons, and a stop of the report page is one of
+    // its controls.
     if let Focus::Stop(index) = focus &&
-        state
+        (state
             .ours
             .as_ref()
-            .is_some_and(|screen| index < screen.buttons.len())
+            .is_some_and(|screen| index < screen.buttons.len()) ||
+            state
+                .report
+                .as_ref()
+                .is_some_and(|screen| index < screen.stops.len()))
     {
         return ours_button_node(index);
     }
@@ -1194,6 +1364,7 @@ mod tests {
             status: Some("Loading...".to_owned()),
             line: None,
             ours: None,
+            report: None,
             page_stops: 0,
             focus: Focus::Page,
             page_tree: None,
@@ -2279,6 +2450,7 @@ mod tests {
             status: None,
             line: None,
             ours: None,
+            report: None,
             page_stops: 0,
             focus: Focus::Page,
             page_tree: None,
@@ -2414,7 +2586,7 @@ mod tests {
 
     fn row(buttons: &[line::Button], copied: bool) -> LineRow {
         LineRow {
-            sentence: "This browser cannot open `ftp` addresses.".to_owned(),
+            sentence: "This browser cannot open ftp addresses.".to_owned(),
             buttons: buttons.to_vec(),
             copied,
         }
@@ -2493,10 +2665,7 @@ mod tests {
                 .map(|(role, name, ..)| (*role, name.as_deref()))
                 .collect::<Vec<_>>(),
             [
-                (
-                    Role::Label,
-                    Some("This browser cannot open `ftp` addresses.")
-                ),
+                (Role::Label, Some("This browser cannot open ftp addresses.")),
                 (Role::Button, Some("Copy the address")),
                 (Role::Button, Some("Close this message")),
             ]
@@ -2586,14 +2755,21 @@ mod tests {
         let found = children_of(&tree, OURS);
         assert_eq!(
             found.iter().map(|(role, ..)| *role).collect::<Vec<_>>(),
-            [Role::Label, Role::Label, Role::Button, Role::Button]
+            [
+                Role::Label,
+                Role::Label,
+                Role::Button,
+                Role::Button,
+                Role::Button
+            ]
         );
         assert_eq!(found[0].1.as_deref(), Some(screen.sentences[0].as_str()));
         assert_eq!(found[2].1.as_deref(), Some("Try again"));
-        assert_eq!(found[3].1.as_deref(), Some("Details"));
+        assert_eq!(found[3].1.as_deref(), Some("Report this site"));
+        assert_eq!(found[4].1.as_deref(), Some("Details"));
         // "Details" says that it is closed, and the engine's words are not in the tree.
         let details = tree_state
-            .node_by_tree_local_id(ours_button_node(1), TreeId::ROOT)
+            .node_by_tree_local_id(ours_button_node(2), TreeId::ROOT)
             .expect("Details");
         assert_eq!(details.data().is_expanded(), Some(false));
         assert!(
@@ -2640,7 +2816,7 @@ mod tests {
         assert_eq!(texts[3], CONNECT);
         let tree_state = tree.state();
         let details = tree_state
-            .node_by_tree_local_id(ours_button_node(1), TreeId::ROOT)
+            .node_by_tree_local_id(ours_button_node(2), TreeId::ROOT)
             .expect("Details");
         assert_eq!(details.data().is_expanded(), Some(true));
         assert!(details.data().supports_action(Action::Expand));
@@ -2697,7 +2873,7 @@ mod tests {
             .collect();
         assert_eq!(
             names[3..],
-            ["Go back", "Try again", "More"],
+            ["Go back", "Try again", "More", "Report this site"],
             "three sentences, then the buttons"
         );
         let tree_state = tree.state();
@@ -2737,13 +2913,14 @@ mod tests {
             texts[3..],
             [
                 "What the browser's engine reported, in its own words:",
-                "invalid peer certificate: Expired"
+                "invalid peer certificate: Expired",
+                "If expired.example opens without a warning in another browser on this computer, report the site."
             ]
         );
-        // There is no button that goes on, and no report.
+        // There is no button that goes on; the report is a button of the page.
         let outline = outline(&build(&open, &layout()));
         assert!(!outline.contains("anyway"), "{outline}");
-        assert!(!outline.contains("Report this site"), "{outline}");
+        assert!(outline.contains("Report this site"), "{outline}");
         assert!(!outline.contains("Allow certificate"), "{outline}");
     }
 
@@ -2778,7 +2955,8 @@ mod tests {
             [
                 "Go back",
                 "Try again",
-                "Open http://nothing.example without encryption"
+                "Open http://nothing.example without encryption",
+                "Report this site"
             ]
         );
         assert_eq!(focused(&state).1.as_deref(), Some("Go back"));
@@ -2891,6 +3069,118 @@ mod tests {
             .node_by_tree_local_id(PAGE_HOLDER, TreeId::ROOT)
             .expect("the holder");
         assert!(holder.is_hidden());
+    }
+
+    fn report_state(page: &crate::report_page::ReportPage) -> State {
+        let screen = page.screen();
+        State {
+            title: format!("{} - Preck", screen.heading),
+            tabs: vec![screen.heading.to_owned()],
+            page_stops: screen.stops.len(),
+            focus: Focus::Stop(0),
+            report: Some(screen),
+            status: None,
+            page_tree: page_tree(true, false),
+            ..state()
+        }
+    }
+
+    /// Rules NA1 to NA4 of the report page: a document named by its heading, with the choices as
+    /// radio buttons in a group that says which is chosen, the description as a field, the ticks as
+    /// check boxes in a group, the report as a field that is read and not written, and each
+    /// button as a button; "Copied. Nothing was sent." is a status that appears after Copy.
+    #[test]
+    fn the_report_page_is_a_document_of_groups_fields_ticks_and_buttons() {
+        use crate::broken::report::{Facts, Problem, Tick};
+        use crate::report_page::ReportPage;
+
+        let facts = Facts::site(
+            "example.org",
+            "https://example.org/a",
+            "1.4.2",
+            "linux-x86_64",
+        );
+        let mut page = ReportPage::new(facts);
+        page.choose(Problem::of(crate::broken::report::Kind::Site)[1]);
+        page.toggle(Tick::Page);
+        page.describe("The page stays blank.");
+        let state = report_state(&page);
+        let tree = read(&state, &layout());
+        let tree_state = tree.state();
+        let document = tree_state
+            .node_by_tree_local_id(REPORT, TreeId::ROOT)
+            .expect("the report page");
+        assert_eq!(document.role(), Role::Document);
+        assert_eq!(
+            document.label().as_deref(),
+            Some("Report a site that does not work")
+        );
+        let below: Vec<(Role, Option<String>)> = document
+            .children()
+            .map(|child| {
+                let name = if child.label_comes_from_value() {
+                    child.value()
+                } else {
+                    child.label()
+                };
+                (child.role(), name)
+            })
+            .collect();
+        let roles: Vec<Role> = below.iter().map(|(role, _)| *role).collect();
+        assert!(roles.contains(&Role::RadioGroup), "{below:?}");
+        assert!(roles.contains(&Role::TextInput), "{below:?}");
+        assert!(roles.contains(&Role::MultilineTextInput), "{below:?}");
+        assert!(roles.contains(&Role::Group), "{below:?}");
+        assert!(roles.contains(&Role::Button), "{below:?}");
+        // The group of choices says which is chosen, and the field holds what was written.
+        let group = tree_state
+            .node_by_tree_local_id(ours_button_node(0), TreeId::ROOT)
+            .expect("the group");
+        let toggled: Vec<bool> = group
+            .children()
+            .map(|radio| radio.toggled() == Some(Toggled::True))
+            .collect();
+        assert_eq!(
+            toggled.iter().filter(|chosen| **chosen).count(),
+            1,
+            "{toggled:?}"
+        );
+        assert!(toggled[1]);
+        let described = tree_state
+            .node_by_tree_local_id(ours_button_node(1), TreeId::ROOT)
+            .expect("the description");
+        assert_eq!(described.value().as_deref(), Some("The page stays blank."));
+        // The report is read and not written, and is the text of the page.
+        let at = page
+            .screen()
+            .stops
+            .iter()
+            .position(|s| *s == ReportStop::Text)
+            .unwrap();
+        let text = tree_state
+            .node_by_tree_local_id(ours_button_node(at), TreeId::ROOT)
+            .expect("the report");
+        assert!(text.is_read_only());
+        assert_eq!(text.value(), Some(page.text()));
+        // After Copy, a status says so, once.
+        assert!(
+            tree_state
+                .node_by_tree_local_id(REPORT_COPIED, TreeId::ROOT)
+                .is_none()
+        );
+        let copy = page
+            .screen()
+            .stops
+            .iter()
+            .position(|s| *s == ReportStop::Copy)
+            .unwrap();
+        page.press(copy);
+        let tree = read(&report_state(&page), &layout());
+        let status = tree
+            .state()
+            .node_by_tree_local_id(REPORT_COPIED, TreeId::ROOT)
+            .expect("the status");
+        assert_eq!(status.role(), Role::Status);
     }
 
     #[test]

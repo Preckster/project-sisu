@@ -46,6 +46,9 @@ pub enum Pressed {
     Reload,
     /// This text goes on the clipboard (rule SL4).
     Copy(String),
+    /// Step 2 of "Site not working?" was pressed: the report page opens (rule NR1 of
+    /// `docs/design/ux/broken-site.md`).
+    Report,
 }
 
 /// What the panel shows now: which view, which sites of the list are open, and the list as it
@@ -187,6 +190,27 @@ impl SiteState {
         ))
     }
 
+    /// Whether blocking is on for the site of the page at `address`, for a report (rule NR4):
+    /// unlike [`SiteState::blocking`] it also answers for a page of ours that stands in the place
+    /// of a page that could not be loaded, whose site the report is about.
+    pub fn blocking_for_report(&self, address: &str) -> Blocking {
+        site_key(address).map_or(Blocking::On, |site| {
+            switch::blocking_for(&site, &self.settings, WindowKind::Ordinary)
+        })
+    }
+
+    /// What was blocked on the page, one address for each request, as the report takes it (rule
+    /// NR3): the addresses of the list behind "Show", each as often as it was asked for.
+    pub fn blocked_addresses(&self) -> Vec<String> {
+        self.counter
+            .list()
+            .groups
+            .into_iter()
+            .flat_map(|group| group.entries)
+            .flat_map(|entry| std::iter::repeat_n(entry.address, entry.times as usize))
+            .collect()
+    }
+
     /// What the button shows and says for the page at `address` (section 3).
     pub fn button(&self, address: &str) -> Button {
         site_button::button(
@@ -309,6 +333,7 @@ impl SiteState {
                 }
             },
             Control::Reload => Pressed::Reload,
+            Control::StepTwo => Pressed::Report,
             Control::Show | Control::UpdateList => {
                 let list = self.counter.list();
                 if let Some(open) = self.panel.as_mut() {

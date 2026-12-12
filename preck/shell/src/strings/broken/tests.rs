@@ -4,9 +4,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::{ALL, Kind, fill};
+use super::{ALL, HERE, Kind, fill};
 
 const DOCUMENT: &str = include_str!("../../../../../docs/design/ux/broken-site.md");
+
+/// A code span of the document's Markdown is plain text on screen: `{kind}` and `ftp` are
+/// formatting, not words, so the backticks are not part of the string (NM8).
+fn plain(cell: &str) -> String {
+    cell.replace('`', "")
+}
 
 /// The table of section 14 of the document: name, words, what it is.
 fn table() -> Vec<(String, String, String)> {
@@ -29,7 +35,7 @@ fn table() -> Vec<(String, String, String)> {
             assert_eq!(cells.len(), 4, "{line}");
             (
                 cells[0].trim_matches('`').to_owned(),
-                cells[1].to_owned(),
+                plain(cells[1]),
                 cells[3].to_owned(),
             )
         })
@@ -103,7 +109,7 @@ const NOT_BRITISH: [&str; 11] = [
 
 #[test]
 fn no_string_holds_a_word_that_these_screens_do_not_use() {
-    for (name, words, _) in ALL {
+    for &(name, words, _) in ALL.iter().chain(HERE.iter()) {
         let lower = words.to_lowercase();
         // The words of a sentence, so that "edge" is not found in "knowledge".
         let separate: Vec<&str> = lower
@@ -174,7 +180,7 @@ fn a_word_in_braces_is_filled_in_and_the_rest_is_left_alone() {
         "text",
         "n",
     ];
-    for (name, words, _) in ALL {
+    for &(name, words, _) in ALL.iter().chain(HERE.iter()) {
         let mut rest = words;
         while let Some(open) = rest.find('{') {
             let close = rest[open..].find('}').expect("a closing brace") + open;

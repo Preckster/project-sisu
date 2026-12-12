@@ -50,7 +50,7 @@ pub const LINE_SCREEN: &str = "This browser cannot share your screen yet.";
 pub const LINE_PDF: &str = "This browser cannot show PDF files yet.";
 
 /// The line, when a page sends the tab to such an address; the Enter line of the address field, when the person types one (its rule S5).
-pub const LINE_SCHEME: &str = "This browser cannot open `{kind}` addresses.";
+pub const LINE_SCHEME: &str = "This browser cannot open {kind} addresses.";
 
 /// The line, for a site that the list in the browser names as refusing it.
 pub const LINE_REFUSED: &str = "{site} turned this browser away when this version was made.";
@@ -651,6 +651,27 @@ pub const ALL: [(&str, &str, Kind); 148] = [
     ("rw_more", RW_MORE, Kind::Word),
     ("rw_unreadable", RW_UNREADABLE, Kind::Word),
 ];
+
+/// Three sentences of the report page that stand in the place of three of section 14 while the
+/// window has one tab. Section 14 says that each of the buttons "opens a page of {form_host} in a
+/// new tab", and a sentence is shipped only while it is true (NV3): with one tab, the page opens
+/// in this tab, in the place of the report page, and the report is gone. Each is the sentence of
+/// the document with that said. When the window has tabs they are deleted and the document's are
+/// used.
+pub const HERE: [(&str, &str, Kind); 3] = [
+    ("rep_form_note", REP_FORM_NOTE_HERE, Kind::Text),
+    ("rep_list_note", REP_LIST_NOTE_HERE, Kind::Text),
+    ("rep_security", REP_SECURITY_HERE, Kind::Text),
+];
+
+/// In the place of `rep_form_note`, above "Open the public form".
+pub const REP_FORM_NOTE_HERE: &str = "This opens a page of {form_host} in this tab, in the place of this page, and sends it nothing of the report. The report is gone when it opens, so copy it first. To post there you need an account with it. What you post can be read by everyone, under your account's name.";
+
+/// In the place of `rep_list_note`, above "Open the public list of sites".
+pub const REP_LIST_NOTE_HERE: &str = "The sites that are known not to work yet, and why. Opening it loads a page of {form_host} in this tab, in the place of this page, and the report is gone.";
+
+/// In the place of `rep_security`, in a report about the browser.
+pub const REP_SECURITY_HERE: &str = "If you have found a security problem, do not post it in the public form, where everyone can read it. Report it in the private form. That form is another page of {form_host}: it opens in this tab, in the place of this page, and the report is gone when it opens. It needs an account with it too.";
 
 #[cfg(test)]
 mod tests;

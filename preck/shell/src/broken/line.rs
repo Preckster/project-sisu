@@ -458,7 +458,7 @@ mod tests {
         // 14
         assert_eq!(
             shown("example.org", &events, &memory).as_deref(),
-            Some("This browser cannot open `mailto` addresses.")
+            Some("This browser cannot open mailto addresses.")
         );
         // 15: closed, and then a link to a telephone number. The sentence for one kind of
         // address is not the sentence for another.
@@ -467,7 +467,7 @@ mod tests {
         events.push(sent("TEL:112"));
         assert_eq!(
             shown("example.org", &events, &memory).as_deref(),
-            Some("This browser cannot open `tel` addresses.")
+            Some("This browser cannot open tel addresses.")
         );
         // 16: a link to another site is nothing.
         assert_eq!(
@@ -497,7 +497,7 @@ mod tests {
         // The sentence of each, with the kind in small letters.
         assert_eq!(
             scheme_sentence(&cannot_open("TEL:112").unwrap()),
-            "This browser cannot open `tel` addresses."
+            "This browser cannot open tel addresses."
         );
         // Rule S5 names eleven kinds; each is refused, and a kind it does not name is refused
         // when it is written `scheme://`.

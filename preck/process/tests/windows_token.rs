@@ -154,6 +154,7 @@ fn a_child_under_the_token_cannot_open_the_first_process_and_handles_still_pass(
         from_peer: None,
         burst: 0,
         never_reads: false,
+        kept: None,
     };
 
     let mut child = launcher()
@@ -209,6 +210,7 @@ fn a_child_without_the_token_can_open_the_first_process() {
         from_peer: None,
         burst: 0,
         never_reads: false,
+        kept: None,
     };
 
     let mut child = launcher()
@@ -260,6 +262,7 @@ fn a_child_under_the_token_sends_many_messages_with_handles() {
         from_peer: None,
         burst: COUNT,
         never_reads: false,
+        kept: None,
     };
 
     let mut child = launcher()
@@ -318,6 +321,7 @@ fn two_children_under_the_token_pass_handles_to_each_other() {
                 from_peer: None,
                 burst: 0,
                 never_reads: false,
+                kept: None,
             },
         )
         .expect("the first child starts");
@@ -332,6 +336,7 @@ fn two_children_under_the_token_pass_handles_to_each_other() {
                 from_peer: Some(from_peer),
                 burst: 0,
                 never_reads: false,
+                kept: None,
             },
         )
         .expect("the second child starts");
@@ -374,6 +379,7 @@ fn a_large_message_to_a_child_that_is_killed_returns_an_error() {
         from_peer: None,
         burst: 0,
         never_reads: true,
+        kept: None,
     };
 
     let mut child = launcher()
@@ -425,4 +431,80 @@ fn a_large_message_to_a_child_that_is_killed_returns_an_error() {
         waiting_sender.send(WAITING.to_owned()).is_err(),
         "the receiving end inside the message is still open somewhere"
     );
+}
+
+/// Issue #272: the first process holds the sending ends of two channels whose receiving ends
+/// are in a child under the token, and the child is killed. Both are channels that the first
+/// process made: one it made itself and sent the child the receiving end of, and the other the
+/// child asked it for, got both ends of, and sent the sending end back. A small message fits
+/// into a pipe and needs no reader in order to be written; so a `send` of one after the kill
+/// is an error only if no other process holds the receiving end. A first process that had kept
+/// a handle to an end that it made for a child would go on writing to nobody.
+#[test]
+fn a_small_message_to_a_child_that_is_killed_returns_an_error() {
+    /// How long a `send` may go on working after the kill. Windows closes the handles of a
+    /// process a moment after the call that ends it has returned; the rest is for a busy
+    /// runner.
+    const NOTICED_WITHIN: Duration = Duration::from_secs(5);
+
+    let (report, reports) = ipc::channel::<Report>().unwrap();
+    let (made_here, kept) = ipc::channel::<u32>().unwrap();
+    let probe = TokenProbe {
+        first_process: std::process::id(),
+        report,
+        to_peer: None,
+        from_peer: None,
+        burst: 0,
+        never_reads: true,
+        kept: Some(kept),
+    };
+
+    let mut child = launcher()
+        .spawn(ChildKind::Content, Confinement::LockedDown, probe)
+        .expect("a child starts under the test token");
+    let token = token_report(&reports, &mut child);
+    assert_eq!(token.level, WindowsTestToken::LEVEL);
+    match next(&reports, &mut [&mut child]) {
+        Report::Handles { .. } => {},
+        _ => panic!("the child's second report is its handles"),
+    }
+    let asked_for = match next(&reports, &mut [&mut child]) {
+        Report::Kept(sender) => sender,
+        _ => panic!("the third report of a child that never reads is a sending end"),
+    };
+
+    // While the child is there, a small message is written, though the child never reads it.
+    let senders = [
+        ("that the first process made itself", made_here),
+        ("that the child asked the first process for", asked_for),
+    ];
+    for (which, sender) in &senders {
+        sender.send(1).unwrap_or_else(|error| {
+            panic!("the channel {which}, to a child that is there: {error:?}")
+        });
+    }
+
+    let killed = Instant::now();
+    child.kill();
+    for (which, sender) in &senders {
+        let error = loop {
+            match sender.send(2) {
+                Err(error) => break error,
+                Ok(()) => {
+                    assert!(
+                        killed.elapsed() < NOTICED_WITHIN,
+                        "a small message on the channel {which} was still sent \
+                         {NOTICED_WITHIN:?} after the child that held its receiving end was \
+                         killed: another process holds that end too"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                },
+            }
+        };
+        println!(
+            "a small message to a child under the test token that was killed, on the channel \
+             {which}: an error {} ms after the kill, with: {error:?}",
+            killed.elapsed().as_millis()
+        );
+    }
 }

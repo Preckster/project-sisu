@@ -67,11 +67,13 @@ pub mod counter;
 pub mod field;
 pub mod focus;
 pub mod licences;
+pub mod loading;
 pub mod look;
 pub mod notice;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
+pub mod report_page;
 pub mod settings;
 pub mod shapes;
 pub mod site;
@@ -95,6 +97,8 @@ pub mod notice_view;
 pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod report_view;
 #[cfg(feature = "window")]
 pub mod settings_view;
 #[cfg(feature = "window")]

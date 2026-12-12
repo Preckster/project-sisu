@@ -53,8 +53,9 @@
 //!   element called NAME, as an element of the page is below the group `Page` (issue #119). The
 //!   same wait.
 //! - `invoke NAME`: press it (the Invoke pattern).
-//! - `select NAME`: choose it (the SelectionItem pattern), for an entry of a list that keeps
-//!   which one is chosen, such as a category of the settings page (issue #285).
+//! - `select NAME`: choose it (the SelectionItem pattern), a radio button of a group (issue #291)
+//!   or an entry of a list that keeps which one is chosen, such as a category of the settings
+//!   page (issue #285).
 //! - `expand NAME`, `collapse NAME`: open or close it (the ExpandCollapse pattern), for a
 //!   control that keeps a state of open or closed and so has no Invoke pattern, such as the site
 //!   button that opens its panel (issue #278).
@@ -66,6 +67,8 @@
 //!   to three seconds, because the window answers on its own thread (issue #118).
 //! - `expect-value-ends NAME ENDING`: fail unless the text field's value (the Value pattern)
 //!   ends with ENDING; for an address that depends on where the checkout is.
+//! - `expect-value-has NAME PART`: fail unless the field's value holds PART; for a report that
+//!   says what a person wrote among lines that depend on the version and the system.
 //! - `expect-caret NAME N`: fail unless the text field's caret is after the Nth character and
 //!   nothing is selected (the Text pattern; the same wait).
 //! - `expect-selection NAME START END`: fail unless the characters from START up to END are
@@ -1015,25 +1018,6 @@ mod client {
                         },
                     }
                 },
-                // An entry of a list that keeps which one is chosen (a category of the settings
-                // page) has no Invoke pattern: UI Automation gives it SelectionItem.
-                "select" => {
-                    let name = need(&mut args, "a name")?;
-                    let done = client.find_named(&window, &name).and_then(|element| {
-                        unsafe {
-                            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                                UIA_SelectionItemPatternId,
-                            )
-                        }
-                        .and_then(|pattern| unsafe { pattern.Select() })
-                        .ok()
-                    });
-                    println!(
-                        "uia-dump: select {name:?}: {}",
-                        if done.is_some() { "done" } else { "FAILED" }
-                    );
-                    passed &= done.is_some();
-                },
                 "invoke" => {
                     let name = need(&mut args, "a name")?;
                     let done = client.find_named(&window, &name).and_then(|element| {
@@ -1047,6 +1031,27 @@ mod client {
                     });
                     println!(
                         "uia-dump: invoke {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                // A choice of a group of radio buttons, or an entry of a list that keeps which one
+                // is chosen (a category of the settings page), has no Invoke pattern: UI
+                // Automation gives it SelectionItem, which is what a screen reader's user presses
+                // it with.
+                "select" => {
+                    let name = need(&mut args, "a name")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                                UIA_SelectionItemPatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe { pattern.Select() })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: select {name:?}: {}",
                         if done.is_some() { "done" } else { "FAILED" }
                     );
                     passed &= done.is_some();
@@ -1180,6 +1185,26 @@ mod client {
                         &label,
                         &name,
                         &format!("its value ends with {suffix:?}"),
+                        &holds,
+                    );
+                },
+                "expect-value-has" => {
+                    // For a report that says what the person wrote among lines that depend on
+                    // the version and the system.
+                    let name = need(&mut args, "a name")?;
+                    let part = need(&mut args, "a part")?;
+                    let label = format!("expect-value-has {name:?} {part:?}");
+                    let holds = |field: &Field| {
+                        field
+                            .value
+                            .as_deref()
+                            .is_some_and(|value| value.contains(part.as_str()))
+                    };
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("its value holds {part:?}"),
                         &holds,
                     );
                 },

@@ -597,7 +597,7 @@ mod tests {
     fn with_line(buttons: &[crate::broken::line::Button]) -> State {
         State {
             line: Some(crate::notice::Row {
-                sentence: "This browser cannot open `ftp` addresses.".to_owned(),
+                sentence: "This browser cannot open ftp addresses.".to_owned(),
                 buttons: buttons.to_vec(),
                 copied: false,
             }),

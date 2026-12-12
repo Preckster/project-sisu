@@ -1,0 +1,41 @@
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
+# window as it opens on `about:report`: the report page, about the browser (issue #291, section 9
+# of docs/design/ux/broken-site.md; `preck/shell/src/report_page.rs`, `access.rs`). It is a page
+# of the window's own and asks the engine for nothing. It is a Document named by its heading,
+# which is also the name of the tab and the window's title, with its sentence as text, the choices
+# of "What goes wrong?" as radio buttons in a group of that name, the description as a text field,
+# the report as a second text field that can be read and not written, and three buttons. A report
+# about a browser has no ticks. The value of the report's field is not in this file: it holds
+# the version and the platform, which differ from one run to the next (the step compares it
+# with `expect-value-has`).
+#
+# The step "Read the window through UI Automation" of `Windows build and test` compares this file
+# with the running preck-shell.exe in the same way as with uia-expected-tree.txt (see there for
+# the form of a line), and fails, naming the control, if one differs (docs/checks.md, "The
+# window's tree on Windows").
+#
+# Change this file in the same pull request as a change to the words of the report page
+# (preck/shell/src/strings/broken.rs) or to how the window describes it (preck/shell/src/access.rs).
+Window "Report a problem with this browser - Preck"
+  Tab "Tabs"
+    TabItem "Report a problem with this browser"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="about:report"
+  Group "Page"
+  Document "Report a problem with this browser"
+    Text "Nothing on this page is sent anywhere. You make the report here, copy it, and post it yourself in a public form."
+    Group "What goes wrong?"
+      RadioButton "The browser closed by itself or stopped responding"
+      RadioButton "Something in the browser's own windows looks wrong or does not respond"
+      RadioButton "A setting does not do what its sentence says"
+      RadioButton "Something else"
+    Edit "Describe it, if you like"
+    Edit "The report, in full"
+    Button "Copy the report"
+    Button "Open the public form"
+    Button "Open the private form"
+  StatusBar "Status"

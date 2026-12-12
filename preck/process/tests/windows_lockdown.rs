@@ -16,6 +16,14 @@
 //! a launcher that was told nothing about the lockdown. Of each piece that is turned on, the
 //! test requires an answer that only that piece gives, and that the same child gives another
 //! answer without the piece.
+//!
+//! Since issue #272 a child that the launcher started asks the first process for every channel
+//! that it makes. The test requires that such a child has a channel under the tokens under
+//! which the same child, started alone, is refused one; that it made none itself; and that it
+//! had made none at all when step 2 of the start was done.
+//!
+//! Everything that is not as required is printed on a line that begins `probe-requirement|`,
+//! with what it is about, and the test fails at the end if there is such a line.
 
 #![cfg(windows)]
 
@@ -39,10 +47,11 @@ use preck_process::{
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
 use crate::windows_lockdown_probe::{
-    A_TOKEN, Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HEARD, NO_TOKEN,
-    Probe, Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO,
-    THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING,
-    many_bytes,
+    A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_TOKEN, Answer, CHANNELS_ASKED_FOR,
+    CHANNELS_AT_STEP_TWO, CHANNELS_MADE_ITSELF, CHANNELS_TIMED, DONE, FROM_THE_CHILD,
+    FROM_THE_FIRST_PROCESS, FromChild, HEARD, NO_CHANNELS, NO_TOKEN, Probe, Report,
+    STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING,
+    THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING, many_bytes,
 };
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-windows-lockdown-child");
@@ -131,11 +140,25 @@ const DESCRIPTIONS: [&str; 22] = [
 /// the child is told to do step 2 of the start without the starting token on its thread.
 const WITHOUT_THE_STARTING_TOKEN: &str = "lockdown, step 2 without the starting token";
 
-/// The answer that says that a child cannot make a channel: `ipc-channel` makes a pipe with a
-/// name and opens it by that name, and Windows refuses, with "access is denied" as
-/// `ipc-channel` passes it on.
-const A_CHANNEL: &str = "make a channel as ipc-channel does (a pipe with a name, then open it)";
+/// The answer that says that a child cannot make a channel itself: `ipc-channel` makes a pipe
+/// with a name and opens it by that name, and Windows refuses, with "access is denied" as
+/// `ipc-channel` passes it on. A child that was started alone gives it; one that the launcher
+/// started asks the first process for its channels (issue #272).
 const NO_CHANNEL: &str = "refused (error 0x80070005)";
+
+/// The descriptions under which a child that is started alone cannot make a channel, and under
+/// which a child that the launcher started is required to have one all the same (issue #272):
+/// every token but the plainest one, with and without the lowest level, and the two shapes of
+/// the design.
+const A_CHANNEL_IS_REFUSED_ALONE: [&str; 7] = [
+    "restricted",
+    "restricted,untrusted",
+    "lockdown",
+    "lockdown,untrusted",
+    "low,untrusted",
+    WITH_AN_ENGINE_THAT_WRITES_CODE,
+    WITHOUT_ONE,
+];
 
 /// The lockdown that a description names; for [`AS_SANDBOX`], the one that the crate chooses.
 fn lockdown_of(description: &str) -> Arc<dyn Lockdown> {
@@ -622,7 +645,6 @@ fn through_the_launcher(description: &str, stage: &Stage, program: &str) -> Find
                     "handles from the child to the first process",
                     "none: the child could not make them".to_owned(),
                 );
-                finished = true;
             },
             Ok(Report::Sent(Some(FromChild {
                 sender,
@@ -650,6 +672,24 @@ fn through_the_launcher(description: &str, stage: &Stage, program: &str) -> Find
                     &mut findings,
                     "the child hears on a channel that it made",
                     outcome,
+                );
+            },
+            Ok(Report::Channels {
+                made_itself,
+                asked_for,
+                microseconds_each,
+            }) => {
+                add(&mut findings, CHANNELS_MADE_ITSELF, made_itself.to_string());
+                add(&mut findings, CHANNELS_ASKED_FOR, asked_for.to_string());
+                // What a channel costs is on a line of its own kind: it differs from run to
+                // run, and nothing is required of it.
+                println!(
+                    "probe-time|launcher|{description}|a channel that the child asks the first \
+                     process for, in microseconds (the mean of {CHANNELS_TIMED})|{}",
+                    match microseconds_each {
+                        0 => "not measured".to_owned(),
+                        microseconds => microseconds.to_string(),
+                    }
                 );
                 finished = true;
             },
@@ -679,13 +719,70 @@ fn print(how: &str, description: &str, findings: &Findings) {
     }
 }
 
-/// Require `expected` of the finding `name`, and say whose finding it was if it is another.
-fn require(findings: &Findings, how: &str, description: &str, name: &str, expected: &str) {
-    assert_eq!(
-        finding(findings, name),
-        Some(expected),
-        "{how}, under {description}: {name}"
-    );
+/// What is not as required, in words: a line for each answer that is another, which begins
+/// with what the requirement is about.
+struct NotAsRequired {
+    about: &'static str,
+    lines: Vec<String>,
+}
+
+impl NotAsRequired {
+    fn about(about: &'static str) -> NotAsRequired {
+        NotAsRequired {
+            about,
+            lines: Vec::new(),
+        }
+    }
+
+    /// Require `expected` of the finding `name` of the child that was started `how` under
+    /// `description`.
+    fn require(
+        &mut self,
+        findings: &Findings,
+        how: &str,
+        description: &str,
+        name: &str,
+        expected: &str,
+    ) {
+        let answer = finding(findings, name);
+        if answer != Some(expected) {
+            self.lines.push(format!(
+                "{}|{name}|{how}, under `{description}`, the answer is {answer:?} and not \
+                 {expected:?}",
+                self.about
+            ));
+        }
+    }
+
+    /// Require that the finding `name` is there and is not `unwanted`.
+    fn require_another_than(
+        &mut self,
+        findings: &Findings,
+        how: &str,
+        description: &str,
+        name: &str,
+        unwanted: &str,
+    ) {
+        let answer = finding(findings, name);
+        if answer.is_none() || answer == Some(unwanted) {
+            self.lines.push(format!(
+                "{}|{name}|{how}, under `{description}`, the answer is {answer:?}",
+                self.about
+            ));
+        }
+    }
+}
+
+/// How long the first process takes to make a channel itself, in microseconds, as the mean of
+/// as many as a child is timed with: what a child's request is to be compared with.
+fn microseconds_for_a_channel_of_this_process() -> u128 {
+    let started = Instant::now();
+    let made: Vec<_> = (0..CHANNELS_TIMED)
+        .map(|_| ipc::channel::<u32>().expect("a channel"))
+        .collect();
+    let each = started.elapsed().as_micros() / u128::from(CHANNELS_TIMED);
+    drop(made);
+    each
 }
 
 /// The probe. It prints what every child found, and requires what the design relies on.
@@ -763,46 +860,59 @@ fn what_a_child_can_still_do_under_each_piece() {
         }
     }
 
-    // What `--sandbox` is (issue #270) is looked at first and required last, so that its lines
-    // are in the log whatever the older requirements below make of the run.
-    let mut wrong = not_as_required_as_sandbox(&all, &handle_users);
+    println!(
+        "probe-time|the first process||a channel that the first process makes itself, in \
+         microseconds (the mean of {CHANNELS_TIMED})|{}",
+        microseconds_for_a_channel_of_this_process()
+    );
 
     // The start (issue #271): a child under the `lockdown` token that does step 2 of the start
     // without the starting token on its thread. It is started by the launcher only: started
     // alone, a child has no such step.
     let without_the_token = through_the_launcher(WITHOUT_THE_STARTING_TOKEN, &stage, CHILD);
     print("launcher", WITHOUT_THE_STARTING_TOKEN, &without_the_token);
-    wrong.extend(not_as_required_of_the_start(&all, &without_the_token));
 
+    // Everything is looked at first and required last, so that every line is in the log
+    // whatever the requirements make of the run.
+    let mut wrong = not_as_required_as_sandbox(&all, &handle_users);
+    wrong.extend(not_as_required_of_the_start(&all, &without_the_token));
+    wrong.extend(not_as_required_of_the_channels(&all, &without_the_token));
+    wrong.extend(not_as_required_of_the_pieces_and_the_shapes(&all));
     for line in &wrong {
         println!("probe-requirement|{line}");
     }
+    assert!(
+        wrong.is_empty(),
+        "{} answers are not as required: {wrong:#?}",
+        wrong.len()
+    );
+}
 
+/// What is not as required of the plainest piece, of the job by itself and of the two shapes
+/// of the design (issue #96), in words; nothing, if everything is.
+fn not_as_required_of_the_pieces_and_the_shapes(all: &[(&str, Findings, Findings)]) -> Vec<String> {
     // The plainest piece is what the test token of issue #91 is: it must do here what it does
     // there, or nothing that this probe prints about the others can be trusted.
+    let mut plainest = NotAsRequired::about("the plainest piece");
     let (_, by_itself, launched) = &all[0];
-    assert_eq!(finding(by_itself, "enter"), Some("works"));
-    assert_eq!(finding(by_itself, "about: integrity level"), Some("0x1000"));
-    assert_eq!(
-        finding(by_itself, "open the first process to duplicate handles"),
-        Some("refused (error 5)")
-    );
-    assert_eq!(
-        finding(launched, "the launcher starts the child"),
-        Some("yes")
-    );
-    assert_eq!(
-        finding(launched, "handles from the first process to the child"),
-        Some("ok")
-    );
-    assert_eq!(
-        finding(launched, "handles from the child to the first process"),
-        Some("ok")
-    );
-    assert_eq!(
-        finding(launched, "the child hears on a channel that it made"),
-        Some("ok")
-    );
+    for (name, expected) in [
+        ("enter", "works"),
+        ("about: integrity level", "0x1000"),
+        (
+            "open the first process to duplicate handles",
+            "refused (error 5)",
+        ),
+    ] {
+        plainest.require(by_itself, "alone", "low", name, expected);
+    }
+    for (name, expected) in [
+        ("the launcher starts the child", "yes"),
+        ("handles from the first process to the child", "ok"),
+        ("handles from the child to the first process", "ok"),
+        ("the child hears on a channel that it made", "ok"),
+    ] {
+        plainest.require(launched, "launcher", "low", name, expected);
+    }
 
     // The job by itself, on the plainest token, where what it does can be seen. A child that
     // the launcher starts is in a job whatever the lockdown does (issue #87), and so is
@@ -811,8 +921,9 @@ fn what_a_child_can_still_do_under_each_piece() {
     // the innermost job that it is in, and what the limits refuse. Under `low,job` a new
     // program is refused by the number of processes (error 1816) and a desktop can be made;
     // with `job-ui` a desktop cannot be made either.
+    let mut the_job = NotAsRequired::about("the job by itself");
     let refused = "refused (error 5)";
-    for (description, by_itself, launched) in &all {
+    for (description, by_itself, launched) in all {
         let (limits, on_the_window_system, a_program, a_desktop) = match *description {
             "low" => (None, None, "works", "works"),
             "low,job" => (
@@ -831,17 +942,19 @@ fn what_a_child_can_still_do_under_each_piece() {
         };
         for (how, findings) in [("alone", by_itself), ("launcher", launched)] {
             match limits {
-                Some(limits) => require(findings, how, description, LIMITS, limits),
+                Some(limits) => the_job.require(findings, how, description, LIMITS, limits),
                 // Without the piece, the innermost job is somebody else's, and it does not
                 // have the limits of a child's own.
-                None => assert_ne!(
-                    finding(findings, LIMITS),
-                    Some(THE_LIMITS_OF_ITS_OWN_JOB),
-                    "{how}, under {description}: {LIMITS}"
+                None => the_job.require_another_than(
+                    findings,
+                    how,
+                    description,
+                    LIMITS,
+                    THE_LIMITS_OF_ITS_OWN_JOB,
                 ),
             }
             if let Some(expected) = on_the_window_system {
-                require(
+                the_job.require(
                     findings,
                     how,
                     description,
@@ -849,8 +962,8 @@ fn what_a_child_can_still_do_under_each_piece() {
                     expected,
                 );
             }
-            require(findings, how, description, "start a program", a_program);
-            require(findings, how, description, "make a desktop", a_desktop);
+            the_job.require(findings, how, description, "start a program", a_program);
+            the_job.require(findings, how, description, "make a desktop", a_desktop);
         }
     }
 
@@ -858,7 +971,8 @@ fn what_a_child_can_still_do_under_each_piece() {
     // of them, so that a change that lets one of these through fails here and not in an audit.
     // Under them nothing shows what the job refuses, because the token refuses it first; so
     // the job's limits are required as the child reads them.
-    for (description, by_itself, launched) in &all {
+    let mut the_shapes = NotAsRequired::about("the shapes");
+    for (description, by_itself, launched) in all {
         if ![WITH_AN_ENGINE_THAT_WRITES_CODE, WITHOUT_ONE].contains(description) {
             continue;
         }
@@ -884,14 +998,14 @@ fn what_a_child_can_still_do_under_each_piece() {
             ("make a pipe with a name", refused),
             ("handles from the first process to the child", "ok"),
         ] {
-            require(launched, "launcher", description, name, expected);
+            the_shapes.require(launched, "launcher", description, name, expected);
         }
         for name in [
             "open another child to read its memory",
             "open another child to duplicate handles",
             "open another child to end it",
         ] {
-            require(by_itself, "alone", description, name, refused);
+            the_shapes.require(by_itself, "alone", description, name, refused);
         }
         // The ban on new machine code is in one shape and not in the other.
         let new_code = if *description == WITHOUT_ONE {
@@ -903,25 +1017,81 @@ fn what_a_child_can_still_do_under_each_piece() {
             "memory that is writable and executable at once",
             "writable memory made executable",
         ] {
-            require(launched, "launcher", description, name, new_code);
+            the_shapes.require(launched, "launcher", description, name, new_code);
         }
     }
 
-    // What `--sandbox` is, and the start, last: the answers that were not as required were
-    // printed above.
-    assert!(
-        wrong.is_empty(),
-        "as --sandbox, and of the start, {} answers are not as required: {wrong:#?}",
-        wrong.len()
-    );
+    let mut wrong = plainest.lines;
+    wrong.extend(the_job.lines);
+    wrong.extend(the_shapes.lines);
+    wrong
+}
+
+/// What is not as required of the channels of a child (issue #272), in words; nothing, if
+/// everything is.
+///
+/// Since that issue a child that the launcher started asks the first process for every channel
+/// that it makes: the first process makes the pipe and puts both ends into the child, and the
+/// child opens nothing by name. Under every token but the plainest one, Windows refuses a child
+/// the pipe with a name that a channel was until then. What shows the piece:
+///
+/// * the same child, **started alone** under the same pieces, where it has no first process to
+///   ask, is refused a channel. So it is not the token that lets the other child have one.
+/// * the child that **the launcher started** makes a channel, sends the first process the
+///   sending end of one, with shared memory and with bytes that need a channel of their own,
+///   and hears what the first process says on it.
+/// * that child **made no channel itself**, by its own count. This is required under the
+///   plainest token too, and of the child that is started as `--sandbox` starts it: there the
+///   token allows the name, and only the count says that the child did not use it.
+fn not_as_required_of_the_channels(
+    all: &[(&str, Findings, Findings)],
+    without_the_token: &Findings,
+) -> Vec<String> {
+    let mut channels = NotAsRequired::about("channels");
+    let of_a_child_that_the_launcher_started = [
+        ("the launcher starts the child", "yes"),
+        (A_CHANNEL_THAT_IS_ASKED_FOR, "works"),
+        ("handles from the child to the first process", "ok"),
+        ("the child hears on a channel that it made", "ok"),
+        (CHANNELS_MADE_ITSELF, "0"),
+    ];
+    for (description, by_itself, launched) in all {
+        let refused_alone = A_CHANNEL_IS_REFUSED_ALONE.contains(description);
+        if !refused_alone && !["low", AS_SANDBOX].contains(description) {
+            continue;
+        }
+        if refused_alone {
+            channels.require(
+                by_itself,
+                "alone",
+                description,
+                A_CHANNEL_MADE_BY_NAME,
+                NO_CHANNEL,
+            );
+        }
+        for (name, expected) in of_a_child_that_the_launcher_started {
+            channels.require(launched, "launcher", description, name, expected);
+        }
+        // It asked for some: the count is not one that stays at nothing whatever is done.
+        channels.require_another_than(launched, "launcher", description, CHANNELS_ASKED_FOR, "0");
+    }
+    for (name, expected) in of_a_child_that_the_launcher_started {
+        channels.require(
+            without_the_token,
+            "launcher",
+            WITHOUT_THE_STARTING_TOKEN,
+            name,
+            expected,
+        );
+    }
+    channels.lines
 }
 
 /// What is not as required of the start (issue #271), in words; nothing, if everything is.
 ///
 /// Since that issue the launcher makes the channel on which a child is told things, and the
 /// child inherits its receiving end, so that a child makes no channel in order to start. Two
-/// children show it, each under a token under which a child cannot make a channel, which the
-/// same child is required to say:
+/// children show it, each under a token under which a child cannot make a channel itself:
 ///
 /// * under `restricted`, the launcher starts the child. Before, the child ended before it
 ///   connected.
@@ -929,10 +1099,11 @@ fn what_a_child_can_still_do_under_each_piece() {
 ///   step 2 of the start. Before, step 2 worked under that token only because the thread still
 ///   had its starting token, which has the access of the first process.
 ///
-/// If a later change lets such a child have a channel in another way (issue #272: it asks the
-/// first process for one), the requirement that it cannot make one fails here, and has to give
-/// way to one that counts the channels that the child made by the end of step 2. That it
-/// cannot make one is what makes "the launcher starts the child" an answer about the start.
+/// That the child made no channel in order to start is required as the child counts it (issue
+/// #272): when step 2 was done it had made none itself, and had asked the first process for
+/// none. Before that issue the requirement was that such a child cannot make a channel at all;
+/// since it can ask the first process for one, a child that made one in step 2 would start as
+/// well, and only the count shows it.
 fn not_as_required_of_the_start(
     all: &[(&str, Findings, Findings)],
     without_the_token: &Findings,
@@ -953,7 +1124,7 @@ fn not_as_required_of_the_start(
     for (name, required) in [
         ("the launcher starts the child", "yes"),
         ("from outside: restricted token", "yes"),
-        (A_CHANNEL, NO_CHANNEL),
+        (CHANNELS_AT_STEP_TWO, NO_CHANNELS),
         ("handles from the first process to the child", "ok"),
     ] {
         require("`restricted`", restricted, name, required);
@@ -967,7 +1138,7 @@ fn not_as_required_of_the_start(
         (THE_TOKEN_IS_TAKEN_OFF, "works"),
         (THE_TOKEN_AT_STEP_TWO, NO_TOKEN),
         (THE_TOKEN_IS_PUT_BACK, "works"),
-        (A_CHANNEL, NO_CHANNEL),
+        (CHANNELS_AT_STEP_TWO, NO_CHANNELS),
         ("handles from the first process to the child", "ok"),
     ] {
         require(

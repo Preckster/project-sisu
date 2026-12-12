@@ -42,7 +42,6 @@ pub const ADDRESS: &str = "Address";
 pub const ADDRESS_PLACEHOLDER: &str = "Type an address, then press Enter";
 pub const NOT_SECURE: &str = "Not secure";
 pub const NO_TITLE: &str = "New tab";
-pub const LOADING: &str = "Loading...";
 pub const PAGE: &str = "Page";
 pub const STATUS: &str = "Status";
 /// The name of the line under the toolbar, which is a status of its own: the other is the panel
@@ -225,6 +224,10 @@ pub const STEP_ONE_NUMBER: &str = "1.";
 pub const STEP_ONE_BUTTON: &str = "Turn blocking off for this site and reload";
 pub const STEP_ONE_ALREADY_OFF: &str = "1. Blocking is already off for this site.";
 pub const STEP_ONE_NOT_ON: &str = "1. Blocking is not on.";
+/// Step 2 of "Site not working?" (rule SP11 of the site button): the sentence drawn beside the
+/// button, and the button, which opens the report page (rule NR1 of `broken-site.md`).
+pub const STEP_TWO_BESIDE: &str = "2. Still not working?";
+pub const STEP_TWO_BUTTON: &str = "Tell us about it";
 
 // The list behind "Show" (section 8).
 pub const LIST_TITLE: &str = "Blocked on this page";
