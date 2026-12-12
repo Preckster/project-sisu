@@ -34,7 +34,10 @@ use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page};
 use crate::server::Server;
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
-use crate::shell::{end_content_processes, find_servoshell, running_content_processes};
+use crate::shell::{
+    end_content_processes, find_servoshell, give_back_broker_refusals, running_content_processes,
+    take_broker_refusals,
+};
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it.
@@ -89,6 +92,8 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
         report(check_killed_engine(&server, &pages[0], &options.load));
+        report(check_file_request_is_refused(&server, &options.load));
+        report(check_redirect_to_another_site(&server, &options.load));
     }
     #[cfg(windows)]
     if options.load.shell.sandbox {
@@ -101,6 +106,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
+    }
+    // Every shell of the runs above has been dropped and has said what the first process
+    // refused it.
+    if options.load.shell.multiprocess {
+        report(check_no_broker_refusals());
     }
     // Every shell of the runs above has been dropped and has said what the lockdown refused.
     #[cfg(target_os = "linux")]
@@ -186,6 +196,136 @@ fn check_no_refusals() -> CheckResult {
             refusals.len()
         ));
         result.problems.extend(refusals.iter().take(5).cloned());
+    }
+    result
+}
+
+/// With several processes, no content process may have been refused anything in any run above
+/// that the check before it did not take: every cookie, every storage and every request that a
+/// page makes is for a site that its process holds (issue #95, `docs/design/process-broker.md`).
+/// A refusal that is new fails this check and names what was asked for.
+fn check_no_broker_refusals() -> CheckResult {
+    let refusals = take_broker_refusals();
+    let mut result = CheckResult {
+        name: "broker: no content process asked for what it does not hold".to_owned(),
+        problems: Vec::new(),
+    };
+    if !refusals.is_empty() {
+        result.problems.push(format!(
+            "the first process refused {} message(s); the first are:",
+            refusals.len()
+        ));
+        result.problems.extend(refusals.iter().take(5).cloned());
+    }
+    result
+}
+
+/// Run `body`, with the refusals of the first process that came before it set aside, and give
+/// back what it caused. The refusals before it are put back for [`check_no_broker_refusals`].
+fn refusals_caused_by<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let earlier = take_broker_refusals();
+    let outcome = body();
+    let caused = take_broker_refusals();
+    give_back_broker_refusals(earlier);
+    (outcome, caused)
+}
+
+/// An http page asks for a `file:` address. The first process does not pass the request on, logs
+/// it, and answers with a network error, so the page goes on. Without the check the network
+/// refuses the request itself, the page goes on all the same, and no line is logged: the line is
+/// what this check looks for.
+fn check_file_request_is_refused(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a file: request from an http page is refused, logged and answered"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/file-request.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("rejected") || page.text.contains("answered")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("fetch: rejected") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page did not go on with an error for its request: it says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    let wanted: Vec<&String> = refusals
+        .iter()
+        .filter(|line| {
+            line.contains(": refused resource::Fetch: ") &&
+                line.contains("file:///preck-smoke-no-such-file") &&
+                line.contains("holds no file: page")
+        })
+        .collect();
+    if wanted.len() != 1 || refusals.len() != 1 {
+        result.problems.push(format!(
+            "expected one logged refusal of the file: request, and there were {} refusal(s), {} of them that: {refusals:?}",
+            refusals.len(),
+            wanted.len()
+        ));
+    }
+    result
+}
+
+/// A page whose address redirects to another site works there: it has its cookies, its local
+/// storage and its session storage. The first process learns the site from the answer that the
+/// network gives, before the page's process asks for anything of it. Without that it refuses the
+/// page's own request, and the page does not load.
+fn check_redirect_to_another_site(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a page that a redirect leads to another site has its cookies and storage"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let probe = server.url("/to-localhost.html");
+    let marks = ["cookie", "localStorage", "sessionStorage"];
+    server.set_run(2_000);
+    let (visited, refusals) = refusals_caused_by(|| visit_twice(&probe, options));
+    match visited {
+        Ok((first, control)) => {
+            for mark in marks {
+                if value(&first, mark) != "none" {
+                    result.problems.push(format!(
+                        "first visit: {mark} was \"{}\", expected \"none\"",
+                        value(&first, mark)
+                    ));
+                }
+                if value(&control, mark) != "seen" {
+                    result.problems.push(format!(
+                        "second visit: {mark} was \"{}\", expected \"seen\": the page after the redirect cannot keep its own state",
+                        value(&control, mark)
+                    ));
+                }
+            }
+        },
+        Err(error) => result.problems.push(format!(
+            "could not load the page after the redirect: {error}"
+        )),
+    }
+    if !server
+        .hits()
+        .iter()
+        .any(|hit| hit.run == 2_000 && hit.path == "/redirected.html")
+    {
+        result.problems.push(
+            "the redirect was not followed: the server never saw /redirected.html".to_owned(),
+        );
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
     }
     result
 }

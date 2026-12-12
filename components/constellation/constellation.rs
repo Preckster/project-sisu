@@ -1064,6 +1064,11 @@ where
             },
         };
 
+        // The process of this event loop now holds this page's site (and a file: page, if it is
+        // one). It is recorded before the pipeline is sent, so that what the page asks for first
+        // is already allowed (docs/design/process-broker.md).
+        event_loop.hold_url(&load_data.url);
+
         let user_content_manager_id = self
             .webviews
             .get(&webview_id)

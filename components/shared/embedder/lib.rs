@@ -1185,6 +1185,32 @@ impl ScriptToEmbedderChan {
         ScriptToEmbedderChan(embedder_callback)
     }
 
+    /// As [`new`](ScriptToEmbedderChan::new), for one content process: `rule` sees each message
+    /// first, on the router thread of the first process, and returns it if it may go on to the
+    /// embedder. A rule that returns `None` has dealt with the message itself (docs/design/process-broker.md).
+    pub fn new_checked(
+        embedder_chan: Sender<EmbedderMsg>,
+        waker: Box<dyn EventLoopWaker>,
+        mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
+    ) -> ScriptToEmbedderChan {
+        let embedder_callback = GenericCallback::new(move |embedder_msg| {
+            let msg = match embedder_msg {
+                Ok(embedder_msg) => embedder_msg,
+                Err(err) => {
+                    log::warn!("Script to Embedder message error: {err}");
+                    return;
+                },
+            };
+            let Some(msg) = rule(msg) else {
+                return;
+            };
+            let _ = embedder_chan.send(msg);
+            waker.wake();
+        })
+        .expect("Failed to create channel");
+        ScriptToEmbedderChan(embedder_callback)
+    }
+
     /// Send a message to and wake the Embedder
     pub fn send(&self, msg: EmbedderMsg) -> SendResult {
         self.0.send(msg)
