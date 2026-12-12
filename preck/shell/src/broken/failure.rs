@@ -64,12 +64,12 @@ impl Kind {
     pub fn is_reported_by_engine(self) -> bool {
         matches!(
             self,
-            Kind::Redirect |
-                Kind::Unreadable |
-                Kind::Port |
-                Kind::File |
-                Kind::Crash |
-                Kind::Unknown
+            Kind::Redirect
+                | Kind::Unreadable
+                | Kind::Port
+                | Kind::File
+                | Kind::Crash
+                | Kind::Unknown
         )
     }
 
@@ -78,14 +78,14 @@ impl Kind {
     /// may be the browser's. Three pages are not about a site and have none.
     pub fn buttons(self) -> &'static [Button] {
         match self {
-            Kind::Name |
-            Kind::Connect |
-            Kind::Cut |
-            Kind::Redirect |
-            Kind::Unreadable |
-            Kind::Empty |
-            Kind::Crash |
-            Kind::Unknown => &[Button::TryAgain, Button::Report],
+            Kind::Name
+            | Kind::Connect
+            | Kind::Cut
+            | Kind::Redirect
+            | Kind::Unreadable
+            | Kind::Empty
+            | Kind::Crash
+            | Kind::Unknown => &[Button::TryAgain, Button::Report],
             Kind::Offline | Kind::File => &[Button::TryAgain],
             Kind::Port => &[],
         }
@@ -407,10 +407,10 @@ pub fn kind_from_engine(error: EngineError, scheme: &str) -> Becomes {
         EngineError::UnsupportedScheme => Becomes::Line,
         EngineError::Crash => Becomes::Page(Kind::Crash),
         EngineError::TooManyRedirects => Becomes::Page(Kind::Redirect),
-        EngineError::Nosniff |
-        EngineError::MimeType |
-        EngineError::PartialResponseToNonRangeRequestError |
-        EngineError::DecompressionError => Becomes::Page(Kind::Unreadable),
+        EngineError::Nosniff
+        | EngineError::MimeType
+        | EngineError::PartialResponseToNonRangeRequestError
+        | EngineError::DecompressionError => Becomes::Page(Kind::Unreadable),
         EngineError::InvalidPort => Becomes::Page(Kind::Port),
         EngineError::ResourceLoadError if scheme == "file" => Becomes::Page(Kind::File),
         // Twelve of these belong to a part of a page and not to the tab's own document, and
@@ -420,6 +420,74 @@ pub fn kind_from_engine(error: EngineError, scheme: &str) -> Becomes {
         // kind.
         _ => Becomes::Page(Kind::Unknown),
     }
+}
+
+/// The texts of `impl Debug for NetworkError` that are the same every time, in the engine's
+/// order: the engine's page for an error of these members shows exactly this text as the reason.
+/// The members that carry a text of their own (`ResourceLoadError`, `MimeType`, `HttpError`,
+/// `BlobURLStoreError`, `WebsocketConnectionFailure`, `SslValidation`, `Crash`) are not here:
+/// their page shows the text they carry, and for the first three it is the page's reason with
+/// nothing before it. A test reads the engine's file and fails if this list and the file differ.
+pub const ENGINE_TEXTS: [&str; 25] = [
+    "Unsupported scheme",
+    "CORS check failed",
+    "Cross-origin response",
+    "Cross-origin credentials check failed",
+    "CORS ACAM check failed",
+    "CORS ACAH check failed",
+    "CORS method check failed",
+    "CORS authorization check failed",
+    "CORS headers check failed",
+    "Request failed",
+    "Redirect failed",
+    "Too many redirects",
+    "Too many in flight keep-alive requests",
+    "Unexpected method",
+    "Blocked by Content-Security-Policy",
+    "Blocked by nosniff",
+    "Subresource integrity validation failed",
+    "Blocked as mixed content",
+    "Couldn't find response in cache",
+    "Request attempted on bad port",
+    "Local directory access failed",
+    "Load cancelled",
+    "Refusing to provide partial response from earlier ranged request to API that did not make a range request",
+    "Failed to parse substituted protocol handler url",
+    "Decompression error",
+];
+
+/// What the engine gives as the reason of a `MimeType` error: the one place that makes one
+/// (`components/net/fetch/methods.rs`), with a text of its own.
+const MIME_TYPE_TEXT: &str = "Blocked by MIME type";
+
+/// NP7, section 5.4, from what the engine's page says and no more: the page kind for the reason
+/// that the engine's page for a load that failed gives, for an address with `scheme`.
+///
+/// The engine says the kind only for these: too many redirects, an answer that cannot be read
+/// (`nosniff`, a wrong type of file, a partial answer, a decompression that failed), a port that
+/// browsers do not connect to, and, for a `file:` address, any text that the engine makes up for
+/// itself (`ResourceLoadError`). It reports a name that was not found, a refused connection, a
+/// wait that ran out and a connection that broke off all as one `HttpError` text with no kind,
+/// so each of those is [`Kind::Unknown`]: a page that guessed would say something that may not be
+/// so (NV3).
+pub fn kind_from_words(reason: &str, scheme: &str) -> Kind {
+    let reason = reason.trim();
+    match reason {
+        "Too many redirects" => Kind::Redirect,
+        "Blocked by nosniff"
+        | MIME_TYPE_TEXT
+        | "Refusing to provide partial response from earlier ranged request to API that did not make a range request"
+        | "Decompression error" => Kind::Unreadable,
+        "Request attempted on bad port" => Kind::Port,
+        _ if scheme.eq_ignore_ascii_case("file") && !ENGINE_TEXTS.contains(&reason) => Kind::File,
+        _ => Kind::Unknown,
+    }
+}
+
+/// The port that an address names, for the page "port": the number after the host, if there is
+/// one that is not the scheme's own.
+pub fn port_of(address: &str) -> Option<u16> {
+    url::Url::parse(address.trim()).ok()?.port()
 }
 
 #[cfg(test)]
@@ -607,7 +675,10 @@ mod tests {
     #[test]
     fn what_a_number_means() {
         let table = [
-            (403, "that the site will not show this page to this browser or to you"),
+            (
+                403,
+                "that the site will not show this page to this browser or to you",
+            ),
             (404, "that there is no page at this address"),
             (410, "that the page has been taken away"),
             (429, "that the site was asked too often"),
@@ -688,7 +759,10 @@ mod tests {
             (ConnectionFailure, Becomes::Page(Kind::Unknown)),
             (RedirectError, Becomes::Page(Kind::Unknown)),
             (TooManyRedirects, Becomes::Page(Kind::Redirect)),
-            (TooManyInFlightKeepAliveRequests, Becomes::Page(Kind::Unknown)),
+            (
+                TooManyInFlightKeepAliveRequests,
+                Becomes::Page(Kind::Unknown),
+            ),
             (InvalidMethod, Becomes::Page(Kind::Unknown)),
             (ResourceLoadError, Becomes::Page(Kind::Unknown)),
             (ContentSecurityPolicy, Becomes::Page(Kind::Unknown)),
@@ -700,8 +774,14 @@ mod tests {
             (InvalidPort, Becomes::Page(Kind::Port)),
             (WebsocketConnectionFailure, Becomes::Page(Kind::Unknown)),
             (LocalDirectoryError, Becomes::Page(Kind::Unknown)),
-            (PartialResponseToNonRangeRequestError, Becomes::Page(Kind::Unreadable)),
-            (ProtocolHandlerSubstitutionError, Becomes::Page(Kind::Unknown)),
+            (
+                PartialResponseToNonRangeRequestError,
+                Becomes::Page(Kind::Unreadable),
+            ),
+            (
+                ProtocolHandlerSubstitutionError,
+                Becomes::Page(Kind::Unknown),
+            ),
             (BlobUrlStoreError, Becomes::Page(Kind::Unknown)),
             (HttpError, Becomes::Page(Kind::Unknown)),
             (DecompressionError, Becomes::Page(Kind::Unreadable)),
@@ -737,7 +817,88 @@ mod tests {
             .collect();
         assert_eq!(
             waiting,
-            [Kind::Name, Kind::Offline, Kind::Connect, Kind::Cut, Kind::Empty]
+            [
+                Kind::Name,
+                Kind::Offline,
+                Kind::Connect,
+                Kind::Cut,
+                Kind::Empty
+            ]
         );
+    }
+
+    /// The texts that the engine's page can show as the reason, read from the engine's file, so
+    /// that a text that is changed there, or a member added, fails here.
+    #[test]
+    fn the_engines_own_texts_are_those_of_its_file() {
+        let source = include_str!("../../../../components/shared/net/lib.rs");
+        let start = source
+            .find("impl fmt::Debug for NetworkError {")
+            .expect("the engine's Debug for its errors");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").expect("the end of the impl")];
+        // The text of every `write!` that has no `{}` in it, in the order of the file.
+        let found: Vec<&str> = body
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|text| !text.contains('{'))
+            .collect();
+        assert_eq!(found, ENGINE_TEXTS);
+        // The one `MimeType` text of its own.
+        let fetch = include_str!("../../../../components/net/fetch/methods.rs");
+        assert!(fetch.contains(&format!(
+            "NetworkError::MimeType(\"{MIME_TYPE_TEXT}\".into())"
+        )));
+    }
+
+    /// Section 5.4: the engine's own words, and the page that they make.
+    #[test]
+    fn the_kind_from_the_engines_words() {
+        let partial = "Refusing to provide partial response from earlier ranged request to API that did not make a range request";
+        let table = [
+            ("Too many redirects", "https", Kind::Redirect),
+            ("Blocked by nosniff", "https", Kind::Unreadable),
+            ("Blocked by MIME type", "https", Kind::Unreadable),
+            (partial, "https", Kind::Unreadable),
+            ("Decompression error", "http", Kind::Unreadable),
+            ("Request attempted on bad port", "http", Kind::Port),
+            ("Opening file failed", "file", Kind::File),
+            ("Unable to access directory: denied", "file", Kind::File),
+            // The one error of a name that was not found, a refusal and the rest: no kind.
+            ("error trying to connect: dns error", "https", Kind::Unknown),
+            ("error sending request for url", "http", Kind::Unknown),
+            ("Opening file failed", "https", Kind::Unknown),
+            ("Local directory access failed", "file", Kind::Unknown),
+            ("Request failed", "file", Kind::Unknown),
+            ("", "https", Kind::Unknown),
+        ];
+        for (reason, scheme, kind) in table {
+            assert_eq!(kind_from_words(reason, scheme), kind, "{reason} ({scheme})");
+        }
+        // Every other text of the engine's own is "unknown" on any scheme.
+        let known = [
+            "Too many redirects",
+            "Blocked by nosniff",
+            "Decompression error",
+            "Request attempted on bad port",
+        ];
+        for text in ENGINE_TEXTS {
+            if known.contains(&text) || text.starts_with("Refusing") {
+                continue;
+            }
+            for scheme in ["https", "file"] {
+                assert_eq!(kind_from_words(text, scheme), Kind::Unknown, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_port_of_an_address() {
+        assert_eq!(port_of("http://example.org:25/"), Some(25));
+        assert_eq!(port_of(" http://127.0.0.1:8080/a "), Some(8080));
+        assert_eq!(port_of("http://example.org/"), None);
+        assert_eq!(port_of("https://example.org:443/"), None);
+        assert_eq!(port_of("not an address"), None);
     }
 }

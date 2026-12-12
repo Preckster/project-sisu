@@ -320,6 +320,16 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test blocker_page
 
+      # The page test of the broken-site flow's engine side (issue #291, docs/checks.md): a host
+      # that cannot be found, a connection that is refused and a certificate that has expired
+      # (a TLS server on the loopback address) are each read from the engine's own page, and a
+      # `mailto:` address that a page's link leads to is refused. It needs no display.
+      - name: Failed loads and refused addresses on pages of loopback servers (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test failure_pages
+
       # The page test of the site button (issue #278, docs/checks.md): a page with a tracker is
       # loaded in the engine from a server on the loopback address; the count is shown, the
       # switch turns blocking off and the tracker loads, the site is in the list, and the switch
