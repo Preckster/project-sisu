@@ -207,20 +207,20 @@ The command prints each address of that kind in the note, to be read: a count wo
 
 ### 9. `SOURCE.txt`, the folder `licences`, and the licence check of the build
 
-**Rule.** The Windows zip holds `SOURCE.txt`, which names the tag, the commit and where the source of the build and of its GStreamer libraries is, and a folder `licences` with the licence text of every library that lies beside the program. The texts and their index are kept in `docs/third-party-licences/windows-build/`, all but the note that Visual Studio ships for the Visual C++ runtime, which the build takes from the runner (issue #122; [checks.md](checks.md#the-windows-download), "Licences in the download").
+**Rule.** The Windows zip holds `SOURCE.txt`, which names the tag, the commit and where the source of the build is, and says that the programs are built without GStreamer (issue #269), and a folder `licences` with the licence text of every library that lies beside the program. The texts and their index are kept in `docs/third-party-licences/windows-build/`, all but the note that Visual Studio ships for the Visual C++ runtime, which the build takes from the runner (issue #122; [checks.md](checks.md#the-windows-download), "Licences in the download").
 
 **Shown by.** The line that the build's licence check printed, and the files in the zip:
 
 ```sh
 run=$(unzip -p "$zip" SOURCE.txt | sed -n 's/.*run \([0-9][0-9]*\) of the release build.*/\1/p')
 job=$(gh api "repos/$repo/actions/runs/$run/jobs" --jq '.jobs[0].id')
-gh api "repos/$repo/actions/jobs/$job/logs" | grep 'Licence check passed'      # one line: how many DLLs, and the GStreamer version
+gh api "repos/$repo/actions/jobs/$job/logs" | grep 'Licence check passed'      # one line: five DLLs, and "no GStreamer"
 unzip -p "$zip" SOURCE.txt | grep -c -F "release $tag,"                        # must print: 1
-unzip -Z1 "$zip" | grep -c -i '\.dll$'                                         # the number of DLLs that the line above names
-unzip -p "$zip" licences/index.txt | grep '^gstreamer-version:'                # the GStreamer version that the line above names
+unzip -Z1 "$zip" | grep -c -i '\.dll$'                                         # must print: 5, the DLLs of docs/licences-native.md section 1.1
+unzip -Z1 "$zip" | grep -i -E '(^|/)(gst|avcodec|avformat|swresample)'                  # must print nothing: no GStreamer, no FFmpeg
 ```
 
-The check itself fails the build, and nothing is attached, if a DLL has no line in the index, if a text that the index names is missing, or if GStreamer's version is not the one the index was written for. What it cannot know is whether a person read the licences again when the version changed: if `gstreamer-version:` differs from the last release's, write down who read the texts of the new version.
+The check itself fails the build, and nothing is attached, if a DLL has no line in the index, if a text that the index names is missing, or if anything of GStreamer is in the zip or imported by the program (`etc/ci/collect-windows-build.ps1`, [checks.md](checks.md#the-windows-download)). A zip made before issue #269 (such as the one of `v0.2.0-rc.1`) has 91 DLLs and a `gstreamer-version:` line in its index, and does not pass this step.
 
 ## The blocker's lists
 

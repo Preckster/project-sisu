@@ -1,0 +1,32 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# What media-probe.html prints in a build without GStreamer (`--media-stack dummy`), which is how
+# the published builds are made (issues #191 and #269). Lines that start with # are not compared.
+# etc/ci/check-media-probe.ps1 compares the rest, line for line, with what the page prints in the
+# Windows check. The first four interfaces are not defined with GStreamer either: nothing but
+# `canPlayType` changes between the two builds.
+MediaSource: undefined
+MediaKeySystemAccess: undefined
+VideoDecoder: undefined
+RTCPeerConnection: undefined
+AudioContext: function
+video/mp4; codecs="avc1.42E01E, mp4a.40.2" -> ""
+video/mp4; codecs="avc1.64001F, mp4a.40.2" -> ""
+video/mp4; codecs="av01.0.05M.08" -> ""
+video/mp4; codecs="hev1.1.6.L93.B0" -> ""
+video/webm; codecs="vp8, vorbis" -> ""
+video/webm; codecs="vp9, opus" -> ""
+video/webm; codecs="av01.0.05M.08" -> ""
+video/ogg; codecs="theora, vorbis" -> ""
+audio/mp4; codecs="mp4a.40.2" -> ""
+audio/ogg; codecs="vorbis" -> ""
+audio/ogg; codecs="opus" -> ""
+audio/webm; codecs="opus" -> ""
+audio/mpeg -> ""
+audio/wav -> ""
+audio/flac -> ""
+application/vnd.apple.mpegurl -> ""
