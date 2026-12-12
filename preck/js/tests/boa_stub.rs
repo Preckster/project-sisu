@@ -25,9 +25,13 @@ fn a_stub_panics_and_names_what_is_missing_and_the_issue_that_writes_it() {
         let _ = convert("x");
     })
     .expect_err("a stub must panic when it is run");
+    // The payload is a `&'static str` when the compiler has joined the two literals into the format
+    // string, and a `String` when it has not; either way it is the same text.
     let message = message
-        .downcast_ref::<String>()
-        .expect("the panic carries the formatted message");
+        .downcast_ref::<&str>()
+        .map(|text| text.to_string())
+        .or_else(|| message.downcast_ref::<String>().cloned())
+        .expect("the panic carries a message");
     assert_eq!(
         message,
         "js::boa_stub!: conversion of a string is not written for Boa yet (issue 12)"
