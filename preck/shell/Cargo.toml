@@ -35,10 +35,10 @@ window = [
     "dep:euclid",
     "dep:iced",
     "dep:image",
-    "dep:preck-blocker",
     "dep:rustls",
     "dep:servo",
     "dep:tempfile",
+    "preck-blocker/engine",
 ]
 
 # Passed on to the engine by `./mach build --use-crown`, as for servoshell.
@@ -71,8 +71,14 @@ iced = { version = "0.14", optional = true, default-features = false, features =
     "x11",
 ] }
 image = { workspace = true, optional = true }
-# The content blocker (issue #248): every request of a page is put to it before it is sent.
-preck-blocker = { workspace = true, optional = true, features = ["engine"] }
+# The content blocker (issue #248): every request of a page is put to it before it is sent. Its
+# types are also the site button's (issue #278): what a stop is, and why it was made. The part that
+# joins it to the engine is only built with the window.
+preck-blocker = { workspace = true }
+# The Public Suffix List, which gives the site name of a host (rule D7 of the address field, and
+# `docs/design/ux/site-button.md`, section 2). The blocker's matching library holds the same
+# crate, so the lock file gains no new package.
+psl = { workspace = true }
 rustls = { workspace = true, optional = true, features = ["aws-lc-rs"] }
 # The engine features are close to the ones servoshell turns on in a default build, and are
 # listed in full and not cut down, so that the engine is built in the configuration its own
@@ -113,6 +119,10 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.
+tempfile = { workspace = true }
+
 [lints]
 workspace = true
 
@@ -120,4 +130,11 @@ workspace = true
 # loaded in the engine, from a server of its own on the loopback address.
 [[test]]
 name = "blocker_page"
+required-features = ["window"]
+
+# The page test of the site button (issue #278): the count of what was stopped, the switch that
+# turns blocking off for the site and reloads the page, the list of such sites, and the switch
+# again.
+[[test]]
+name = "site_button_page"
 required-features = ["window"]

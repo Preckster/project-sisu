@@ -8,7 +8,7 @@
 
 This folder belongs to [../../broken-site.md](../../broken-site.md). It holds the small program that printed that document's tables and drawings (sections 3, 4.2, 4.3, 4.4, 5.2, 5.3, 5.4, 5.5, 6.2, 6.3, 7.2, 7.3, 7.4, 9.2, 9.3, 9.4, 9.5, 10.2, 11.2, 11.3, 11.4, 12.2, 12.3, 13 and 14), and what it printed.
 
-It is a throwaway. It is written in JavaScript, not Rust, so that it can be run with nothing to build, like [the model of the site button](../../site-button/model/README.md). It is not part of the browser and nothing depends on it. It makes no request, opens no page and draws no window. When the unit tests of NT1 of the document exist, this folder should be deleted.
+It is a throwaway. It is written in JavaScript, not Rust, so that it can be run with nothing to build, like the model of the site button, which issue #278 replaced with unit tests. It is not part of the browser and nothing depends on it. It makes no request, opens no page and draws no window. When the unit tests of NT1 of the document exist, this folder should be deleted.
 
 | File | What it is |
 | --- | --- |

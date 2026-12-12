@@ -1,0 +1,450 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window knows about the site button and its panel, in one place (issue #278).
+//!
+//! The engine tells the window what the blocker answered and when a new document starts
+//! ([`Seen`]); this file adds it up ([`crate::counter`]), keeps the choices of the person
+//! ([`crate::switch`]), and says what the button shows ([`SiteState::button`]) and what the panel
+//! says ([`SiteState::panel`]). A press of a control of the panel comes back as [`Pressed`], which
+//! says what the window has to do. Nothing here knows about Iced or the engine, so the page test
+//! and the unit tests drive it with the same events the engine sends.
+
+use preck_blocker::policy::Cause;
+use preck_blocker::{Answer, RequestKind};
+
+use crate::counter::{BlockedList, Counter};
+use crate::panel::{Control, Facts, Panel, View};
+use crate::site::{Connection, Tls, site_key};
+use crate::site_button::{self, Blocking, Button, Waiting};
+use crate::switch::{self, Blocker, Profile, Settings, Shared, Tab, WindowKind};
+
+/// What the engine tells the window about the page, in the order it happens.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Seen {
+    /// A new document starts to load in the tab: by a link, an address typed, or a reload (rule
+    /// SN3).
+    NewDocument,
+    /// The blocker was asked about a request of the page, and answered.
+    Answered {
+        cause: Cause,
+        answer: Answer,
+        kind: RequestKind,
+        address: String,
+    },
+}
+
+/// What the window has to do after a control of the panel was pressed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Pressed {
+    /// The panel changed, and that is all.
+    Nothing,
+    /// The page has to be loaded again (the switch was turned, or "Reload" was pressed).
+    Reload,
+    /// This text goes on the clipboard (rule SL4).
+    Copy(String),
+}
+
+/// What the panel shows now: which view, which sites of the list are open, and the list as it
+/// was when it was opened (rule SL5: the rows do not move while they are read).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Open {
+    pub view: View,
+    pub open: Vec<usize>,
+    pub list: Option<BlockedList>,
+}
+
+/// The site button and its panel, for the one tab the window has.
+#[derive(Debug)]
+pub struct SiteState {
+    settings: Settings,
+    shared: Shared,
+    profile: Option<Profile>,
+    counter: Counter,
+    /// The panel, while it is open.
+    panel: Option<Open>,
+    /// The switch was turned and the page was not reloaded: it waits for a reload (rules SW4,
+    /// SW5). A new document ends the wait.
+    stale: bool,
+    /// The page on screen is the answer to a form that was sent. The engine does not say so yet
+    /// (section 12 of the specification), so it is never true for now.
+    form: bool,
+}
+
+impl SiteState {
+    /// A window whose blocker is `blocker`, with the sites kept in `profile` (if the window has
+    /// one: without it the choices last as long as the window).
+    pub fn new(blocker: Blocker, profile: Option<Profile>) -> SiteState {
+        let mut settings = Settings::new(blocker);
+        if let Some(profile) = &profile {
+            match profile.read() {
+                Ok(sites) => settings.off_sites = sites,
+                Err(error) => eprintln!(
+                    "preck-shell: the list of sites where blocking is off could not be read, \
+                     and is empty: {error}"
+                ),
+            }
+        }
+        SiteState {
+            shared: Shared::new(&settings.off_sites),
+            settings,
+            profile,
+            counter: Counter::new(),
+            panel: None,
+            stale: false,
+            form: false,
+        }
+    }
+
+    /// The part of the choices that the engine's thread reads for every request.
+    pub fn shared(&self) -> Shared {
+        self.shared.clone()
+    }
+
+    /// The blocker started, or could not (rule SE6).
+    pub fn set_blocker(&mut self, blocker: Blocker) {
+        self.settings.blocker = blocker;
+    }
+
+    /// The sites where blocking is off, in ordinary windows.
+    pub fn off_sites(&self) -> &std::collections::BTreeSet<String> {
+        &self.settings.off_sites
+    }
+
+    /// How many requests were blocked on the page on screen.
+    pub fn count(&self) -> u32 {
+        self.counter.count()
+    }
+
+    /// What the engine said, as it happens.
+    pub fn see(&mut self, seen: Seen) {
+        match seen {
+            Seen::NewDocument => {
+                self.counter.new_document();
+                self.stale = false;
+            },
+            Seen::Answered {
+                cause,
+                answer,
+                kind,
+                address,
+            } => self.counter.answered(cause, answer, kind, &address),
+        }
+    }
+
+    /// The kind of connection of the page at `address`. The engine does not report what it knows
+    /// of the encryption yet (section 12), so an `https:` page is [`Tls::Checked`].
+    pub fn connection(address: &str) -> Connection {
+        Connection::of(address, Tls::Checked, false)
+    }
+
+    /// Whether blocking is on for the page at `address`: `None` for a page that is not from a
+    /// site, which has no switch (rule SB5).
+    pub fn blocking(&self, address: &str) -> Option<Blocking> {
+        if !SiteState::connection(address).is_from_a_site() {
+            return None;
+        }
+        let site = site_key(address)?;
+        Some(switch::blocking_for(
+            &site,
+            &self.settings,
+            WindowKind::Ordinary,
+        ))
+    }
+
+    /// What the button shows and says for the page at `address` (section 3).
+    pub fn button(&self, address: &str) -> Button {
+        site_button::button(
+            SiteState::connection(address),
+            self.blocking(address),
+            self.counter.count(),
+        )
+    }
+
+    /// The line about a page that was loaded under the other setting, if it was (rules SW4, SW5).
+    pub fn waiting(&self, address: &str) -> Option<Waiting> {
+        let blocking = self.blocking(address)?;
+        self.stale.then_some(Waiting {
+            now_on: blocking.is_on(),
+            form: self.form,
+        })
+    }
+
+    /// Whether the panel is open.
+    pub fn is_open(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    /// Opens the panel, on its first view (rule SK1 moves the keyboard; the window does that).
+    pub fn open_panel(&mut self) {
+        self.panel = Some(Open {
+            view: View::Main,
+            open: Vec::new(),
+            list: None,
+        });
+    }
+
+    pub fn close_panel(&mut self) {
+        self.panel = None;
+    }
+
+    /// The panel for the page at `address`, if it is open.
+    pub fn panel(&self, address: &str) -> Option<Panel> {
+        let open = self.panel.as_ref()?;
+        let waiting = self.waiting(address);
+        Some(Panel::new(&Facts {
+            address,
+            connection: SiteState::connection(address),
+            blocking: self.blocking(address),
+            count: self.counter.count(),
+            waiting,
+            view: open.view,
+            list: open.list.as_ref(),
+            open: &open.open,
+        }))
+    }
+
+    /// Escape in the panel: from the list to the first view, and from the first view out of the
+    /// panel (section 9.1). Returns the control that gets the keyboard back, if the panel
+    /// stayed open.
+    pub fn escape(&mut self) -> Option<Control> {
+        match self.panel.as_mut() {
+            Some(open) if open.view == View::List => {
+                open.view = View::Main;
+                open.list = None;
+                open.open.clear();
+                Some(Control::Show)
+            },
+            _ => {
+                self.panel = None;
+                None
+            },
+        }
+    }
+
+    /// Turns the switch for the site of the page at `address` (rules SW3 to SW5): says whether
+    /// the page is to be loaded again. The list in the profile is written, and the engine's
+    /// thread is told, before the page is loaded.
+    pub fn turn(&mut self, address: &str) -> bool {
+        let Some(site) = site_key(address) else {
+            return false;
+        };
+        let blocking = self.blocking(address);
+        let mut tabs = [Tab {
+            id: 0,
+            window: WindowKind::Ordinary,
+            site,
+            loaded_with_blocking: blocking.is_some_and(Blocking::is_on) != self.stale,
+            form: self.form,
+            asks: false,
+        }];
+        let Ok(result) = switch::flip(&mut self.settings, &mut tabs, 0, false) else {
+            return false;
+        };
+        self.shared.replace(&self.settings.off_sites);
+        if let Some(profile) = &self.profile &&
+            let Err(error) = profile.write(&self.settings.off_sites)
+        {
+            eprintln!(
+                "preck-shell: the list of sites where blocking is off could not be written: {error}"
+            );
+        }
+        let reloaded = result.first().is_some_and(|flipped| flipped.reloaded);
+        let now_on = result.first().is_some_and(|flipped| flipped.now.is_on());
+        // Rule SN8: turning blocking off clears the count and the list, also if the page is not
+        // reloaded.
+        self.counter.blocking(now_on);
+        self.stale = !reloaded;
+        if let Some(open) = self.panel.as_mut() {
+            open.view = View::Main;
+            open.list = None;
+            open.open.clear();
+        }
+        reloaded
+    }
+
+    /// A control of the panel was pressed.
+    pub fn press(&mut self, control: Control, address: &str) -> Pressed {
+        match control {
+            Control::Switch | Control::StepOne => {
+                if self.turn(address) {
+                    Pressed::Reload
+                } else {
+                    Pressed::Nothing
+                }
+            },
+            Control::Reload => Pressed::Reload,
+            Control::Show | Control::UpdateList => {
+                let list = self.counter.list();
+                if let Some(open) = self.panel.as_mut() {
+                    open.view = View::List;
+                    open.list = Some(list);
+                }
+                Pressed::Nothing
+            },
+            Control::Back => {
+                if let Some(open) = self.panel.as_mut() {
+                    open.view = View::Main;
+                    open.list = None;
+                    open.open.clear();
+                }
+                Pressed::Nothing
+            },
+            Control::CopyList => match self.panel.as_ref().and_then(|open| open.list.as_ref()) {
+                Some(list) => Pressed::Copy(list.as_text()),
+                None => Pressed::Nothing,
+            },
+            Control::Site(index) => {
+                if let Some(open) = self.panel.as_mut() {
+                    match open.open.iter().position(|opened| *opened == index) {
+                        Some(at) => {
+                            open.open.remove(at);
+                        },
+                        None => open.open.push(index),
+                    }
+                }
+                Pressed::Nothing
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: &str = "https://www.example.org/guide/start";
+
+    fn stop(address: &str) -> Seen {
+        Seen::Answered {
+            cause: Cause::Page,
+            answer: Answer::Stop,
+            kind: RequestKind::Script,
+            address: address.to_owned(),
+        }
+    }
+
+    fn state() -> SiteState {
+        SiteState::new(Blocker::On, None)
+    }
+
+    #[test]
+    fn a_page_with_a_tracker_shows_the_count_on_its_button() {
+        let mut state = state();
+        state.see(Seen::NewDocument);
+        for n in 0..3 {
+            state.see(stop(&format!("https://ads.example.net/banner{n}.js")));
+        }
+        let button = state.button(PAGE);
+        assert_eq!(button.shape, site_button::Shape::Shield);
+        assert_eq!(button.number.as_deref(), Some("3"));
+        assert!(
+            button
+                .description
+                .ends_with("3 requests blocked on this page.")
+        );
+    }
+
+    #[test]
+    fn turning_the_switch_off_reloads_lists_the_site_and_clears_the_count() {
+        let mut state = state();
+        state.see(Seen::NewDocument);
+        state.see(stop("https://ads.example.net/banner.js"));
+        state.open_panel();
+        assert_eq!(state.press(Control::Switch, PAGE), Pressed::Reload);
+        assert!(state.off_sites().contains("example.org"));
+        assert_eq!(state.blocking(PAGE), Some(Blocking::OffHere));
+        assert_eq!(state.count(), 0);
+        assert_eq!(state.button(PAGE).shape, site_button::Shape::ShieldStruck);
+        // The engine's thread no longer asks about this page.
+        assert!(state.shared().is_off_for(PAGE));
+        // And on again: reloaded, out of the list.
+        assert_eq!(state.press(Control::Switch, PAGE), Pressed::Reload);
+        assert!(state.off_sites().is_empty());
+        assert!(!state.shared().is_off_for(PAGE));
+        assert_eq!(state.blocking(PAGE), Some(Blocking::On));
+    }
+
+    #[test]
+    fn a_page_that_is_not_from_a_site_has_no_switch() {
+        let mut state = state();
+        assert_eq!(state.blocking("about:blank"), None);
+        assert!(!state.turn("about:blank"));
+        assert_eq!(state.button("about:blank").shape, site_button::Shape::Page);
+    }
+
+    #[test]
+    fn a_new_document_starts_the_count_again() {
+        let mut state = state();
+        state.see(Seen::NewDocument);
+        state.see(stop("https://ads.example.net/banner.js"));
+        assert_eq!(state.count(), 1);
+        state.see(Seen::NewDocument);
+        assert_eq!(state.count(), 0);
+    }
+
+    #[test]
+    fn the_list_is_taken_when_show_is_pressed_and_not_before() {
+        let mut state = state();
+        state.see(Seen::NewDocument);
+        state.see(stop("https://ads.example.net/a.js"));
+        state.open_panel();
+        assert_eq!(state.press(Control::Show, PAGE), Pressed::Nothing);
+        // More is blocked while the list is read: its rows do not move (rule SL5).
+        state.see(stop("https://ads.example.net/b.js"));
+        let panel = state.panel(PAGE).expect("a panel");
+        assert_eq!(panel.view, View::List);
+        assert!(panel.controls().contains(&Control::UpdateList));
+        assert_eq!(state.press(Control::UpdateList, PAGE), Pressed::Nothing);
+        let panel = state.panel(PAGE).expect("a panel");
+        assert!(!panel.controls().contains(&Control::UpdateList));
+        match state.press(Control::CopyList, PAGE) {
+            Pressed::Copy(text) => assert!(text.contains("https://ads.example.net/b.js")),
+            other => panic!("not a copy: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn escape_goes_from_the_list_to_the_panel_and_from_the_panel_out() {
+        let mut state = state();
+        state.open_panel();
+        state.press(Control::Show, PAGE);
+        assert_eq!(state.escape(), Some(Control::Show));
+        assert!(state.is_open());
+        assert_eq!(state.escape(), None);
+        assert!(!state.is_open());
+    }
+
+    #[test]
+    fn nothing_is_blocked_and_there_is_no_switch_without_a_lists_file() {
+        let mut state = SiteState::new(Blocker::Off, None);
+        assert_eq!(state.blocking(PAGE), Some(Blocking::OffEverywhere));
+        assert!(!state.turn(PAGE));
+        let button = state.button(PAGE);
+        assert_eq!(button.shape, site_button::Shape::ShieldStruck);
+        state.open_panel();
+        assert!(
+            !state
+                .panel(PAGE)
+                .expect("a panel")
+                .controls()
+                .contains(&Control::Switch)
+        );
+    }
+
+    #[test]
+    fn the_sites_where_blocking_is_off_are_kept_in_the_profile() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let profile = Profile::new(directory.path());
+        let mut state = SiteState::new(Blocker::On, Some(profile.clone()));
+        assert!(state.turn(PAGE));
+        assert!(profile.read().expect("the file").contains("example.org"));
+        // A new window reads it.
+        let again = SiteState::new(Blocker::On, Some(profile));
+        assert_eq!(again.blocking(PAGE), Some(Blocking::OffHere));
+        assert!(again.shared().is_off_for(PAGE));
+    }
+}

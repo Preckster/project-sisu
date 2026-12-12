@@ -356,6 +356,22 @@ jobs:
             'dump'
           )
 
+          # The panel of the site button (docs/design/ux/site-button.md, issue #278), as UI
+          # Automation shows it. The button is in the tree above, named `Site information`; it
+          # is given the keyboard, and pressed through UI Automation, which is what a screen
+          # reader's user does. The panel is then a window of the same name (the type `Dialog` of
+          # AccessKit is a UI Automation window), whose heading names the page (on about:blank:
+          # "Page of the browser") and which has a group `Connection`.
+          Read-Window 'panel' 'about:blank' @(
+            'expect', 'Button', 'Site information',
+            'focus', 'Site information', 'expect-focused', 'Button', 'Site information',
+            'invoke', 'Site information', 'sleep', '1500',
+            'expect', 'Window', 'Site information',
+            'expect-heading', 'Page of the browser',
+            'expect', 'Group', 'Connection',
+            'dump'
+          )
+
           # The census page (docs/design/accessibility-page-content/census/page.html, issue #121):
           # one of each kind of content, among them headings and links, a password field that
           # holds `secret`, and two paragraphs that the page hides.

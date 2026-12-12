@@ -43,7 +43,7 @@ It is a specification for a browser that has neither this button nor a blocker y
 | The list behind "Show" | [Section 8](#8-the-list-behind-show) |
 | Keyboard use and focus | [Section 9](#9-keyboard-pointer-and-focus) |
 | What a screen reader announces | [Section 10](#10-what-a-screen-reader-announces) |
-| Consistency with the address-field specification | [Section 3.5](#35-how-this-fits-the-address-field); the examples were also compared with that specification's model ([model/README.md](site-button/model/README.md)) |
+| Consistency with the address-field specification | [Section 3.5](#35-how-this-fits-the-address-field); the examples were also compared with that specification's model (the model, which is deleted: see follow-up 13) |
 | An interface that does not depend on the blocking engine, and what it assumes | [Section 6.2](#62-what-the-interface-needs-from-the-blocker) |
 
 ## 2. Words used here
@@ -132,7 +132,7 @@ These are descriptions, not artwork. The look of the icons, like the colours and
 
 ### 3.4 Worked examples
 
-The outcomes below were produced by a small model of the rules, run on 10 December 2026 with Node 22.23.3. The model and its output are in [site-button/model](site-button/model/README.md). It is a throwaway: these tables become unit tests ([section 11.1](#111-st1-the-tables-of-this-document-as-unit-tests)), and the model goes when they exist. "Connection" is the kind of [section 4](#4-the-connection). "Description" is what assistive tools are given after the button's name (SA1). The counts are made up.
+The outcomes below were produced by a small model of the rules, run on 10 December 2026 with Node 22.23.3. The model and its output were in `site-button/model`. It was a throwaway: these tables are unit tests since issue #278 ([section 11.1](#111-st1-the-tables-of-this-document-as-unit-tests)), and the model is deleted. "Connection" is the kind of [section 4](#4-the-connection). "Description" is what assistive tools are given after the button's name (SA1). The counts are made up.
 
 | # | Page on screen | Connection | Blocking | Blocked | Shape | Number | Words beside it | Description |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -885,20 +885,20 @@ There is no setting for hiding the number on the button, for the order of the pa
 
 None has been filed.
 
-1. **The minimal window (#55, pull request #64).** It shows the words "Not encrypted" beside the address; the address field's rule D4 and this document have "Not secure". It has no site button yet; the plain shape with a panel that says only what kind of page this is would be a first step that needs nothing from the blocker.
+1. **The minimal window (#55, pull request #64).** It shows the words "Not encrypted" beside the address; the address field's rule D4 and this document have "Not secure". It has no site button yet; the plain shape with a panel that says only what kind of page this is would be a first step that needs nothing from the blocker. *Done by issue #278: the site button is built, with the plain shape and the panel, and the words are "Not secure".*
 2. **The browser's engine.** The gaps of section 12: the state of the connection and the certificate's issuer for the window; whether the page was loaded through a certificate exception, and a way to remove one; whether `load_web_resource` sees every request, before the cache, connections kept open included, and what asking a blocker there costs; (Changed with the blocker's lists, #222.) by reading, it does see them before the cache, connections kept open included (section 12), so what is left of this gap is seeing it run, and the cost; whether the document is the answer to a sent form; telling a new document from one brought back; clearing every kind of storage and the cache for one site, with ordinary and private data apart.
 3. **The blocker.** Confirm the library and check the licences of the lists, as the roadmap already says. Decide whether parts of pages are hidden as well. Say what bringing the lists up to date sends, and when. Decide whether the blocker acts on what a file or a `data:` page loads.
 4. **For #76, permission prompts:** the vocabulary of the rows of section 5.5 and what "Remove" forgets; the mark for a camera, microphone or location in use, within SB13; that a prompt takes the button before the panel does (SP9).
 5. **For #77, the broken-site flow:** step 2 of "Site not working?"; whether the list of section 8 goes into a report; the certificate warning, and whether going on is offered at all (section 14, note 3); what a person sees if the tab's own document is ever blocked.
 6. **For #78, the new tab page:** the total of SN7, in the same unit; what has to be kept to say "on 37 sites", and how that is cleared with the history.
 7. **For #79, settings:** `blocking.enabled`, the list of sites where blocking is off, and the place that "Settings for all sites", "Open settings" and "Change mode" lead to; the control that switches the protection mode (changed by decision 3 of the UX direction).
-8. **For #73, commands and keys:** the rows of section 9.1 and the three commands named there.
+8. **For #73, commands and keys:** the rows of section 9.1 and the three commands named there. *Done by issue #278: two of the three commands are in the table, with no key (note 8 of the commands page); "Clear this site's cookies and data" has no row until the engine can do it (SD2).*
 9. **A view of the certificate,** and a sentence in the panel when the certificate was issued by an authority that was added on this computer and did not come with the browser.
 10. **For #81, the usability test:** whether the line "Protection mode" in the panel is noticed and understood, and whether it helps a person with a site that does not work (changed by decision 3 of the UX direction); whether the shield is read as "the browser is blocking" or as "this site is safe" (SB7); whether the three shapes are told apart in grey; whether people expect the reload and lose work to it (section 7.2); whether "Show" is found; whether step 2 is understood as something that sends nothing by itself; SA1 and SA4 with people who use a screen reader.
-11. **For #82, palette and sizes:** the four shapes and the number in the script that checks contrast; the icons themselves.
+11. **For #82, palette and sizes:** the four shapes and the number in the script that checks contrast; the icons themselves. *Done by issue #278: the role `shape` and the pair `shape_on_field` are in `palette.toml`, and the script checks them.*
 12. **Pages from this computer.** Whether `http:` pages from `localhost` and `127.0.0.1` should carry "Not secure" (section 3.5). Dropping it would change example 23 of the address field's specification.
-13. **Delete the model** in `docs/design/ux/site-button/model/` when the unit tests of section 11.1 exist.
-14. **For the accessibility layer** ([section 5.3 of the route for screen readers](../accessibility-route.md#53-the-work-and-its-size)): the elements of a pop-up panel, with the types of section 10, which its trial did not cover; keyboard focus on a heading (SK1, SK8); and one more step in its test by hand, on whether a screen reader says the button's description when focus arrives.
+13. **Delete the model** in `docs/design/ux/site-button/model/` when the unit tests of section 11.1 exist. *Done by issue #278: the unit tests of `preck/shell/src/site.rs`, `site_button.rs`, `counter.rs`, `switch.rs`, `shapes.rs` and `panel.rs` hold the tables.*
+14. **For the accessibility layer** ([section 5.3 of the route for screen readers](../accessibility-route.md#53-the-work-and-its-size)): the elements of a pop-up panel, with the types of section 10, which its trial did not cover; keyboard focus on a heading (SK1, SK8); and one more step in its test by hand, on whether a screen reader says the button's description when focus arrives. *Done by issue #278 as far as a unit test and the Windows step can show: the panel is a dialog with a heading that can hold the keyboard, groups, a switch and a list; whether a screen reader says the description when focus arrives has not been tried with one.*
 15. **For #129, the first-run screen (changed by decision 3 of the UX direction):** the names of the two modes as the panel shows them ("User-friendly", "Privacy first"); what each mode sets; whether the panel's line should say something when the person has changed individual settings away from the mode's values; and whether Privacy first, if it clears site data at close, adds a sentence to section 5.7 (note 2 of section 14).
 
 ## 16. Assumptions and limits

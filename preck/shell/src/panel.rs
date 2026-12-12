@@ -1,0 +1,833 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The panel that the site button opens, as data (section 5 of `docs/design/ux/site-button.md`,
+//! rules SP1 to SP11, SA4, SA5, SA8 and SA9).
+//!
+//! [`Panel::new`] turns what is known about the page (its address, the kind of connection,
+//! whether blocking is on, how many requests were blocked, what was blocked) into the panel's
+//! contents: the heading, and the sections in their fixed order, each with its rows. The window
+//! draws these rows, and the accessibility tree is made from the same rows, so that what is
+//! drawn and what is said cannot differ. Nothing here knows about Iced.
+//!
+//! What this build leaves out, because the thing it would lead to does not exist yet (rule SK5:
+//! a control that cannot be used is left out, not greyed): the line that names the protection
+//! mode and its button (#129), the permissions a site may have been given (#76), step 2 of "Site
+//! not working?" (#77), "Clear this site's cookies and data" (the engine cannot yet clear every
+//! kind of storage, rule SD2), "Settings for all sites" and "Open settings" (#79).
+
+use crate::counter::{BlockedList, kind_word};
+use crate::site::{Connection, Site};
+use crate::site_button::{Blocking, Waiting, count_row};
+use crate::strings;
+
+/// A control of the panel, as the keyboard goes through them and as a press names them.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Control {
+    /// The switch that turns blocking off or on for this site.
+    Switch,
+    /// "Show": opens the list of what was blocked.
+    Show,
+    /// "Reload", beside the line about a page loaded under the other setting.
+    Reload,
+    /// Step 1 of "Site not working?".
+    StepOne,
+    /// "Back", from the list to the panel.
+    Back,
+    /// "Copy list".
+    CopyList,
+    /// "Update list": more was blocked since the list was opened.
+    UpdateList,
+    /// The row of the site with this number in the list: opens and closes its addresses.
+    Site(usize),
+}
+
+impl Control {
+    /// The name of the control's container in the window, which the survey finds its place by.
+    pub fn id(self) -> String {
+        match self {
+            Control::Switch => "panel-switch".to_owned(),
+            Control::Show => "panel-show".to_owned(),
+            Control::Reload => "panel-reload".to_owned(),
+            Control::StepOne => "panel-step-one".to_owned(),
+            Control::Back => "panel-back".to_owned(),
+            Control::CopyList => "panel-copy-list".to_owned(),
+            Control::UpdateList => "panel-update-list".to_owned(),
+            Control::Site(index) => format!("panel-site-{index}"),
+        }
+    }
+}
+
+/// Which of the panel's two views is shown (rule SL1).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum View {
+    #[default]
+    Main,
+    /// The list of what was blocked, inside the same panel.
+    List,
+}
+
+/// One row of a section.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Row {
+    /// A sentence. It is read with the section, and the sentences that a control depends on are
+    /// also that control's description (rule SA5).
+    Text(String),
+    /// The words that head a section, where the section's name is also drawn.
+    Title(String),
+    /// The switch: its label never changes, and its state is the word "On" or "Off" (rule SP5).
+    Switch {
+        label: &'static str,
+        on: bool,
+        /// "Changing this reloads the page.", and the sentence for private windows (rule SA5).
+        description: String,
+    },
+    /// A button, with the sentence that is drawn beside it, if there is one.
+    Button {
+        control: Control,
+        beside: Option<String>,
+        /// The words drawn on the button.
+        label: String,
+        /// The name an assistive tool is given. It begins with the word that is drawn (rule
+        /// SA5), so that a person who speaks to the computer can say what they see.
+        name: String,
+        /// What the sentence beside it says, so that it is not lost to the keyboard (rule SA5).
+        description: Option<String>,
+        /// Whether what the button opens is open, if it opens something (rule SA9).
+        expanded: Option<bool>,
+    },
+    /// An address of the list, with what it was for (rule SA9): the words drawn, and the same
+    /// words as the item's name.
+    Address {
+        kind: &'static str,
+        address: String,
+        times: Option<String>,
+    },
+}
+
+/// A section of the panel: a group with a name (rule SA4).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Section {
+    pub name: String,
+    pub description: Option<String>,
+    pub rows: Vec<Row>,
+}
+
+/// The panel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Panel {
+    pub view: View,
+    /// The words that head the panel: the site name, or one of the four for a page that is not
+    /// from a site (section 5.3).
+    pub heading: String,
+    /// Under the heading, each on a line of its own (section 5.3).
+    pub under_heading: Vec<String>,
+    /// What the panel's description says (rule SA4).
+    pub description: String,
+    pub sections: Vec<Section>,
+}
+
+/// What is known about the page, for the panel.
+#[derive(Clone, Debug)]
+pub struct Facts<'a> {
+    pub address: &'a str,
+    pub connection: Connection,
+    /// `None` for a page that is not from a site.
+    pub blocking: Option<Blocking>,
+    /// How many requests were blocked on this page.
+    pub count: u32,
+    /// The page was loaded under the other setting (rules SW4, SW5).
+    pub waiting: Option<Waiting>,
+    pub view: View,
+    /// The list, as it was when it was opened, for the list view.
+    pub list: Option<&'a BlockedList>,
+    /// Which sites of the list are open.
+    pub open: &'a [usize],
+}
+
+impl Panel {
+    pub fn new(facts: &Facts<'_>) -> Panel {
+        let site = Site::of(facts.address);
+        let host = site
+            .as_ref()
+            .map_or_else(|| facts.address.to_owned(), |site| site.host.clone());
+        let (first, second) = facts.connection.lines(&host);
+        let heading = match (&site, facts.connection.plain_heading()) {
+            (Some(site), _) if facts.connection.is_from_a_site() => site.name.clone(),
+            (_, Some(heading)) => heading.to_owned(),
+            (Some(site), None) => site.name.clone(),
+            (None, None) => strings::HEADING_NO_SITE.to_owned(),
+        };
+        let mut under_heading = Vec::new();
+        if let Some(site) = &site &&
+            facts.connection.is_from_a_site() &&
+            site.has_longer_host()
+        {
+            under_heading.push(strings::you_are_on(&site.host));
+        }
+
+        let blocking = facts.blocking.filter(|_| facts.connection.is_from_a_site());
+        let description = match blocking {
+            Some(blocking) => format!("{first} {}", blocking.sentence(facts.count)),
+            None => first.clone(),
+        };
+
+        if facts.view == View::List &&
+            let (Some(list), Some(_)) = (facts.list, blocking)
+        {
+            return Panel::list_view(facts, heading, under_heading, list);
+        }
+
+        let mut sections = vec![Section {
+            name: strings::SECTION_CONNECTION.to_owned(),
+            description: Some(format!("{first} {second}")),
+            rows: vec![Row::Text(first), Row::Text(second)],
+        }];
+        if let Some(blocking) = blocking {
+            sections.push(Panel::blocking_section(facts, blocking));
+            sections.push(Section {
+                name: strings::SECTION_MAY_DO.to_owned(),
+                description: None,
+                rows: vec![
+                    Row::Title(strings::SECTION_MAY_DO.to_owned()),
+                    Row::Text(strings::MAY_DO_NOTHING.to_owned()),
+                ],
+            });
+            sections.push(Panel::not_working_section(blocking));
+        }
+        Panel {
+            view: View::Main,
+            heading,
+            under_heading,
+            description,
+            sections,
+        }
+    }
+
+    fn blocking_section(facts: &Facts<'_>, blocking: Blocking) -> Section {
+        let mut rows = Vec::new();
+        // Rule SW7: there is a switch only where turning it would do something.
+        if matches!(blocking, Blocking::On | Blocking::OffHere) {
+            rows.push(Row::Switch {
+                label: strings::SWITCH_LABEL,
+                on: blocking.is_on(),
+                description: strings::CHANGING_RELOADS.to_owned(),
+            });
+            rows.push(Row::Text(strings::CHANGING_RELOADS.to_owned()));
+        }
+        let row = count_row(blocking, facts.count);
+        if row.show {
+            rows.push(Row::Button {
+                control: Control::Show,
+                beside: Some(row.text.clone()),
+                label: strings::SHOW.to_owned(),
+                name: strings::SHOW_NAME.to_owned(),
+                description: Some(row.text),
+                expanded: None,
+            });
+        } else {
+            rows.push(Row::Text(row.text));
+        }
+        if let Some(waiting) = facts.waiting {
+            let line = waiting.line();
+            rows.push(Row::Button {
+                control: Control::Reload,
+                beside: Some(line.clone()),
+                label: waiting.button().to_owned(),
+                name: waiting.button().to_owned(),
+                description: Some(line),
+                expanded: None,
+            });
+        }
+        Section {
+            name: strings::SECTION_BLOCKING.to_owned(),
+            description: None,
+            rows,
+        }
+    }
+
+    fn not_working_section(blocking: Blocking) -> Section {
+        let mut rows = vec![Row::Title(strings::SECTION_NOT_WORKING.to_owned())];
+        match blocking {
+            Blocking::On => rows.push(Row::Button {
+                control: Control::StepOne,
+                beside: Some(strings::STEP_ONE_NUMBER.to_owned()),
+                label: strings::STEP_ONE_BUTTON.to_owned(),
+                name: strings::STEP_ONE_BUTTON.to_owned(),
+                description: None,
+                expanded: None,
+            }),
+            Blocking::OffHere => rows.push(Row::Text(strings::STEP_ONE_ALREADY_OFF.to_owned())),
+            Blocking::OffEverywhere | Blocking::NotWorking => {
+                rows.push(Row::Text(strings::STEP_ONE_NOT_ON.to_owned()))
+            },
+        }
+        Section {
+            name: strings::SECTION_NOT_WORKING.to_owned(),
+            description: None,
+            rows,
+        }
+    }
+
+    /// The list of what was blocked (section 8), which replaces the panel's contents.
+    fn list_view(
+        facts: &Facts<'_>,
+        heading: String,
+        under_heading: Vec<String>,
+        list: &BlockedList,
+    ) -> Panel {
+        let summary = list.summary();
+        let mut rows = vec![
+            Row::Title(strings::LIST_TITLE.to_owned()),
+            Row::Button {
+                control: Control::Back,
+                beside: None,
+                label: strings::BACK.to_owned(),
+                name: strings::BACK.to_owned(),
+                description: None,
+                expanded: None,
+            },
+        ];
+        // Rule SL5: the rows do not move while they are read.
+        let more = facts.count.saturating_sub(list.count);
+        if more > 0 {
+            let line = strings::more_blocked_since(more);
+            rows.push(Row::Button {
+                control: Control::UpdateList,
+                beside: Some(line.clone()),
+                label: strings::UPDATE_LIST.to_owned(),
+                name: strings::UPDATE_LIST.to_owned(),
+                description: Some(line),
+                expanded: None,
+            });
+        }
+        rows.push(Row::Text(summary.clone()));
+        rows.push(Row::Button {
+            control: Control::CopyList,
+            beside: None,
+            label: strings::COPY_LIST.to_owned(),
+            name: strings::COPY_LIST.to_owned(),
+            description: None,
+            expanded: None,
+        });
+        for (index, group) in list.groups.iter().enumerate() {
+            let open = facts.open.contains(&index);
+            rows.push(Row::Button {
+                control: Control::Site(index),
+                beside: None,
+                label: format!("{}   {}", group.site, group.count),
+                name: strings::site_row_name(&group.site, group.count),
+                description: None,
+                expanded: Some(open),
+            });
+            if open {
+                for entry in &group.entries {
+                    rows.push(Row::Address {
+                        kind: kind_word(entry.kind),
+                        address: entry.address.clone(),
+                        times: (entry.times > 1).then(|| strings::times(entry.times)),
+                    });
+                }
+            }
+        }
+        if let Some(line) = list.not_listed() {
+            rows.push(Row::Text(line));
+        }
+        Panel {
+            view: View::List,
+            heading,
+            under_heading,
+            description: summary.clone(),
+            sections: vec![Section {
+                name: strings::LIST_TITLE.to_owned(),
+                description: Some(summary),
+                rows,
+            }],
+        }
+    }
+
+    /// The controls of the panel, in the order they are drawn: the order Tab goes through them
+    /// (section 9.1).
+    pub fn controls(&self) -> Vec<Control> {
+        self.sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .filter_map(|row| match row {
+                Row::Switch { .. } => Some(Control::Switch),
+                Row::Button { control, .. } => Some(*control),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every word the panel can show, announce or describe, for the test that none mentions a
+    /// donation (rule SP11).
+    pub fn every_word(&self) -> Vec<String> {
+        let mut words = vec![self.heading.clone(), self.description.clone()];
+        words.extend(self.under_heading.iter().cloned());
+        for section in &self.sections {
+            words.push(section.name.clone());
+            words.extend(section.description.iter().cloned());
+            for row in &section.rows {
+                match row {
+                    Row::Text(text) | Row::Title(text) => words.push(text.clone()),
+                    Row::Switch {
+                        label, description, ..
+                    } => {
+                        words.push((*label).to_owned());
+                        words.push(description.clone());
+                    },
+                    Row::Button {
+                        beside,
+                        label,
+                        name,
+                        description,
+                        ..
+                    } => {
+                        words.extend(beside.iter().cloned());
+                        words.push(label.clone());
+                        words.push(name.clone());
+                        words.extend(description.iter().cloned());
+                    },
+                    Row::Address {
+                        kind,
+                        address,
+                        times,
+                    } => {
+                        words.push((*kind).to_owned());
+                        words.push(address.clone());
+                        words.extend(times.iter().cloned());
+                    },
+                }
+            }
+        }
+        words
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use preck_blocker::policy::Cause;
+    use preck_blocker::{Answer, RequestKind};
+
+    use super::*;
+    use crate::counter::Counter;
+
+    fn facts<'a>(
+        address: &'a str,
+        connection: Connection,
+        blocking: Option<Blocking>,
+        count: u32,
+    ) -> Facts<'a> {
+        Facts {
+            address,
+            connection,
+            blocking,
+            count,
+            waiting: None,
+            view: View::Main,
+            list: None,
+            open: &[],
+        }
+    }
+
+    fn texts(panel: &Panel) -> Vec<String> {
+        panel
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .filter_map(|row| match row {
+                Row::Text(text) | Row::Title(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_panel_of_section_5_1_has_its_sections_in_their_fixed_order() {
+        let panel = Panel::new(&facts(
+            "https://www.example.org/guide/start",
+            Connection::Encrypted,
+            Some(Blocking::On),
+            11,
+        ));
+        assert_eq!(panel.heading, "example.org");
+        assert_eq!(panel.under_heading, ["You are on www.example.org"]);
+        let names: Vec<&str> = panel.sections.iter().map(|s| s.name.as_str()).collect();
+        // Rule SP4: who (the heading), the connection, blocking, what the site may do, "Site
+        // not working?". The data and the settings are not in this build.
+        assert_eq!(
+            names,
+            [
+                "Connection",
+                "Blocking",
+                "What this site may do",
+                "Site not working?"
+            ]
+        );
+        assert_eq!(
+            panel.controls(),
+            [Control::Switch, Control::Show, Control::StepOne]
+        );
+        let connection = &panel.sections[0];
+        assert_eq!(
+            connection.rows,
+            [
+                Row::Text("The connection is encrypted.".to_owned()),
+                Row::Text("What you send and receive cannot be read or changed on the way. This says nothing about who runs the site.".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_panel_describes_itself_with_the_connection_and_blocking_as_rule_sa4_says() {
+        let panel = Panel::new(&facts(
+            "https://example.org/guide/start",
+            Connection::Encrypted,
+            Some(Blocking::On),
+            11,
+        ));
+        assert_eq!(
+            panel.description,
+            "The connection is encrypted. Blocking is on. 11 requests blocked on this page."
+        );
+        // The two lines about the connection are the description of the group.
+        assert_eq!(
+            panel.sections[0].description.as_deref(),
+            Some(
+                "The connection is encrypted. What you send and receive cannot be read or changed on the way. This says nothing about who runs the site."
+            )
+        );
+    }
+
+    #[test]
+    fn the_blocking_section_has_a_switch_a_row_and_show() {
+        let panel = Panel::new(&facts(
+            "https://example.org/",
+            Connection::Encrypted,
+            Some(Blocking::On),
+            1204,
+        ));
+        let blocking = &panel.sections[1];
+        assert_eq!(
+            blocking.rows[0],
+            Row::Switch {
+                label: "Block ads and trackers on this site",
+                on: true,
+                description: "Changing this reloads the page.".to_owned()
+            }
+        );
+        assert_eq!(
+            blocking.rows[1],
+            Row::Text("Changing this reloads the page.".to_owned())
+        );
+        let Row::Button {
+            beside,
+            label,
+            name,
+            description,
+            ..
+        } = &blocking.rows[2]
+        else {
+            panic!("a button: {:?}", blocking.rows[2]);
+        };
+        assert_eq!(
+            beside.as_deref(),
+            Some("1,204 requests blocked on this page")
+        );
+        assert_eq!(label, "Show");
+        // Rule SA5: the name begins with the word that is drawn, and the sentence beside it is
+        // its description.
+        assert_eq!(name, "Show what was blocked");
+        assert_eq!(
+            description.as_deref(),
+            Some("1,204 requests blocked on this page")
+        );
+    }
+
+    #[test]
+    fn nothing_blocked_has_no_show() {
+        let panel = Panel::new(&facts(
+            "https://example.org/",
+            Connection::Encrypted,
+            Some(Blocking::On),
+            0,
+        ));
+        assert!(!panel.controls().contains(&Control::Show));
+        assert!(texts(&panel).contains(&"Nothing blocked on this page so far.".to_owned()));
+    }
+
+    #[test]
+    fn when_blocking_is_off_for_this_site_the_switch_is_off_and_step_one_is_a_sentence() {
+        let panel = Panel::new(&facts(
+            "https://shop.example.net/basket",
+            Connection::Encrypted,
+            Some(Blocking::OffHere),
+            0,
+        ));
+        let Row::Switch { on, label, .. } = &panel.sections[1].rows[0] else {
+            panic!("the switch is there");
+        };
+        assert!(!on);
+        // Rule SP5: the label does not change with the state.
+        assert_eq!(*label, "Block ads and trackers on this site");
+        assert_eq!(panel.controls(), [Control::Switch]);
+        let words = texts(&panel);
+        assert!(words.contains(&"Nothing is blocked on this site.".to_owned()));
+        assert!(words.contains(&"1. Blocking is already off for this site.".to_owned()));
+    }
+
+    #[test]
+    fn when_blocking_is_off_for_all_sites_or_does_not_work_there_is_no_switch() {
+        for (blocking, line) in [
+            (
+                Blocking::OffEverywhere,
+                "Blocking is turned off for all sites.",
+            ),
+            (
+                Blocking::NotWorking,
+                "Blocking is not working: its lists could not be loaded.",
+            ),
+        ] {
+            let panel = Panel::new(&facts(
+                "https://example.org/",
+                Connection::Encrypted,
+                Some(blocking),
+                0,
+            ));
+            assert!(panel.controls().is_empty(), "{blocking:?}");
+            let words = texts(&panel);
+            assert!(words.contains(&line.to_owned()), "{blocking:?}");
+            assert!(words.contains(&"1. Blocking is not on.".to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_page_loaded_under_the_other_setting_has_its_line_and_a_reload_button() {
+        let mut page = facts(
+            "https://example.org/",
+            Connection::Encrypted,
+            Some(Blocking::OffHere),
+            0,
+        );
+        page.waiting = Some(Waiting {
+            now_on: false,
+            form: false,
+        });
+        let panel = Panel::new(&page);
+        assert!(panel.controls().contains(&Control::Reload));
+        let line = "This page was loaded with blocking on. Reload it to load what was blocked.";
+        assert!(panel.sections[1].rows.iter().any(|row| matches!(
+            row,
+            Row::Button { control: Control::Reload, beside: Some(beside), description: Some(description), label, .. }
+                if beside == line && description == line && label == "Reload"
+        )));
+    }
+
+    #[test]
+    fn a_page_that_is_not_from_a_site_has_the_heading_and_the_two_lines() {
+        for (address, connection, heading) in [
+            (
+                "file:///home/ana/notes/draft.html",
+                Connection::File,
+                "File on this computer",
+            ),
+            ("about:blank", Connection::Browser, "Page of the browser"),
+            ("data:text/html,x", Connection::Data, "Page without a site"),
+            (
+                "blob:null/3f1c6b1e-8a52-4d0e-9f0b-2f6a1c7d9e10",
+                Connection::UnknownMaker,
+                "Page without a site",
+            ),
+            (
+                "https://example.org/",
+                Connection::Failed,
+                "Page not loaded",
+            ),
+        ] {
+            let panel = Panel::new(&facts(address, connection, None, 0));
+            assert_eq!(panel.heading, heading, "{address}");
+            assert_eq!(panel.sections.len(), 1, "{address}");
+            assert_eq!(panel.sections[0].name, "Connection");
+            assert!(panel.controls().is_empty(), "{address}");
+            assert!(panel.under_heading.is_empty(), "{address}");
+            // The description is the first line only.
+            assert_eq!(panel.description, connection.lines("example.org").0);
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_not_from_a_site_shows_no_blocking_whatever_it_is_given() {
+        let panel = Panel::new(&facts(
+            "file:///tmp/a.html",
+            Connection::File,
+            Some(Blocking::On),
+            9,
+        ));
+        assert_eq!(panel.sections.len(), 1);
+    }
+
+    #[test]
+    fn a_host_with_no_site_name_is_its_own_heading_with_no_second_line() {
+        let panel = Panel::new(&facts(
+            "http://192.168.1.1/admin",
+            Connection::NotEncrypted,
+            Some(Blocking::On),
+            0,
+        ));
+        assert_eq!(panel.heading, "192.168.1.1");
+        assert!(panel.under_heading.is_empty());
+        assert!(
+            panel
+                .description
+                .starts_with("The connection is not encrypted. Blocking is on.")
+        );
+    }
+
+    #[test]
+    fn the_list_of_what_was_blocked_replaces_the_contents() {
+        let mut counter = Counter::new();
+        for (address, kind) in [
+            ("https://ads.example.net/banner.js", RequestKind::Script),
+            ("https://ads.example.net/banner.js", RequestKind::Script),
+            ("https://tracker.example/pixel.gif?n=1", RequestKind::Image),
+        ] {
+            counter.answered(Cause::Page, Answer::Stop, kind, address);
+        }
+        let list = counter.list();
+        let mut page = facts(
+            "https://example.org/",
+            Connection::Encrypted,
+            Some(Blocking::On),
+            counter.count(),
+        );
+        page.view = View::List;
+        page.list = Some(&list);
+        let open = [0];
+        page.open = &open;
+        let panel = Panel::new(&page);
+        assert_eq!(panel.view, View::List);
+        assert_eq!(panel.sections.len(), 1);
+        assert_eq!(panel.sections[0].name, "Blocked on this page");
+        assert_eq!(
+            panel.sections[0].description.as_deref(),
+            Some("3 requests to 2 sites were blocked on this page.")
+        );
+        assert_eq!(
+            panel.controls(),
+            [
+                Control::Back,
+                Control::CopyList,
+                Control::Site(0),
+                Control::Site(1)
+            ]
+        );
+        // The first site is open: its address is a row, with how many times.
+        let rows = &panel.sections[0].rows;
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            Row::Address { kind: "script", address, times: Some(times) }
+                if address == "https://ads.example.net/banner.js" && times == "2 times"
+        )));
+        // The second is closed: its address is not.
+        assert!(!rows.iter().any(|row| matches!(
+            row,
+            Row::Address { address, .. } if address.contains("tracker.example")
+        )));
+        // A site row is a button that says whether it is open, named for the site and the count.
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            Row::Button { control: Control::Site(0), name, expanded: Some(true), .. }
+                if name == "example.net, 2 requests"
+        )));
+    }
+
+    #[test]
+    fn rows_that_do_not_move_while_the_list_is_read() {
+        let mut counter = Counter::new();
+        counter.answered(
+            Cause::Page,
+            Answer::Stop,
+            RequestKind::Script,
+            "https://ads.example.net/a.js",
+        );
+        let list = counter.list();
+        for n in 0..3 {
+            counter.answered(
+                Cause::Page,
+                Answer::Stop,
+                RequestKind::Script,
+                &format!("https://ads.example.net/{n}.js"),
+            );
+        }
+        let mut page = facts(
+            "https://example.org/",
+            Connection::Encrypted,
+            Some(Blocking::On),
+            counter.count(),
+        );
+        page.view = View::List;
+        page.list = Some(&list);
+        let panel = Panel::new(&page);
+        // The list is the one that was opened, and a line with a button says what came after.
+        assert_eq!(
+            panel.sections[0].description.as_deref(),
+            Some("1 request to 1 site was blocked on this page.")
+        );
+        assert!(panel.controls().contains(&Control::UpdateList));
+        assert!(
+            texts(&panel)
+                .iter()
+                .all(|text| !text.contains("4 requests"))
+        );
+        let line = "3 more blocked since this list was opened.";
+        assert!(panel.sections[0].rows.iter().any(|row| matches!(
+            row,
+            Row::Button { control: Control::UpdateList, beside: Some(beside), .. } if beside == line
+        )));
+    }
+
+    #[test]
+    fn nothing_the_panel_can_show_mentions_donations_or_calls_a_site_safe() {
+        let mut counter = Counter::new();
+        counter.answered(
+            Cause::Page,
+            Answer::Stop,
+            RequestKind::Script,
+            "https://ads.example.net/a.js",
+        );
+        let list = counter.list();
+        let open = [0];
+        for connection in Connection::ALL {
+            for blocking in [
+                None,
+                Some(Blocking::On),
+                Some(Blocking::OffHere),
+                Some(Blocking::OffEverywhere),
+                Some(Blocking::NotWorking),
+            ] {
+                for view in [View::Main, View::List] {
+                    let mut page = facts("https://example.org/", connection, blocking, 1);
+                    page.view = view;
+                    page.list = Some(&list);
+                    page.open = &open;
+                    page.waiting = Some(Waiting {
+                        now_on: true,
+                        form: true,
+                    });
+                    for word in Panel::new(&page).every_word() {
+                        let lower = word.to_lowercase();
+                        // Rule SP11, and rule SC4: nothing is called safe, trusted or protected.
+                        assert!(!lower.contains("donat"), "{word}");
+                        for forbidden in ["safe", "secure site", "trusted", "protected"] {
+                            assert!(!lower.contains(forbidden), "{word}: {forbidden}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

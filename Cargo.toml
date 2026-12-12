@@ -218,6 +218,7 @@ preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, fe
 preck-process = { version = "=0.1.0", path = "preck/process" }
 prettyplease = "0.2.32"
 proc-macro2 = "1"
+psl = "2"
 quick_cache = { version = "0.7.0", default-features = false, features = ["custom-hasher"] }
 quickcheck = "1"
 quote = "1"

@@ -300,6 +300,16 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test blocker_page
 
+      # The page test of the site button (issue #278, docs/checks.md): a page with a tracker is
+      # loaded in the engine from a server on the loopback address; the count is shown, the
+      # switch turns blocking off and the tracker loads, the site is in the list, and the switch
+      # turns blocking on again and the tracker is stopped. It needs no display.
+      - name: Site button on a page with a tracker (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test site_button_page
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true

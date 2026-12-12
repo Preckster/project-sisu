@@ -41,6 +41,8 @@ Options:
   --lists FILE         Put every request of a page to the content blocker, with the lists file
                        FILE (the form of docs/design/blocker-lists.md). Without it nothing is
                        blocked: no lists file is shipped with the program yet.
+  --profile DIR        Keep the sites where blocking was turned off in the folder DIR (one file
+                       in it). Without it they are forgotten when the window closes.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
@@ -68,6 +70,8 @@ pub struct Options {
     pub stats: bool,
     /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
     pub lists: Option<PathBuf>,
+    /// A folder to keep the choices of the site button in: the sites where blocking is off.
+    pub profile: Option<PathBuf>,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
     /// Which colours to draw the window in: the system's choice, or one of the three variants.
@@ -84,6 +88,7 @@ impl Default for Options {
             screenshot: None,
             stats: false,
             lists: None,
+            profile: None,
             size: (1100, 800),
             colours: Choice::System,
         }
@@ -114,6 +119,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .next()
                     .ok_or("--lists needs the path of a lists file")?;
                 options.lists = Some(PathBuf::from(path));
+            },
+            "--profile" => {
+                let path = args.next().ok_or("--profile needs the path of a folder")?;
+                options.profile = Some(PathBuf::from(path));
             },
             "--screenshot" => {
                 let path = args.next().ok_or("--screenshot needs a file name")?;
@@ -238,6 +247,16 @@ mod tests {
         assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
+    }
+
+    #[test]
+    fn a_profile_folder_is_given_with_its_path() {
+        let Ok(Command::Run(options)) = parse_all(&["--profile", "folder", "example.org"]) else {
+            panic!("not a run");
+        };
+        assert_eq!(options.profile, Some(PathBuf::from("folder")));
+        assert_eq!(Options::default().profile, None);
+        assert!(parse_all(&["--profile"]).is_err());
     }
 
     #[test]
