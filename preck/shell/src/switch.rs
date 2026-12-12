@@ -18,6 +18,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::site::site_key;
@@ -206,11 +207,14 @@ pub fn flip(
 /// The part of the choices that the engine's thread reads for every request: the sites where
 /// blocking is off in ordinary windows. The window changes it when the switch is turned.
 #[derive(Clone, Debug, Default)]
-pub struct Shared(Arc<Mutex<BTreeSet<String>>>);
+pub struct Shared(Arc<Mutex<BTreeSet<String>>>, Arc<AtomicBool>);
 
 impl Shared {
     pub fn new(sites: &BTreeSet<String>) -> Shared {
-        Shared(Arc::new(Mutex::new(sites.clone())))
+        Shared(
+            Arc::new(Mutex::new(sites.clone())),
+            Arc::new(AtomicBool::new(false)),
+        )
     }
 
     pub fn replace(&self, sites: &BTreeSet<String>) {
@@ -220,10 +224,19 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = sites.clone();
     }
 
+    /// Blocking is off for all sites (the switch `blocking.enabled` of the settings page): every
+    /// page is then one where it is off.
+    pub fn set_all_off(&self, off: bool) {
+        self.1.store(off, Ordering::SeqCst);
+    }
+
     /// Whether blocking is off for the page at `address`, which is the page that causes a
     /// request (rule SW1: the switch follows the tab's own page; a frame from another site
     /// inside it is blocked or not as the page's site says).
     pub fn is_off_for(&self, address: &str) -> bool {
+        if self.1.load(Ordering::SeqCst) {
+            return true;
+        }
         let Some(site) = site_key(address) else {
             return false;
         };

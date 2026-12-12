@@ -176,6 +176,13 @@ pub fn is_the_page(kind: &str, name: &str) -> bool {
     kind == "Group" && name == "Page"
 }
 
+/// Whether a control below the group `Page` is one of the window's own pages and not the engine's
+/// tree: the page of settings, a document named "Settings" (issue #285). The comparison goes
+/// into it, so that the categories and the controls of the page are checked as the window's are.
+pub fn is_own_page(kind: &str, name: &str) -> bool {
+    kind == "Document" && name == "Settings"
+}
+
 /// Everything that differs between the expected tree and the actual one, one sentence each, in
 /// the order of the tree. Empty if they are the same. A difference names the control and where
 /// it stands (`Window "Preck" > ToolBar "Navigation"`).
@@ -404,6 +411,9 @@ Window "Preck"
         assert!(!is_the_page("Image", "Page"));
         assert!(!is_the_page("Group", "Pages"));
         assert!(!is_the_page("Group", ""));
+        assert!(is_own_page("Document", "Settings"));
+        assert!(!is_own_page("Document", "Census heading one"));
+        assert!(!is_own_page("Group", "Settings"));
     }
 
     #[test]
