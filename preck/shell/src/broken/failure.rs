@@ -64,12 +64,12 @@ impl Kind {
     pub fn is_reported_by_engine(self) -> bool {
         matches!(
             self,
-            Kind::Redirect
-                | Kind::Unreadable
-                | Kind::Port
-                | Kind::File
-                | Kind::Crash
-                | Kind::Unknown
+            Kind::Redirect |
+                Kind::Unreadable |
+                Kind::Port |
+                Kind::File |
+                Kind::Crash |
+                Kind::Unknown
         )
     }
 
@@ -78,14 +78,14 @@ impl Kind {
     /// may be the browser's. Three pages are not about a site and have none.
     pub fn buttons(self) -> &'static [Button] {
         match self {
-            Kind::Name
-            | Kind::Connect
-            | Kind::Cut
-            | Kind::Redirect
-            | Kind::Unreadable
-            | Kind::Empty
-            | Kind::Crash
-            | Kind::Unknown => &[Button::TryAgain, Button::Report],
+            Kind::Name |
+            Kind::Connect |
+            Kind::Cut |
+            Kind::Redirect |
+            Kind::Unreadable |
+            Kind::Empty |
+            Kind::Crash |
+            Kind::Unknown => &[Button::TryAgain, Button::Report],
             Kind::Offline | Kind::File => &[Button::TryAgain],
             Kind::Port => &[],
         }
@@ -407,10 +407,10 @@ pub fn kind_from_engine(error: EngineError, scheme: &str) -> Becomes {
         EngineError::UnsupportedScheme => Becomes::Line,
         EngineError::Crash => Becomes::Page(Kind::Crash),
         EngineError::TooManyRedirects => Becomes::Page(Kind::Redirect),
-        EngineError::Nosniff
-        | EngineError::MimeType
-        | EngineError::PartialResponseToNonRangeRequestError
-        | EngineError::DecompressionError => Becomes::Page(Kind::Unreadable),
+        EngineError::Nosniff |
+        EngineError::MimeType |
+        EngineError::PartialResponseToNonRangeRequestError |
+        EngineError::DecompressionError => Becomes::Page(Kind::Unreadable),
         EngineError::InvalidPort => Becomes::Page(Kind::Port),
         EngineError::ResourceLoadError if scheme == "file" => Becomes::Page(Kind::File),
         // Twelve of these belong to a part of a page and not to the tab's own document, and
@@ -474,10 +474,10 @@ pub fn kind_from_words(reason: &str, scheme: &str) -> Kind {
     let reason = reason.trim();
     match reason {
         "Too many redirects" => Kind::Redirect,
-        "Blocked by nosniff"
-        | MIME_TYPE_TEXT
-        | "Refusing to provide partial response from earlier ranged request to API that did not make a range request"
-        | "Decompression error" => Kind::Unreadable,
+        "Blocked by nosniff" |
+        MIME_TYPE_TEXT |
+        "Refusing to provide partial response from earlier ranged request to API that did not make a range request" |
+        "Decompression error" => Kind::Unreadable,
         "Request attempted on bad port" => Kind::Port,
         _ if scheme.eq_ignore_ascii_case("file") && !ENGINE_TEXTS.contains(&reason) => Kind::File,
         _ => Kind::Unknown,

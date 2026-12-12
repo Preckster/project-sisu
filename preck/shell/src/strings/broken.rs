@@ -116,7 +116,8 @@ pub const FAIL_CUT_H: &str = "The connection to {host} broke off";
 pub const FAIL_CUT_B: &str = "The connection ended before the page had arrived.";
 
 /// What to try.
-pub const FAIL_CUT_T: &str = "Try again. If it keeps happening here and not in another browser, report the site.";
+pub const FAIL_CUT_T: &str =
+    "Try again. If it keeps happening here and not in another browser, report the site.";
 
 /// Heading.
 pub const FAIL_REDIRECT_H: &str = "{host} kept sending this browser elsewhere";
@@ -125,7 +126,8 @@ pub const FAIL_REDIRECT_H: &str = "{host} kept sending this browser elsewhere";
 pub const FAIL_REDIRECT_B: &str = "The site answered each request by pointing to another address, and never with a page. That is usually a fault of the site.";
 
 /// What to try.
-pub const FAIL_REDIRECT_T: &str = "Try again later. If it keeps happening here and not in another browser, report the site.";
+pub const FAIL_REDIRECT_T: &str =
+    "Try again later. If it keeps happening here and not in another browser, report the site.";
 
 /// Heading.
 pub const FAIL_UNREADABLE_H: &str = "The answer from {host} could not be read";
@@ -140,7 +142,8 @@ pub const FAIL_UNREADABLE_T: &str = "If the page opens in another browser, repor
 pub const FAIL_EMPTY_H: &str = "{host} answered with an error and no page";
 
 /// What happened, for a number with no row in section 5.3.
-pub const FAIL_EMPTY_B: &str = "The site's answer was the number {status}, and it sent nothing to show.";
+pub const FAIL_EMPTY_B: &str =
+    "The site's answer was the number {status}, and it sent nothing to show.";
 
 /// What happened, for a number that has a row there.
 pub const FAIL_EMPTY_B_MEANS: &str = "The site's answer was the number {status}, which means {meaning}, and it sent nothing to show.";
@@ -161,7 +164,8 @@ pub const FAIL_PORT_T: &str = "Check the address.";
 pub const FAIL_FILE_H: &str = "This file could not be opened";
 
 /// What happened.
-pub const FAIL_FILE_B: &str = "There is no file with this name in this folder, or this browser is not allowed to read it.";
+pub const FAIL_FILE_B: &str =
+    "There is no file with this name in this folder, or this browser is not allowed to read it.";
 
 /// What to try.
 pub const FAIL_FILE_T: &str = "Check the name of the file and of the folder.";
@@ -170,7 +174,8 @@ pub const FAIL_FILE_T: &str = "Check the name of the file and of the folder.";
 pub const FAIL_CRASH_H: &str = "This page stopped working";
 
 /// What happened.
-pub const FAIL_CRASH_B: &str = "The part of the browser that was showing this page has stopped. The fault is this browser's.";
+pub const FAIL_CRASH_B: &str =
+    "The part of the browser that was showing this page has stopped. The fault is this browser's.";
 
 /// What to try.
 pub const FAIL_CRASH_T: &str = "Try again. If it happens again on this page, report the site.";
@@ -224,10 +229,12 @@ pub const CERT_DATES: &str = "Its certificate is not valid today: it runs from {
 pub const CERT_NAME: &str = "Its certificate was issued for another name: {names}.";
 
 /// The reason, for a certificate that a site made for itself.
-pub const CERT_SELF: &str = "Its certificate was issued by the site itself, so nobody vouches for it.";
+pub const CERT_SELF: &str =
+    "Its certificate was issued by the site itself, so nobody vouches for it.";
 
 /// The reason, when the issuer is the fault.
-pub const CERT_ISSUER: &str = "Its certificate was issued by someone this computer does not know: {issuer}.";
+pub const CERT_ISSUER: &str =
+    "Its certificate was issued by someone this computer does not know: {issuer}.";
 
 /// The reason, when the engine gives no kind.
 pub const CERT_OTHER: &str = "Its certificate was refused.";
@@ -242,10 +249,12 @@ pub const CERT_BACK: &str = "Go back";
 pub const CERT_MORE: &str = "More";
 
 /// Under "More".
-pub const CERT_DETAILS: &str = "The certificate that arrived: issued to {names}, by {issuer}, valid from {from} to {until}.";
+pub const CERT_DETAILS: &str =
+    "The certificate that arrived: issued to {names}, by {issuer}, valid from {from} to {until}.";
 
 /// Under "More", above "Report this site".
-pub const CERT_REPORT: &str = "If {host} opens without a warning in another browser on this computer, report the site.";
+pub const CERT_REPORT: &str =
+    "If {host} opens without a warning in another browser on this computer, report the site.";
 
 /// Button, the last under "More", when going on is offered.
 pub const CERT_GO: &str = "Open {host} anyway";
@@ -272,10 +281,12 @@ pub const HTTP_B_NONE: &str = "This browser asked for https://{host} and got no 
 pub const HTTP_B_CERT: &str = "This browser asked for https://{host}, and the certificate that arrived could not be checked. The site may have no working encryption, or someone on the network may be standing in for it.";
 
 /// Why the person is asked, after a name typed without a scheme.
-pub const HTTP_WHY_TYPED: &str = "You typed no http:// or https://, so this browser tried encryption first.";
+pub const HTTP_WHY_TYPED: &str =
+    "You typed no http:// or https://, so this browser tried encryption first.";
 
 /// Why, where `connections.https_only` is on and the address began with http:.
-pub const HTTP_WHY_SETTING: &str = "You are asked because this browser is set to try encryption first.";
+pub const HTTP_WHY_SETTING: &str =
+    "You are asked because this browser is set to try encryption first.";
 
 /// What going on means.
 pub const HTTP_RISK: &str = "Without encryption, anyone on the network between you and this site can read and change what you send and receive.";
@@ -284,10 +295,12 @@ pub const HTTP_RISK: &str = "Without encryption, anyone on the network between y
 pub const HTTP_GO: &str = "Open http://{host} without encryption";
 
 /// The last sentence above the buttons.
-pub const HTTP_HOLDS: &str = "If you open it, this browser goes on opening {host} without encryption {until}.";
+pub const HTTP_HOLDS: &str =
+    "If you open it, this browser goes on opening {host} without encryption {until}.";
 
 /// Above "Report this site".
-pub const HTTP_REPORT: &str = "If https://{host} opens in another browser on this computer, report the site.";
+pub const HTTP_REPORT: &str =
+    "If https://{host} opens in another browser on this computer, report the site.";
 
 /// Heading of the report page, for a site.
 pub const REP_TITLE_SITE: &str = "Report a site that does not work";
@@ -302,7 +315,8 @@ pub const REP_INTRO: &str = "Nothing on this page is sent anywhere. You make the
 pub const REP_KNOWN: &str = "{site} is already on the public list of sites that do not work yet. You need not report it again.";
 
 /// Under the first sentence, when the report was opened from a private window.
-pub const REP_PRIVATE_WINDOW: &str = "You opened this from a private window. A report names the site you had open there.";
+pub const REP_PRIVATE_WINDOW: &str =
+    "You opened this from a private window. A report names the site you had open there.";
 
 /// Label of the group of choices.
 pub const REP_PROBLEM: &str = "What goes wrong?";
@@ -335,7 +349,8 @@ pub const REP_P_OTHER: &str = "Something else";
 pub const REP_B_CLOSED: &str = "The browser closed by itself or stopped responding";
 
 /// Choice, for the browser.
-pub const REP_B_LOOKS: &str = "Something in the browser's own windows looks wrong or does not respond";
+pub const REP_B_LOOKS: &str =
+    "Something in the browser's own windows looks wrong or does not respond";
 
 /// Choice, for the browser.
 pub const REP_B_SETTING: &str = "A setting does not do what its sentence says";
@@ -344,16 +359,19 @@ pub const REP_B_SETTING: &str = "A setting does not do what its sentence says";
 pub const REP_DESCRIBE: &str = "Describe it, if you like";
 
 /// Under the text field.
-pub const REP_DESCRIBE_NOTE: &str = "Leave out passwords, names and anything else that is private: the form is public.";
+pub const REP_DESCRIBE_NOTE: &str =
+    "Leave out passwords, names and anything else that is private: the form is public.";
 
 /// Label of the group of ticks.
 pub const REP_ADD: &str = "Add to the report";
 
 /// Tick.
-pub const REP_T_PAGE: &str = "The address of the page: its path stays, and what follows a ? or a # is left out";
+pub const REP_T_PAGE: &str =
+    "The address of the page: its path stays, and what follows a ? or a # is left out";
 
 /// Tick, shown when something was blocked.
-pub const REP_T_BLOCKED: &str = "The addresses that were blocked on this page, each without what follows a ? or a #";
+pub const REP_T_BLOCKED: &str =
+    "The addresses that were blocked on this page, each without what follows a ? or a #";
 
 /// Tick, shown when the blocker has lists in use.
 pub const REP_T_LISTS: &str = "The date of the blocker's lists in use";
@@ -368,7 +386,8 @@ pub const REP_T_ENGINE: &str = "What the browser's engine reported, in its own w
 pub const REP_TEXT: &str = "The report, in full";
 
 /// Under the report's text.
-pub const REP_TEXT_NOTE: &str = "This is everything. Nothing is added when you copy it, and this browser keeps no copy.";
+pub const REP_TEXT_NOTE: &str =
+    "This is everything. Nothing is added when you copy it, and this browser keeps no copy.";
 
 /// Button.
 pub const REP_COPY: &str = "Copy the report";

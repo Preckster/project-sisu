@@ -244,8 +244,8 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         if shared.document.get() != document {
             return;
         }
-        if let Ok(JSValue::String(text)) = result
-            && let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
+        if let Ok(JSValue::String(text)) = result &&
+            let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
         {
             *shared.failure.borrow_mut() = Some(failure);
             shared.changed();

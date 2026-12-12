@@ -15,8 +15,8 @@ fn table() -> Vec<(String, String, String)> {
         .expect("section 14 of the document");
     let end = DOCUMENT[start..]
         .find("One hundred and forty-eight strings")
-        .expect("the sentence under the table")
-        + start;
+        .expect("the sentence under the table") +
+        start;
     DOCUMENT[start..end]
         .lines()
         .filter(|line| line.starts_with("| `"))
@@ -75,9 +75,24 @@ fn no_two_strings_have_one_name() {
 /// Words that these screens do not use (rule NV1): none calls a site or a choice safe, none
 /// apologises, none jokes, none names a product.
 const NOT_USED: [&str; 18] = [
-    "safe", "secure", "trusted", "trustworthy", "sorry", "apolog", "oops", "whoops",
-    "unfortunately", "sadly", "please", "firefox", "chrome", "chromium", "safari", "edge",
-    "google", "mozilla",
+    "safe",
+    "secure",
+    "trusted",
+    "trustworthy",
+    "sorry",
+    "apolog",
+    "oops",
+    "whoops",
+    "unfortunately",
+    "sadly",
+    "please",
+    "firefox",
+    "chrome",
+    "chromium",
+    "safari",
+    "edge",
+    "google",
+    "mozilla",
 ];
 
 /// Spellings that are not British.
@@ -130,10 +145,34 @@ fn a_word_in_braces_is_filled_in_and_the_rest_is_left_alone() {
     assert_eq!(fill("no braces", &[("a", "x")]), "no braces");
     // Every name in braces is one that a caller fills.
     let known = [
-        "kind", "site", "host", "status", "meaning", "port", "names", "issuer", "from", "until",
-        "today", "form_host", "problem", "description", "sentence", "version", "platform",
-        "mode", "cookies", "http", "close", "blocking", "address", "count", "date", "kinds",
-        "text", "n",
+        "kind",
+        "site",
+        "host",
+        "status",
+        "meaning",
+        "port",
+        "names",
+        "issuer",
+        "from",
+        "until",
+        "today",
+        "form_host",
+        "problem",
+        "description",
+        "sentence",
+        "version",
+        "platform",
+        "mode",
+        "cookies",
+        "http",
+        "close",
+        "blocking",
+        "address",
+        "count",
+        "date",
+        "kinds",
+        "text",
+        "n",
     ];
     for (name, words, _) in ALL {
         let mut rest = words;

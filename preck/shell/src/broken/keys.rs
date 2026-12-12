@@ -14,10 +14,8 @@
 //! tests. As the model's runs do, a run goes round within the page and leaves the toolbar out; in
 //! the window it goes on into the toolbar instead (NK2).
 
-use super::failure;
-use super::line;
 use super::report::{self, Tick};
-use super::warning;
+use super::{failure, line, warning};
 use crate::strings::broken as words;
 
 /// One of the screens of section 12.2.
@@ -29,7 +27,10 @@ pub enum Screen {
     Failure(failure::Page),
     /// The certificate warning, for `host`. For a site that has asked always to be reached with
     /// encryption it has no button that goes on.
-    Certificate { host: String, always_encrypted: bool },
+    Certificate {
+        host: String,
+        always_encrypted: bool,
+    },
     /// The page that asks before a page is opened without encryption.
     Ask { host: String },
     /// The report page, with the ticks that it offers.
@@ -146,7 +147,10 @@ pub fn press(screen: &Screen, keys: &[&str], start: &str) -> Ended {
                 if here == words::CERT_MORE {
                     open = !open;
                     order = screen.stops(open);
-                    at = order.iter().position(|stop| *stop == words::CERT_MORE).unwrap_or(0);
+                    at = order
+                        .iter()
+                        .position(|stop| *stop == words::CERT_MORE)
+                        .unwrap_or(0);
                 } else if here == words::FAIL_DETAILS {
                     details_open = !details_open;
                 } else {
@@ -176,9 +180,10 @@ pub fn press(screen: &Screen, keys: &[&str], start: &str) -> Ended {
 
 #[cfg(test)]
 mod tests {
+    use report::Kind as ReportKind;
+
     use super::*;
     use crate::broken::failure::{Facts, Kind, page};
-    use report::Kind as ReportKind;
 
     fn line(with_copy: bool) -> Screen {
         Screen::Line { with_copy }
@@ -231,13 +236,25 @@ mod tests {
     fn where_tab_stops_on_each_screen() {
         assert_eq!(line(false).stops(false), ["Close"]);
         assert_eq!(line(true).stops(false), ["Copy the address", "Close"]);
-        assert_eq!(unreadable().stops(false), ["Try again", "Report this site", "Details"]);
+        assert_eq!(
+            unreadable().stops(false),
+            ["Try again", "Report this site", "Details"]
+        );
         let port = Screen::Failure(page(Kind::Port, &Facts::default()));
         assert!(port.stops(false).is_empty());
-        assert_eq!(certificate(false).stops(false), ["Go back", "Try again", "More"]);
+        assert_eq!(
+            certificate(false).stops(false),
+            ["Go back", "Try again", "More"]
+        );
         assert_eq!(
             certificate(false).stops(true),
-            ["Go back", "Try again", "More", "Report this site", "Open example.org anyway"]
+            [
+                "Go back",
+                "Try again",
+                "More",
+                "Report this site",
+                "Open example.org anyway"
+            ]
         );
         assert_eq!(
             certificate(true).stops(true),
@@ -320,48 +337,265 @@ mod tests {
     /// pressed.
     #[test]
     fn the_forty_runs_of_section_12_3() {
-        type Run = (u8, Screen, Vec<&'static str>, &'static str, bool, Option<&'static str>);
+        type Run = (
+            u8,
+            Screen,
+            Vec<&'static str>,
+            &'static str,
+            bool,
+            Option<&'static str>,
+        );
         let runs: Vec<Run> = vec![
             (1, line(true), vec![TAB], "Close", false, None),
-            (2, line(true), vec![TAB, TAB], "Copy the address", false, None),
-            (3, line(false), vec![ENTER], "the page", false, Some("Close")),
+            (
+                2,
+                line(true),
+                vec![TAB, TAB],
+                "Copy the address",
+                false,
+                None,
+            ),
+            (
+                3,
+                line(false),
+                vec![ENTER],
+                "the page",
+                false,
+                Some("Close"),
+            ),
             (4, unreadable(), vec![TAB, TAB], "Details", false, None),
-            (5, unreadable(), vec![TAB, TAB, ENTER], "Details", true, None),
-            (6, unreadable(), vec![TAB, TAB, SPACE, SPACE], "Details", false, None),
-            (7, unreadable(), vec![TAB, ENTER], "Report this site", false, Some("Report this site")),
+            (
+                5,
+                unreadable(),
+                vec![TAB, TAB, ENTER],
+                "Details",
+                true,
+                None,
+            ),
+            (
+                6,
+                unreadable(),
+                vec![TAB, TAB, SPACE, SPACE],
+                "Details",
+                false,
+                None,
+            ),
+            (
+                7,
+                unreadable(),
+                vec![TAB, ENTER],
+                "Report this site",
+                false,
+                Some("Report this site"),
+            ),
             (8, certificate(false), vec![TAB, TAB], "More", false, None),
-            (9, certificate(false), vec![TAB, TAB, ENTER], "More", true, None),
-            (10, certificate(false), vec![TAB, TAB, SPACE], "More", true, None),
-            (11, certificate(false), vec![TAB, TAB, ENTER, ENTER], "More", false, None),
-            (12, certificate(false), vec![TAB, TAB, ENTER, TAB], "Report this site", true, None),
-            (13, certificate(false), vec![TAB, TAB, ENTER, TAB, TAB], "Open example.org anyway", true, None),
-            (14, certificate(false), vec![TAB, TAB, ENTER, TAB, TAB, TAB], "Go back", true, None),
-            (15, certificate(false), vec![TAB, TAB, ENTER, BACK], "Try again", true, None),
-            (16, certificate(false), vec![TAB, TAB, ENTER, BACK, BACK, BACK], "Open example.org anyway", true, None),
-            (17, certificate(false), vec![TAB, TAB, ENTER, TAB, TAB, ENTER], "Open example.org anyway", true, Some("Open example.org anyway")),
-            (18, certificate(true), vec![TAB, TAB, ENTER, TAB, TAB], "Go back", true, None),
-            (19, certificate(false), vec![ENTER], "Go back", false, Some("Go back")),
+            (
+                9,
+                certificate(false),
+                vec![TAB, TAB, ENTER],
+                "More",
+                true,
+                None,
+            ),
+            (
+                10,
+                certificate(false),
+                vec![TAB, TAB, SPACE],
+                "More",
+                true,
+                None,
+            ),
+            (
+                11,
+                certificate(false),
+                vec![TAB, TAB, ENTER, ENTER],
+                "More",
+                false,
+                None,
+            ),
+            (
+                12,
+                certificate(false),
+                vec![TAB, TAB, ENTER, TAB],
+                "Report this site",
+                true,
+                None,
+            ),
+            (
+                13,
+                certificate(false),
+                vec![TAB, TAB, ENTER, TAB, TAB],
+                "Open example.org anyway",
+                true,
+                None,
+            ),
+            (
+                14,
+                certificate(false),
+                vec![TAB, TAB, ENTER, TAB, TAB, TAB],
+                "Go back",
+                true,
+                None,
+            ),
+            (
+                15,
+                certificate(false),
+                vec![TAB, TAB, ENTER, BACK],
+                "Try again",
+                true,
+                None,
+            ),
+            (
+                16,
+                certificate(false),
+                vec![TAB, TAB, ENTER, BACK, BACK, BACK],
+                "Open example.org anyway",
+                true,
+                None,
+            ),
+            (
+                17,
+                certificate(false),
+                vec![TAB, TAB, ENTER, TAB, TAB, ENTER],
+                "Open example.org anyway",
+                true,
+                Some("Open example.org anyway"),
+            ),
+            (
+                18,
+                certificate(true),
+                vec![TAB, TAB, ENTER, TAB, TAB],
+                "Go back",
+                true,
+                None,
+            ),
+            (
+                19,
+                certificate(false),
+                vec![ENTER],
+                "Go back",
+                false,
+                Some("Go back"),
+            ),
             (20, certificate(false), vec![BACK], "More", false, None),
             (21, ask(), vec![TAB], "Try again", false, None),
-            (22, ask(), vec![TAB, TAB, ENTER], "Open http://example.org without encryption", false, Some("Open http://example.org without encryption")),
-            (23, ask(), vec![TAB, TAB, TAB], "Report this site", false, None),
+            (
+                22,
+                ask(),
+                vec![TAB, TAB, ENTER],
+                "Open http://example.org without encryption",
+                false,
+                Some("Open http://example.org without encryption"),
+            ),
+            (
+                23,
+                ask(),
+                vec![TAB, TAB, TAB],
+                "Report this site",
+                false,
+                None,
+            ),
             (24, ask(), vec![TAB, TAB, TAB, TAB], "Go back", false, None),
             (25, ask(), vec![ENTER], "Go back", false, Some("Go back")),
-            (26, site_report(), vec![TAB; 6], "The report, in full", false, None),
-            (27, site_report(), vec![TAB; 7], "Copy the report", false, None),
-            (28, site_report(), vec![TAB; 8], "Open the public form", false, None),
-            (29, site_report(), vec![BACK], "Open the public list of sites", false, None),
-            (30, about(), vec![TAB, TAB], "The report, in full", false, None),
-            (31, about(), vec![TAB; 5], "Open the private form", false, None),
-            (32, about(), vec![BACK, BACK], "Open the public form", false, None),
+            (
+                26,
+                site_report(),
+                vec![TAB; 6],
+                "The report, in full",
+                false,
+                None,
+            ),
+            (
+                27,
+                site_report(),
+                vec![TAB; 7],
+                "Copy the report",
+                false,
+                None,
+            ),
+            (
+                28,
+                site_report(),
+                vec![TAB; 8],
+                "Open the public form",
+                false,
+                None,
+            ),
+            (
+                29,
+                site_report(),
+                vec![BACK],
+                "Open the public list of sites",
+                false,
+                None,
+            ),
+            (
+                30,
+                about(),
+                vec![TAB, TAB],
+                "The report, in full",
+                false,
+                None,
+            ),
+            (
+                31,
+                about(),
+                vec![TAB; 5],
+                "Open the private form",
+                false,
+                None,
+            ),
+            (
+                32,
+                about(),
+                vec![BACK, BACK],
+                "Open the public form",
+                false,
+                None,
+            ),
             (33, line(true), vec![BACK], "Close", false, None),
-            (34, line(true), vec![SPACE], "Copy the address", false, Some("Copy the address")),
+            (
+                34,
+                line(true),
+                vec![SPACE],
+                "Copy the address",
+                false,
+                Some("Copy the address"),
+            ),
             (35, unreadable(), vec![BACK], "Details", false, None),
             (36, ask(), vec![BACK], "Report this site", false, None),
-            (37, ask(), vec![TAB, TAB, SPACE], "Open http://example.org without encryption", false, Some("Open http://example.org without encryption")),
-            (38, site_report(), vec![TAB, TAB, TAB, TAB, TAB, TAB, TAB, ENTER], "Copy the report", false, Some("Copy the report")),
-            (39, site_report(), vec![BACK, SPACE], "Open the public list of sites", false, Some("Open the public list of sites")),
-            (40, about(), vec![BACK, ENTER], "Open the private form", false, Some("Open the private form")),
+            (
+                37,
+                ask(),
+                vec![TAB, TAB, SPACE],
+                "Open http://example.org without encryption",
+                false,
+                Some("Open http://example.org without encryption"),
+            ),
+            (
+                38,
+                site_report(),
+                vec![TAB, TAB, TAB, TAB, TAB, TAB, TAB, ENTER],
+                "Copy the report",
+                false,
+                Some("Copy the report"),
+            ),
+            (
+                39,
+                site_report(),
+                vec![BACK, SPACE],
+                "Open the public list of sites",
+                false,
+                Some("Open the public list of sites"),
+            ),
+            (
+                40,
+                about(),
+                vec![BACK, ENTER],
+                "Open the private form",
+                false,
+                Some("Open the private form"),
+            ),
         ];
         assert_eq!(runs.len(), 40);
         for (number, screen, keys, focus, open, pressed) in runs {
@@ -384,8 +618,14 @@ mod tests {
         // NK4: a person who moves by Tab passes what will be copied before they copy it.
         for screen in [site_report(), about()] {
             let stops = screen.stops(false);
-            let text = stops.iter().position(|stop| stop == "The report, in full").unwrap();
-            let copy = stops.iter().position(|stop| stop == "Copy the report").unwrap();
+            let text = stops
+                .iter()
+                .position(|stop| stop == "The report, in full")
+                .unwrap();
+            let copy = stops
+                .iter()
+                .position(|stop| stop == "Copy the report")
+                .unwrap();
             assert!(text < copy);
         }
     }

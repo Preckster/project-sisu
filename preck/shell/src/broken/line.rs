@@ -387,12 +387,18 @@ mod tests {
         assert_eq!(shown("films.example", &[], &memory), None);
         // 2: the page is handed protected video.
         let events = [used(Feature::Video)];
-        assert_eq!(shown("films.example", &events, &memory).as_deref(), Some(VIDEO));
+        assert_eq!(
+            shown("films.example", &events, &memory).as_deref(),
+            Some(VIDEO)
+        );
         // 3: after the person closed the line on this site, none.
         close(&mut memory, "films.example", &events);
         assert_eq!(shown("films.example", &events, &memory), None);
         // 4: another site does the same.
-        assert_eq!(shown("other.example", &events, &memory).as_deref(), Some(VIDEO));
+        assert_eq!(
+            shown("other.example", &events, &memory).as_deref(),
+            Some(VIDEO)
+        );
     }
 
     #[test]
@@ -464,7 +470,10 @@ mod tests {
             Some("This browser cannot open `tel` addresses.")
         );
         // 16: a link to another site is nothing.
-        assert_eq!(shown("example.org", &[sent("https://example.com/")], &memory), None);
+        assert_eq!(
+            shown("example.org", &[sent("https://example.com/")], &memory),
+            None
+        );
     }
 
     #[test]
@@ -545,8 +554,14 @@ mod tests {
         let events = [used(Feature::Video), used(Feature::Pdf)];
         let copy = copy_of(&list());
         let mut memory = Memory::default();
-        let video = lines_for("films.example", &events, &copy, &memory, WindowKind::Ordinary)
-            .remove(0);
+        let video = lines_for(
+            "films.example",
+            &events,
+            &copy,
+            &memory,
+            WindowKind::Ordinary,
+        )
+        .remove(0);
         // On the bare name, which closes it for `www.` too.
         close_line(&mut memory, WindowKind::Ordinary, "films.example", &video);
         let ids = |memory: &Memory, host: &str, window| {
@@ -555,7 +570,10 @@ mod tests {
                 .map(|line| line.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&memory, "www.films.example", WindowKind::Ordinary), ["pdf"]);
+        assert_eq!(
+            ids(&memory, "www.films.example", WindowKind::Ordinary),
+            ["pdf"]
+        );
         assert_eq!(
             ids(&memory, "other.example", WindowKind::Ordinary),
             ["video", "pdf"]
@@ -577,9 +595,15 @@ mod tests {
         let mut memory = Memory::default();
         close_line(&mut memory, WindowKind::Ordinary, "Films.Example.", &video);
         assert!(
-            lines_for("films.example", &events, &copy, &memory, WindowKind::Ordinary)
-                .iter()
-                .all(|line| line.id != "video")
+            lines_for(
+                "films.example",
+                &events,
+                &copy,
+                &memory,
+                WindowKind::Ordinary
+            )
+            .iter()
+            .all(|line| line.id != "video")
         );
     }
 
@@ -589,7 +613,12 @@ mod tests {
         let sites: Vec<&str> = copy.iter().map(|row| row.site).collect();
         assert_eq!(
             sites,
-            ["video.example", "bank.example", "mail.example", "blog.example"]
+            [
+                "video.example",
+                "bank.example",
+                "mail.example",
+                "blog.example"
+            ]
         );
         assert!(known_site(&copy, "www.mail.example").is_some());
         assert!(known_site(&copy, "MAIL.example").is_some());
@@ -619,7 +648,10 @@ mod tests {
         assert_eq!(Button::Close.words(), "Close");
         assert_eq!(Button::Close.name(), "Close this message");
         assert_eq!(Button::Copy.words(), Button::Copy.name());
-        assert_eq!(host_of("https://Www.Example.org/a"), Some("www.example.org".to_owned()));
+        assert_eq!(
+            host_of("https://Www.Example.org/a"),
+            Some("www.example.org".to_owned())
+        );
         assert_eq!(host_of("mailto:a@example.org"), None);
     }
 }
