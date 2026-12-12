@@ -82,13 +82,18 @@ jobs:
           persist-credentials: false
 
       # A tag from before the browser window and this script cannot be built by this
-      # workflow, and should say so at once.
+      # workflow, and should say so at once. Nor can a tag from before the window's
+      # `media-gstreamer` feature (issue #269): it would be built with GStreamer, whose
+      # DLLs this workflow does not copy, and the program would not start.
       - name: Check that the tag can be built by this workflow
         run: |
           $missing = @('preck\shell\Cargo.toml', 'etc\ci\collect-windows-build.ps1', 'docs\third-party-licences\windows-build\index.txt') |
             Where-Object { -not (Test-Path $_) }
           if ($missing) {
             throw "The tag $env:TAG does not hold: $($missing -join ', '). It is from before the browser window or before this build existed, so no Windows zip can be made from it."
+          }
+          if (-not (Select-String -Path preck\shell\Cargo.toml -Pattern '^media-gstreamer = ' -Quiet)) {
+            throw "The tag $env:TAG is from before the browser window could be built without GStreamer (issue #269), so this workflow cannot make a zip from it."
           }
           git log -1 --format='Building %H (%s)'
 
@@ -123,8 +128,9 @@ jobs:
           cargo --version
 
       # GitHub's release storage now and then answers a download with an error, so each
-      # command is tried up to four times (see build-windows.yml).
-      - name: Fetch the crates and the Windows dependencies (.\mach fetch, bootstrap-gstreamer)
+      # command is tried up to four times (see build-windows.yml). GStreamer is not fetched:
+      # the zip is built without it (`--media-stack dummy`, issue #269).
+      - name: Fetch the crates and the Windows dependencies (.\mach fetch)
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -144,20 +150,21 @@ jobs:
           }
 
           Invoke-WithRetry 'mach fetch' { .\mach fetch }
-          Invoke-WithRetry 'mach bootstrap-gstreamer' { .\mach bootstrap-gstreamer }
 
       # A release build of the browser window only. Like the window's build in the Windows
-      # check, it is built without crown (docs/shell.md). After every build, `mach` looks for
+      # check, it is built without crown (docs/shell.md), and without GStreamer
+      # (`--media-stack dummy`: the window's `media-gstreamer` feature is off, and `mach` copies
+      # no GStreamer DLL). After every build, `mach` looks for
       # the engine's own shell, target\release\servoshell.exe, to put the DLLs next to it, and
       # stops with "No Servo binary found" if it is not there. In the Windows check that file
       # is the one the first build made. Here it is not built (it would double the time of
       # the job), so an empty file of that name is made for `mach` to find. It is not copied
       # into the zip: the script that collects the files is told which programs to take.
-      - name: Build the browser window, release mode (.\mach build --release -p preck-shell)
+      - name: Build the browser window, release mode (.\mach build --release --media-stack dummy -p preck-shell)
         run: |
           New-Item -ItemType Directory -Force target\release | Out-Null
           New-Item -ItemType File -Force target\release\servoshell.exe | Out-Null
-          .\mach build --release --locked -p preck-shell
+          .\mach build --release --media-stack dummy --locked -p preck-shell
           if ($LASTEXITCODE -ne 0) { throw 'mach build --release -p preck-shell failed' }
 
       - name: Collect the program and what it needs to run
@@ -189,11 +196,13 @@ jobs:
           Keep all the files together: the DLLs and the resources folder are needed.
           How to run it, and what is known not to work: docs/shell.md in the repository.
 
+          This program is built without GStreamer: it plays no audio or video.
+
           Licences: the program is under the Mozilla Public Licence 2.0 (LICENSE). SOURCE.txt
           says which commit it was built from and where its source is. The DLLs are other
-          people's libraries, including GStreamer's (GNU Lesser General Public Licence); the
-          folder licences has the licence text of each, and licences\index.txt says which DLLs it
-          covers and where the source of each library is.
+          people's libraries (ANGLE and Microsoft's Visual C++ runtime); the folder licences has
+          the licence text of each, and licences\index.txt says which DLLs it covers and where
+          the source of each library is.
           "@ | Set-Content -Encoding utf8 "$stage\README.txt"
 
       # The zip and its checksum. Neutral names: the kind of file, the version and the
@@ -239,6 +248,8 @@ jobs:
             Where-Object { -not (Test-Path "$unzipped\$_") }
           if ($missing) { throw "The zip does not hold: $($missing -join ', ')" }
           if (Test-Path "$unzipped\servoshell.exe") { throw 'The zip holds servoshell.exe (the empty file that the build needs), which it must not' }
+          $gst = @(Get-ChildItem $unzipped -Recurse -File | Where-Object { $_.Name -like 'gst*' -or $_.Name -like 'avcodec-*' })
+          if ($gst.Count -gt 0) { throw "The zip holds files of GStreamer or FFmpeg, which a published build must not (issue #269): $(($gst | ForEach-Object { $_.Name }) -join ', ')" }
           "{0} files in the zip" -f (Get-ChildItem $unzipped -Recurse -File).Count
 
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
