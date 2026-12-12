@@ -66,6 +66,8 @@ pub trait IteratorDerives {
     fn derives(class: &'static DOMClass) -> bool;
 }
 
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
 /// An iterator over the iterable entries of a given DOM interface.
 #[dom_struct(no_has_parent)]
 pub struct IterableIterator<
@@ -79,6 +81,8 @@ pub struct IterableIterator<
     _marker: NoTrace<PhantomData<D>>,
 }
 
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
 impl<D, T> HasPrototype for IterableIterator<D, T>
 where
     D: DomTypes,
@@ -87,6 +91,8 @@ where
     const PROTOTYPE_ID: PrototypeList::ID = T::PROTOTYPE_ID;
 }
 
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
 impl<D, T> PrototypeInitializer for IterableIterator<D, T>
 where
     D: DomTypes,
@@ -101,6 +107,8 @@ where
     }
 }
 
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
 impl<
     D: DomTypes,
     T: DomObjectIteratorWrap<D>
@@ -118,6 +126,8 @@ impl<
     const PROTO_ID: crate::codegen::PrototypeList::ID = crate::codegen::PrototypeList::ID::Last;
 }
 
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
 impl<D: DomTypes, T: DomObjectIteratorWrap<D> + JSTraceable + Iterable + DomGlobalGeneric<D>>
     IterableIterator<D, T>
 {
@@ -176,6 +186,8 @@ impl<D: DomTypes, T: DomObjectIteratorWrap<D> + JSTraceable + Iterable + DomGlob
     }
 }
 
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
 impl<D: DomTypes, T: DomObjectIteratorWrap<D> + JSTraceable + Iterable + DomGlobalGeneric<D>>
     DomObjectWrap<D> for IterableIterator<D, T>
 {

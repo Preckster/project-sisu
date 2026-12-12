@@ -5,6 +5,13 @@
 #![cfg_attr(crown, feature(register_tool))]
 // Register the linter `crown`, which is the Servo-specific linter for the script crate.
 #![cfg_attr(crown, register_tool(crown))]
+// On Boa the files that do not compile yet are left out, and what is left leaves some of its imports and
+// helpers without a user until the issue named by each marker above a `cfg` ports them back. The
+// check on Boa (docs/checks.md) is about errors until then; the warnings come back with the files.
+#![cfg_attr(
+    not(feature = "spidermonkey"),
+    allow(unused_imports, dead_code, unused_variables, unused_mut)
+)]
 
 #[macro_use]
 extern crate js as mozjs;
@@ -16,10 +23,18 @@ extern crate log;
 extern crate malloc_size_of_derive;
 
 pub mod assert;
+// not yet ported: issue 19
+#[cfg(feature = "spidermonkey")]
+pub mod buffer_source;
+// The names of the buffer sources, with nothing behind them, so that what mentions them compiles (issue 19).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/buffer_source.rs"]
 pub mod buffer_source;
 pub mod callback;
 pub mod cell;
 mod constant;
+// not yet ported: issue 11
+#[cfg(feature = "spidermonkey")]
 mod constructor;
 pub mod conversions;
 pub mod dom;
@@ -29,7 +44,11 @@ mod finalize;
 mod guard;
 mod import;
 pub mod inheritance;
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 mod init;
+// not yet ported: issue 10
+#[cfg(feature = "spidermonkey")]
 pub mod interface;
 pub mod interfaces;
 pub mod iterable;
@@ -37,11 +56,19 @@ pub mod js;
 pub mod like;
 mod lock;
 mod mem;
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 mod namespace;
 pub mod num;
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 pub mod observablearray;
 pub mod permanent_root;
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 pub mod principals;
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 pub mod proxyhandler;
 pub mod realms;
 pub mod record;

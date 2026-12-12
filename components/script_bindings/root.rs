@@ -11,6 +11,8 @@ use std::{fmt, mem, ptr};
 use js::context::NoGC;
 use js::gc::{Handle, Traceable as JSTraceable};
 use js::jsapi::{Heap, JSObject, JSTracer};
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 use js::rust::GCMethods;
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 
@@ -19,6 +21,8 @@ use crate::conversions::DerivedFrom;
 use crate::dom::UnrootedDom;
 use crate::inheritance::Castable;
 use crate::reflector::{DomObject, HasPrototype, MutDomObject, PrototypeInitializer};
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 use crate::trace::trace_reflector;
 
 /// A rooted value.
@@ -78,6 +82,8 @@ where
     }
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 unsafe impl<T> StableTraceObject for MaybeUnreflectedDom<T>
 where
     T: DomObject,
@@ -102,6 +108,7 @@ where
                 }
             });
         }
+        js::impl_finalize!([<T: DomObject>] [] MaybeUnreflectedStackRoot<T>);
         unsafe { &*(self.ptr.as_ptr() as *const T as *const MaybeUnreflectedStackRoot<T>) }
     }
 }
@@ -229,6 +236,7 @@ impl<T: DomObject> Deref for Dom<T> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe impl<T: DomObject> JSTraceable for Dom<T> {
     unsafe fn trace(&self, tracer: *mut JSTracer) {
         let trace_info = if cfg!(debug_assertions) {
@@ -241,6 +249,18 @@ unsafe impl<T: DomObject> JSTraceable for Dom<T> {
         }
     }
 }
+
+// On Boa a `Dom<T>` reports the reflector of its object, as on SpiderMonkey. Issue 6 of
+// docs/design/boa-swap/milestone-3.md makes `Dom<T>` the handle of `js::dom`, and this goes with it.
+#[cfg(not(feature = "spidermonkey"))]
+unsafe impl<T: DomObject> JSTraceable for Dom<T> {
+    js::custom_trace!(this, mark, {
+        // SAFETY: a `Dom<T>` points at a live `T`, as it does on SpiderMonkey.
+        mark(unsafe { &*this.ptr.as_ptr() }.reflector());
+    });
+}
+
+js::impl_finalize!([<T: DomObject>] [] Dom<T>);
 
 /// A traced reference to a DOM object that may not be reflected yet.
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -271,6 +291,8 @@ where
     }
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 impl<T> Root<MaybeUnreflectedDom<T>>
 where
     T: DomObject,
@@ -280,6 +302,8 @@ where
     }
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 impl<T> Root<MaybeUnreflectedDom<T>>
 where
     T: MutDomObject,
@@ -390,6 +414,8 @@ where
     });
 }
 
+js::impl_finalize!([<T: DomObject>] [] DomRoot<T>);
+
 /// A rooting mechanism for reflectors on the stack.
 /// LIFO is not required.
 ///
@@ -443,6 +469,8 @@ impl RootCollection {
 
 thread_local!(static STACK_ROOTS: RootCollection =  RootCollection::new());
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 /// SM Callback that traces the rooted reflectors
 ///
 /// # Safety
@@ -479,6 +507,8 @@ where
     }
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 /// Returns a handle to a Heap member of a reflected DOM object.
 /// The provided callback acts as a projection of the rooted-ness of
 /// the provided DOM object; it must return a reference to a Heap

@@ -137,5 +137,6 @@ set_dictionary_property  # crate::utils::set_dictionary_property: crate file uti
 set_property_descriptor  # crate::proxyhandler::set_property_descriptor: crate file proxyhandler.rs names what is not on Boa
 trace_global  # crate::utils::trace_global: crate file utils.rs names what is not on Boa
 typedarray  # js: js::typedarray, not on Boa
+windowproxy_from_handlevalue  # crate::conversions::windowproxy_from_handlevalue: crate file conversions.rs names what is not on Boa
 wrap_call_this_value  # crate::callback::wrap_call_this_value: crate file callback.rs names what is not on Boa
 wrap_panic  # js: js::panic::wrap_panic, not on Boa

@@ -40,6 +40,8 @@ use crate::reflector::Reflector;
 use crate::str::USVString;
 use crate::tasks::TaskBox;
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 /// Trace the `JSObject` held by `reflector`.
 ///
 /// # Safety
@@ -53,6 +55,8 @@ pub unsafe fn trace_reflector<T>(
     unsafe { trace_object(tracer, description, reflector.rootable()) }
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 /// Trace a `JSObject`.
 ///
 /// # Safety
@@ -83,6 +87,7 @@ macro_rules! unsafe_no_jsmanaged_fields(
                     // Do nothing
                 });
             }
+            ::js::impl_finalize!($ty);
         )+
     );
 );
@@ -111,7 +116,29 @@ pub unsafe trait CustomTraceable {
     /// The `JSTracer` argument must point to a valid `JSTracer` in memory. In addition,
     /// implementors of this method must ensure that all active objects are properly traced
     /// or else the garbage collector may end up collecting objects that are still reachable.
+    #[cfg(feature = "spidermonkey")]
     unsafe fn trace(&self, trc: *mut JSTracer);
+
+    /// Trace `self`: the first of the three methods of Boa's `Trace`, which is what
+    /// `js::custom_trace!` writes there.
+    ///
+    /// # Safety
+    ///
+    /// As above, with the tracer of Boa's collector.
+    #[cfg(not(feature = "spidermonkey"))]
+    unsafe fn trace(&self, tracer: &mut js::gc::Tracer);
+
+    /// The second of the three: report what `self` holds that is not a root.
+    ///
+    /// # Safety
+    ///
+    /// As above.
+    #[cfg(not(feature = "spidermonkey"))]
+    unsafe fn trace_non_roots(&self);
+
+    /// The third: the finalizer of what `self` holds.
+    #[cfg(not(feature = "spidermonkey"))]
+    fn run_finalizer(&self);
 }
 
 unsafe impl<T: CustomTraceable> CustomTraceable for Box<T> {
@@ -128,30 +155,33 @@ unsafe impl<T: JSTraceable> CustomTraceable for OnceCell<T> {
     });
 }
 
+// The impls of this trait for types of other crates use the form of `js::custom_trace!` that names a
+// `CustomTraceable` trait, on both engines: on Boa the plain form also calls `Finalize` of the type, which a
+// foreign type cannot have.
 unsafe impl<T> CustomTraceable for Sender<T> {
-    js::custom_trace!(this, mark, {});
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {});
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for ServoArc<T> {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         mark(&**this);
     });
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for RwLock<T> {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         mark(&*this.read());
     });
 }
 
 unsafe impl<T: JSTraceable> CustomTraceable for AtomicRefCell<T> {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         mark(&*this.borrow());
     });
 }
 
 unsafe impl<T: JSTraceable + Eq + Hash> CustomTraceable for indexmap::IndexSet<T> {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         for e in this.iter() {
             mark(e);
         }
@@ -161,7 +191,7 @@ unsafe impl<T: JSTraceable + Eq + Hash> CustomTraceable for indexmap::IndexSet<T
 // XXXManishearth Check if the following three are optimized to no-ops
 // if e.trace() is a no-op (e.g it is an unsafe_no_jsmanaged_fields type)
 unsafe impl<T: JSTraceable + 'static, const N: usize> CustomTraceable for SmallVec<[T; N]> {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         for e in this.iter() {
             mark(e);
         }
@@ -174,7 +204,7 @@ where
     V: JSTraceable,
     S: BuildHasher,
 {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         for (k, v) in this {
             mark(k);
             mark(v);
@@ -186,7 +216,7 @@ unsafe impl<S> CustomTraceable for DocumentStylesheetSet<S>
 where
     S: JSTraceable + ::style::stylesheets::StylesheetInDocument + PartialEq + 'static,
 {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         for (s, _origin) in this.iter() {
             mark(s);
         }
@@ -197,7 +227,7 @@ unsafe impl<S> CustomTraceable for AuthorStylesheetSet<S>
 where
     S: JSTraceable + ::style::stylesheets::StylesheetInDocument + PartialEq + 'static,
 {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         for s in this.iter() {
             mark(s);
         }
@@ -217,7 +247,7 @@ unsafe impl<Sink> CustomTraceable for LossyDecoder<Sink>
 where
     Sink: JSTraceable + TendrilSink<UTF8>,
 {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         mark(this.inner_sink());
     });
 }
@@ -274,6 +304,8 @@ where
     });
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 unsafe impl<Handle: JSTraceable + Clone, Sink: TreeSink<Handle = Handle> + JSTraceable>
     CustomTraceable for TreeBuilder<Handle, Sink>
 {
@@ -302,6 +334,8 @@ unsafe impl<Handle: JSTraceable + Clone, Sink: TokenSink<Handle = Handle> + Cust
     });
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe impl<Handle: JSTraceable + Clone, Sink: JSTraceable + XmlTreeSink<Handle = Handle>>
     CustomTraceable for XmlTokenizer<XmlTreeBuilder<Handle, Sink>>
@@ -340,6 +374,8 @@ unsafe impl<T: JSTraceable + 'static> JSTraceable for RootedTraceableBox<T> {
         mark(&this.0);
     });
 }
+
+js::impl_finalize!([<T: JSTraceable + 'static>] [] RootedTraceableBox<T>);
 
 impl<T: JSTraceable + 'static> RootedTraceableBox<T> {
     /// DomRoot a JSTraceable thing for the life of this RootedTraceableBox
@@ -425,16 +461,22 @@ unsafe impl<T> JSTraceable for NoTrace<T> {
     js::custom_trace!(this, mark, {});
 }
 
+js::impl_finalize!([<T>] [] NoTrace<T>);
+
 impl<T: MallocSizeOf> MallocSizeOf for NoTrace<T> {
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
         self.0.size_of(ops)
     }
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 unsafe impl CustomTraceable for Utf8CodeUnits {
     js::custom_trace!(this, mark, {});
 }
 
+// not yet ported: issue 6
+#[cfg(feature = "spidermonkey")]
 unsafe impl CustomTraceable for Utf16CodeUnits {
     js::custom_trace!(this, mark, {});
 }
@@ -481,3 +523,5 @@ where
         }
     });
 }
+
+js::impl_finalize!([<A: Array>] [] TraceableSmallVec<A>);

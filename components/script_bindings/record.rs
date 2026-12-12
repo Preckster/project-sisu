@@ -10,25 +10,46 @@ use std::marker::Sized;
 use std::ops::{Deref, DerefMut};
 
 use indexmap::IndexMap;
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use js::context::JSContext;
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     JSITER_HIDDEN, JSITER_OWNONLY, JSITER_SYMBOLS, JSPROP_ENUMERATE, PropertyDescriptor,
 };
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use js::jsval::{ObjectValue, UndefinedValue};
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{JS_DefineUCProperty2, JS_NewPlainObject};
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use js::rust::{HandleId, HandleValue, IdVector, MutableHandleValue};
 
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use crate::conversions::jsid_to_string;
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use crate::js::{
     GetPropertyKeys, JS_GetOwnPropertyDescriptorById, JS_GetPropertyById, JS_IdToValue,
 };
 use crate::str::{ByteString, DOMString, USVString};
 
+// On Boa the type and its keys are here, so that the generated code that names a `Record` compiles; reading a
+// record from a JavaScript object and writing one to it (`from_id`, and the two conversions below) wait for
+// issue 15.
 pub trait RecordKey: Eq + Hash + Sized {
     fn to_utf16_vec(&self) -> Vec<u16>;
 
     /// Attempt to extract a key from a JS id.
+    // not yet ported: issue 15
+    #[cfg(feature = "spidermonkey")]
     #[allow(clippy::result_unit_err)]
     fn from_id(cx: &mut JSContext, id: HandleId) -> Result<ConversionResult<Self>, ()>;
 }
@@ -38,6 +59,8 @@ impl RecordKey for DOMString {
         self.str().encode_utf16().collect::<Vec<_>>()
     }
 
+    // not yet ported: issue 15
+    #[cfg(feature = "spidermonkey")]
     fn from_id(cx: &mut JSContext, id: HandleId) -> Result<ConversionResult<Self>, ()> {
         match jsid_to_string(cx, id) {
             Some(s) => Ok(ConversionResult::Success(s)),
@@ -51,6 +74,8 @@ impl RecordKey for USVString {
         self.0.encode_utf16().collect::<Vec<_>>()
     }
 
+    // not yet ported: issue 15
+    #[cfg(feature = "spidermonkey")]
     fn from_id(cx: &mut JSContext, id: HandleId) -> Result<ConversionResult<Self>, ()> {
         rooted!(&in(cx) let mut jsid_value = UndefinedValue());
         JS_IdToValue(cx, *id.as_ref(cx), jsid_value.handle_mut());
@@ -64,6 +89,8 @@ impl RecordKey for ByteString {
         self.iter().map(|&x| x as u16).collect::<Vec<u16>>()
     }
 
+    // not yet ported: issue 15
+    #[cfg(feature = "spidermonkey")]
     fn from_id(cx: &mut JSContext, id: HandleId) -> Result<ConversionResult<Self>, ()> {
         rooted!(&in(cx) let mut jsid_value = UndefinedValue());
         JS_IdToValue(cx, *id.as_ref(cx), jsid_value.handle_mut());
@@ -102,6 +129,8 @@ impl<K: RecordKey, V> DerefMut for Record<K, V> {
     }
 }
 
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 impl<K, V, C> FromJSValConvertible for Record<K, V>
 where
     K: RecordKey,
@@ -177,6 +206,8 @@ where
     }
 }
 
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 impl<K, V> ToJSValConvertible for Record<K, V>
 where
     K: RecordKey,

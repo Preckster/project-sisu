@@ -9,8 +9,13 @@ use std::ffi::CStr;
 use std::rc::Rc;
 
 use js::context::JSContext;
-use js::jsapi::{Heap, IsCallable, JSObject};
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::IsCallable;
+use js::jsapi::{Heap, JSObject};
 use js::jsval::{JSVal, NullValue, ObjectValue, UndefinedValue};
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{EnterRealm, JS_WrapObject, LeaveRealm};
 use js::rust::{HandleObject, MutableHandleValue};
 
@@ -19,10 +24,15 @@ use crate::error::{Error, Fallible};
 use crate::interfaces::{DocumentHelpers, DomHelpers, GlobalScopeHelpers};
 use crate::js::JS_GetProperty;
 use crate::permanent_root::PermanentRoot;
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 use crate::reflector::DomObject;
 use crate::root::Dom;
-use crate::settings_stack::{run_a_callback, run_a_script};
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
+use crate::settings_stack::run_a_callback;
+use crate::settings_stack::run_a_script;
 use crate::{DomTypes, cformat};
 
 pub trait ThisReflector {
@@ -40,6 +50,8 @@ pub trait OwnerWindow<D: DomTypes> {
     }
 }
 
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ThisReflector for T {
     fn jsobject(&self) -> *mut JSObject {
         self.reflector().get_jsobject().get()
@@ -92,6 +104,18 @@ impl<T> Clone for RootedCallback<T> {
     }
 }
 
+// On Boa a rooted callback reports its callback to the collector itself: SpiderMonkey's `trace_field!` reaches
+// it by a method call through `Deref`, which Boa's `mark` cannot do (`js::trace_field!`).
+#[cfg(not(feature = "spidermonkey"))]
+unsafe impl<T: crate::JSTraceable> crate::JSTraceable for RootedCallback<T> {
+    js::custom_trace!(this, mark, {
+        mark(&this.0.0);
+    });
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+js::impl_finalize!([<T>] [] RootedCallback<T>);
+
 impl<T> std::ops::Deref for RootedCallback<T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
@@ -111,7 +135,16 @@ impl<T: js::conversions::ToJSValConvertible> js::conversions::ToJSValConvertible
 #[derive(JSTraceable, MallocSizeOf, PartialEq)]
 /// A WebIDL callback value that can only be stored in locations that are
 /// traced by the GC.
-pub struct TracedCallback<T>(#[conditional_malloc_size_of] Rc<T>);
+pub struct TracedCallback<T>(
+    // `Rc<T>` has no `Trace` on Boa: the callback is not reported to the collector until issue 17 writes the
+    // Boa version of this file. Nothing makes a callback before that: the functions that do are stubs.
+    #[cfg_attr(
+        not(feature = "spidermonkey"),
+        no_trace = "Rc<T> has no Trace on Boa; the callback is held by the stub until issue 17"
+    )]
+    #[conditional_malloc_size_of]
+    Rc<T>,
+);
 
 impl<T: crate::JSTraceable> js::gc::Rootable for TracedCallback<T> {}
 
@@ -302,6 +335,8 @@ impl<D: DomTypes> CallbackInterface<D> {
         }
     }
 
+    // not yet ported: issue 17
+    #[cfg(feature = "spidermonkey")]
     /// Returns the property with the given `name`, if it is a callable object,
     /// or an error otherwise.
     pub fn get_callable_property(&self, cx: &mut JSContext, name: &CStr) -> Fallible<JSVal> {
@@ -323,6 +358,8 @@ impl<D: DomTypes> CallbackInterface<D> {
     }
 }
 
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
 /// Wraps the reflector for `p` into the realm of `cx`.
 pub(crate) fn wrap_call_this_value<T: ThisReflector>(
     cx: &mut JSContext,
@@ -346,6 +383,8 @@ pub(crate) fn wrap_call_this_value<T: ThisReflector>(
     true
 }
 
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
 /// A function wrapper that performs whatever setup we need to safely make a call.
 ///
 /// <https://webidl.spec.whatwg.org/#es-invoking-callback-functions>
