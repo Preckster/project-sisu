@@ -515,8 +515,8 @@ jobs:
             'expect-place', 'ListItem', 'Privacy and protection', '2', '7',
             'expect-place', 'ListItem', 'About', '7', '7',
             'expect-bounds', 'Document', 'Settings',
-            'expect-bounds', 'ListItem', 'Search',
-            'expect-bounds', 'ComboBox', 'When the browser starts, open',
+            'expect-bounds-inside', 'ListItem', 'Search',
+            'expect-bounds-inside', 'ComboBox', 'When the browser starts, open',
             'expect', 'ListItem', 'Privacy and protection',
             'expect', 'ListItem', 'Search',
             'expect', 'ListItem', 'Appearance',
@@ -536,6 +536,7 @@ jobs:
             'expect', 'ComboBox', 'Zoom for web pages',
             'select', 'About',
             'expect', 'Button', 'Check for updates automatically',
+            'expect-bounds-inside', 'Button', 'Check for updates automatically',
             'dump'
           )
 

@@ -41,6 +41,9 @@
 //!   the screen: a rectangle that is not empty and is not at the corner, which is where
 //!   Narrator's focus rectangle and Magnifier's tracking go for an element that has none
 //!   (issue #285).
+//! - `expect-bounds-inside TYPE NAME`: as `expect-bounds`, and the rectangle is also inside the
+//!   group `Page` and smaller than it: an element of the settings page has the place of the
+//!   whole page until the window has found where it is, and this waits for the real one.
 //! - `expect-heading NAME`: fail unless an element with this name says it is a heading (the
 //!   same wait).
 //! - `expect-focused TYPE NAME`: fail unless the element that has the keyboard has this control
@@ -857,6 +860,51 @@ mod client {
                             println!(
                                 "uia-dump: FAIL expect-bounds {wanted_type} {name:?}: no such \
                                  element has a place that is not empty and not at the corner"
+                            );
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-bounds-inside" => {
+                    // A place of its own: not the place of the whole page, which is what an
+                    // element of the settings page has before the window has found where it is.
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let found = client.find_waiting(&window, &|element| {
+                        let Some(page) = client
+                            .find_named(&window, "Page")
+                            .and_then(|page| unsafe { page.CurrentBoundingRectangle() }.ok())
+                        else {
+                            return false;
+                        };
+                        text(unsafe { element.CurrentName() }) == name &&
+                            control_type_name(
+                                unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                            ) == wanted_type &&
+                            unsafe { element.CurrentBoundingRectangle() }.is_ok_and(|rect| {
+                                rect.right > rect.left &&
+                                    rect.bottom > rect.top &&
+                                    rect.left >= page.left &&
+                                    rect.top >= page.top &&
+                                    rect.right <= page.right &&
+                                    rect.bottom <= page.bottom &&
+                                    (rect.right - rect.left < page.right - page.left ||
+                                        rect.bottom - rect.top < page.bottom - page.top)
+                            })
+                    });
+                    match found {
+                        Some(element) => {
+                            println!(
+                                "uia-dump: PASS expect-bounds-inside {wanted_type} {name:?}: it \
+                                 has a place of its own inside the page"
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!(
+                                "uia-dump: FAIL expect-bounds-inside {wanted_type} {name:?}: no \
+                                 such element has a place that is inside the page and smaller \
+                                 than it"
                             );
                             passed = false;
                         },

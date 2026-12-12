@@ -143,6 +143,8 @@ struct Surveyed {
     parts: HashMap<Part, Rect>,
     /// `None` if the window has no address field to ask (or `watch.rs` did not answer).
     caret: Option<Caret>,
+    /// What the window showed when the look was asked for.
+    of: Option<Box<access::State>>,
 }
 
 /// Walks Iced's widgets and notes where each of the parts that have an id is. Iced's own widgets
@@ -273,6 +275,8 @@ struct Access {
     /// What the window showed when its parts were last looked for. A change of it is the reason
     /// to look again. It never holds the caret: only a look finds that.
     surveyed: Option<access::State>,
+    /// What the window showed when the look that was last answered was asked for.
+    answered: Option<Box<access::State>>,
     /// What the tree was last made from.
     published: Option<(access::State, Layout)>,
     /// What became of the last trees handed over.
@@ -1113,7 +1117,10 @@ impl App {
         wanted.extend(notice_view::wanted(&self.surveyable_state()));
         widget::operate(Survey {
             wanted,
-            found: Surveyed::default(),
+            found: Surveyed {
+                of: Some(Box::new(self.surveyable_state())),
+                ..Surveyed::default()
+            },
             scrolled: self
                 .settings_items
                 .iter()
@@ -1142,9 +1149,16 @@ impl App {
             return;
         }
         let state = self.access_state();
+        // The places of the settings page's items are those of the items of the last survey, and
+        // are numbered by their place in the list: after the list has changed and before the
+        // window has been looked at again, they would be those of other items.
+        let mut parts = self.access.parts.clone();
+        if self.access.answered.as_deref() != Some(&self.surveyable_state()) {
+            parts.retain(|part, _| !matches!(part, Part::Settings(_)));
+        }
         let layout = Layout {
             scale: f64::from(self.pixel_scale()),
-            parts: self.access.parts.clone(),
+            parts,
         };
         if !again && self.access.published.as_ref() == Some(&(state.clone(), layout.clone())) {
             return;
@@ -1619,6 +1633,7 @@ impl App {
             },
             Message::Surveyed(surveyed) => {
                 self.access.parts = surveyed.parts;
+                self.access.answered = surveyed.of;
                 self.access.caret = surveyed.caret;
                 self.publish_tree(false);
                 Task::none()
