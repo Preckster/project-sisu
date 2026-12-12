@@ -1038,6 +1038,7 @@ mod tests {
             can_go_back: true,
             can_go_forward: true,
             crashed: None,
+            failure: None,
         }
     }
 

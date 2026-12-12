@@ -34,7 +34,7 @@ use servo::{
 };
 use url::Url;
 
-use crate::page::PageState;
+use crate::page::{LoadFailure, PageState};
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
@@ -88,6 +88,9 @@ struct Shared {
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
     crashed: RefCell<Option<String>>,
+    /// What the engine's own page for a load that failed says, while that page is on screen
+    /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
+    failure: RefCell<Option<LoadFailure>>,
     /// Every address the window asked the engine to load, the first one included.
     requested: RefCell<Vec<String>>,
     /// The trees of the page that the engine has sent and the window has not taken yet. The
@@ -298,6 +301,7 @@ impl Engine {
             changes: self.shared.changes.get(),
             loads: self.shared.loads.get(),
             crashed: self.shared.crashed.borrow().clone(),
+            failure: self.shared.failure.borrow().clone(),
         }
     }
 
