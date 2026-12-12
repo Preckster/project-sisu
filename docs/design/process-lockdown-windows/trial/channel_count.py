@@ -111,7 +111,7 @@ def report(name: str, path: pathlib.Path) -> int:
         print(
             f"engine-count|{name}|first process {child[0]}, child {child[1]}.{child[2]}|channels asked for: {channels}"
             f"|in its first second: {first_second.get(child, 0)}"
-            f"|messages with handles sent: {deposits}, received: {redeems}"
+            f"|by then, messages with handles sent: {deposits}, received: {redeems}"
             f"|the last request came {milliseconds} ms after the child was served"
         )
     counts = sorted(channels for channels, _, _, _ in last.values())

@@ -378,11 +378,13 @@ jobs:
       # servoshell opens an empty page with content processes under `--sandbox` as it is, and
       # under tokens of the lockdown named in the environment; the log of a run that did not
       # end with 0 is printed. Where every run ended with 0, the headless smoke test is run
-      # under the same pieces. (The smoke test's own check of the pieces requires those that
-      # are turned on, so under other pieces that one check fails by design.)
+      # under the same pieces. (The smoke test's own check of the pieces reads the variable
+      # and requires the pieces that it names.) Then, under the pieces that are turned on and
+      # under `lockdown`, a page with text from a file in place of the empty page, with a
+      # limit of 60 seconds, and what servoshell's log holds.
       - name: The engine under --sandbox and under the tokens of the lockdown
         if: ${{ matrix.version == 'as it is' }}
-        timeout-minutes: 60
+        timeout-minutes: 75
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -431,13 +433,42 @@ jobs:
               "engine|$shape|the smoke test|not run"
             }
           }
+
+          $page = 'file:///' + ((Resolve-Path preck\headless\tests\pages\hello.html).Path -replace '\\', '/')
+          foreach ($shape in '(the pieces that are turned on)', 'lockdown') {
+            if ($shape -like '(*') {
+              Remove-Item Env:PRECK_WINDOWS_LOCKDOWN -ErrorAction SilentlyContinue
+            } else {
+              $env:PRECK_WINDOWS_LOCKDOWN = $shape
+            }
+            $outcomes = @()
+            foreach ($time in 1..3) {
+              $process = Start-Process -FilePath target\debug\servoshell.exe `
+                -ArgumentList '--headless', '--multiprocess', '--sandbox', '--exit', $page `
+                -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+              $null = $process.Handle
+              if ($process.WaitForExit(60000)) {
+                $code = "$($process.ExitCode)"
+              } else {
+                taskkill /PID $process.Id /T /F | Out-Null
+                $code = 'ended by this step after 60 s'
+              }
+              $outcomes += $code
+              $log = @(Get-Content $out, $err)
+              "engine-log|$shape, a page with text|run $time, ended with $code|lines in the log: $($log.Count)"
+              $log | Select-Object -First 60 | ForEach-Object { "engine-log|$shape, a page with text|run $time, ended with $code|$_" }
+            }
+            "engine|$shape|a page with text, 3 times|exit codes: $($outcomes -join ' ')"
+          }
           Remove-Item Env:PRECK_WINDOWS_LOCKDOWN -ErrorAction SilentlyContinue
           Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue | Stop-Process -Force
           exit 0
 
       # The count: an empty page, the smoke test with content processes that are not locked
       # down, and the smoke test under `--sandbox`, each with a file of its own in which the
-      # first process notes the requests of its children.
+      # first process notes the requests of its children. Then the same count under the
+      # token `lockdown`, for an empty page and for a page with text from a file: how many
+      # channels a content process had been given when it stopped asking.
       - name: The channels that each content process asks for
         if: ${{ matrix.version == 'counting' }}
         timeout-minutes: 40
@@ -479,6 +510,29 @@ jobs:
             "engine|counting|the smoke test, option: $option|exit code $LASTEXITCODE"
             python $script report "the smoke test, option: $option" $env:PRECK_TRIAL_CHANNEL_COUNT
           }
+
+          $env:PRECK_WINDOWS_LOCKDOWN = 'lockdown'
+          $page = 'file:///' + ((Resolve-Path preck\headless\tests\pages\hello.html).Path -replace '\\', '/')
+          foreach ($what in 'an empty page', 'a page with text') {
+            $env:PRECK_TRIAL_CHANNEL_COUNT = Join-Path $env:RUNNER_TEMP "count-lockdown-$($what -replace ' ', '-').txt"
+            $address = if ($what -eq 'an empty page') { 'about:blank' } else { $page }
+            $outcomes = @()
+            foreach ($time in 1..3) {
+              $process = Start-Process -FilePath target\debug\servoshell.exe `
+                -ArgumentList '--headless', '--multiprocess', '--sandbox', '--exit', $address `
+                -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+              $null = $process.Handle
+              if ($process.WaitForExit(60000)) {
+                $outcomes += "$($process.ExitCode)"
+              } else {
+                taskkill /PID $process.Id /T /F | Out-Null
+                $outcomes += 'ended by this step after 60 s'
+              }
+            }
+            "engine|counting|$what, 3 times, under lockdown|exit codes: $($outcomes -join ' ')"
+            python $script report "$what, under lockdown" $env:PRECK_TRIAL_CHANNEL_COUNT
+          }
+          Remove-Item Env:PRECK_WINDOWS_LOCKDOWN -ErrorAction SilentlyContinue
           Remove-Item Env:PRECK_TRIAL_CHANNEL_COUNT -ErrorAction SilentlyContinue
           Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue | Stop-Process -Force
           exit 0

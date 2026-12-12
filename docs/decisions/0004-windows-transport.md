@@ -121,7 +121,7 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
   | `receiver-handle` | A receiving end can be a handle that a child inherits, as a sending end could ([section 3](#in-preckprocess-the-first-channel-is-inherited)), from #271. Windows only. |
   | `child-channel` | [Section 9](#9-a-child-asks-the-first-process-for-its-channels), from #272. Windows only. |
 
-- **The pin** in the root `Cargo.toml` is the full id of the commit of the newest topic: since #243 the second commit of `large-send`, `ddc6922d83a100defb8473da00fa5d9332d53da9`; before, that of `broker-handles`, `4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321`. `deny.toml` allows that one address as a Git source, beside those of our other forks.
+- **The pin** in the root `Cargo.toml` is the full id of the commit of the newest topic: since #272 that of `child-channel`, `c3394dd56cdce2575d6ea530df3625a669eee8ba`; before, that of `receiver-handle` (#271), `ac5d645e176e1ffd6a8ec59ca6503c955cc754e8`, the second commit of `large-send` (#243), `ddc6922d83a100defb8473da00fa5d9332d53da9`, and that of `broker-handles`, `4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321`. `deny.toml` allows that one address as a Git source, beside those of our other forks.
 - **A change to the fork** goes through a pull request in the fork, and then a pull request here moves the pin and does nothing else ([0003, section 4](0003-boa-and-wasmtime.md#4-who-may-move-a-pin-and-how)). For this fork the evidence of a move is: the pull request in the fork; the fork's tests passing on Linux, and on Windows in our `Windows build and test` check; and the smoke test with `--sandbox` passing there. The pull request of #243 moved the pin and, in the same change, made the launcher use what the pin brought (the limit of [section 8](#8-a-large-message-whose-receiver-is-gone), and a test through the launcher): the two are one fix, and the pull request says so.
 - **Why 0.23.1 and not 0.23.2.** The ipc-channel project published 0.23.2 on 5 December 2026. This tree had 0.23.1, and nobody moves a pin in passing. Moving to 0.23.2 is a change of its own: a branch `preck-0.23.2`, the topics applied again, and a pull request here.
 
@@ -237,6 +237,41 @@ The launcher's test was shown to fail in the same run: against a copy of the pin
 - **A channel whose buffer is full of unread messages makes every `send` to it wait,** large or small, as on the other systems: about 68 KiB of messages that the receiver has not taken. The limit does not cover that wait. Nor does it cover the question at each step when another thread is in such a wait on the same channel: the sending ends of a channel are opened for one operation at a time, so the question waits behind that write (reasoned from how Windows treats such a handle, not measured). Both end when the receiver ends.
 - **The limit is one number for the whole process,** not one for each channel or each child.
 - **Nothing ends a content process that hangs.** After 30 seconds its large message is given up; the process is still there (G11).
+
+## 9. A child asks the first process for its channels
+
+Added by issue #272. Windows only; the fork's topic `child-channel`.
+
+### What was in the way
+
+`ipc-channel` makes a channel in the process that asks for it, in two steps: it makes a pipe with a name (`\\.\pipe\rust-ipc-` and a random number), and opens that pipe by the name to get the other end. Under the tokens that the lockdown of issue #96 is to use, Windows refuses one step or the other: the probe's child, started alone, is refused a channel under every token but the plainest one ([sections 5.1 and 5.4 of the design note](../design/process-lockdown-windows.md#54-the-transport-under-each-token)). A content process of the engine makes channels as soon as it has started, and under the token of the design that was the first thing that ended it ([section 5.7](../design/process-lockdown-windows.md#57-the-engine-under-the-pieces)). Issue #271 took the channel of the start itself out of the child; this takes the rest.
+
+### What the fork does now
+
+- **A child asks.** `platform::channel()`, which is what `ipc::channel()` and `ipc::bytes_channel()` call, begins with three lines: in a process that has a control pipe, which is a child that the first process started ([section 3](#in-the-fork-tickets)), it sends a request over that pipe and gets the numbers of two handles back. The channel for the data of a large message ([section 8](#8-a-large-message-whose-receiver-is-gone)) is asked for in the same way, as a second kind, because its sending end is opened otherwise.
+- **The first process makes the pipe, moves both ends into the child, and keeps neither.** It makes the channel as it makes its own, and moves each end with `DuplicateHandle` and the flag that closes the handle where it came from, with the handle to the child that it has had since it started the child. So the two handles in the child are the only ones, and the channel closes when the last holder of an end lets go, as a channel that the child had made would. Nothing calls `OpenProcess`.
+- **Every channel of a child is asked for,** also under a token that would allow the name. There is then one way, and it is the one that the checks run under the tokens that are turned on today, which do allow the name.
+- **A first process, and a program with one process, make their channels as before.**
+- **Each process counts** the channels that it made itself, those that it asked for, and those that it made for its children (`platform::broker::channel_counts`). The probe of the Windows lockdown reads the first two in the child.
+
+No process gets a new right by this. What a child gets is two handles to a pipe that only it holds, which under the test token of issue #91 it could have made itself.
+
+### In `preck/process`
+
+Nothing but the pin: the launcher serves a child's control pipe from the moment the child exists, and a channel is one more kind of request on it. The crate's tests and the probe changed, and are what shows the change.
+
+### What it costs, and what was measured
+
+One request and one answer on the control pipe for each channel that a child makes. [Section 5.12 of the design note](../design/process-lockdown-windows.md#512-a-childs-channels-since-272) has what was measured, made from the log of its run: what a channel costs a child beside one that the first process makes itself, how many channels a content process of the engine asked for, the probe under each token, the engine under them, and the broken versions that each test was shown to fail on.
+
+Issue #272 asked whether the first process should hand a child a stock of ready channels, if a request for each is too costly. The count says that it need not, and there is no stock: [the same section](../design/process-lockdown-windows.md#what-a-channel-costs-and-how-many-there-are).
+
+### What it does not do
+
+- **Nothing limits how many channels a child asks for,** beyond 64 in one request (a child asks for one at a time). Both ends go into the child, so the handles count against the child; the pipes are objects that the first process made, and each lasts until the child closes its ends or ends.
+- **A one-shot server is still a pipe that the process makes by name,** and so is the control pipe that a process makes for a child of its own. A search of the engine's code (`components`, `ports`) finds no one-shot server, and `preck/process` uses one on the other systems only; a control pipe is made by the launcher alone. A child of a child is not thought of.
+- **A child with no first process** (a control pipe that is broken, a first process that has ended) gets an error for a channel, where before it got a channel. `ipc::channel()` could always return an error; code that unwraps it ends the process. What the engine's content process does then was not tried.
+- **The request is one more thing that a child can send the first process.** A request for a kind of channel that does not exist, or whose count does not fit its bytes, is treated as bytes that are no request were before: the first process stops serving that child's control pipe. A request for more than 64 channels is answered with an error, and the next request is served. The fork's tests require both.
 
 ## Rejected in the design of the chosen option
 
