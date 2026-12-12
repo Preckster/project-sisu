@@ -55,8 +55,8 @@ use crate::page_view::{PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
 use crate::permission::{
-    Answer as PermissionAnswer, Closed as PermissionClosed,
-    Outcome as PermissionOutcome, Permissions, Pressed as AnswerPressed,
+    Answer as PermissionAnswer, Closed as PermissionClosed, Outcome as PermissionOutcome,
+    Permissions, Pressed as AnswerPressed,
 };
 use crate::report_page::{self, Pressed as ReportPressed, ReportPage, Stop as ReportStop};
 use crate::settings::describe::{
@@ -1469,7 +1469,9 @@ impl App {
                 }
             },
             AccessAction::Click if request.target_node == access::BLOCKED => {
-                eprintln!("preck-shell: an assistive tool pressed the label after a blocked request");
+                eprintln!(
+                    "preck-shell: an assistive tool pressed the label after a blocked request"
+                );
                 self.blocked_press()
             },
             AccessAction::Click if request.target_node == access::SITE_BUTTON => {
@@ -1624,7 +1626,8 @@ impl App {
                     // keyboard from outside either.
                     Some(focus)
                         if Focus::order(&state).contains(&focus) ||
-                            (matches!(focus, Focus::Question(_)) && state.question.is_some()) =>
+                            (matches!(focus, Focus::Question(_)) &&
+                                state.question.is_some()) =>
                     {
                         eprintln!("preck-shell: an assistive tool moved the keyboard to {focus:?}");
                         self.set_focus(focus)
@@ -3479,9 +3482,7 @@ impl App {
     /// allowance that is not used lasts (section 16), and the answers that the profile holds.
     /// What has gone unused for long enough is taken back at once (rule PU4).
     fn apply_permission_settings(&mut self) {
-        let _taken = self
-            .permissions
-            .start(&self.loaded.profile, &self.context);
+        let _taken = self.permissions.start(&self.loaded.profile, &self.context);
         self.keep_permissions();
     }
 
@@ -3494,11 +3495,13 @@ impl App {
     /// The panel of the site button, with the rows of what the site may do (section 8).
     fn site_panel(&self) -> Option<crate::panel::Panel> {
         let panel = self.site.panel(&self.page_address())?;
-        Some(if self.tabs.active().content == Content::Web && self.ours().is_none() {
-            panel.with_permissions(&self.permissions.rows(), self.permissions.weeks())
-        } else {
-            panel
-        })
+        Some(
+            if self.tabs.active().content == Content::Web && self.ours().is_none() {
+                panel.with_permissions(&self.permissions.rows(), self.permissions.weeks())
+            } else {
+                panel
+            },
+        )
     }
 
     /// Whether the tab shows a page of the web that the engine drew: the only page that can ask.

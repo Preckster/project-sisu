@@ -97,9 +97,9 @@ pub mod notice_view;
 #[cfg(feature = "window")]
 pub mod page_view;
 #[cfg(feature = "window")]
-pub mod question_view;
-#[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod question_view;
 #[cfg(feature = "window")]
 pub mod report_view;
 #[cfg(feature = "window")]

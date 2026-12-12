@@ -17,8 +17,7 @@ use iced::advanced::widget::Id;
 use iced::widget::{button, column, container, mouse_area, row, text, tooltip};
 use iced::{Element, Fill, Length, alignment};
 
-use crate::access::Part;
-use crate::access::State;
+use crate::access::{Part, State};
 use crate::focus::{Focus, QuestionStop};
 use crate::look;
 use crate::paint::Paint;

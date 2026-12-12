@@ -744,8 +744,8 @@ impl World {
             self.dismissals
                 .get(&(private, host.clone(), *kind))
                 .copied()
-                .unwrap_or(0)
-                >= DISMISSALS
+                .unwrap_or(0) >=
+                DISMISSALS
         }) {
             return quiet(self, Outcome::ClosedOften);
         }

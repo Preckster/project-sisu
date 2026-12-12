@@ -245,7 +245,10 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
     }
     let mut taken_back = Vec::new();
     if let Some(rows) = lists.get("taken back") {
-        for row in rows.as_array().ok_or("the notes of what was taken back are not a list")? {
+        for row in rows
+            .as_array()
+            .ok_or("the notes of what was taken back are not a list")?
+        {
             let field = |name: &str| {
                 row.get(name)
                     .and_then(Value::as_str)

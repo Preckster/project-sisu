@@ -15,9 +15,10 @@
 
 use std::time::Instant;
 
+use super::world::TAKE_BACK_WEEKS;
 use super::{
     Answer, Closed, Date, Feature, Kind, OFFERED, Open, Outcome, Page, Pressed, Question,
-    Remembered, RowFacts, Saved, Stored, TabId, TakenBack, World, world::TAKE_BACK_WEEKS,
+    Remembered, RowFacts, Saved, Stored, TabId, TakenBack, World,
 };
 use crate::settings::profile::{Answer as Line, Context, Lists, Profile, TakenBackNote};
 use crate::settings::window::Loaded;

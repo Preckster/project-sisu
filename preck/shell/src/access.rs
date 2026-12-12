@@ -57,7 +57,9 @@ use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
-use crate::strings::{self, Control as Kind, broken as strings_broken, permission as strings_permission};
+use crate::strings::{
+    self, Control as Kind, broken as strings_broken, permission as strings_permission,
+};
 
 /// The window itself: the root of the tree.
 pub const WINDOW: NodeId = NodeId(1);
@@ -2658,11 +2660,8 @@ mod tests {
             "the tree of the question differs from preck/shell/uia-expected-question-tree.txt; \
              this is what the tree says:\n{text}"
         );
-        let nodes: HashMap<NodeId, &Node> = update
-            .nodes
-            .iter()
-            .map(|(id, node)| (*id, node))
-            .collect();
+        let nodes: HashMap<NodeId, &Node> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
         // Rule PS2: the question is a dialog, named by its label, described by the sentence and
         // the last line.
         let dialog = nodes[&QUESTION];
@@ -2730,11 +2729,8 @@ mod tests {
             .expect("the site button");
         assert_eq!(names[site + 1], "Button \"Location blocked\"");
         assert!(names[site + 2].starts_with("Edit \"Address\""));
-        let nodes: HashMap<NodeId, &Node> = update
-            .nodes
-            .iter()
-            .map(|(id, node)| (*id, node))
-            .collect();
+        let nodes: HashMap<NodeId, &Node> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
         assert_eq!(
             nodes[&BLOCKED].description(),
             Some("Opens Site information.")

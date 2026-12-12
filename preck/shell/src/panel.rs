@@ -244,8 +244,9 @@ impl Panel {
             let (what, state) = row.texts(weeks);
             let line = format!("{what}: {state}");
             let control = match row.state {
-                crate::permission::RowState::InUse |
-                crate::permission::RowState::Remembered(_) => Control::Remove(row.kind),
+                crate::permission::RowState::InUse | crate::permission::RowState::Remembered(_) => {
+                    Control::Remove(row.kind)
+                },
                 crate::permission::RowState::Asked | crate::permission::RowState::TakenBack => {
                     Control::Ask(row.kind)
                 },
