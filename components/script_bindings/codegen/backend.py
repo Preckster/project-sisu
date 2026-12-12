@@ -93,4 +93,8 @@ def for_engine(name: str) -> Backend:
     """The back end for a value of `--engine`."""
     if name == "spidermonkey":
         return SpiderMonkeyBackend()
+    if name == "boa":
+        from boa import BoaBackend
+
+        return BoaBackend()
     raise ValueError(f"no back end for the engine {name!r}")

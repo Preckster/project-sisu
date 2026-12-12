@@ -36,7 +36,7 @@ from harness import generate_small_set, golden_files, short_diff, write_golden_f
 
 # The back ends that `run.py --engine` has, in the order they were written. The first is the one that the
 # others are compared with. Each later issue of the milestone that adds a back end adds its name here.
-ENGINES = ("spidermonkey",)
+ENGINES = ("spidermonkey", "boa")
 
 
 class GoldenTests(unittest.TestCase):

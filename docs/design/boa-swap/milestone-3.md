@@ -572,6 +572,11 @@ cargo check -p preck-js --no-default-features --features boa --example names_pro
     --message-format=short 2> compiler-output.txt
 python3 docs/design/boa-swap/measure/names_on_boa.py report . compiler-output.txt
 rm preck/js/examples/names_probe.rs
+
+# 4. The names that the Boa back end of the generator stubs on (issue 4; written to codegen/boa_missing_names.txt
+#    after its licence header), and what the Boa back end has not written, in the output of `run.py --engine boa`:
+python3 docs/design/boa-swap/measure/names_on_boa.py names . compiler-output.txt
+python3 docs/design/boa-swap/measure/stub_count.py <output directory>
 ```
 
 Results (abridged; the three outputs are the source of every figure above):
