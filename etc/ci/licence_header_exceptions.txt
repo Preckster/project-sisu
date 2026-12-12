@@ -27,6 +27,8 @@ docs/design/*/results/* | result files: what a measurement or a test run printed
 docs/design/*/model/expected.txt | expected output that a model's own run is compared with
 docs/design/accessibility-page-content/census/expected-tree.txt | expected output that the page census is compared with
 preck/shell/uia-expected-tree.txt | expected output that the `uia-dump` check is compared with
+preck/shell/uia-expected-tree-failed.txt | expected output that the `uia-dump` check is compared with, for the window that shows a page of its own for a failed load
+preck/shell/uia-expected-tree-line.txt | expected output that the `uia-dump` check is compared with, for the window that shows the line under the toolbar
 preck/shaping-check/golden/* | golden file: what HarfBuzz gave, which the shaping tests compare with
 docs/design/shaping-harfrust/measure/*.patch | the diff that a measurement ran with, kept beside the document that reports it; a header would not be part of the patch
 docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that Cargo writes

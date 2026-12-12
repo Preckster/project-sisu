@@ -18,7 +18,7 @@
 //! from another thread is the wake-up function that is given to [`Engine::new`].
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -27,14 +27,14 @@ use dpi::PhysicalSize;
 use euclid::Scale;
 use preck_blocker::hook::Hook;
 use servo::{
-    DeviceIntRect, DeviceIntSize, DevicePoint, EventLoopWaker, InputEvent, LoadStatus, Modifiers,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, PrefValue, RenderingContext,
-    Servo, ServoBuilder, SoftwareRenderingContext, TraversalId, WebResourceLoad, WebView,
-    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    DeviceIntRect, DeviceIntSize, DevicePoint, EventLoopWaker, InputEvent, JSValue, LoadStatus,
+    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
+    PrefValue, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, TraversalId,
+    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
-use crate::page::PageState;
+use crate::page::{LoadFailure, LoadFailureKind, PageState};
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
@@ -88,6 +88,18 @@ struct Shared {
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
     crashed: RefCell<Option<String>>,
+    /// What the engine's own page for a load that failed says, while that page is on screen
+    /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
+    failure: RefCell<Option<LoadFailure>>,
+    /// The count of finished loads (`loads`) at the time the page was last read for a failure, so
+    /// that one page is read once.
+    failure_read_at: Cell<Option<u64>>,
+    /// Counts the documents that have started to load. A reading of the page that was asked for
+    /// in an earlier document is thrown away when it comes back.
+    document: Cell<u64>,
+    /// The addresses that a page sent the tab to and that the browser cannot open (NM8), which
+    /// the delegate refused, in order, until the window takes them.
+    refused: RefCell<Vec<String>>,
     /// Every address the window asked the engine to load, the first one included.
     requested: RefCell<Vec<String>>,
     /// The trees of the page that the engine has sent and the window has not taken yet. The
@@ -123,13 +135,17 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
-    fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
+    fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
         *self.0.title.borrow_mut() = title;
         self.0.changed();
+        read_failure(&self.0, &webview);
     }
 
-    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Started {
+            // The engine's page for a failure belongs to the document that it replaced.
+            self.0.document.set(self.0.document.get() + 1);
+            *self.0.failure.borrow_mut() = None;
             // A new document replaces the one on screen (the site button's rule SN3).
             self.0.seen.borrow_mut().push(Seen::NewDocument);
         }
@@ -138,6 +154,21 @@ impl WebViewDelegate for Delegate {
         }
         self.0.status.set(Some(status));
         self.0.changed();
+        read_failure(&self.0, &webview);
+    }
+
+    /// A page of the tab sends it to an address. One that the browser cannot open (NM8: `mailto:`,
+    /// `ftp:` and the like) is refused, so that the tab stays where it is, and the window is told
+    /// (`Engine::take_refused`); every other is let go.
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        let address = request.url.as_str().to_owned();
+        if crate::broken::line::cannot_open(&address).is_some() {
+            request.deny();
+            self.0.refused.borrow_mut().push(address);
+            self.0.changed();
+        } else {
+            request.allow();
+        }
     }
 
     fn notify_history_changed(&self, _webview: WebView, _entries: Vec<Url>, _current: usize) {
@@ -174,6 +205,94 @@ impl WebViewDelegate for Delegate {
             }
         }
     }
+}
+
+/// The title of the engine's page for a load that failed (`neterror.html`).
+const ERROR_TITLE: &str = "Error loading page";
+/// The title of the engine's page for a certificate that was not accepted (`badcert.html`).
+const CERTIFICATE_TITLE: &str = "Certificate error";
+
+/// Reads the engine's own page for a load that failed, as `preck-headless` does
+/// (`LOAD_ERROR_SCRIPT`), because the engine does not say that a load failed: it shows a page and
+/// reports that the load completed. Nothing is run unless the load is complete and the title is
+/// one of the two titles, and the page must also have the shape of the engine's page, so that an
+/// ordinary page is not taken for one. A page that is made to look exactly like one cannot be
+/// told apart from the inside.
+///
+/// The answer comes back on a later turn of the event loop. It is thrown away if a new document
+/// has started by then.
+fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
+    if shared.status.get() != Some(LoadStatus::Complete) {
+        return;
+    }
+    let titled = shared
+        .title
+        .borrow()
+        .as_deref()
+        .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE);
+    // One reading for each finished load, however many times the title changed.
+    let loads = Some(shared.loads.get());
+    if !titled || shared.failure_read_at.replace(loads) == loads {
+        return;
+    }
+    let document = shared.document.get();
+    let shared: Weak<Shared> = Rc::downgrade(shared);
+    webview.evaluate_javascript(FAILURE_SCRIPT, move |result| {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if shared.document.get() != document {
+            return;
+        }
+        if let Ok(JSValue::String(text)) = result
+            && let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
+        {
+            *shared.failure.borrow_mut() = Some(failure);
+            shared.changed();
+        }
+    });
+}
+
+/// Answers `error`, `certificate` or nothing, then a line break, then the reason. The shape of
+/// `neterror.html` is one paragraph that starts with "Could not load the requested page: "; that
+/// of `badcert.html` is a paragraph, the buttons "Go back (recommended)" (`leave`) and "Allow
+/// certificate temporarily" (`allow`), the bytes of the certificate and a script.
+const FAILURE_SCRIPT: &str = r#"(function () {
+    var body = document.body;
+    if (!body) { return ''; }
+    var first = body.children[0];
+    if (!first || first.tagName !== 'P') { return ''; }
+    var text = (first.textContent || '').trim();
+    if (document.title === 'Error loading page') {
+        var prefix = 'Could not load the requested page: ';
+        if (body.children.length !== 1 || text.indexOf(prefix) !== 0) { return ''; }
+        return 'error\n' + (text.slice(prefix.length).trim() || '(no reason given)');
+    }
+    if (document.title === 'Certificate error') {
+        var tags = Array.prototype.map.call(body.children, function (c) { return c.tagName; });
+        var leave = document.getElementById('leave');
+        var allow = document.getElementById('allow');
+        if (tags.join(' ') !== 'P BUTTON BUTTON DIV SCRIPT' || !leave || !allow) { return ''; }
+        if (leave.textContent.trim() !== 'Go back (recommended)') { return ''; }
+        if (allow.textContent.trim() !== 'Allow certificate temporarily') { return ''; }
+        return 'certificate\n' + (text || '(no reason given)');
+    }
+    return '';
+})()"#;
+
+/// What [`FAILURE_SCRIPT`] answered, with the address that the engine reports for the tab.
+fn interpret_failure(answer: &str, address: Option<&Url>) -> Option<LoadFailure> {
+    let (kind, reason) = answer.split_once('\n')?;
+    let kind = match kind {
+        "error" => LoadFailureKind::Error,
+        "certificate" => LoadFailureKind::Certificate,
+        _ => return None,
+    };
+    Some(LoadFailure {
+        kind,
+        reason: reason.to_owned(),
+        address: address.map(Url::to_string).unwrap_or_default(),
+    })
 }
 
 /// Servo calls this from any thread when it wants the embedder to call `spin_event_loop`.
@@ -282,6 +401,14 @@ impl Engine {
         self.shared.seen.take()
     }
 
+    /// The addresses that a page sent the tab to and that were refused since the last call, in
+    /// order (`mailto:`, `ftp:` and every other kind that the browser cannot open, as
+    /// `broken::line::cannot_open` says). The tab stayed on its page; the window shows the line
+    /// of section 4 of `docs/design/ux/broken-site.md` for each.
+    pub fn take_refused(&self) -> Vec<String> {
+        self.shared.refused.take()
+    }
+
     /// Lets the engine do the work that is waiting. Call it after every wake-up.
     pub fn spin(&self) {
         self.servo.spin_event_loop();
@@ -298,6 +425,7 @@ impl Engine {
             changes: self.shared.changes.get(),
             loads: self.shared.loads.get(),
             crashed: self.shared.crashed.borrow().clone(),
+            failure: self.shared.failure.borrow().clone(),
         }
     }
 
@@ -350,9 +478,13 @@ impl Engine {
         self.servo.forward_accessibility_action(request);
     }
 
-    /// Loads `url`. It becomes a new entry in the history.
+    /// Loads `url`. It becomes a new entry in the history. The reading of the engine's page for
+    /// a failure belongs to the document that is replaced, so it is forgotten now and not only
+    /// when the engine reports that the new load has started.
     pub fn load(&self, url: Url) {
         self.shared.requested.borrow_mut().push(url.to_string());
+        self.shared.document.set(self.shared.document.get() + 1);
+        *self.shared.failure.borrow_mut() = None;
         self.webview.load(url);
     }
 
