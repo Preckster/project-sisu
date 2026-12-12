@@ -36,8 +36,14 @@
 //! the lockdown holds a descriptor of `/` (`O_PATH`), the filter lets `openat` through when its
 //! directory is that descriptor, and the handler calls `openat(root, "proc/stat", ...)` for a path
 //! on the list. A path that is not on the list is refused as before, and so is any open that
-//! writes. This is how an allow list will look when the lockdown is one; today it is a list of
-//! exceptions to a list of refusals.
+//! writes, when it reaches the handler. **That is not all of what the descriptor lets through:**
+//! the filter passes every `openat` whose directory is the descriptor, whatever its path and
+//! flags, without the handler seeing it, so a process that finds the descriptor's number can open
+//! any file through it, for writing too (`openat(fd, "/etc/passwd", O_WRONLY)`; an absolute path
+//! ignores the directory but the call is still `openat`). This is a hole of a test tool, which
+//! only lists what to refuse; it is not how a lockdown that is a security boundary would be built
+//! (there the list would be answered by a broker, with no descriptor of `/` in the child). See
+//! `docs/design/process-lockdown-linux.md`, section 2.2.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -228,13 +234,20 @@ impl Lockdown for LinuxLockdown {
                 io::Error::other(format!("the system call filter was refused: {error}"))
             })?;
         }
-        eprintln!(
+        // One `write`, so that a line of another process cannot come in between its pieces:
+        // `preck-headless smoke --sandbox` reads the process number from the start of this line
+        // (`lockdown_started_in` in preck/headless/src/shell.rs) and requires it of every content
+        // process, so that a run in which none was locked down cannot pass (issue #94). Change
+        // the words "open, socket and exec are refused with EPERM and logged" in both places,
+        // and in the test `the_child_says_that_it_is_locked_down`.
+        let line = format!(
             "preck-lockdown: {} {}: open, socket and exec are refused with EPERM and logged (a few files \
              that describe the machine may be read); new \
-             machine code is {machine_code}",
+             machine code is {machine_code}\n",
             kind.label(),
             std::process::id()
         );
+        let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
         Ok(())
     }
 }

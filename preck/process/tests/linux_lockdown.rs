@@ -235,6 +235,21 @@ fn the_child_says_that_it_is_locked_down() {
         "{}",
         run.log
     );
+    // The first line is what `preck-headless smoke --sandbox` looks for in the log of each
+    // content process (`lockdown_started_in`, preck/headless/src/shell.rs): a line of its own,
+    // `preck-lockdown: <kind> <process number>: open, socket and exec are ...`.
+    let started = run.log.lines().find_map(|line| {
+        let rest = line.strip_prefix("preck-lockdown: content process ")?;
+        let (number, rest) = rest.split_once(": ")?;
+        rest.starts_with("open, socket and exec are refused with EPERM and logged")
+            .then(|| number.parse::<u32>().ok())
+            .flatten()
+    });
+    assert!(
+        started.is_some_and(|number| number > 0),
+        "no start line with a process number:\n{}",
+        run.log
+    );
 }
 
 /// With `PRECK_LOCKDOWN_STACKS` set, each refusal is followed by the stack of the call, which is

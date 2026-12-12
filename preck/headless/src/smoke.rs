@@ -94,6 +94,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     if options.load.shell.sandbox {
         report(check_windows_pieces(&server, &pages[0], &options.load));
     }
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox && options.load.shell.multiprocess {
+        report(check_lockdown_is_on(&server, &pages[0], &options.load));
+    }
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
@@ -104,6 +108,63 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_no_refusals());
     }
     Ok(results)
+}
+
+/// With the test lockdown on, every content process must have said that it is locked down. The
+/// check for refusals below passes when there were none, and there are none just as much when no
+/// content process was locked down at all, so this check looks for the start line that
+/// `LinuxLockdown::enter` writes (`preck-lockdown: content process <number>: open, socket and
+/// exec are refused ...`) in the log of a run, for each content process that the run has while it
+/// is running, and fails if the page has none or one has no line. The line is written before the
+/// process is told anything, so it is in the log when the page has loaded. It is the Linux
+/// counterpart of `check_windows_pieces`, which reads the level and the policies of the process
+/// from the system.
+#[cfg(target_os = "linux")]
+fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "lockdown: every content process logged that it was locked down".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        Ok((
+            run.content_processes()?,
+            run.content_processes_locked_down(),
+        ))
+    });
+    run.finish();
+    let (content, locked_down) = match found {
+        Ok(found) => found,
+        Err(error) => {
+            result.problems.push(format!(
+                "could not look for the content processes and the lockdown's lines: {error}"
+            ));
+            return result;
+        },
+    };
+    if content.is_empty() {
+        result
+            .problems
+            .push("the page ran in the servoshell process: there is no content process".to_owned());
+    }
+    for pid in content {
+        if !locked_down.contains(&pid) {
+            result.problems.push(format!(
+                "content process {pid} did not log \"preck-lockdown: content process {pid}: \
+                 open, socket and exec are refused ...\": it was not locked down (the processes \
+                 that did: {locked_down:?})"
+            ));
+        }
+    }
+    result
 }
 
 /// With the test lockdown on, no content process may have been refused anything in any run above:
