@@ -1,0 +1,36 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-dom-trial"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "The trial's checks as unit tests: a model of the DOM written with the real macros, run in a Boa context (inheritance, wrapper identity, events, collection, jobs, realms and proxies)."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_dom_trial"
+path = "src/lib.rs"
+
+[features]
+# Everything in this crate is for Boa. Without the feature the crate is empty, so that a build of
+# the whole workspace with the default features does not need Boa. Build with `--features boa`.
+boa = ["preck-js/boa", "dep:boa_engine"]
+
+[dependencies]
+boa_engine = { workspace = true, optional = true }
+deny_public_fields = { workspace = true }
+dom_struct = { workspace = true }
+jstraceable_derive = { workspace = true }
+malloc_size_of_derive = { workspace = true }
+# Without its default feature, as the root manifest declares it for the test suite of #39.
+preck-js = { workspace = true }
+
+[lints]
+workspace = true

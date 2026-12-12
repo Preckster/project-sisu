@@ -217,6 +217,15 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-blocker
 
+      # The trial's checks as unit tests (issue #148, docs/design/boa-swap/trial-checks.md): a
+      # model of the DOM written with the real macros, run in a Boa context. It builds Boa and
+      # Wasmtime, which the build above does not: the feature `boa` is off by default.
+      - name: The trial's checks on Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-dom-trial --features boa
+
       # Sets what FreeType says about a font beside what Skrifa says
       # (docs/design/fonts-skrifa.md). `./mach test-unit` does not cover preck/.
       - name: Unit tests of preck-fonts-check (cargo test)
