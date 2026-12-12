@@ -37,7 +37,7 @@ use crate::import::module::JS_GetReservedSlot;
 // not yet ported: issue 9
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_NewObjectWithGivenProto;
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use crate::proxyhandler::ensure_expando_object;
 use crate::root::{DomRoot, MaybeUnreflectedDom, Root};
@@ -57,7 +57,7 @@ pub(crate) struct WrapConfig {
     pub(crate) has_legacy_unforgeable_members: bool,
 }
 
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 #[cfg_attr(crown, allow(crown::unrooted_must_root))]
 pub(crate) unsafe fn wrap<T: MutDomObject, D: DomTypes>(
@@ -81,7 +81,7 @@ pub(crate) unsafe fn wrap<T: MutDomObject, D: DomTypes>(
     }
 }
 
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 // `wrap` is instantiated many times, so we move most of the code into this non-generic helper.
 unsafe fn wrap_object(

@@ -131,8 +131,6 @@ impl<
 impl<D: DomTypes, T: DomObjectIteratorWrap<D> + JSTraceable + Iterable + DomGlobalGeneric<D>>
     IterableIterator<D, T>
 {
-    // not yet ported: issue 21
-    #[cfg(feature = "spidermonkey")]
     /// Create a new iterator instance for the provided iterable DOM interface.
     pub(crate) fn new(
         realm: &mut CurrentRealm,

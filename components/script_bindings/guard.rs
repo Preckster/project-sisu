@@ -11,7 +11,7 @@ use servo_config::prefs::get;
 
 use crate::DomTypes;
 use crate::codegen::Globals::Globals;
-// not yet ported: issue 9
+// not yet ported: issue 10
 #[cfg(feature = "spidermonkey")]
 use crate::interface::is_exposed_in;
 use crate::interfaces::GlobalScopeHelpers;
@@ -28,7 +28,7 @@ impl<T: Clone + Copy> Guard<T> {
         Guard { conditions, value }
     }
 
-    // not yet ported: issue 9
+    // not yet ported: issue 10
     #[cfg(feature = "spidermonkey")]
     /// Expose the value if the conditions are satisfied.
     ///
@@ -81,7 +81,7 @@ fn is_secure_context<D: DomTypes>(cx: &mut JSContext) -> bool {
 }
 
 impl Condition {
-    // not yet ported: issue 9
+    // not yet ported: issue 10
     #[cfg(feature = "spidermonkey")]
     pub(crate) fn is_satisfied<D: DomTypes>(
         &self,

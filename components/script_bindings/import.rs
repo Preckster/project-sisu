@@ -205,7 +205,7 @@ pub(crate) mod module {
     pub(crate) use crate::constant::{ConstantSpec, ConstantVal};
     pub(crate) use crate::error::{Error, ErrorResult};
     pub(crate) use crate::inheritance::Castable;
-    // not yet ported: issue 9
+    // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]
     pub(crate) use crate::iterable::IterableIterator;
     pub(crate) use crate::iterable::{Iterable, IteratorType};

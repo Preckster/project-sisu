@@ -63,7 +63,7 @@ use crate::interfaces::DomHelpers;
 #[cfg(feature = "spidermonkey")]
 use crate::js::{JS_DefineProperty, JS_GetPrototype, JS_SetPendingException};
 use crate::js::{JS_GetProperty, JS_IsExceptionPending, PropertyFlags};
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use crate::proxyhandler::{
     is_cross_origin_object, is_platform_object_same_origin, report_cross_origin_denial,
@@ -467,7 +467,7 @@ pub struct CallPolicyInfo {
     pub needs_security_check_on_interface_match: bool,
 }
 
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 unsafe fn generic_call<D: DomTypes, const EXCEPTION_TO_REJECTION: bool>(
     cx: &mut JSContext,
@@ -644,7 +644,7 @@ unsafe fn generic_call<D: DomTypes, const EXCEPTION_TO_REJECTION: bool>(
     unsafe { call(info, cx, obj.handle(), this as *mut libc::c_void, argc, vp) }
 }
 
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 /// Generic method of IDL interface.
 ///
@@ -669,7 +669,7 @@ pub(crate) unsafe extern "C" fn generic_method<
     }
 }
 
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 /// Generic getter of IDL interface.
 ///
@@ -713,7 +713,7 @@ unsafe fn call_setter(
     true
 }
 
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 /// Generic setter of IDL interface.
 ///

@@ -272,6 +272,29 @@ class RealSetTests(unittest.TestCase):
         self.assertRegex(printed, r"glue not yet written \(// boa: not yet written\): [1-9]\d*\n")
 
 
+def enclosing_item_is_left_out(lines: list[str], number: int) -> bool:
+    """Whether the item that holds line `number` (an indented line) has a `// not yet ported` marker of its own.
+
+    The header of the enclosing item is the nearest line above that starts in the first column and is not the
+    rest of a header or the end of something (`where`, `{`, `}`, `)`); its attributes and comments are the lines
+    above it.
+    """
+    index = number - 1
+    while index >= 0:
+        text = lines[index]
+        if text and not text[0].isspace() and not text.startswith(("}", "{", ")", "]", ">", "where")):
+            break
+        index -= 1
+    else:
+        return False
+    index -= 1
+    while index >= 0 and lines[index] and lines[index].startswith(("#[", "//", " ", ")", "]")):
+        if lines[index].startswith("// not yet ported"):
+            return True
+        index -= 1
+    return False
+
+
 class LibraryTests(unittest.TestCase):
     """The files of `script_bindings` that are left out under `--features boa` (issue 5): each one, or each
     item of one, has `// not yet ported: issue N` above `#[cfg(feature = "spidermonkey")]`, and
@@ -284,10 +307,15 @@ class LibraryTests(unittest.TestCase):
                 "a.rs": '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn f() {}\n'
                 '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn g() {}\n'
                 '// not yet ported: issue 20\n#[cfg(feature = "spidermonkey")]\nmod m;\n',
-                "boa/b.rs": '// not yet ported: 6e\n#[cfg(feature = "spidermonkey")]\nfn h() {}\n',
+                "boa/b.rs": '// not yet ported: 6e\n#[cfg(feature = "spidermonkey")]\nfn h() {}\n'
+                # A stub of the library's own: counted, on one line or on several.
+                'fn s() { js::boa_stub!("a conversion", "issue 9") }\n'
+                'fn t() {\n    js::boa_stub!(\n        "another",\n        "issue 12",\n    )\n}\n'
+                # Not a stub: it is in a comment.
+                '// js::boa_stub!("in a comment", "issue 9")\n',
                 # Not counted: not a marker, or not a file of the crate's own code.
                 "c.rs": "// the code that is not yet ported uses this\nfn i() {}\n",
-                "d.txt": "// not yet ported: issue 9\n",
+                "d.txt": '// not yet ported: issue 9\njs::boa_stub!("x", "issue 9")\n',
             }.items():
                 with open(os.path.join(library, *path.split("/")), "w", encoding="utf-8") as file:
                     file.write(text)
@@ -296,8 +324,12 @@ class LibraryTests(unittest.TestCase):
         self.assertIn("       2  issue 9\n", printed)
         self.assertIn("       1  issue 20\n", printed)
         self.assertIn("       1  6e\n", printed)
-        # The total holds the three kinds.
-        self.assertIn("total: 4\n", printed)
+        self.assertIn(
+            "library stubs (js::boa_stub! in the crate's own files): 2\n       1  issue 9\n       1  issue 12\n",
+            printed,
+        )
+        # The total holds the four kinds.
+        self.assertIn("total: 6\n", printed)
 
     def test_every_marker_of_the_crate_names_an_issue_and_has_its_cfg(self) -> None:
         markers = 0
@@ -318,20 +350,60 @@ class LibraryTests(unittest.TestCase):
                         # The cfg is on the next line, or after other attributes of the same item.
                         following = [text.strip() for text in lines[number + 1 : number + 4]]
                         self.assertIn('#[cfg(feature = "spidermonkey")]', following)
+                        # An item inside an item that is left out is left out with it, and not counted again.
+                        if line[0].isspace():
+                            self.assertFalse(
+                                enclosing_item_is_left_out(lines, number),
+                                "this marker is inside an item that is left out already: remove it",
+                            )
         self.assertGreater(markers, 10)
 
-    def test_the_count_that_the_script_prints_is_the_markers_of_the_crate(self) -> None:
+    def test_a_marker_inside_a_left_out_item_is_noticed(self) -> None:
+        lines = [
+            "// not yet ported: issue 6",
+            '#[cfg(feature = "spidermonkey")]',
+            "impl<T> Thing<T>",
+            "where",
+            "    T: Other,",
+            "{",
+            "    // not yet ported: issue 6",
+            '    #[cfg(feature = "spidermonkey")]',
+            "    fn inner() {}",
+            "}",
+            "",
+            "impl<T> Free<T> {",
+            "    // not yet ported: issue 9",
+            '    #[cfg(feature = "spidermonkey")]',
+            "    fn inner() {}",
+            "}",
+        ]
+        self.assertTrue(enclosing_item_is_left_out(lines, 6))
+        self.assertFalse(enclosing_item_is_left_out(lines, 12))
+
+    def test_the_count_that_the_script_prints_is_the_markers_and_stubs_of_the_crate(self) -> None:
         printed = run_stub_count({}, SCRIPT_BINDINGS)
         match = re.search(r"library not yet ported \(// not yet ported\): (\d+)\n", printed)
         assert match is not None, printed
+        stub_match = re.search(r"library stubs \(js::boa_stub! in the crate's own files\): (\d+)\n", printed)
+        assert stub_match is not None, printed
         total = 0
+        stubs = 0
         for directory in (SCRIPT_BINDINGS, os.path.join(SCRIPT_BINDINGS, "boa")):
             if os.path.isdir(directory):
                 for name in os.listdir(directory):
                     if name.endswith(".rs"):
                         with open(os.path.join(directory, name), encoding="utf-8") as file:
-                            total += file.read().count("// not yet ported: ")
+                            text = file.read()
+                        total += text.count("// not yet ported: ")
+                        # `js::boa_stub!(` outside a comment line; the macro itself is not in these files.
+                        stubs += sum(
+                            line.count("js::boa_stub!(")
+                            for line in text.splitlines()
+                            if not line.lstrip().startswith("//")
+                        )
         self.assertEqual(total, int(match.group(1)))
+        self.assertEqual(stubs, int(stub_match.group(1)))
+        self.assertGreater(stubs, 0)
 
 
 if __name__ == "__main__":

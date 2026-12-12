@@ -297,8 +297,6 @@ impl<T> Root<MaybeUnreflectedDom<T>>
 where
     T: DomObject,
 {
-    // not yet ported: issue 6
-    #[cfg(feature = "spidermonkey")]
     pub fn as_ptr(&self) -> *const T {
         self.value.ptr.as_ptr()
     }
@@ -310,8 +308,6 @@ impl<T> Root<MaybeUnreflectedDom<T>>
 where
     T: MutDomObject,
 {
-    // not yet ported: issue 6
-    #[cfg(feature = "spidermonkey")]
     /// Treat the given JS object as the reflector of this unreflected object.
     ///
     /// # Safety
