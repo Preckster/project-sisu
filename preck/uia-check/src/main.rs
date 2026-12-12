@@ -54,6 +54,8 @@
 //!   to three seconds, because the window answers on its own thread (issue #118).
 //! - `expect-value-ends NAME ENDING`: fail unless the text field's value (the Value pattern)
 //!   ends with ENDING; for an address that depends on where the checkout is.
+//! - `expect-value-has NAME PART`: fail unless the field's value holds PART; for a report that
+//!   says what a person wrote among lines that depend on the version and the system.
 //! - `expect-caret NAME N`: fail unless the text field's caret is after the Nth character and
 //!   nothing is selected (the Text pattern; the same wait).
 //! - `expect-selection NAME START END`: fail unless the characters from START up to END are
@@ -124,6 +126,7 @@ mod client {
             UIA_ImageControlTypeId => "Image",
             UIA_ListControlTypeId => "List",
             UIA_ListItemControlTypeId => "ListItem",
+            UIA_RadioButtonControlTypeId => "RadioButton",
             UIA_MenuBarControlTypeId => "MenuBar",
             UIA_MenuControlTypeId => "Menu",
             UIA_MenuItemControlTypeId => "MenuItem",
@@ -1040,6 +1043,26 @@ mod client {
                         &label,
                         &name,
                         &format!("its value ends with {suffix:?}"),
+                        &holds,
+                    );
+                },
+                "expect-value-has" => {
+                    // For a report that says what the person wrote among lines that depend on
+                    // the version and the system.
+                    let name = need(&mut args, "a name")?;
+                    let part = need(&mut args, "a part")?;
+                    let label = format!("expect-value-has {name:?} {part:?}");
+                    let holds = |field: &Field| {
+                        field
+                            .value
+                            .as_deref()
+                            .is_some_and(|value| value.contains(part.as_str()))
+                    };
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("its value holds {part:?}"),
                         &holds,
                     );
                 },

@@ -543,7 +543,9 @@ jobs:
             'expect-focused', 'Group', 'What goes wrong?',
             'select', 'Something else', 'sleep', '1000',
             'set-value', 'Describe it, if you like', 'The outline in the settings is as thin as before.', 'sleep', '1000',
-            'expect-value', 'Describe it, if you like', 'The outline in the settings is as thin as before.',
+            'expect-value-ends', 'Describe it, if you like', 'The outline in the settings is as thin as before.',
+            'expect-value-has', 'The report, in full', 'Problem: Something else',
+            'expect-value-has', 'The report, in full', 'Description: The outline in the settings is as thin as before.',
             'invoke', 'Copy the report', 'sleep', '1500',
             'expect', 'Text', 'Copied. Nothing was sent.',
             'dump'
