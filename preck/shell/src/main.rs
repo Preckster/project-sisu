@@ -32,8 +32,13 @@ fn main() -> ExitCode {
     // The page is part of the program: writing it needs no window and no engine.
     if let Some(file) = &options.write_licences {
         if file == "-" {
-            print!("{}", licences::PAGE);
-            return ExitCode::SUCCESS;
+            return match licences::print_page() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("preck-shell: cannot print the licences: {error}");
+                    ExitCode::from(2)
+                },
+            };
         }
         return match licences::write_page(Path::new(file)) {
             Ok(()) => {

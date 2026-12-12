@@ -12,7 +12,7 @@
 //! with no network and with no file beside the program. A release package also holds the same
 //! page as a plain file beside the program (issue #190).
 
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 /// The page of third-party licences, as the HTML that `cargo-about` wrote.
@@ -30,17 +30,58 @@ pub fn write_page(path: &Path) -> io::Result<()> {
     std::fs::write(path, PAGE)
 }
 
+/// Prints the page on the standard output. A reader that stops early (`| head`) is not an error.
+pub fn print_page() -> io::Result<()> {
+    match io::stdout().lock().write_all(PAGE.as_bytes()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Whether the page lists the package `name`: the link `>name 1.2.3<` of its licence. Only
+    /// the packages that `cargo-about` lists have one; the words of the template (`servo.org`) do
+    /// not.
+    fn lists_package(page: &str, name: &str) -> bool {
+        let start = format!(">{name} ");
+        page.match_indices(&start).any(|(at, _)| {
+            let rest = &page[at + start.len()..];
+            rest.starts_with(|c: char| c.is_ascii_digit()) &&
+                rest.find('<').is_some_and(|end| !rest[..end].contains('>'))
+        })
+    }
+
     #[test]
-    fn the_page_names_servo_and_the_programs_own_packages() {
-        assert!(PAGE.contains("servo"), "the page does not name servo");
+    fn the_page_lists_this_program_and_says_that_it_starts_servo_without_containing_it() {
         assert!(
-            PAGE.contains("preck-headless"),
-            "the page does not name preck-headless"
+            lists_package(PAGE, "preck-headless"),
+            "the page does not list preck-headless"
         );
+        // This program does not contain the engine, so its page has no `servo` package; it says
+        // that the program starts the engine as a separate program.
+        assert!(
+            PAGE.contains(
+                "starts the <a href=\"https://servo.org/\">Servo</a> engine as a separate program"
+            ),
+            "the page does not say that this program starts Servo"
+        );
+        assert!(!lists_package(PAGE, "servo"));
+    }
+
+    #[test]
+    fn a_word_is_not_a_package() {
+        assert!(!lists_package(
+            "<a href=\"https://servo.org/\">Servo</a>",
+            "servo"
+        ));
+        assert!(!lists_package("<a>servo-media 0.1.0</a>", "servo"));
+        assert!(lists_package(
+            "<a href=\"x\">preck-headless 0.1.0</a>",
+            "preck-headless"
+        ));
     }
 
     #[test]

@@ -113,7 +113,7 @@ fn run(command: &str, mut args: Args) -> Result<ExitCode> {
             .unwrap_or_else(|| licences::FILE_NAME.into());
         args.finish()?;
         if output == "-" {
-            print!("{}", licences::PAGE);
+            licences::print_page().context("cannot print the licences")?;
         } else {
             licences::write_page(Path::new(&output)).context(format!("cannot write {output}"))?;
             eprintln!("licences:   {output} ({} bytes)", licences::PAGE.len());

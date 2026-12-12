@@ -13,11 +13,12 @@
 //! the program. A release package also holds the same page as a plain file beside the program
 //! (issue #190; rule FN7 of `docs/design/first-run.md`).
 //!
-//! Showing it in the window is `preck-shell --licences`: the page is written to a folder of its
-//! own in the system's temporary files, and the window opens that `file:` address. A menu entry
+//! Showing it in the window is `preck-shell --licences`: the page is written to a new folder with
+//! a random name in the system's temporary files (made only if it does not exist, readable only by
+//! the user), and the window opens that `file:` address. A menu entry
 //! comes with the interface (`docs/shell.md`, "The licences").
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// The page of third-party licences, as the HTML that `cargo-about` wrote.
@@ -34,19 +35,38 @@ pub fn write_page(path: &Path) -> io::Result<()> {
     std::fs::write(path, PAGE)
 }
 
-/// A folder in the system's temporary files that holds the page for the window to open, and is
-/// removed when this value is dropped.
+/// Prints the page on the standard output. A reader that stops early (`| head`) is not an error.
+pub fn print_page() -> io::Result<()> {
+    match io::stdout().lock().write_all(PAGE.as_bytes()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
+/// A new folder in the system's temporary files that holds the page for the window to open. The
+/// folder is removed when this value is dropped.
+///
+/// The name is random and the folder is made only if it does not exist, with access for the user
+/// alone (mode 0o700 asked for, because `tempfile` would otherwise leave it to the umask), so
+/// that another user of the machine cannot put a link or a page of their
+/// own where this program writes.
 #[derive(Debug)]
 pub struct Shown {
-    directory: PathBuf,
+    directory: tempfile::TempDir,
 }
 
 impl Shown {
     /// Writes the page into a new folder and says where it is.
     pub fn write() -> io::Result<Shown> {
-        let directory =
-            std::env::temp_dir().join(format!("preck-shell-licences-{}", std::process::id()));
-        std::fs::create_dir_all(&directory)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("preck-shell-licences-");
+        // A new folder gets the default permissions (0o777 less the umask), not 0o700: say it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir()?;
         let shown = Shown { directory };
         write_page(&shown.path())?;
         Ok(shown)
@@ -54,13 +74,7 @@ impl Shown {
 
     /// The file that was written.
     pub fn path(&self) -> PathBuf {
-        self.directory.join(FILE_NAME)
-    }
-}
-
-impl Drop for Shown {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        self.directory.path().join(FILE_NAME)
     }
 }
 
@@ -68,10 +82,39 @@ impl Drop for Shown {
 mod tests {
     use super::*;
 
+    /// Whether the page lists the package `name`: the link `>name 1.2.3<` of its licence. Only
+    /// the packages that `cargo-about` lists have one; the words of the template and the
+    /// addresses of other packages' repositories (`github.com/servo`, `iced-rs`) do not.
+    fn lists_package(page: &str, name: &str) -> bool {
+        let start = format!(">{name} ");
+        page.match_indices(&start).any(|(at, _)| {
+            let rest = &page[at + start.len()..];
+            rest.starts_with(|c: char| c.is_ascii_digit()) &&
+                rest.find('<').is_some_and(|end| !rest[..end].contains('>'))
+        })
+    }
+
     #[test]
-    fn the_page_names_servo_and_iced() {
-        assert!(PAGE.contains("servo"), "the page does not name servo");
-        assert!(PAGE.contains("iced"), "the page does not name iced");
+    fn the_page_lists_the_packages_servo_and_iced_and_this_program() {
+        assert!(lists_package(PAGE, "servo"), "the page does not list servo");
+        assert!(lists_package(PAGE, "iced"), "the page does not list iced");
+        assert!(
+            lists_package(PAGE, "preck-shell"),
+            "the page does not list preck-shell"
+        );
+    }
+
+    #[test]
+    fn a_word_is_not_a_package() {
+        // What the test above must not be satisfied by.
+        assert!(!lists_package(
+            "<a href=\"https://servo.org/\">Servo</a>",
+            "servo"
+        ));
+        assert!(!lists_package("https://github.com/servo/rust-url", "servo"));
+        assert!(!lists_package("https://github.com/iced-rs/iced", "iced"));
+        assert!(!lists_package("<a>servo-media 0.1.0</a>", "servo"));
+        assert!(lists_package("<a href=\"x\">servo 0.9.0</a>", "servo"));
     }
 
     #[test]
@@ -97,5 +140,35 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&kept).unwrap(), PAGE);
         }
         assert!(!kept.exists());
+    }
+
+    #[test]
+    fn each_folder_is_new_and_has_a_name_that_cannot_be_guessed() {
+        let first = Shown::write().unwrap();
+        let second = Shown::write().unwrap();
+        assert_ne!(first.path(), second.path());
+        let name = first
+            .path()
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_owned();
+        assert_ne!(
+            name.to_string_lossy(),
+            format!("preck-shell-licences-{}", std::process::id())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_is_for_the_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let shown = Shown::write().unwrap();
+        let mode = std::fs::metadata(shown.path().parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "mode {mode:o}");
     }
 }

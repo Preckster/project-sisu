@@ -11,6 +11,38 @@ use std::process::{Command, Output};
 
 const SOURCE: &str = "https://github.com/Preckster/project-sisu";
 
+/// What the page says about the engine: this program starts it, and does not contain it.
+const STARTS_SERVO: &str =
+    "starts the <a href=\"https://servo.org/\">Servo</a> engine as a separate program";
+
+/// Whether the page lists the package `name`: the link `>name 1.2.3<` of its licence. The words
+/// of the template (`servo.org`) are not a package.
+fn lists_package(page: &str, name: &str) -> bool {
+    let start = format!(">{name} ");
+    page.match_indices(&start).any(|(at, _)| {
+        let rest = &page[at + start.len()..];
+        rest.starts_with(|c: char| c.is_ascii_digit()) &&
+            rest.find('<').is_some_and(|end| !rest[..end].contains('>'))
+    })
+}
+
+/// What the page that comes out must hold, for this program.
+fn assert_the_page_is_this_programs(page: &str) {
+    assert!(
+        lists_package(page, "preck-headless"),
+        "the page does not list preck-headless"
+    );
+    assert!(
+        page.contains(STARTS_SERVO),
+        "the page does not say that this program starts Servo"
+    );
+    assert!(
+        !lists_package(page, "servo"),
+        "this program does not contain Servo"
+    );
+    assert!(page.contains(SOURCE));
+}
+
 fn run(arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_preck-headless"))
         .args(arguments)
@@ -19,15 +51,13 @@ fn run(arguments: &[&str]) -> Output {
 }
 
 #[test]
-fn the_command_writes_a_page_that_names_servo() {
+fn the_command_writes_this_programs_page() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("licences.html");
     let output = run(&["licences", "--output", file.to_str().unwrap()]);
     assert!(output.status.success(), "{output:?}");
     let page = std::fs::read_to_string(&file).unwrap();
-    assert!(page.contains("servo"), "the page does not name servo");
-    assert!(page.contains("preck-headless"));
-    assert!(page.contains(SOURCE));
+    assert_the_page_is_this_programs(&page);
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("licences.html"), "{said}");
 }
@@ -42,7 +72,7 @@ fn without_a_name_the_file_is_licences_html_in_the_current_directory() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let page = std::fs::read_to_string(directory.path().join("LICENCES.html")).unwrap();
-    assert!(page.contains("servo"));
+    assert_the_page_is_this_programs(&page);
 }
 
 #[test]
@@ -50,7 +80,8 @@ fn a_dash_prints_the_page() {
     let output = run(&["licences", "--output", "-"]);
     assert!(output.status.success(), "{output:?}");
     let page = String::from_utf8(output.stdout).unwrap();
-    assert!(page.contains("servo") && page.contains("<html>"));
+    assert!(page.starts_with("<html>"));
+    assert_the_page_is_this_programs(&page);
 }
 
 #[test]
