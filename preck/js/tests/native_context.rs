@@ -16,6 +16,12 @@
 //!   context is refused, with an assertion that names the cause: one made with
 //!   `JSContext::from_ptr(Runtime::get())`, and one made before the native function ran and used
 //!   while it runs.
+//! - **A realm entered inside a native function.** Generated glue enters the realm of its object
+//!   with `AutoRealm::new(cx, …)` on the native function's `JSContext`; the realm's `JSContext`
+//!   is a reborrow that is allowed while the native function runs, for allocation, collection,
+//!   script that calls the native function again, and `CurrentRealm::assert`.
+//! - **A panic in a native function.** The count of running native functions is put back while
+//!   the panic unwinds, so the runtime's `JSContext` can be used once it has been caught.
 //! - **Exceptions.** An exception left pending through the native function's `JSContext` is
 //!   thrown to script when the function returns; an error that script throws through a call made
 //!   with that `JSContext` is pending on it afterwards, and is thrown on in turn; one that was
@@ -42,6 +48,7 @@ use js::error::throw_type_error;
 use js::interop::object_to_pointer;
 use js::jsapi::{GCContext, GCReason, JSCLASS_FOREGROUND_FINALIZE, JSClass, JSClassOps, JSObject};
 use js::jsval::{Int32Value, UndefinedValue};
+use js::realm::{AutoRealm, CurrentRealm};
 use js::rooted;
 use js::rust::wrappers2::{
     JS_ClearPendingException, JS_GC, JS_GetProperty, JS_IsExceptionPending, JS_NewObject,
@@ -119,7 +126,7 @@ fn with_runtime(test: impl FnOnce(&mut JSContext) + Send + 'static) {
 }
 
 fn install(context: &mut Context) -> JsResult<()> {
-    let functions: [(&str, usize, NativeFunction); 6] = [
+    let functions: [(&str, usize, NativeFunction); 8] = [
         ("reenter", 1, NativeFunction::from_fn_ptr(reenter)),
         (
             "makeSecondFromRuntime",
@@ -142,6 +149,8 @@ fn install(context: &mut Context) -> JsResult<()> {
             2,
             NativeFunction::from_fn_ptr(read_and_clear),
         ),
+        ("enterRealm", 1, NativeFunction::from_fn_ptr(enter_realm)),
+        ("panics", 0, NativeFunction::from_fn_ptr(panics)),
     ];
     for (name, length, function) in functions {
         context.register_global_builtin_callable(JsString::from(name), length, function)?;
@@ -354,6 +363,75 @@ fn a_jscontext_made_before_a_native_function_ran_is_refused_while_it_runs() {
         // Once the native function has returned, the outer `JSContext` may be used again.
         // SAFETY: nothing else uses the context meanwhile.
         assert!(!unsafe { JS_IsExceptionPending(&outer) });
+    });
+}
+
+// --- A realm entered inside a native function ---------------------------------------------------
+
+/// `enterRealm(n)`: enters the realm of a new object with `AutoRealm::new` on its `JSContext`, as
+/// generated glue does; through the realm it allocates, collects, calls `enterRealm(n - 1)` from
+/// script if `n > 0`, and asks for the current realm. Returns `n`.
+fn enter_realm(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let n = args.get_or_undefined(0).to_i32(context)?;
+    in_native_function(context, |cx| {
+        // SAFETY: the result is rooted at once.
+        rooted!(&in(cx) let target = unsafe { JS_NewPlainObject(cx) });
+        let target = ptr::NonNull::new(target.get()).expect("an object");
+        let mut realm = AutoRealm::new(cx, target);
+        // SAFETY: the result is rooted at once.
+        rooted!(&in(realm) let inner = unsafe { JS_NewPlainObject(&mut realm) });
+        // SAFETY: everything that is used later is rooted.
+        unsafe { JS_GC(&mut realm, GCReason::API) };
+        assert!(!inner.get().is_null());
+        if n > 0 {
+            let value = eval(&mut realm, &format!("enterRealm({})", n - 1))
+                .expect("the inner call returns");
+            assert_eq!(value.as_number(), Some(f64::from(n - 1)));
+        }
+        let current = CurrentRealm::assert(&mut realm);
+        assert!(!current.global().get().is_null());
+        JsValue::from(n)
+    })
+}
+
+#[test]
+fn a_native_function_enters_a_realm_with_its_jscontext() {
+    with_runtime(|cx| {
+        // Three levels, each of which enters a realm and calls the next one through it.
+        check(cx, "enterRealm(2) === 2");
+        // SAFETY: the result is rooted at once.
+        rooted!(&in(cx) let object = unsafe { JS_NewPlainObject(cx) });
+        assert!(!object.get().is_null());
+    });
+}
+
+// --- A panic in a native function ---------------------------------------------------------------
+
+/// Panics inside `in_native_function`.
+fn panics(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    in_native_function(context, |_cx| -> JsValue {
+        panic!("a native function panics")
+    })
+}
+
+#[test]
+fn the_count_is_put_back_when_a_native_function_panics() {
+    with_runtime(|cx| {
+        let result = catch_unwind(AssertUnwindSafe(|| eval(cx, "panics()")));
+        let message = panic_message(result.expect_err("the panic comes through Boa"));
+        assert_eq!(message, "a native function panics");
+        assert_eq!(
+            native_functions_running(),
+            0,
+            "the count was put back while the panic unwound"
+        );
+        // The runtime's own `JSContext` can be used again.
+        // SAFETY: the result is rooted at once.
+        rooted!(&in(cx) let object = unsafe { JS_NewPlainObject(cx) });
+        assert!(!object.get().is_null());
+        // SAFETY: a live context.
+        assert!(!unsafe { JS_IsExceptionPending(cx) });
+        check(cx, "1 + 1 === 2");
     });
 }
 
