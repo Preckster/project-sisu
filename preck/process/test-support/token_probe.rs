@@ -71,6 +71,9 @@ pub struct TokenProbe {
     /// Set for a child that, once it has sent its handles, is to keep the receiving end of its
     /// answer channel and read nothing from it (issue #243).
     pub never_reads: bool,
+    /// The receiving end of a channel that the first process made, which such a child keeps
+    /// and never reads either (issue #272).
+    pub kept: Option<IpcReceiver<u32>>,
 }
 
 /// What the child reports, in this order.
@@ -94,6 +97,9 @@ pub enum Report {
         memory: IpcSharedMemory,
         bytes: Vec<u8>,
     },
+    /// From a child that never reads (issue #272): the sending end of one more channel that
+    /// the child made, by asking the first process for it, and whose receiving end it keeps.
+    Kept(IpcSender<u32>),
     /// What the child made of the answer: "ok", or what was wrong.
     Answered(String),
     /// What came of the exchange with the other child: "ok", or what was wrong.

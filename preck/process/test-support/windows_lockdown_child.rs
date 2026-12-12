@@ -12,7 +12,8 @@
 //!
 //! It runs in two ways. Started by the launcher (`--content-process`), as servoshell's content
 //! processes are, it reports over a channel, and then passes handles to the first process and
-//! back. Started through the hook alone (`--alone`), it writes its findings to a pipe that it
+//! back; the channels that it makes for that it asks the first process for (issue #272), and it
+//! says how many it made itself, which is to be none. Started through the hook alone (`--alone`), it writes its findings to a pipe that it
 //! inherited, so that a piece under which the launcher's transport does not work yet can still
 //! be looked at. A third way (`--a-handle-that-is-not-one`, issue #270) is for the one thing
 //! that ends the process that tries it: under strict handle checks, a handle that is not one.
@@ -44,10 +45,11 @@ mod windows {
     use std::path::PathBuf;
     use std::process::{Command, Stdio, exit};
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use std::{mem, ptr, thread};
 
     use ipc_channel::ipc::{self, IpcSharedMemory};
+    use ipc_channel::platform::broker;
     use preck_process::{
         CONTENT_PROCESS_ARGUMENT, ChildKind, Lockdown, WindowsLockdown, enter_with,
         lockdown_for_this_system,
@@ -79,7 +81,8 @@ mod windows {
     };
 
     use crate::windows_lockdown_probe::{
-        A_TOKEN, Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, NO_TOKEN, Probe,
+        A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_TOKEN, Answer, CHANNELS_AT_STEP_TWO,
+        CHANNELS_TIMED, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, NO_TOKEN, Probe,
         Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO,
         THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets,
         WAITING, many_bytes,
@@ -283,15 +286,22 @@ mod windows {
         // starting token on its thread.
         let without_the_token = std::env::var_os(STEP_TWO_WITHOUT_THE_STARTING_TOKEN)
             .map(|_| StepTwoWithoutTheStartingToken::new(&lockdown));
-        let entered = match &without_the_token {
-            Some(without_the_token) => {
-                enter_with::<Probe>(token, Some(without_the_token as &dyn Lockdown))
+        // Issue #272: every child says how many channels it had made when step 2 was done.
+        let at_step_two = ChannelsAtStepTwo {
+            lockdown: match &without_the_token {
+                Some(without_the_token) => without_the_token as &dyn Lockdown,
+                None => &lockdown as &dyn Lockdown,
             },
-            None => enter_with::<Probe>(token, Some(&lockdown as &dyn Lockdown)),
+            said: Mutex::new(None),
         };
+        let entered = enter_with::<Probe>(token, Some(&at_step_two as &dyn Lockdown));
+        let channels_at_step_two = at_step_two.said();
         let mut found = without_the_token
             .map(StepTwoWithoutTheStartingToken::said)
             .unwrap_or_default();
+        if let Some(channels) = channels_at_step_two {
+            found.push((CHANNELS_AT_STEP_TWO.to_owned(), channels));
+        }
         let bootstrap = match entered {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
@@ -340,7 +350,8 @@ mod windows {
 
         // To the first process: the sending end of a channel that this process makes, shared
         // memory, and many bytes. A channel is a pipe with a name, which this process may not
-        // be allowed to make.
+        // be allowed to make; since issue #272 it asks the first process for the channel, and
+        // for the one that the many bytes travel through.
         let made = ipc::channel::<String>().ok().and_then(|(sender, heard)| {
             let memory =
                 std::panic::catch_unwind(|| IpcSharedMemory::from_bytes(FROM_THE_CHILD)).ok()?;
@@ -359,6 +370,58 @@ mod windows {
                     Err(error) => format!("nothing came: {error:?}"),
                 }));
             },
+        }
+
+        // Issue #272: how many channels this process has made itself and has asked for, and
+        // then what one more costs: some are asked for one after the other, and each is kept
+        // until the last one is there.
+        let counts = broker::channel_counts();
+        let started = Instant::now();
+        let made: Vec<_> = (0..CHANNELS_TIMED)
+            .map_while(|_| ipc::channel::<u32>().ok())
+            .collect();
+        let microseconds_each = if made.len() == CHANNELS_TIMED as usize {
+            (started.elapsed().as_micros() / u128::from(CHANNELS_TIMED)) as u64
+        } else {
+            0
+        };
+        report(Report::Channels {
+            made_itself: counts.made_here,
+            asked_for: counts.asked_of_the_first_process,
+            microseconds_each,
+        });
+    }
+
+    /// Issue #272: what a child says of its channels when step 2 of the start is done.
+    ///
+    /// This is the lockdown that every child of the probe enters through when the launcher
+    /// started it. Its `enter` runs when step 2 is done (the child has taken its handles, has
+    /// said that it is there, and has heard that it is to begin): it notes how many channels
+    /// this process has made itself and has asked the first process for, and goes on into the
+    /// lockdown proper. A child is to have made none in order to start; since it can ask the
+    /// first process for one, that it cannot make one itself no longer shows that.
+    struct ChannelsAtStepTwo<'a> {
+        lockdown: &'a dyn Lockdown,
+        said: Mutex<Option<String>>,
+    }
+
+    impl ChannelsAtStepTwo<'_> {
+        /// What was noted, if step 2 was reached.
+        fn said(self) -> Option<String> {
+            self.said
+                .into_inner()
+                .unwrap_or_else(|error| error.into_inner())
+        }
+    }
+
+    impl Lockdown for ChannelsAtStepTwo<'_> {
+        fn enter(&self, kind: ChildKind) -> io::Result<()> {
+            let counts = broker::channel_counts();
+            *self.said.lock().unwrap_or_else(|error| error.into_inner()) = Some(format!(
+                "made itself: {}, asked the first process for: {}",
+                counts.made_here, counts.asked_of_the_first_process
+            ));
+            self.lockdown.enter(kind)
         }
     }
 
@@ -660,11 +723,15 @@ mod windows {
             executable_memory(false)
         });
 
-        // Pipes and shared memory: what the transport between the processes is made of.
-        tried(
-            "make a channel as ipc-channel does (a pipe with a name, then open it)",
-            &|| ipc::channel::<u32>().map(drop),
-        );
+        // Pipes and shared memory: what the transport between the processes is made of. A
+        // child that the launcher started asks the first process for a channel (issue #272);
+        // one that was started alone has nobody to ask, and makes the pipe itself.
+        let a_channel = if broker::is_child() {
+            A_CHANNEL_THAT_IS_ASKED_FOR
+        } else {
+            A_CHANNEL_MADE_BY_NAME
+        };
+        tried(a_channel, &|| ipc::channel::<u32>().map(drop));
         for (place, name) in [
             ("", format!("\\\\.\\pipe\\preck-probe-{pid}")),
             (

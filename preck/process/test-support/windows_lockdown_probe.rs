@@ -43,6 +43,32 @@ pub const THE_TOKEN_IS_TAKEN_OFF: &str = "the start: the starting token is taken
 pub const THE_TOKEN_AT_STEP_TWO: &str = "the start: the thread's own token when step 2 was done";
 pub const THE_TOKEN_IS_PUT_BACK: &str = "the start: the starting token is put back before `enter`";
 
+/// What a child that the launcher started says of the channels that it had made when step 2
+/// of the start was done (issue #272): how many it had made itself, each a pipe with a name
+/// that it opened by that name, and how many it had asked the first process for. A child makes
+/// none in order to start, either way.
+pub const CHANNELS_AT_STEP_TWO: &str =
+    "the start: channels that the child had made when step 2 was done";
+pub const NO_CHANNELS: &str = "made itself: 0, asked the first process for: 0";
+
+/// A channel, as a child that the launcher started makes one since issue #272: it asks the
+/// first process, which makes the pipe and puts both ends into the child. (A child that was
+/// started alone has no first process to ask, and makes the pipe itself, as before.)
+pub const A_CHANNEL_THAT_IS_ASKED_FOR: &str = "make a channel (the first process is asked for it)";
+
+/// A channel as ipc-channel makes one by itself: what a child that was started alone tries.
+pub const A_CHANNEL_MADE_BY_NAME: &str =
+    "make a channel as ipc-channel does (a pipe with a name, then open it)";
+
+/// What a child that the launcher started says of its channels when it has done everything:
+/// how many it made itself, and how many it asked the first process for.
+pub const CHANNELS_MADE_ITSELF: &str =
+    "channels that the child made itself, each a pipe with a name, in all";
+pub const CHANNELS_ASKED_FOR: &str = "channels that the child asked the first process for, in all";
+
+/// How many channels a child makes, one after the other, to say what one costs.
+pub const CHANNELS_TIMED: u32 = 100;
+
 /// What a thread says of its own token when it has none (Windows' error 1008,
 /// `ERROR_NO_TOKEN`), and when it has one.
 pub const NO_TOKEN: &str = "none (error 1008)";
@@ -96,6 +122,14 @@ pub enum Report {
     Sent(Option<FromChild>),
     /// What the child heard on the channel that it made itself.
     Heard(String),
+    /// The last report (issue #272): how many channels the child had made itself and had asked
+    /// the first process for by then, and what one more cost it, in microseconds, as the mean
+    /// of [`CHANNELS_TIMED`]; 0 if one of those could not be made.
+    Channels {
+        made_itself: u64,
+        asked_for: u64,
+        microseconds_each: u64,
+    },
 }
 
 /// Handles from the first process to the child.

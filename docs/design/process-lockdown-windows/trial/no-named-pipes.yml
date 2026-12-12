@@ -1,0 +1,478 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# A RECORD, NOT A WORKFLOW. GitHub runs only the files in .github/workflows/, so nothing
+# here runs. This is the workflow that ran the trials of issue #272 (a child asks the first
+# process for every channel; docs/design/process-lockdown-windows.md, section 5.12), as it
+# stood on the scratch branch scratch/272-no-named-pipes, which was never merged. To run it
+# again: copy it into .github/workflows/ on a branch of that name that will not be merged,
+# and push; with the word engine in the message of the commit, the engine is built and run
+# too, which takes more than an hour.
+#
+# Four things: the tests of our fork of ipc-channel at the commit that Cargo.toml pins, as
+# they are and on broken versions of the fork's topic `child-channel`; the probe
+# (preck/process/tests/windows_lockdown.rs) as the runner's administrator and as a user who
+# is no administrator; tests of preck/process on broken versions of the fork and of
+# preck/process (trial/no_named_pipes_broken.py); and servoshell, under `--sandbox` and under
+# the tokens of the lockdown, as it is and in a build that counts the channels that each
+# content process asks for (trial/channel_count.py).
+
+name: Scratch 272
+
+on:
+  push:
+    branches: [scratch/272-no-named-pipes]
+
+permissions:
+  contents: read
+
+jobs:
+  fork:
+    name: The fork's tests, as they are and broken
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the fork at the pin
+        run: |
+          $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
+          if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
+          git init --quiet ../ipc-channel-fork
+          git -C ../ipc-channel-fork config core.autocrlf false
+          git -C ../ipc-channel-fork fetch --quiet --depth 1 $pin.Groups[1].Value $pin.Groups[2].Value
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned commit of the ipc-channel fork could not be fetched' }
+          git -C ../ipc-channel-fork checkout --quiet --detach FETCH_HEAD
+          "ipc-channel fork at $(git -C ../ipc-channel-fork rev-parse HEAD)"
+
+      - name: Install the Rust toolchain
+        run: |
+          $channel = [regex]::Match((Get-Content rust-toolchain.toml -Raw), 'channel = "([^"]+)"').Groups[1].Value
+          if (-not $channel) { throw 'no channel in rust-toolchain.toml' }
+          rustup toolchain install $channel --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          "RUSTUP_TOOLCHAIN=$channel" | Add-Content -Path $env:GITHUB_ENV
+
+      - name: The fork's tests, as they are and broken
+        run: |
+          python docs/design/process-lockdown-windows/trial/no_named_pipes_broken.py fork ../ipc-channel-fork
+          "ended with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'the tests of the fork failed, or a broken version was not caught as expected' }
+
+  probe:
+    name: The probe, as two users
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain that rust-toolchain.toml names, without the components that only the
+      # build of the engine needs.
+      - name: Install the Rust toolchain
+        run: |
+          $channel = [regex]::Match((Get-Content rust-toolchain.toml -Raw), 'channel = "([^"]+)"').Groups[1].Value
+          if (-not $channel) { throw 'no channel in rust-toolchain.toml' }
+          rustup toolchain install $channel --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          "RUSTUP_TOOLCHAIN=$channel" | Add-Content -Path $env:GITHUB_ENV
+          rustup run $channel rustc --version
+
+      - name: The runner
+        run: |
+          (Get-CimInstance Win32_OperatingSystem) | Format-List Caption, Version, BuildNumber
+          "image: $env:ImageOS $env:ImageVersion"
+          whoami /user
+          whoami /groups
+
+      - name: The probe (cargo test -p preck-process --test windows_lockdown)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-process --test windows_lockdown -- --nocapture --test-threads=1
+          "ended with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'the probe failed' }
+
+      - name: The other tests of preck-process
+        if: ${{ !cancelled() }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-process -- --nocapture --skip what_a_child_can_still_do_under_each_piece
+          "ended with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
+
+      # The same probe as a user who is no administrator, as in trial/probe.yml. The step may
+      # fail without failing the run: whether it ran is read from its own lines.
+      - name: The probe as a user who is no administrator
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          $letters = (48..57) + (65..90) + (97..122)
+          $password = -join ($letters | Get-Random -Count 28 | ForEach-Object { [char]$_ })
+          $secure = ConvertTo-SecureString ($password + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name 'preckprobe' -Password $secure -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member 'preckprobe'
+          $credential = [System.Management.Automation.PSCredential]::new('preckprobe', $secure)
+
+          $test = Get-ChildItem target\debug\deps\windows_lockdown-*.exe |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+          if (-not $test) { throw 'the test program was not found' }
+          $folder = Join-Path $env:RUNNER_TEMP 'standard-user'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+
+          $public = 'C:\Users\Public\preck-probe'
+          New-Item -ItemType Directory -Path $public | Out-Null
+          $script = Join-Path $public 'run.ps1'
+          @'
+          param($Test)
+          $own = [Environment]::GetFolderPath('UserProfile')
+          $env:USERPROFILE = $own
+          $env:LOCALAPPDATA = Join-Path $own 'AppData\Local'
+          $env:APPDATA = Join-Path $own 'AppData\Roaming'
+          $env:TEMP = Join-Path $own 'AppData\Local\Temp'
+          $env:TMP = $env:TEMP
+          $env:USERNAME = [Environment]::UserName
+          "user: $env:USERNAME; profile: $env:USERPROFILE; temp: $env:TEMP (there: $(Test-Path $env:TEMP))"
+          whoami /groups
+          & $Test --nocapture --test-threads=1
+          exit $LASTEXITCODE
+          '@ | Set-Content -Path $script
+
+          $outFile = Join-Path $folder 'out.txt'
+          $process = Start-Process -FilePath pwsh.exe `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, $test.FullName `
+            -Credential $credential -LoadUserProfile -WorkingDirectory 'C:\Users\Public' `
+            -RedirectStandardOutput $outFile `
+            -RedirectStandardError (Join-Path $folder 'err.txt') -PassThru
+          $null = $process.Handle
+          $printed = 0
+          $deadline = (Get-Date).AddMinutes(25)
+          while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+            if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)]; $printed = $lines.Count }
+          }
+          if ($process.HasExited) {
+            $code = $process.ExitCode
+          } else {
+            taskkill /PID $process.Id /T /F | Out-Null
+            $code = 'no exit code: this step ended it after 25 minutes'
+          }
+          Start-Sleep -Seconds 2
+          $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+          if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)] }
+          "the probe as a user who is no administrator ended with $code"
+          '--- standard error'
+          Get-Content (Join-Path $folder 'err.txt')
+          if ("$code" -ne '0') { throw 'the probe failed as a user who is no administrator' }
+
+      - name: What is still running
+        if: ${{ always() }}
+        run: |
+          Get-Process | Where-Object { $_.ProcessName -like 'preck-process*' } | Format-Table Id, ProcessName, StartTime
+
+  broken:
+    name: Broken versions of the channels of a child
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the fork at the pin
+        run: |
+          $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
+          if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
+          git init --quiet ../ipc-channel-fork
+          git -C ../ipc-channel-fork config core.autocrlf false
+          git -C ../ipc-channel-fork fetch --quiet --depth 1 $pin.Groups[1].Value $pin.Groups[2].Value
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned commit of the ipc-channel fork could not be fetched' }
+          git -C ../ipc-channel-fork checkout --quiet --detach FETCH_HEAD
+          "ipc-channel fork at $(git -C ../ipc-channel-fork rev-parse HEAD)"
+
+      - name: Install the Rust toolchain
+        run: |
+          $channel = [regex]::Match((Get-Content rust-toolchain.toml -Raw), 'channel = "([^"]+)"').Groups[1].Value
+          if (-not $channel) { throw 'no channel in rust-toolchain.toml' }
+          rustup toolchain install $channel --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          "RUSTUP_TOOLCHAIN=$channel" | Add-Content -Path $env:GITHUB_ENV
+      - name: The broken versions
+        run: |
+          python docs/design/process-lockdown-windows/trial/no_named_pipes_broken.py probe ../ipc-channel-fork
+          "ended with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'a broken version passed its test, or failed it on something else, or the restored one failed' }
+
+  engine:
+    name: The engine (${{ matrix.version }})
+    # Only for a push whose message says so: the build takes most of an hour.
+    if: ${{ contains(github.event.head_commit.message, 'engine') }}
+    runs-on: windows-2022
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['as it is', 'counting']
+    env:
+      # Each download is checked against a SHA-256 sum before it is unpacked.
+      UV_VERSION: 0.11.16
+      UV_SHA256: dd9d6d6554bfab265bfa98aa8e8a406c5c3a7b97582f93de1f4d48d9154a0395
+      NEXTEST_VERSION: 0.9.140
+      NEXTEST_SHA256: ec39698dfe5bcfffb7d5da037f226bc1670584ba247123f4e684a0f224fe828d
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the fork at the pin
+        run: |
+          $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
+          if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
+          git init --quiet ../ipc-channel-fork
+          git -C ../ipc-channel-fork config core.autocrlf false
+          git -C ../ipc-channel-fork fetch --quiet --depth 1 $pin.Groups[1].Value $pin.Groups[2].Value
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned commit of the ipc-channel fork could not be fetched' }
+          git -C ../ipc-channel-fork checkout --quiet --detach FETCH_HEAD
+          "ipc-channel fork at $(git -C ../ipc-channel-fork rev-parse HEAD)"
+
+      # The version `counting` is built from a copy of the fork in which the first process
+      # notes each request of a child for a channel (trial/channel_count.py). It is the fork
+      # at the pin with that one change, so its lock file entry differs and the build is not
+      # `--locked`.
+      - name: Make the first process count the channels of its children
+        if: ${{ matrix.version == 'counting' }}
+        run: |
+          python docs/design/process-lockdown-windows/trial/channel_count.py patch ../ipc-channel-fork
+          if ($LASTEXITCODE -ne 0) { throw 'the fork could not be changed for the count' }
+          git diff --stat
+          git -C ../ipc-channel-fork diff --stat
+
+      - name: Install uv and cargo-nextest
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:USERPROFILE '.local\bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'tools'
+          New-Item -ItemType Directory -Force $bin, $tmp | Out-Null
+
+          function Get-Checked($Url, $Sha256, $Path) {
+            Invoke-WebRequest -Uri $Url -OutFile $Path -MaximumRetryCount 4 -RetryIntervalSec 15
+            $actual = (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLowerInvariant()
+            if ($actual -ne $Sha256) { throw "Wrong SHA-256 for ${Url}: $actual" }
+          }
+
+          Get-Checked "https://github.com/astral-sh/uv/releases/download/$env:UV_VERSION/uv-x86_64-pc-windows-msvc.zip" $env:UV_SHA256 "$tmp\uv.zip"
+          Expand-Archive "$tmp\uv.zip" -DestinationPath "$tmp\uv"
+          Copy-Item "$tmp\uv\uv.exe" $bin
+
+          Get-Checked "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$env:NEXTEST_VERSION/cargo-nextest-$env:NEXTEST_VERSION-x86_64-pc-windows-msvc.zip" $env:NEXTEST_SHA256 "$tmp\nextest.zip"
+          Expand-Archive "$tmp\nextest.zip" -DestinationPath "$tmp\nextest"
+          Copy-Item "$tmp\nextest\cargo-nextest.exe" $bin
+
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & "$bin\uv.exe" --version
+          & "$bin\cargo-nextest.exe" nextest --version
+
+      - name: Install the Rust toolchain named in rust-toolchain.toml
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          rustc --version
+          cargo --version
+
+      - name: Fetch the crates and the Windows dependencies (.\mach fetch, bootstrap-gstreamer)
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Invoke-WithRetry([string]$Name, [scriptblock]$Command) {
+            $attempts = 4
+            for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+              $global:LASTEXITCODE = 0
+              & $Command
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -lt $attempts) {
+                $wait = 15 * $attempt
+                Write-Host "::warning::$Name failed with exit code $LASTEXITCODE (attempt $attempt of $attempts). Trying again in $wait seconds."
+                Start-Sleep -Seconds $wait
+              }
+            }
+            throw "$Name failed $attempts times"
+          }
+
+          Invoke-WithRetry 'mach fetch' { .\mach fetch }
+          Invoke-WithRetry 'mach bootstrap-gstreamer' { .\mach bootstrap-gstreamer }
+
+      - name: Install crown, Servo's own lints for its Rust code
+        run: |
+          cargo install --path support/crown --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo install crown failed' }
+
+      - name: Build (.\mach build --media-stack dummy)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          $locked = if ('${{ matrix.version }}' -eq 'counting') { @() } else { @('--locked') }
+          .\mach build --media-stack dummy --use-crown @locked
+          if ($LASTEXITCODE -ne 0) { throw 'mach build failed' }
+
+      - name: Build the headless test program (.\mach build --media-stack dummy -p preck-headless)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          $locked = if ('${{ matrix.version }}' -eq 'counting') { @() } else { @('--locked') }
+          .\mach build --media-stack dummy --use-crown @locked -p preck-headless
+          if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-headless failed' }
+
+      # A shape under which the engine fails is a result, so nothing in the steps below fails
+      # the run: every outcome is on a line that begins `engine|`, and is read from there.
+      #
+      # servoshell opens an empty page with content processes under `--sandbox` as it is, and
+      # under tokens of the lockdown named in the environment; the log of a run that did not
+      # end with 0 is printed. Where every run ended with 0, the headless smoke test is run
+      # under the same pieces. (The smoke test's own check of the pieces requires those that
+      # are turned on, so under other pieces that one check fails by design.)
+      - name: The engine under --sandbox and under the tokens of the lockdown
+        if: ${{ matrix.version == 'as it is' }}
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $shapes = @(
+            '(the pieces that are turned on)',
+            'low,untrusted',
+            'restricted',
+            'lockdown',
+            'lockdown,untrusted',
+            'lockdown,untrusted,job,job-ui,policies,no-child,strict-handles',
+            'lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles'
+          )
+          $out = Join-Path $env:RUNNER_TEMP 'engine-out.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'engine-err.txt'
+          foreach ($shape in $shapes) {
+            if ($shape -like '(*') {
+              Remove-Item Env:PRECK_WINDOWS_LOCKDOWN -ErrorAction SilentlyContinue
+              $times = 10
+            } else {
+              $env:PRECK_WINDOWS_LOCKDOWN = $shape
+              $times = 3
+            }
+            $outcomes = @()
+            foreach ($time in 1..$times) {
+              $process = Start-Process -FilePath target\debug\servoshell.exe `
+                -ArgumentList '--headless', '--multiprocess', '--sandbox', '--exit', 'about:blank' `
+                -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+              $null = $process.Handle
+              if ($process.WaitForExit(90000)) {
+                $code = "$($process.ExitCode)"
+              } else {
+                taskkill /PID $process.Id /T /F | Out-Null
+                $code = 'ended by this step after 90 s'
+              }
+              $outcomes += $code
+              $log = @(Get-Content $out, $err)
+              $lines = if ($code -eq '0') { 5 } else { 120 }
+              $log | Select-Object -First $lines | ForEach-Object { "engine-log|$shape|run $time, ended with $code|$_" }
+            }
+            "engine|$shape|an empty page, $times times|exit codes: $($outcomes -join ' ')"
+            if (@($outcomes | Where-Object { $_ -ne '0' }).Count -eq 0) {
+              target\debug\preck-headless.exe smoke --sandbox --timeout 30 2>&1 |
+                ForEach-Object { "engine-smoke|$shape|$_" }
+              "engine|$shape|the smoke test|exit code $LASTEXITCODE"
+            } else {
+              "engine|$shape|the smoke test|not run"
+            }
+          }
+          Remove-Item Env:PRECK_WINDOWS_LOCKDOWN -ErrorAction SilentlyContinue
+          Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue | Stop-Process -Force
+          exit 0
+
+      # The count: an empty page, the smoke test with content processes that are not locked
+      # down, and the smoke test under `--sandbox`, each with a file of its own in which the
+      # first process notes the requests of its children.
+      - name: The channels that each content process asks for
+        if: ${{ matrix.version == 'counting' }}
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $script = 'docs/design/process-lockdown-windows/trial/channel_count.py'
+          $out = Join-Path $env:RUNNER_TEMP 'engine-out.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'engine-err.txt'
+
+          foreach ($option in 'sandbox', 'none') {
+            $env:PRECK_TRIAL_CHANNEL_COUNT = Join-Path $env:RUNNER_TEMP "count-empty-$option.txt"
+            $arguments = @('--headless', '--multiprocess')
+            if ($option -eq 'sandbox') { $arguments += '--sandbox' }
+            $arguments += @('--exit', 'about:blank')
+            $outcomes = @()
+            foreach ($time in 1..3) {
+              $process = Start-Process -FilePath target\debug\servoshell.exe -ArgumentList $arguments `
+                -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+              $null = $process.Handle
+              if ($process.WaitForExit(90000)) {
+                $outcomes += "$($process.ExitCode)"
+              } else {
+                taskkill /PID $process.Id /T /F | Out-Null
+                $outcomes += 'ended by this step after 90 s'
+              }
+            }
+            "engine|counting|an empty page, 3 times, option: $option|exit codes: $($outcomes -join ' ')"
+            python $script report "an empty page, option: $option" $env:PRECK_TRIAL_CHANNEL_COUNT
+          }
+
+          foreach ($option in 'sandbox', 'none') {
+            $env:PRECK_TRIAL_CHANNEL_COUNT = Join-Path $env:RUNNER_TEMP "count-smoke-$option.txt"
+            if ($option -eq 'sandbox') {
+              target\debug\preck-headless.exe smoke --sandbox 2>&1 | ForEach-Object { "engine-smoke|counting, option: $option|$_" }
+            } else {
+              target\debug\preck-headless.exe smoke 2>&1 | ForEach-Object { "engine-smoke|counting, option: $option|$_" }
+            }
+            "engine|counting|the smoke test, option: $option|exit code $LASTEXITCODE"
+            python $script report "the smoke test, option: $option" $env:PRECK_TRIAL_CHANNEL_COUNT
+          }
+          Remove-Item Env:PRECK_TRIAL_CHANNEL_COUNT -ErrorAction SilentlyContinue
+          Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue | Stop-Process -Force
+          exit 0

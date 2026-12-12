@@ -80,9 +80,14 @@ fn main() {
 
     if probe.never_reads {
         // A child that is there and takes nothing: it keeps the receiving end and waits to be
-        // ended. It ends by itself after a while, so that no run leaves it behind.
+        // ended. It ends by itself after a while, so that no run leaves it behind. It keeps
+        // two more receiving ends (issue #272): that of a channel that it makes here, which
+        // means that the first process makes it and puts both ends into this process, and the
+        // one that the first process sent it, which stays in `probe`.
+        let (kept_sender, kept) = ipc::channel::<u32>().expect("a channel");
+        report(Report::Kept(kept_sender));
         std::thread::sleep(std::time::Duration::from_secs(300));
-        drop(answers);
+        drop((answers, kept));
         exit(3);
     }
 
