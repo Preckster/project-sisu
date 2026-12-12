@@ -13,16 +13,27 @@
 //! The parts that need neither the window nor the engine are always built, and are what
 //! `cargo test -p preck-shell --no-default-features` tests, quickly and on any system:
 //!
-//! * [`address`] reads what is typed in the address bar.
 //! * [`access`] is the accessibility tree: the name and role of every control of the window.
+//! * [`address`] reads what is typed in the address bar.
+//! * [`appearance`] reads what the system says about colours: whether a contrast theme is on.
 //! * [`check`] is the self-check script behind `preck-shell --check`.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
+//! * [`counter`] counts what the blocker stopped on a page, and keeps the list behind "Show".
 //! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
-//! * [`look`] has the sizes.
+//! * [`licences`] is the page of third-party licences, and the address of the source.
+//! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`page`] is what the window knows about the page.
+//! * [`panel`] is what the panel of the site button holds, as data.
+//! * [`shapes`] draws the four shapes of the site button.
+//! * [`site`] is the site of a page and the kind of connection that brought it.
+//! * [`site_button`] is what the site button shows and says.
+//! * [`site_state`] is what the window knows of the button and its panel: the count, the choices
+//!   and what a press of the panel does.
+//! * [`site_view`] draws the button and its panel (built with the window).
 //! * [`start_page`] is the new tab page and the welcome page, as data and rules.
+//! * [`switch`] is the switch that turns blocking off for a site, and the list of such sites.
 //! * [`tab`] is a tab, and the list of them (one long, for now).
 //! * [`strings`] has every word the window shows.
 //! * [`stats`] is the report of `--stats`.
@@ -31,6 +42,7 @@
 //!
 //! * [`engine`] is the only code that touches the embedding API.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
+//! * [`paint`] gives every widget its style, from the colours of [`look`].
 //! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
 //! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
@@ -38,17 +50,26 @@
 
 pub mod access;
 pub mod address;
+pub mod appearance;
 pub mod check;
 pub mod cli;
 pub mod commands;
+pub mod counter;
 pub mod field;
 pub mod focus;
+pub mod licences;
 pub mod look;
 pub mod page;
 pub mod page_tree;
+pub mod panel;
+pub mod shapes;
+pub mod site;
+pub mod site_button;
+pub mod site_state;
 pub mod start_page;
 pub mod stats;
 pub mod strings;
+pub mod switch;
 pub mod tab;
 
 #[cfg(feature = "window")]
@@ -59,6 +80,10 @@ pub mod bridge;
 pub mod engine;
 #[cfg(feature = "window")]
 pub mod page_view;
+#[cfg(feature = "window")]
+pub mod paint;
+#[cfg(feature = "window")]
+pub mod site_view;
 #[cfg(feature = "window")]
 pub mod start_view;
 #[cfg(feature = "window")]

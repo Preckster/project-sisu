@@ -227,6 +227,7 @@ pub fn tour() -> Vec<TourStep> {
         tab(Focus::Button(Command::Back), "back"),
         tab(Focus::Button(Command::Forward), "forward"),
         tab(Focus::Button(Command::Reload), "reload"),
+        tab(Focus::Site, "site"),
         tab(Focus::Address, "address"),
         tab(Focus::Page, "page"),
         TourStep {
@@ -244,6 +245,37 @@ pub fn tour() -> Vec<TourStep> {
             expect: Focus::Address,
             shot: None,
         },
+        // The site button's panel (section 11.3 of `docs/design/ux/site-button.md`): from the
+        // address field Shift+Tab reaches the button in one press, Enter opens the panel with
+        // the keyboard on its heading (and the window is photographed so), Tab stays in the panel
+        // (these pages are not from a site, so it has no control to go to, and stays on the
+        // heading), Escape closes it with the keyboard back on the button, and Tab goes on to
+        // the address field. The page never sees one of these keys.
+        TourStep {
+            key: key(true, Key::Tab),
+            expect: Focus::Site,
+            shot: None,
+        },
+        TourStep {
+            key: key(false, Key::Enter),
+            expect: Focus::Heading,
+            shot: Some("panel"),
+        },
+        TourStep {
+            key: key(false, Key::Tab),
+            expect: Focus::Heading,
+            shot: None,
+        },
+        TourStep {
+            key: key(false, Key::Escape),
+            expect: Focus::Site,
+            shot: None,
+        },
+        TourStep {
+            key: key(false, Key::Tab),
+            expect: Focus::Address,
+            shot: None,
+        },
     ]
 }
 
@@ -253,6 +285,9 @@ fn describe(focus: Focus) -> String {
         Focus::Tab(_) => "the tab".to_owned(),
         Focus::Button(command) => format!("the {} button", command.label()),
         Focus::Address => "the address field".to_owned(),
+        Focus::Site => "the site button".to_owned(),
+        Focus::Heading => "the heading of the site panel".to_owned(),
+        Focus::Panel(_) => "a control of the site panel".to_owned(),
         Focus::Page => "the page".to_owned(),
         Focus::Stop(_) => "a stop of the window's own page".to_owned(),
     }
@@ -1111,10 +1146,10 @@ mod tests {
             script.screenshot_taken(Ok("saved".to_string())),
             Some(Action::Finish(Ok(())))
         );
-        // Seven steps of the pages loading and going back and forth, nine moves of the keyboard
-        // (six of them with a picture), seven edits of the address field, four of the page's
+        // Seven steps of the pages loading and going back and forth, fifteen moves of the keyboard
+        // (eight of them with a picture), seven edits of the address field, four of the page's
         // tree, and the last picture.
-        assert_eq!(script.report().len(), 7 + 9 + 6 + 7 + 4 + 1);
+        assert_eq!(script.report().len(), 7 + 15 + 8 + 7 + 4 + 1);
     }
 
     /// What the reader of the window's tree finds on the second test page.
@@ -1462,12 +1497,14 @@ mod tests {
         let words: Vec<&str> = steps.iter().filter_map(|step| step.shot).collect();
         assert_eq!(
             words,
-            ["tab", "back", "forward", "reload", "address", "page"]
+            [
+                "tab", "back", "forward", "reload", "site", "address", "page", "panel"
+            ]
         );
         // Every control that Tab stops at is in it once, before the keyboard comes round.
         let stops: Vec<Focus> = steps
             .iter()
-            .filter(|step| step.shot.is_some())
+            .filter(|step| step.shot.is_some() && step.expect != Focus::Heading)
             .map(|step| step.expect)
             .collect();
         let state = crate::access::State {

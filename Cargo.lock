@@ -129,6 +129,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "adblock"
+version = "0.13.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c8c9cc951cbdcb3a8687dc2d604e8faa1cec36adadb119ff90ee005b594c7e3"
+dependencies = [
+ "addr",
+ "arrayvec",
+ "base64 0.23.1",
+ "bitflags 2.13.2",
+ "flatbuffers",
+ "idna",
+ "itertools 0.14.0",
+ "memchr",
+ "percent-encoding",
+ "regex",
+ "rustc-hash 2.1.3",
+ "seahash",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "addr"
+version = "0.15.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a93b8a41dbe230ad5087cc721f8d41611de654542180586b315d9f4cf6b72bef"
+dependencies = [
+ "psl",
+ "psl-types",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3227,6 +3260,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
+name = "flatbuffers"
+version = "25.12.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3"
+dependencies = [
+ "bitflags 2.13.2",
+ "rustc_version",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5351,7 +5394,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=ddc6922d83a100defb8473da00fa5d9332d53da9#ddc6922d83a100defb8473da00fa5d9332d53da9"
+source = "git+https://github.com/Preckster/ipc-channel?rev=ac5d645e176e1ffd6a8ec59ca6503c955cc754e8#ac5d645e176e1ffd6a8ec59ca6503c955cc754e8"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -7871,6 +7914,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-blocker"
+version = "0.1.0"
+dependencies = [
+ "adblock",
+ "content-security-policy",
+ "flate2",
+ "serde",
+ "serde_json",
+ "servo",
+ "sha2 0.11.3",
+ "tempfile",
+]
+
+[[package]]
 name = "preck-dom-check"
 version = "0.1.0"
 dependencies = [
@@ -7878,6 +7935,18 @@ dependencies = [
  "malloc_size_of_derive",
  "preck-js",
  "serde_json",
+ "servo-deny-public-fields",
+ "servo-dom-struct",
+ "servo-jstraceable-derive",
+]
+
+[[package]]
+name = "preck-dom-trial"
+version = "0.1.0"
+dependencies = [
+ "boa_engine",
+ "malloc_size_of_derive",
+ "preck-js",
  "servo-deny-public-fields",
  "servo-dom-struct",
  "servo-jstraceable-derive",
@@ -7956,11 +8025,14 @@ dependencies = [
  "euclid",
  "iced",
  "image",
+ "preck-blocker",
+ "psl",
  "rustls",
  "servo",
  "tempfile",
  "unicode-segmentation",
  "url",
+ "windows",
 ]
 
 [[package]]
@@ -8099,6 +8171,21 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "psl"
+version = "2.1.276"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ba9e896b2b7fc423fa1a62cd6445ff72757bb8aae68aaa27f5ae93624a175a1"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "pulley-interpreter"
@@ -8962,6 +9049,12 @@ dependencies = [
  "rusqlite",
  "sea-query",
 ]
+
+[[package]]
+name = "seahash"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
 name = "sec1"

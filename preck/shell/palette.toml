@@ -1,0 +1,169 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The sizes and the colours of the browser's window, in one place (issue #82). Two things read
+# this file and nothing else holds a colour or a size of the window:
+#
+#   * `build.rs` turns it into Rust (`src/look.rs` includes the result), so what is drawn is what
+#     is written here;
+#   * `etc/ci/check_palette.py` runs in the Style check, and fails if any text is under 4.5 to 1
+#     against its background, or any edge of a control is under 3 to 1 against what is next to
+#     it (WCAG 2.2, success criteria 1.4.3 and 1.4.11), in any of the three variants, or if a size
+#     is under what WCAG 2.2 asks (criterion 2.5.8).
+#
+# The page `docs/design/ux/palette.md` says what each name is for and how the window learns which
+# variant to use.
+#
+# The file is a small part of TOML, so that both readers are short: tables, and `name = value`
+# lines whose values are a number, a string, or (in the last two tables) a list of two strings on
+# one line. A colour is "#RRGGBB", or "#RRGGBBAA" where the last two digits say how much of it
+# is opaque (FF is all of it); a colour that is not opaque is laid over the other colour of its
+# pair before the check measures it. The order of the names in `[light]` is the order of the
+# roles in the code; `[dark]` and `[high-contrast]` must have the same names.
+
+# Sizes, in logical pixels (the system's scaling is applied on top). A name with a decimal point
+# is a `f32` in the code, and one without is a `u32`.
+[sizes]
+# The smallest height of a control that can be pressed. WCAG 2.2 asks for 24 at least; 32 is
+# easier to hit.
+target = 32.0
+# The space between controls, and round the window.
+gap = 6.0
+# The space inside a panel.
+panel_padding = 8.0
+# The size of the text in the toolbar, and of the text in the tab and the status panel.
+text = 16.0
+small_text = 13.0
+# The height that the tab row, the toolbar and the padding take from the window, used only to
+# guess the size of the page before the window has reported the real one.
+chrome_height = 116
+# The pages of the window itself: the width of their text column, the space round it, and the
+# size of a heading.
+page_column = 640.0
+page_padding = 32.0
+heading = 26.0
+# The ring that shows which control has the keyboard: its width, the roundness of its corners,
+# and the clear space between it and the control. It is drawn on every control, in a space that
+# every control has round it all the time, so that nothing moves when it appears.
+ring_width = 2.0
+ring_radius = 4.0
+ring_gap = 2.0
+# The line round a panel, a field or a button, and the roundness of its corners.
+edge_width = 1.0
+edge_radius = 4.0
+
+# The light variant: the window's usual look.
+[light]
+background = "#F3F3F3"
+text = "#1A1A1A"
+panel = "#FFFFFF"
+edge = "#767676"
+button = "#E3E3E3"
+button_hover = "#D2D2D2"
+button_pressed = "#C0C0C0"
+button_active_text = "#000000"
+disabled = "#F3F3F3"
+disabled_text = "#666666"
+field = "#FFFFFF"
+placeholder = "#666666"
+selection = "#0B57D040"
+check = "#0B57D0"
+check_mark = "#FFFFFF"
+ring = "#0B57D0"
+# The outline of the site button's four shapes (docs/design/ux/site-button.md, rule SB6).
+shape = "#1A1A1A"
+
+[dark]
+background = "#1F1F1F"
+text = "#ECECEC"
+panel = "#2B2B2B"
+edge = "#949494"
+button = "#3A3A3A"
+button_hover = "#4A4A4A"
+button_pressed = "#5C5C5C"
+button_active_text = "#FFFFFF"
+disabled = "#1F1F1F"
+disabled_text = "#A0A0A0"
+field = "#141414"
+placeholder = "#A6A6A6"
+selection = "#8AB4F860"
+check = "#8AB4F8"
+check_mark = "#0A1A33"
+ring = "#8AB4F8"
+shape = "#ECECEC"
+
+# What the window uses where the system gives no colours of its own (on Linux; and on Windows
+# when the person chose "high contrast" in the window's own setting while Windows has no contrast
+# theme on). It is the classic black contrast theme. Where Windows has a contrast theme on, the
+# window takes the colours of the theme instead: see [system-colours].
+[high-contrast]
+background = "#000000"
+text = "#FFFFFF"
+panel = "#000000"
+edge = "#FFFFFF"
+button = "#000000"
+button_hover = "#1AEBFF"
+button_pressed = "#1AEBFF"
+button_active_text = "#000000"
+disabled = "#000000"
+disabled_text = "#3FF23F"
+field = "#000000"
+placeholder = "#FFFFFF"
+selection = "#FFFFFF4D"
+check = "#1AEBFF"
+check_mark = "#000000"
+ring = "#FFFFFF"
+shape = "#FFFFFF"
+
+# Which of Windows' own colours each role of `[high-contrast]` takes while a contrast theme is
+# on. The names are the ones Microsoft gives them (`GetSysColor`: COLOR_WINDOW, COLOR_WINDOWTEXT,
+# COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT). A number after "@" is how many percent
+# of it is opaque. Every pair below is one that Microsoft says to use together (WindowText on
+# Window; GrayText on Window, for what is disabled; HighlightText on Highlight), which is why
+# any theme the person chooses has the contrast that the theme was made to have. The check
+# looks at this table and fails on a pair that Microsoft does not name.
+[system-colours]
+background = "Window"
+text = "WindowText"
+panel = "Window"
+edge = "WindowText"
+button = "Window"
+button_hover = "Highlight"
+button_pressed = "Highlight"
+button_active_text = "HighlightText"
+disabled = "Window"
+disabled_text = "GrayText"
+field = "Window"
+placeholder = "WindowText"
+selection = "WindowText@30"
+check = "Highlight"
+check_mark = "HighlightText"
+ring = "WindowText"
+shape = "WindowText"
+
+# The pairs that the check measures, in each variant: the first name is drawn on the second. A
+# third name, where there is one, is what lies under the second, which is not opaque.
+# Text, and the marks that stand for text, must reach 4.5 to 1.
+[text-pairs]
+text_on_background = ["text", "background"]
+text_on_panel = ["text", "panel"]
+text_on_field = ["text", "field"]
+text_on_button = ["text", "button"]
+text_on_selection = ["text", "selection", "field"]
+text_on_hovered_button = ["button_active_text", "button_hover"]
+text_on_pressed_button = ["button_active_text", "button_pressed"]
+disabled_text_on_disabled_button = ["disabled_text", "disabled"]
+placeholder_on_field = ["placeholder", "field"]
+mark_on_check = ["check_mark", "check"]
+
+# What is next to what, for the lines and the ring. Each must reach 3 to 1.
+[edge-pairs]
+edge_on_background = ["edge", "background"]
+edge_on_panel = ["edge", "panel"]
+edge_on_field = ["edge", "field"]
+edge_on_button = ["edge", "button"]
+ring_on_background = ["ring", "background"]
+shape_on_field = ["shape", "field"]

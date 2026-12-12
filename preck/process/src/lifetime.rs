@@ -28,7 +28,9 @@
 //! other way has `Lockdown::prepare` and `Lockdown::adopt` to keep the child under the first
 //! process.
 
-use std::process::{Child, Command};
+use std::process::Command;
+
+use crate::process::ChildProcess;
 
 /// To be called on the command of a content process before it is started.
 #[cfg(target_os = "linux")]
@@ -64,7 +66,7 @@ pub(crate) fn before_spawn(_command: &mut Command) {}
 
 /// To be called with the child, as soon as a content process has been started.
 #[cfg(windows)]
-pub(crate) fn after_spawn(child: &Child) {
+pub(crate) fn after_spawn(child: &ChildProcess) {
     use std::os::windows::io::AsRawHandle;
     use std::sync::OnceLock;
 
@@ -93,14 +95,14 @@ pub(crate) fn after_spawn(child: &Child) {
     if assigned == 0 {
         warn!(
             "Content process {} will outlive this process: it cannot be put in the job object: {}",
-            child.id(),
+            child.pid(),
             std::io::Error::last_os_error()
         );
     }
 }
 
 #[cfg(not(windows))]
-pub(crate) fn after_spawn(_child: &Child) {}
+pub(crate) fn after_spawn(_child: &ChildProcess) {}
 
 /// A job object with the one limit that makes it end its processes when its last handle closes.
 #[cfg(windows)]

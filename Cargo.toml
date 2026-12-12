@@ -34,6 +34,7 @@ rust-version = "1.88.0"
 accesskit = { version = "0.25", features = ["serde"] }
 accesskit_consumer = "0.39"
 accesskit_windows = "0.35"
+adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 aes = { version = "0.9", features = ["zeroize"] }
 aes-gcm = { version = "0.11", features = ["hazmat", "zeroize"] }
 aes-kw = { version = "0.3", features = ["zeroize"] }
@@ -142,7 +143,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "ddc6922d83a100defb8473da00fa5d9332d53da9" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "ac5d645e176e1ffd6a8ec59ca6503c955cc754e8" }
 itertools = "0.15"
 jiff = "1.0.0"
 jni = "0.22"
@@ -206,6 +207,9 @@ phf_codegen = "0.14"
 phf_shared = "0.14"
 pkcs8 = "0.11"
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
+# The content blocker (issue #248): the one crate that reads the lists file and answers whether a
+# request is stopped. The matching library is reached only through it.
+preck-blocker = { version = "=0.1.0", path = "preck/blocker" }
 # The same crate as `js` above, without its default feature, for the test suite of issue #39
 # (preck/js-check), which chooses its engine by a feature of its own. Its `intl` and `libz-sys`
 # are the ones that `js` asks for, so that SpiderMonkey is built as the browser builds it.
@@ -214,6 +218,7 @@ preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, fe
 preck-process = { version = "=0.1.0", path = "preck/process" }
 prettyplease = "0.2.32"
 proc-macro2 = "1"
+psl = "2"
 quick_cache = { version = "0.7.0", default-features = false, features = ["custom-hasher"] }
 quickcheck = "1"
 quote = "1"

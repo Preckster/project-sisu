@@ -44,10 +44,10 @@ use boa_engine::{
 use js::context::JSContext;
 use js::dom::{
     AssociatedMemory, Dom, DomObject, DomRoot, DomStruct, HasPrototype, Inherits,
-    MaybeUnreflectedDom, PrototypeInitializer, Reflector, WeakReferenceable, install_world,
-    live_objects, live_wrappers, reflect_dom_object, set_world_document, set_world_prototype,
-    unwrap_dom, unwrap_dom_value, world_document, world_number, wrap, wrap_object, wrapper_realm,
-    wrapper_world,
+    MaybeUnreflectedDom, PrototypeInitializer, Reflector, WeakReferenceable,
+    collect_at_every_allocation, install_world, live_objects, live_wrappers, reflect_dom_object,
+    set_world_document, set_world_prototype, testing, unwrap_dom, unwrap_dom_value, world_document,
+    world_number, wrap, wrap_object, wrapper_realm, wrapper_world,
 };
 use js::jsapi::{JSObject, OnNewGlobalHookOption};
 use js::realm::AutoRealm;
@@ -493,25 +493,21 @@ impl Worlds {
     }
 }
 
-/// Runs `test` on a thread of its own, with a runtime, and then checks on that thread that no
-/// DOM object and no wrapper is left alive once the runtime has gone.
+/// Runs `test` on a thread of its own, with a runtime, and then shuts the thread down and checks
+/// that no DOM object and no wrapper is left alive once the runtime has gone (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce(&mut JSContext) + Send + 'static) {
-    let result = std::thread::spawn(move || {
-        assert_eq!(live(), 0, "a new thread has no DOM object");
-        assert_eq!(live_wrapper_count(), 0, "a new thread has no wrapper");
+    let report = testing::on_a_thread_of_its_own(move || {
         let mut runtime = Runtime::new(engine_handle());
         test(runtime.cx());
         // The runtime collects what is left when it ends (`Runtime::drop`).
         drop(runtime);
-        force_collect();
-        assert_eq!(live(), 0, "the test leaves a DOM object alive");
-        assert_eq!(live_wrapper_count(), 0, "the test leaves a wrapper alive");
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    });
+    assert_eq!(
+        report.live_wrappers,
+        Some(0),
+        "the test leaves a wrapper alive"
+    );
 }
 
 // --- The probe's checks 1 to 10: wrappers and worlds -----------------------------------------
@@ -1092,6 +1088,10 @@ fn from_box_and_from_rc_move_the_value_into_the_collector() {
 #[test]
 fn raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect() {
     on_a_thread_of_its_own(|_| {
+        // This test is about Boa's own rule, a threshold that the associated memory passes. In
+        // the mode that collects at every allocation (`gc-stress`, issue 15) every allocation
+        // collects and "no collection yet" cannot hold, so the test uses Boa's rule.
+        collect_at_every_allocation(false);
         let blob = new_blob();
         assert_eq!(blob.reflector().proto_id(), BLOB_ID);
         let tenth = 10 * 1024 * 1024;

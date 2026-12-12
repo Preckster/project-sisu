@@ -48,8 +48,8 @@
 //! would give the handles back at a point among the thread's other destructors that is not
 //! promised, possibly after the heap has been freed (the crash that the plan describes in 4.1).
 //! The table's entries are left to the heap's own teardown instead. The orderly way is
-//! [`destruct_trusted`], which a thread calls before it ends (issue 14 puts it into the one
-//! function that does the thread's shutdown). It empties the table, and a `Trusted` that was
+//! [`destruct_trusted`], which a thread calls before it ends; [`shut_down_thread`] (issue 14) does
+//! it as one step of the thread's shutdown. It empties the table, and a `Trusted` that was
 //! made before it refuses to [`root`](Trusted::root) afterwards, because its object is no longer
 //! kept.
 

@@ -20,6 +20,7 @@
 
 use crate::access::{BUTTONS, State};
 use crate::commands::Command;
+use crate::panel::Control;
 
 /// The control that has the keyboard.
 ///
@@ -30,7 +31,15 @@ pub enum Focus {
     Tab(usize),
     /// A button of the toolbar, by the command it sends.
     Button(Command),
+    /// The site button, between Reload and the address field (section 9.1 of
+    /// `docs/design/ux/site-button.md`).
+    Site,
     Address,
+    /// The heading of the site button's panel, which has the keyboard when the panel opens (rule
+    /// SK1). It is not a control: Tab leaves it and does not come back to it (rule SK2).
+    Heading,
+    /// A control of the site button's panel.
+    Panel(Control),
     /// The page. Whatever the keyboard does there is the engine's, which the window does not
     /// pass keys to yet (`docs/shell.md`).
     #[default]
@@ -48,6 +57,12 @@ impl Focus {
     /// window's own pages, or else the page itself. A button that cannot be pressed is left out,
     /// as browsers leave out a disabled button.
     pub fn order(state: &State) -> Vec<Focus> {
+        // While the panel is open, Tab stays inside it (rule SK2).
+        if let Some(panel) = &state.panel {
+            return std::iter::once(Focus::Heading)
+                .chain(panel.controls().into_iter().map(Focus::Panel))
+                .collect();
+        }
         (0..state.tabs.len())
             .map(Focus::Tab)
             .chain(
@@ -56,7 +71,7 @@ impl Focus {
                     .filter(|command| state.enabled(*command))
                     .map(Focus::Button),
             )
-            .chain([Focus::Address])
+            .chain([Focus::Site, Focus::Address])
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
             } else {
@@ -80,7 +95,11 @@ impl Focus {
                 .find(|focus| matches!(focus, Focus::Tab(_)))
                 .copied()
                 .unwrap_or(Focus::Address),
-            Focus::Button(_) | Focus::Address | Focus::Stop(_) => Focus::Address,
+            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Stop(_) => Focus::Address,
+            // The panel has changed under the keyboard: it goes back to the heading, and if the
+            // panel has gone, to the site button (rule SK3).
+            Focus::Heading | Focus::Panel(_) if state.panel.is_some() => Focus::Heading,
+            Focus::Heading | Focus::Panel(_) => Focus::Site,
             // The page has the keyboard, but the window's own page has nothing of it to show:
             // the page is where the keyboard is when nothing else is, and Tab goes on from there
             // into the page's first stop.
@@ -106,6 +125,21 @@ impl Focus {
             Focus::Page if state.page_stops > 0 => Focus::Address,
             here => here,
         };
+        if state.panel.is_some() {
+            // The heading is where the keyboard starts, and is not in the round: Tab goes to the
+            // first control, Shift+Tab to the last, and from the last Tab goes to the first.
+            let controls = &order[1..];
+            let Some(last) = controls.len().checked_sub(1) else {
+                return Focus::Heading;
+            };
+            return match controls.iter().position(|focus| *focus == here) {
+                Some(index) => {
+                    controls[(index as isize + by).rem_euclid(last as isize + 1) as usize]
+                },
+                None if by > 0 => controls[0],
+                None => controls[last],
+            };
+        }
         let index = order.iter().position(|focus| *focus == here).unwrap_or(0);
         let count = order.len() as isize;
         order[(index as isize + by).rem_euclid(count) as usize]
@@ -152,7 +186,9 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::Reload |
         Command::GoToAddress |
         Command::Cancel |
-        Command::PressFocused => None,
+        Command::PressFocused |
+        Command::ShowSiteInformation |
+        Command::ToggleBlocking => None,
     }
 }
 
@@ -160,6 +196,9 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
 mod tests {
     use super::*;
     use crate::commands::{Key, Shortcut};
+    use crate::panel::{Facts, Panel, View};
+    use crate::site::Connection;
+    use crate::site_button::Blocking;
 
     fn state() -> State {
         State {
@@ -196,7 +235,7 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Tab(0);
         let mut visited = vec![state.focus];
-        for _ in 0..5 {
+        for _ in 0..6 {
             key(&mut state, press(false, Key::Tab));
             visited.push(state.focus);
         }
@@ -207,6 +246,7 @@ mod tests {
                 Focus::Button(Command::Back),
                 Focus::Button(Command::Forward),
                 Focus::Button(Command::Reload),
+                Focus::Site,
                 Focus::Address,
                 Focus::Page,
             ]
@@ -226,13 +266,13 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Page;
         let mut visited = vec![state.focus];
-        for _ in 0..5 {
+        for _ in 0..6 {
             key(&mut state, press(true, Key::Tab));
             visited.push(state.focus);
         }
         let mut forwards = Focus::order(&state);
         forwards.reverse();
-        assert_eq!(visited, forwards[..6]);
+        assert_eq!(visited, forwards[..7]);
         // And before the first control comes the page.
         key(&mut state, press(true, Key::Tab));
         assert_eq!(state.focus, Focus::Page);
@@ -333,6 +373,7 @@ mod tests {
             Focus::Button(Command::Back),
             Focus::Button(Command::Forward),
             Focus::Button(Command::Reload),
+            Focus::Site,
             Focus::Address,
             Focus::Page,
         ] {
@@ -355,9 +396,89 @@ mod tests {
             Command::GoToAddress,
             Command::Cancel,
             Command::PressFocused,
+            Command::ShowSiteInformation,
+            Command::ToggleBlocking,
         ] {
             assert_eq!(after(command, &state), None, "{command:?}");
         }
+    }
+
+    /// The state with the panel open, as `app.rs` leaves it when the button is pressed.
+    fn with_panel() -> State {
+        let page = Facts {
+            address: "https://www.example.org/",
+            connection: Connection::Encrypted,
+            blocking: Some(Blocking::On),
+            count: 2,
+            waiting: None,
+            view: View::Main,
+            list: None,
+            open: &[],
+        };
+        State {
+            panel: Some(Panel::new(&page)),
+            focus: Focus::Heading,
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_site_button_is_reached_after_reload_and_before_the_address_field() {
+        let mut state = state();
+        state.focus = Focus::Button(Command::Reload);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Site);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Address);
+        // From the address field, Shift+Tab reaches it in one press.
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Site);
+    }
+
+    #[test]
+    fn tab_stays_inside_the_panel_and_comes_round_to_its_first_control() {
+        // Rules SK1 and SK2, and the self-check of section 11.3: focus is on the heading; Tab as
+        // many times as the panel has controls, plus one, and it is on the first control again.
+        let mut state = with_panel();
+        let controls = state.panel.as_ref().expect("a panel").controls();
+        assert!(controls.len() >= 2);
+        assert_eq!(state.focus, Focus::Heading);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Panel(controls[0]));
+        for _ in 0..controls.len() {
+            key(&mut state, press(false, Key::Tab));
+        }
+        assert_eq!(state.focus, Focus::Panel(controls[0]));
+        // Nothing the keyboard visits is outside the panel, the heading is not visited again, and
+        // Shift+Tab from the first goes to the last.
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(
+            state.focus,
+            Focus::Panel(*controls.last().expect("a control"))
+        );
+        assert!(
+            Focus::order(&state)
+                .iter()
+                .all(|focus| matches!(focus, Focus::Heading | Focus::Panel(_)))
+        );
+    }
+
+    #[test]
+    fn f6_from_the_panel_goes_to_the_page() {
+        let mut state = with_panel();
+        for here in Focus::order(&state) {
+            state.focus = here;
+            key(&mut state, press(false, Key::F6));
+            assert_eq!(state.focus, Focus::Page, "from {here:?}");
+        }
+    }
+
+    #[test]
+    fn the_keyboard_goes_back_to_the_site_button_when_the_panel_has_gone() {
+        let mut state = with_panel();
+        state.focus = Focus::Panel(Control::Switch);
+        state.panel = None;
+        assert_eq!(state.focus.settled(&state), Focus::Site);
     }
 
     /// The welcome page: three stops stand where the page stands.
@@ -376,6 +497,7 @@ mod tests {
             Focus::order(&state),
             [
                 Focus::Tab(0),
+                Focus::Site,
                 Focus::Address,
                 Focus::Stop(0),
                 Focus::Stop(1),
@@ -449,7 +571,7 @@ mod tests {
         };
         assert_eq!(
             Focus::order(&state),
-            [Focus::Tab(0), Focus::Address, Focus::Page]
+            [Focus::Tab(0), Focus::Site, Focus::Address, Focus::Page]
         );
     }
 }

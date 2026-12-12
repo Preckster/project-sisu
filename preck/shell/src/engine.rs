@@ -25,15 +25,17 @@ use std::time::Instant;
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
 use dpi::PhysicalSize;
 use euclid::Scale;
+use preck_blocker::hook::Hook;
 use servo::{
     DeviceIntRect, DeviceIntSize, DevicePoint, EventLoopWaker, InputEvent, LoadStatus, Modifiers,
     MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, PrefValue, RenderingContext,
-    Servo, ServoBuilder, SoftwareRenderingContext, TraversalId, WebView, WebViewBuilder,
-    WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    Servo, ServoBuilder, SoftwareRenderingContext, TraversalId, WebResourceLoad, WebView,
+    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
 use crate::page::PageState;
+use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
 /// A mouse button on the page.
@@ -93,6 +95,9 @@ struct Shared {
     tree_updates: RefCell<Vec<TreeUpdate>>,
     /// How many tree updates the engine has sent in all, taken or not.
     tree_updates_sent: Cell<u64>,
+    /// What the window has to know for the site button, in the order it happened: a new document
+    /// starts, and the blocker answers a request (`site_state.rs`).
+    seen: RefCell<Vec<Seen>>,
 }
 
 impl Shared {
@@ -101,7 +106,9 @@ impl Shared {
     }
 }
 
-struct Delegate(Rc<Shared>);
+/// The engine's delegate: what it learns goes to `Shared`, and every request that a page causes
+/// goes to the blocker, if there is one (issue #248, BQ1).
+struct Delegate(Rc<Shared>, Option<Hook>);
 
 impl WebViewDelegate for Delegate {
     fn notify_accessibility_tree_update(&self, _webview: WebView, update: TreeUpdate) {
@@ -122,6 +129,10 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Started {
+            // A new document replaces the one on screen (the site button's rule SN3).
+            self.0.seen.borrow_mut().push(Seen::NewDocument);
+        }
         if status == LoadStatus::Complete {
             self.0.loads.set(self.0.loads.get() + 1);
         }
@@ -144,6 +155,24 @@ impl WebViewDelegate for Delegate {
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
         *self.0.crashed.borrow_mut() = Some(reason);
         self.0.changed();
+    }
+
+    /// Called for every request a page of this view causes, before anything is sent. The
+    /// blocker either lets the engine go on (the load is dropped untouched) or cancels the load.
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        if let Some(hook) = &self.1 {
+            // The tab's address is the page of a request whose referrer a referrer policy left
+            // empty.
+            let tab = webview.url().map(|url| url.to_string());
+            if let Some(asked) = hook.intercept_asked(load, tab.as_deref()) {
+                self.0.seen.borrow_mut().push(Seen::Answered {
+                    cause: asked.cause,
+                    answer: asked.answer,
+                    kind: asked.question.kind,
+                    address: asked.question.address,
+                });
+            }
+        }
     }
 }
 
@@ -180,6 +209,7 @@ pub struct Engine {
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
     shared: Rc<Shared>,
+    blocker: Option<Hook>,
 }
 
 impl Engine {
@@ -192,6 +222,21 @@ impl Engine {
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
+    ) -> Result<Self, EngineError> {
+        Engine::with_blocker(wake, size, scale, url, None)
+    }
+
+    /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
+    /// every request the engine makes for it, is put to `blocker` before anything is sent
+    /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
+    /// holds the requests of the first page until it can answer, so a page that the window
+    /// opens at its start is not a way round it.
+    pub fn with_blocker(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
@@ -214,7 +259,7 @@ impl Engine {
         let webview = WebViewBuilder::new(&servo, context.clone())
             .url(url)
             .hidpi_scale_factor(Scale::new(scale))
-            .delegate(Rc::new(Delegate(shared.clone())))
+            .delegate(Rc::new(Delegate(shared.clone(), blocker.clone())))
             .build();
 
         Ok(Engine {
@@ -222,7 +267,19 @@ impl Engine {
             servo,
             context,
             shared,
+            blocker,
         })
+    }
+
+    /// The content blocker this engine puts every request to, if it has one.
+    pub fn blocker(&self) -> Option<&Hook> {
+        self.blocker.as_ref()
+    }
+
+    /// What happened since the last call that the site button counts, in order: new documents,
+    /// and the blocker's answers to the page's requests.
+    pub fn take_seen(&self) -> Vec<Seen> {
+        self.shared.seen.take()
     }
 
     /// Lets the engine do the work that is waiting. Call it after every wake-up.

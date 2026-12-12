@@ -1,0 +1,37 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Places where the words "accessible" or "screen-reader ready", or "works with" and the name of a
+# screen reader, are used, and why none of them is a claim that pages are any of these (issue
+# #159). etc/ci/check_accessibility_claims.py fails on any other place, and on a line here that
+# covers nothing any more. A line is: the file | words that are on the line | why.
+#
+# The claim itself is false until levels 3 and 4 of section 8 of
+# docs/design/accessibility-page-content.md hold, and it is not to be made. What can be said is the
+# paragraph of that section, which is in the README, in docs/shell.md and in
+# docs/design/accessibility-route.md.
+
+# The sentences that say the claim would be untrue, and the ones that explain this check.
+docs/design/accessibility-page-content.md | How honest can a "screen-reader ready" claim be? | the question of the table, answered "not at all"
+docs/design/accessibility-page-content.md | Until levels 3 and 4 hold, "screen-reader ready" | the sentence that says these words would be untrue of pages
+docs/design/accessibility-page-content.md | Where the statement is, and who revises it | the paragraph that explains this check and names the words it looks for
+docs/design/accessibility-page-content.md | No document of the project says "screen-reader ready" | issue 5 as it was written: the acceptance criterion this check enforces
+docs/design/accessibility-page-content/census/expected-tree.txt | "screen-reader ready" or | the note for the monthly merge, naming the words that this check looks for
+docs/design/accessibility-page-content/census/expected-tree.txt | # "accessible". | the same sentence, on the next line
+docs/checks.md | "screen-reader ready" | the description of this check, naming the words it looks for
+
+# Names that are not claims.
+docs/design/accessibility-page-content.md | steps of the accessible-name computation | the "accessible name computation" is the name of a part of a standard (what a control is called), and says nothing of any page
+docs/design/accessibility-page-content.md | Web Platform Tests for accessible roles and names | the name of a group of tests of the web platform
+docs/design/accessibility-page-content/results/upstream-state.txt | Accessible name computation | the title of an issue of another project, as it was read
+docs/design/ux/evidence.md | With this release Servo becomes more accessible | a sentence of another project's release notes, copied as evidence of what it said
+
+# The interface, in a list of what a layout would cost to build; not a statement about pages.
+docs/design/ux-direction.md | to test and to make accessible | the cost of a layout of the browser's own interface, not a claim about pages
+docs/design/ux-direction.md | Work to make accessible | a row of the same comparison of layouts
+
+# A quotation of GitHub's words about commits in forks.
+docs/decisions/0001-servo-fork-layout.md | can be accessible from other repositories | GitHub's sentence about commits in a network of forks, quoted

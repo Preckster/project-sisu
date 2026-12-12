@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Building
 
 This page says how to build the engine and its test shell, servoshell, from this repository, and what a build costs in time, disk space and memory.
@@ -86,7 +92,7 @@ The commands are for Debian and Ubuntu. On another distribution, only step 1 dif
 
 - **Step 3** installs the newest stable Rust as well. The build does not use it: `rust-toolchain.toml` pins the version the tree needs (1.99.1 at the commits we built), and step 6 fetches that one.
 - **Step 5** gives you the repository's default branch.
-- **Step 6** does three things: it installs the system packages listed in [`python/servo/platform/linux_packages/`](../python/servo/platform/linux_packages) with the distribution's package manager, it installs the pinned Rust toolchain, and it installs the tools `cargo-binstall`, `cargo-nextest`, `taplo`, `cargo-deny` and Servo's linter `crown` into `~/.cargo/bin`.
+- **Step 6** does three things: it installs the system packages listed in [`python/servo/platform/linux_packages/`](../python/servo/platform/linux_packages) with the distribution's package manager, it installs the pinned Rust toolchain, and it installs the tools `cargo-binstall`, `cargo-nextest`, `taplo`, `cargo-deny`, `cargo-about` (at the exact version that [`python/servo/platform/base.py`](../python/servo/platform/base.py) names) and Servo's linter `crown` into `~/.cargo/bin`. `cargo-about` writes the licence pages; you need it only to change them, not to build ([How the licence pages are made](#how-the-licence-pages-are-made)).
 - On Debian 13, step 6 says that it is skipping `libgstreamer-plugins-good1.0-dev` and `libfreetype6-dev`, "as they don't exist in this OS version". The build succeeds all the same. The FreeType headers come from the package `libfreetype-dev`, which Debian 13 installs as a dependency of two of the others.
 - **Step 7** makes a debug build, which is `mach`'s choice when no other is named: not optimised, with debug information. It runs as many compiler jobs at once as the machine has processor threads. It does not compile SpiderMonkey, the JavaScript engine; the build downloads it ready-made.
 - **Step 8** uses `./mach run -d`, which starts the debug build. Everything after the lone `--` goes to servoshell. `--headless` draws without a window, `--output` writes the page to an image file, and `--exit` ends the program once the page has loaded. In the check of this page, which was not run from a desktop session, it also printed `error: XDG_RUNTIME_DIR is invalid or not set in the environment.` The image was written correctly all the same.
@@ -97,6 +103,7 @@ Give `mach` a smaller number of jobs, for example `./mach build -j 4`. The figur
 
 ### Not covered here
 
+- **The licence pages.** A program shows the licences of the packages it is built from. How those pages are made, and what to do when `Cargo.lock` changes, is under [How the licence pages are made](#how-the-licence-pages-are-made) below.
 - **The style checks** that every pull request must pass, and the builds and tests that the automated checks run, with their times, are in [checks.md](checks.md).
 - **Optimised builds** (`./mach build --release`) and **the Web Platform Tests** (`./mach test-wpt`) are described in the Servo Book.[1] The automated checks have built a release build once on each system (14 min 49 s on Linux and 23 min 44 s on Windows, on 4-core runners), and have not run the Web Platform Tests; see [checks.md](checks.md#what-runs-on-every-pull-request-and-what-does-not). The unit tests (`./mach test-unit`) run in every pull request, with times in the same page.
 
@@ -192,7 +199,7 @@ Our tree differs from `5118b4a` only in documents, one data file, the workflow f
 
 The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.github/workflows/build-windows.yml)) first passed on 9 December 2026, on pull request #30, and it runs on every pull request. On the runner (4 processor cores, 16 GB of memory):
 
-- **The debug profile builds on Windows.** The job runs `.\mach build --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile, which is what this page uses on Linux. It ends without a warning in our crates. (The jobs ask for line tables only instead of full debugging information, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: see checks.md.) A release build (`--release`) also built, once, in 23 min 44 s.
+- **The debug profile builds on Windows.** The job runs `.\mach build --media-stack dummy --use-crown --locked` (without GStreamer since issue #269; [Building with GStreamer](#building-with-gstreamer)) with `RUSTFLAGS=-D warnings`, in the debug profile, which is what this page uses on Linux. It ends without a warning in our crates. (The jobs ask for line tables only instead of full debugging information, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: see checks.md.) A release build (`--release`) also built, once, in 23 min 44 s.
 - **What it ran.** `.\mach smoketest` (Servo's, passes), `preck-headless smoke` (the headless smoke test of [headless.md](headless.md), six checks, all pass, so the headless program works on Windows as well as on Linux), and `.\mach test-unit`: 1,109 tests run and pass, one skipped by the settings in `.config/nextest.toml`.
 - **Build time.** 8 min 20 s to 18 min 9 s for the debug build on the runner (six measurements, over several configurations and several runners), and 31 min 40 s for the whole job at its last measurement, which includes fetching the crates and GStreamer (3 min) and building and running the unit tests (11 min). Details are in checks.md.
 - **Memory.** This is the tight figure: the job has come close to the 16 GiB the runner has. Four runs measured the lowest memory available, sampled every five seconds (run ids in checks.md): 4,077, 3,031, 4,557 and, on the final head of pull request #30, **748 MiB** of 16,379 MiB, which is about 15.3 GiB in use (15,631 MiB, about 95%). All four passed, but the margin is about 0.7 GiB at worst, and between runs it varied by a factor of six. (Windows counts the file cache it can give back as available, so the real squeeze is a little worse than the figure suggests.) If a run fails for lack of memory, checks.md proposes `.\mach build -j 3`, `CARGO_BUILD_JOBS=3` for the tests, and then `CARGO_PROFILE_DEV_DEBUG=0`; none of those has been tried.
@@ -209,6 +216,48 @@ The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.gi
 - Whether the steps above, followed from nothing on a clean Windows 10 or 11 with `winget`, give a working build of this repository. They are Servo's, and Servo's own checks built the same code on their own machines.[5]
 - Windows on ARM, and a 32-bit Windows.
 - Whether the build is possible on a machine with less memory than the runner's 16 GB: the peak above is between 11.5 and 15.3 GiB for the whole job (four runs; 15.3 GiB, 748 MiB available, on the latest). A developer's machine with 8 GB would need fewer compiler jobs, probably `.\mach build -j 2` or 3, which has not been tried.
+
+## How the licence pages are made
+
+Each program that is published (`servoshell`, `preck-shell` and `preck-headless`) carries a page that lists the packages it is built from, with their licences. The pages are written by [`cargo-about`](https://github.com/EmbarkStudios/cargo-about), from the template `etc/about.hbs` and the settings in `about.toml`, **for each program separately**: from the packages and the features that that program's manifest asks for. A program that does not build Boa does not list it, and one that does, does. The pages are checked in, so that a build needs no `cargo-about`:
+
+| Program | Manifest it is made from | Page |
+| --- | --- | --- |
+| `servoshell` | `ports/servoshell/Cargo.toml` | `resources/resource_protocol/license.html` |
+| `preck-shell` | `preck/shell/Cargo.toml` | `preck/shell/LICENCES.html` |
+| `preck-headless` | `preck/headless/Cargo.toml` | `preck/headless/LICENCES.html` |
+
+**When you change `Cargo.lock`, a manifest's dependencies or features, `about.toml` or `etc/about.hbs`,** write the pages again and commit them with the change. You need `cargo-about` (`./mach bootstrap` installs the version this tree is written for) and Cargo's cache must hold the crates (`cargo fetch --locked`, or any build):
+
+```sh
+python3 etc/ci/licence_pages.py write   # writes the three pages
+python3 etc/ci/licence_pages.py check   # what the Dependencies check runs: fails when a page is stale
+```
+
+The `Dependencies` check runs the second command on every pull request ([checks.md](checks.md#dependencies)). **Why the pages are checked in, with a check, and not made in the build:** the programs contain their page (servoshell's resource protocol serves its page; `preck-shell` and `preck-headless` will compile theirs in, which #190 adds), so it has to exist before the program is compiled, on a machine that has no `cargo-about`; and a page that is in the repository can be read in a review. The cost is a check that fails when a dependency changes, which is the point of it.
+
+**The tag in the page.** The template's opening paragraph has a place for the tag or commit that the source is at. In the pages that are checked in it says "named in the release that holds this build". A release build puts its tag there before it compiles, with `python3 etc/ci/licence_pages.py fill <tag>`, which needs no `cargo-about`; `docs/releasing.md` has the step.
+
+**A package with no licence text of its own.** A package whose published files hold no licence file (the `iced_*` packages that preck-shell is built from are examples) would get the licence's standard wording with a blank for the copyright notice. `about.toml` has an entry for each, which takes the text from the package's repository, at the commit named in the package, and checks it against a SHA-256 sum. Add an entry in the same way when a page shows `<year> <copyright holders>` for a package whose licence needs the notice.
+
+## Building with GStreamer
+
+**A published build has no GStreamer.** The download and the release zip are built with `--media-stack dummy`, as decided on issue #191 ([licences-native.md](licences-native.md#4-gstreamer-the-decision) says why). The engine then has its dummy media back end: `<audio>` and `<video>` elements play nothing, and `canPlayType` answers `""` for every type. Build with GStreamer only to test media on your own machine, and do not hand such a build to anyone: GStreamer is under the LGPL, and a copy that carries it asks for what that page lists.
+
+| Program | Without GStreamer | With GStreamer, for local media testing |
+| --- | --- | --- |
+| `servoshell` | `./mach build --media-stack dummy` | `./mach build` (GStreamer is Servo's default) |
+| `preck-shell` | `./mach build -p preck-shell` (GStreamer is off by default) | `./mach build -p preck-shell --features media-gstreamer` |
+
+On Windows the same commands begin with `.\mach`, and each of them needs `--media-stack dummy` for a build without GStreamer, because `.\mach build` otherwise looks for an installed GStreamer and copies its 86 DLLs beside the program (`.\mach build --media-stack dummy -p preck-shell`, as the automated checks do). A build with it needs `.\mach bootstrap-gstreamer` first, which downloads GStreamer 1.22.8 from Servo's `servo-build-deps` releases and asks for administrator rights. On Linux `./mach bootstrap` installs the system's GStreamer packages (step 6 above), and nothing is copied beside the program. For a build of one package (`-p`), `mach` hands the features named with `--features` to Cargo as they are (it does not add the engine's own features there, because the package may not have them).
+
+To see which one you have, load the probe page, which prints what the engine says about media:
+
+```sh
+target/debug/preck-headless load docs/media-probe/media-probe.html --text -
+```
+
+Without GStreamer every `canPlayType` line ends in `""`, and the output is the file `docs/media-probe/media-probe.expected.txt`; the checks compare it with that file. With it, most types answer `"probably"` or `"maybe"`: in the team's build container (Debian 13, GStreamer 1.26 from the system, 11 December 2026) eleven answered `"probably"`, four (`audio/mpeg`, `audio/wav`, `audio/flac` and the HLS list) `"maybe"`, and H.265 `""`. `MediaSource`, `MediaKeySystemAccess`, `VideoDecoder` and `RTCPeerConnection` are not defined either way.
 
 ## Sources
 

@@ -4,36 +4,60 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The first channel between the launcher and a child: how the child comes to have a way to
-//! speak to the process that started it.
+//! The first channels between the launcher and a child: how the child comes to have a way to
+//! speak to the process that started it, and a way to be told things by it.
 //!
-//! * **On Windows** the child inherits it (issue #91, `docs/decisions/0004-windows-transport.md`).
-//!   The launcher makes two things before it starts the child: a control pipe, over which the
-//!   child will ask the first process to pass handles for it, and the channel on which the child
-//!   reports. The child's end of each is a handle that the child inherits, and the two numbers
-//!   are what follows `--content-process` on its command line. The child looks up no name and
-//!   opens nothing, so it can be started under a token that may open neither.
+//! * **On Windows** the child inherits them (issue #91, `docs/decisions/0004-windows-transport.md`,
+//!   and issue #271). The launcher makes three things before it starts the child: a control
+//!   pipe, over which the child will ask the first process to pass handles for it; the channel
+//!   on which the child reports; and the channel on which the child is told things. The
+//!   child's end of each is a handle that the child inherits, and the three numbers are what
+//!   follows `--content-process` on its command line. The child looks up no name, opens
+//!   nothing and makes no channel, so it can be started under a token that may do none of
+//!   these.
 //! * **Elsewhere** it is a meeting point with a name, as before: the launcher makes a one-shot
-//!   server, and the child connects to the name on its command line.
+//!   server, the child connects to the name on its command line, makes the channel on which it
+//!   is to be told things, and sends that channel's sending end in its first message.
 //!
 //! [`Meeting`] is the launcher's side, and [`connect`] the child's.
 
 use std::io;
-use std::process::{Child, Command};
+use std::process::Command;
 
 use ipc_channel::IpcError;
 use ipc_channel::ipc::{IpcReceiver, IpcSender};
 
 use crate::Payload;
-use crate::protocol::FromChild;
+use crate::lockdown::Inherited;
+use crate::process::ChildProcess;
+use crate::protocol::{FromChild, ToChild};
 
-/// What the launcher gets when the child has spoken for the first time: the channel on which
-/// the child goes on to report, and its first message.
-pub(crate) type FirstMessage<P> = (IpcReceiver<FromChild<P>>, FromChild<P>);
+/// What the launcher has when the child has spoken for the first time.
+pub(crate) struct Accepted<P> {
+    /// The channel on which the child goes on to report.
+    pub(crate) from_child: IpcReceiver<FromChild<P>>,
+    /// The child's first message.
+    pub(crate) first_message: FromChild<P>,
+    /// Where to tell the child things, on a system where the launcher made that channel
+    /// (Windows). Elsewhere the child made it, and its sending end is in the first message.
+    pub(crate) to_child: Option<IpcSender<ToChild<P>>>,
+}
+
+/// What a child has when it has reached the launcher.
+pub(crate) struct Ends<P> {
+    /// Where the child reports.
+    pub(crate) to_launcher: IpcSender<FromChild<P>>,
+    /// Where the child is told things.
+    pub(crate) from_launcher: IpcReceiver<ToChild<P>>,
+    /// The sending end of `from_launcher`, on a system where the child made that channel and
+    /// has to send this to the launcher in its first message. On Windows the launcher made the
+    /// channel and has kept this end, and there is nothing to send.
+    pub(crate) for_launcher: Option<IpcSender<ToChild<P>>>,
+}
 
 #[cfg(not(windows))]
 mod system {
-    use ipc_channel::ipc::IpcOneShotServer;
+    use ipc_channel::ipc::{self, IpcOneShotServer};
 
     use super::*;
 
@@ -54,26 +78,42 @@ mod system {
             &self.token
         }
 
-        /// Start the child.
-        pub(crate) fn spawn(&mut self, command: &mut Command) -> io::Result<Child> {
-            command.spawn()
+        /// Start the child with `start`. It inherits nothing that has to be named.
+        pub(crate) fn spawn(
+            &mut self,
+            command: &mut Command,
+            start: impl FnOnce(&mut Command, &Inherited) -> io::Result<ChildProcess>,
+        ) -> io::Result<ChildProcess> {
+            start(command, &Inherited::default())
         }
 
         /// To be called as soon as the child exists.
-        pub(crate) fn child_exists(&mut self, _child: &Child) -> io::Result<()> {
+        pub(crate) fn child_exists(&mut self, _child: &ChildProcess) -> io::Result<()> {
             Ok(())
         }
 
         /// Wait for the child's first message. This cannot be given a time limit; the caller
         /// runs it on a thread of its own.
-        pub(crate) fn accept(self) -> Result<FirstMessage<P>, IpcError> {
-            self.server.accept()
+        pub(crate) fn accept(self) -> Result<Accepted<P>, IpcError> {
+            let (from_child, first_message) = self.server.accept()?;
+            Ok(Accepted {
+                from_child,
+                first_message,
+                to_child: None,
+            })
         }
     }
 
-    /// The child's side: connect to the meeting point that `token` names.
-    pub(crate) fn connect<P: Payload>(token: &str) -> io::Result<IpcSender<FromChild<P>>> {
-        IpcSender::connect(token.to_owned())
+    /// The child's side: connect to the meeting point that `token` names, and make the channel
+    /// on which this process is to be told things.
+    pub(crate) fn connect<P: Payload>(token: &str) -> io::Result<Ends<P>> {
+        let to_launcher = IpcSender::connect(token.to_owned())?;
+        let (for_launcher, from_launcher) = ipc::channel::<ToChild<P>>()?;
+        Ok(Ends {
+            to_launcher,
+            from_launcher,
+            for_launcher: Some(for_launcher),
+        })
     }
 }
 
@@ -97,16 +137,23 @@ mod system {
 
     /// One start at a time. A handle is inheritable only while its own child is being started,
     /// and a child inherits every handle of this process that is inheritable at that moment; so
-    /// two starts at once would give each child the other's first channel as well.
+    /// two starts at once would give each child the other's first channels as well.
     static STARTING: Mutex<()> = Mutex::new(());
 
-    /// The launcher's side: the two ends that the child is to inherit, until it has them.
+    /// The launcher's side: the three ends that the child is to inherit, until it has them, and
+    /// the launcher's own ends of the two channels.
     pub(crate) struct Meeting<P: Payload> {
         link: Option<ChildLink>,
-        /// The child's sending end of the first channel. This process closes its own handle to
-        /// it once the child has been started, so that the channel closes when the child ends.
-        for_child: Option<OwnedHandle>,
-        receiver: IpcReceiver<FromChild<P>>,
+        /// The child's ends of the two channels: the sending end of the one on which it
+        /// reports, and the receiving end of the one on which it is told things. This process
+        /// closes its own handles to them once the child has been started, so that each channel
+        /// closes when the child ends.
+        for_child: Vec<OwnedHandle>,
+        from_child: IpcReceiver<FromChild<P>>,
+        /// The sending end of the channel on which the child is told things. The launcher makes
+        /// that channel (issue #271), so that the child has to make none before it is locked
+        /// down, nor to be: under the tokens of the Windows lockdown it could not.
+        to_child: IpcSender<ToChild<P>>,
         token: String,
     }
 
@@ -119,29 +166,39 @@ mod system {
                 set_large_send_limit(Some(LARGE_SEND_LIMIT));
             }
             let link = ChildLink::new()?;
-            let (sender, receiver) = ipc::channel::<FromChild<P>>()?;
-            let for_child = OwnedHandle::from(sender);
+            let (reports, from_child) = ipc::channel::<FromChild<P>>()?;
+            let (to_child, hears) = ipc::channel::<ToChild<P>>()?;
+            let reports = OwnedHandle::from(reports);
+            // The receiving end is new and has read nothing, so it can be a handle.
+            let hears = OwnedHandle::try_from(hears)?;
             let token = format!(
-                "{PREFIX}{:x},{:x}",
+                "{PREFIX}{:x},{:x},{:x}",
                 link.child_end() as usize,
-                for_child.as_raw_handle() as usize
+                reports.as_raw_handle() as usize,
+                hears.as_raw_handle() as usize
             );
             Ok(Meeting {
                 link: Some(link),
-                for_child: Some(for_child),
-                receiver,
+                for_child: vec![reports, hears],
+                from_child,
+                to_child,
                 token,
             })
         }
 
-        /// What the child is told on its command line: the numbers of its two handles.
+        /// What the child is told on its command line: the numbers of its three handles.
         pub(crate) fn token(&self) -> &str {
             &self.token
         }
 
-        /// Start the child, with the two handles inherited.
-        pub(crate) fn spawn(&mut self, command: &mut Command) -> io::Result<Child> {
-            let for_child = self.for_child.take();
+        /// Start the child with `start`, with the three handles inherited. `start` is told
+        /// which they are, for a lockdown that makes the child itself and gives it a list.
+        pub(crate) fn spawn(
+            &mut self,
+            command: &mut Command,
+            start: impl FnOnce(&mut Command, &Inherited) -> io::Result<ChildProcess>,
+        ) -> io::Result<ChildProcess> {
+            let for_child = std::mem::take(&mut self.for_child);
             let handles: Vec<RawHandle> = self
                 .link
                 .iter()
@@ -153,7 +210,7 @@ mod system {
             let result = handles
                 .iter()
                 .try_for_each(|&handle| set_inheritable(handle, true))
-                .and_then(|()| command.spawn());
+                .and_then(|()| start(command, &Inherited::new(handles.clone())));
             for &handle in &handles {
                 // The handles are this process's own, and valid, so this can only fail if the
                 // first call did, and then there is nothing to take back.
@@ -165,14 +222,14 @@ mod system {
                 // No child has the other end of the control pipe.
                 self.link = None;
             }
-            // `for_child` is closed when this returns: the child has a handle of its own to the
-            // sending end, or there is no child.
+            // `for_child` is closed when this returns: the child has handles of its own to its
+            // two ends, or there is no child.
             result
         }
 
         /// To be called as soon as the child exists: the first process begins to pass handles
         /// for it.
-        pub(crate) fn child_exists(&mut self, child: &Child) -> io::Result<()> {
+        pub(crate) fn child_exists(&mut self, child: &ChildProcess) -> io::Result<()> {
             match self.link.take() {
                 Some(link) => link.serve(child.as_handle()),
                 None => Ok(()),
@@ -181,9 +238,13 @@ mod system {
 
         /// Wait for the child's first message. It ends with an error when the child has ended,
         /// because the child holds the only sending end.
-        pub(crate) fn accept(self) -> Result<FirstMessage<P>, IpcError> {
-            let message = self.receiver.recv()?;
-            Ok((self.receiver, message))
+        pub(crate) fn accept(self) -> Result<Accepted<P>, IpcError> {
+            let first_message = self.from_child.recv()?;
+            Ok(Accepted {
+                from_child: self.from_child,
+                first_message,
+                to_child: Some(self.to_child),
+            })
         }
     }
 
@@ -198,27 +259,39 @@ mod system {
         Ok(())
     }
 
-    /// The child's side: take the two handles that this process inherited. The control pipe is
-    /// entered first, because the first message already carries a handle.
-    pub(crate) fn connect<P: Payload>(token: &str) -> io::Result<IpcSender<FromChild<P>>> {
-        let (control, first) = parse(token).ok_or_else(|| {
+    /// The child's side: take the three handles that this process inherited. The control pipe
+    /// is entered first, because a later message carries handles. Nothing is made here and
+    /// nothing is opened: each of the three was made by the launcher.
+    pub(crate) fn connect<P: Payload>(token: &str) -> io::Result<Ends<P>> {
+        let (control, reports, hears) = parse(token).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "what follows --content-process is not `{PREFIX}` and the numbers of two \
+                    "what follows --content-process is not `{PREFIX}` and the numbers of three \
                      handles: {token:?}"
                 ),
             )
         })?;
         enter_child(own(control)?)?;
-        Ok(IpcSender::from(own(first)?))
+        Ok(Ends {
+            to_launcher: IpcSender::from(own(reports)?),
+            from_launcher: IpcReceiver::from(own(hears)?),
+            for_launcher: None,
+        })
     }
 
-    fn parse(token: &str) -> Option<(usize, usize)> {
-        let (control, first) = token.strip_prefix(PREFIX)?.split_once(',')?;
-        let control = usize::from_str_radix(control, 16).ok()?;
-        let first = usize::from_str_radix(first, 16).ok()?;
-        (control != first).then_some((control, first))
+    /// The numbers of the control pipe, of the sending end on which the child reports and of
+    /// the receiving end on which it is told things, if `token` is three different numbers.
+    fn parse(token: &str) -> Option<(usize, usize, usize)> {
+        let mut numbers = token
+            .strip_prefix(PREFIX)?
+            .split(',')
+            .map(|number| usize::from_str_radix(number, 16).ok());
+        let control = numbers.next()??;
+        let reports = numbers.next()??;
+        let hears = numbers.next()??;
+        let different = control != reports && control != hears && reports != hears;
+        (numbers.next().is_none() && different).then_some((control, reports, hears))
     }
 
     /// Take a handle that this process inherited as its own, if it is a pipe.
@@ -249,12 +322,17 @@ mod system {
         use super::parse;
 
         #[test]
-        fn a_token_is_two_different_numbers() {
-            assert_eq!(parse("inherited:1a4,2f0"), Some((0x1a4, 0x2f0)));
-            assert_eq!(parse("inherited:1a4,1a4"), None);
+        fn a_token_is_three_different_numbers() {
+            assert_eq!(parse("inherited:1a4,2f0,2f4"), Some((0x1a4, 0x2f0, 0x2f4)));
+            assert_eq!(parse("inherited:1a4,1a4,2f4"), None);
+            assert_eq!(parse("inherited:1a4,2f0,1a4"), None);
+            assert_eq!(parse("inherited:1a4,2f0,2f0"), None);
             assert_eq!(parse("inherited:1a4"), None);
-            assert_eq!(parse("inherited:,2f0"), None);
-            assert_eq!(parse("inherited:xyz,2f0"), None);
+            assert_eq!(parse("inherited:,2f0,2f4"), None);
+            assert_eq!(parse("inherited:xyz,2f0,2f4"), None);
+            assert_eq!(parse("inherited:1a4,2f0,2f4,2f8"), None);
+            // Two numbers, as a build from before issue #271 passes them.
+            assert_eq!(parse("inherited:1a4,2f0"), None);
             // The name of a meeting point, as the other systems and older builds pass it.
             assert_eq!(parse("7c0f7b9e-1c3a-4a0f-9f5e-0a1b2c3d4e5f"), None);
         }

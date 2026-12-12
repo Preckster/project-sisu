@@ -11,6 +11,14 @@
 # reader's user gains or loses by it, then run the test with CENSUS_UPDATE=1 to write the new
 # lines, and say in the pull request what changed (docs/checks.md, "The page census").
 #
+# The statement of what works is revised against this file at each monthly merge (issue #159):
+# after reading the changed lines, read the statement in README.md, docs/shell.md,
+# docs/design/accessibility-route.md and, as its source, section 8 of
+# docs/design/accessibility-page-content.md, and change all four together, word for word, if what
+# a screen reader is given has changed. etc/ci/check_accessibility_claims.py (the `Style` check)
+# fails if they differ, or if a document says that pages are "screen-reader ready" or
+# "accessible".
+#
 # At the time of writing it equals the last part of
 # docs/design/accessibility-page-content/results/census-as-it-is.txt.
 Window (no name) focusable

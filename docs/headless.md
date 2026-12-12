@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Headless mode
 
 `preck-headless` runs the engine with no window, driven by scripts. It loads a page, writes a screenshot and the page's text, and can be controlled over WebDriver. It is the test harness for phase 1: every change to the engine can be tried through it from a script, on a machine with no display.
@@ -119,6 +125,21 @@ Servo's server refuses a POST without `Content-Type: application/json` ("Invalid
 One server serves one session at a time and is one engine process: everything done in it shares one profile. Start a new `webdriver` for a new, clean one.
 
 **Stopping it.** Any of these stops the engine and deletes the profile: the shutdown request above, Ctrl-C, or `kill` (SIGTERM) of the `preck-headless webdriver` process. On Linux the engine is also ended when `preck-headless` itself dies in any way, including SIGKILL (the engine ignores SIGTERM, so it is sent SIGKILL by the kernel when its parent goes). On other systems a `preck-headless` that is killed with SIGKILL leaves the engine running. Stop that one with the shutdown request. After SIGKILL of `preck-headless` on any system, the profile stays in the temporary directory.
+
+### The licences and the address of the source
+
+```sh
+target/debug/preck-headless licences                  # writes LICENCES.html in the current directory
+target/debug/preck-headless licences --output FILE    # writes FILE (a name that ends in .html opens in any browser)
+target/debug/preck-headless licences --output -       # prints the page on standard output
+```
+
+A published build has to carry the licences of its parts and say where its source is (issue #190, from the licence review, #173). `licences` writes the page of third-party licences: the packages that `preck-headless` itself is built from, with their licences and their copyright notices, and the tag or commit that the source of the build is at. **The page is inside the program.** The command starts no engine, looks for no servoshell, opens no connection and needs no other file, so it works with no network and on a machine where nothing else has been installed. `--help` ends with the address of the source (`https://github.com/Preckster/project-sisu`) and names the command.
+
+- **A plain file beside the program.** A package holds the same page as a file, `LICENCES.html` (with several programs in one package, `LICENCES-<program>.html`), next to the program, for a person who has not started it (rule FN7 of [the first-run screen](design/first-run.md#52-the-rules)). The Windows download and the zip of a release get it from `etc/ci/collect-windows-build.ps1`. No package of `preck-headless` is made yet, so only the page that is inside the program exists today.
+- **The engine has a page of its own.** `preck-headless` starts a servoshell, which is another program, with its own page (`resources/resource_protocol/license.html`, shown by servoshell). A package that holds both holds both pages.
+- **How the page is made and kept true** is in [building.md](building.md#how-the-licence-pages-are-made): `preck/headless/LICENCES.html` is written by `cargo-about` from this program's own packages, and the `Dependencies` check fails when it is out of date.
+- **Tests.** `preck/headless/tests/licences.rs` runs the program as a person does and checks that the page that comes out lists the package `preck-headless` (as a package entry with a version, not as a word) and says that the program starts `servo` as a separate program, which is what "names Servo" means for this program, since it does not contain the engine and its page has no `servo` package, that `--output -` prints it, that the help names `licences` and the address of the source, and that a mistake is a usage error. They are part of `cargo test -p preck-headless`.
 
 ## Isolation
 
@@ -274,12 +295,18 @@ FAIL  fetch.html
 
 The failures of this run, grouped by the issue that will fix them, are the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94). The check does not run in the automated checks: it fails until those issues are done.
 
-**On Windows `--sandbox` is the test token** of issue #91 ([decisions/0004-windows-transport.md](decisions/0004-windows-transport.md)): each content process runs at low integrity, and servoshell labels itself so that a process of a lower level cannot open it with any right, the right to copy handles into and out of it among them. It refuses much less than the Linux lockdown, and it is not a security boundary either. It is there to show that every channel and every piece of shared memory reaches a content process through servoshell, so here the pages are expected to pass, and `smoke --sandbox` is a step of the Windows check. That run has one check more: it reads the integrity level of servoshell and of each content process from outside, prints them, and fails unless the content processes are at low integrity and below servoshell.
+**On Windows `--sandbox` is the pieces of the Windows lockdown that today's engine runs under** (issue #270, [design/process-lockdown-windows.md](design/process-lockdown-windows.md#510-what---sandbox-is-since-270)): each content process runs under a token at low integrity, in a job of its own that holds one process at most and has the job's limits on the window system, and under mitigation policies (the general ones, the system's fonts only, no child processes, strict handle checks); and servoshell labels itself so that a process of a lower level cannot open it with any right, the right to copy handles into and out of it among them. Until #270 it was the test token of issue #91 ([decisions/0004-windows-transport.md](decisions/0004-windows-transport.md)), which gave a content process the same level and nothing more. It still refuses much less than the Linux lockdown, and it is not a security boundary either: a content process under it can read the user's files and registry and open the user's other programs, and it is not the lockdown that the design proposes, whose token today's engine cannot run under. Every channel and every piece of shared memory reaches a content process through servoshell, so here the pages are expected to pass, and `smoke --sandbox` is a step of the Windows check, once as the runner's administrator and once as a user who is no administrator. That run has one check more: it asks Windows from outside for the integrity level of servoshell and of each content process, and for the mitigation policies of each content process, prints them, and fails unless the content processes are at low integrity and below servoshell, and Windows reports as on every policy that one of the pieces turns on. What `preck-headless` expects is its own copy of the list of pieces (`WINDOWS_PIECES_TURNED_ON` in `preck/headless/src/shell.rs`), so a piece that is taken out of the engine's list fails here. The job cannot be asked about from outside; the probe of `preck-process` reads it.
 
 ```console
 > target\debug\preck-headless.exe smoke --sandbox
-ok    lockdown: the content processes run at low integrity, below servoshell
+        pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles
+        integrity levels: servoshell 0x3000, content processes [0x1000, 0x1000]
+        policies that are on for content process 2384: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+        policies that are on for content process 6540: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
 ```
+
+**Other pieces of the Windows lockdown, to try.** With the environment variable `PRECK_WINDOWS_LOCKDOWN` set, `--sandbox` on Windows puts the pieces that it names on each content process in place of those (issue #96, [design/process-lockdown-windows.md](design/process-lockdown-windows.md#35-asking-for-pieces)), as in `PRECK_WINDOWS_LOCKDOWN=lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`, and the check of `smoke --sandbox` expects the level and the policies of the pieces that are named. They are a test tool too: not a security boundary, and not audited. A value that names something that is no piece starts no content process. Under most of the other pieces today's engine does not open a page, which is what that note found; its [section 5.7](design/process-lockdown-windows.md#57-the-engine-under-the-pieces) says under which it does.
 
 ## The terms of use and the privacy notice
 
@@ -300,7 +327,7 @@ What each of them owes:
 - **The line is the same in the help, in the usage text and in the version output, and it is the last line,** so that it is still on the screen when the output has scrolled past. It is legal wording. Until a lawyer and the owner have approved it, it is a placeholder that says so in capitals, like the texts themselves.
 - **The texts are placeholders today.** Their drafts are not approved and are not in this repository. A build with the word PLACEHOLDER in either text, in either file or in the line must not be published: the release check of the first-run screen ([its rule FN9](design/first-run.md#52-the-rules) and [its test FT5](design/first-run.md#135-ft5-the-words)) covers this program too.
 - **The files and the commands give the same text.** A test compares what `terms` prints with `TERMS.txt`, and what `privacy` prints with `PRIVACY.txt`.
-- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well. That is #179.
+- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well: the command `licences` and the file `LICENCES.html` ([below](#the-licences-and-the-address-of-the-source)). That is #190; the terms and the privacy notice are not part of it.
 - **The program keeps no record** that anyone read or accepted anything. Each run has a throw-away profile ([Isolation](#isolation)), and nothing is sent.
 
 Whether notice of this kind is enough for this program is one of the two questions of the legal review that are left to a qualified lawyer (#172). If the answer asks for more, this section changes.

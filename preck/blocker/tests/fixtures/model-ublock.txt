@@ -1,0 +1,23 @@
+! Title: uBlock filters
+! License: https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE
+||tracker.example^$script,redirect=noop.js
+||tracker.example/pixel.gif$image,redirect-rule=1x1.gif
+||metrics.example^$removeparam=id
+||widgets.example^$script,domain=news.example
+@@||ads.example/forced.js
+||ads.example/forced.js$important
+news.example##+js(set-constant, ads, false)
+!#include another-list.txt
+!#if env_mobile
+||mobile-only.example^
+!#else
+||not-mobile.example^
+!#endif
+!#if env_firefox || env_chromium
+||two-names.example^
+!#else
+||other-names.example^
+!#endif
+||old.example^
+||old.example^$badfilter
+||later.example^$some-option-of-2031

@@ -9,7 +9,11 @@
 //!
 //! **This is a test tool and not a security boundary.** It exists to show that the transport
 //! between the first process and a child needs no handle to the other process, and to be the
-//! place where the Windows lockdown of issue #96 starts. It does two things:
+//! place where the Windows lockdown of issue #96 starts. Since issue #270 `--sandbox` no longer
+//! uses it: it uses pieces of that lockdown (`windows_lockdown.rs`), whose `low` gives a child
+//! the same level with a token that is made low before the child exists. The test token is kept
+//! for its tests (`tests/windows_token.rs`), which are the tests of the transport. It does two
+//! things:
 //!
 //! * The child runs at low integrity. Windows then refuses the child every right that writes to
 //!   a process of a higher level, and `PROCESS_DUP_HANDLE` is one of them; the first process
@@ -39,7 +43,7 @@
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::os::windows::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::{io, mem, ptr};
 
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -49,7 +53,7 @@ use windows_sys::Win32::Security::{
     LABEL_SECURITY_INFORMATION, SECURITY_DESCRIPTOR, SID, SID_AND_ATTRIBUTES,
     SID_IDENTIFIER_AUTHORITY, SetKernelObjectSecurity, SetSecurityDescriptorSacl,
     SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-    TokenIntegrityLevel, WinLowLabelSid,
+    TokenIntegrityLevel, WELL_KNOWN_SID_TYPE, WinLowLabelSid,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -61,6 +65,7 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
+use crate::process::ChildProcess;
 
 /// The attribute that marks a group of a token as its integrity level (`SE_GROUP_INTEGRITY`).
 const INTEGRITY_GROUP: u32 = 0x20;
@@ -100,14 +105,14 @@ impl Lockdown for WindowsTestToken {
         Ok(())
     }
 
-    fn adopt(&self, _kind: ChildKind, child: &Child) -> io::Result<()> {
+    fn adopt(&self, _kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
         let token = open_token(child.as_raw_handle(), TOKEN_ADJUST_DEFAULT | TOKEN_QUERY)?;
-        lower_to_low_integrity(&token)?;
+        set_integrity_level(&token, WinLowLabelSid)?;
         let level = integrity_level(&token)?;
         if level != WindowsTestToken::LEVEL {
             return Err(io::Error::other(format!(
                 "the integrity level of process {} is {level:#x} after it was set to {:#x}",
-                child.id(),
+                child.pid(),
                 WindowsTestToken::LEVEL
             )));
         }
@@ -127,7 +132,7 @@ impl Lockdown for WindowsTestToken {
 }
 
 /// A handle from a call that has just returned it.
-fn owned(handle: RawHandle) -> OwnedHandle {
+pub(crate) fn owned(handle: RawHandle) -> OwnedHandle {
     // SAFETY: every caller passes a handle that Windows has just made for this process, checked
     // for failure, and that nothing else owns.
     #[allow(unsafe_code)]
@@ -136,7 +141,7 @@ fn owned(handle: RawHandle) -> OwnedHandle {
     }
 }
 
-fn open_token(process: RawHandle, access: u32) -> io::Result<OwnedHandle> {
+pub(crate) fn open_token(process: RawHandle, access: u32) -> io::Result<OwnedHandle> {
     let mut token = ptr::null_mut();
     // SAFETY: `process` is a process handle that is valid for the length of the call, and
     // `token` is where the new handle is written.
@@ -165,7 +170,7 @@ const DESCRIPTOR_REVISION: u32 = 1;
 /// a child at low integrity opening the first process with each. The label that this sets
 /// refuses those too, so that such a child cannot open this process at all. A process may put a
 /// label of its own level on itself without any privilege. Doing it again changes nothing.
-fn refuse_lower_levels(level: u32) -> io::Result<()> {
+pub(crate) fn refuse_lower_levels(level: u32) -> io::Result<()> {
     // The identifier of the level, `S-1-16-<level>`: the authority of mandatory labels is 16.
     let mut sid = SID {
         Revision: 1,
@@ -220,17 +225,21 @@ fn refuse_lower_levels(level: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Set the integrity level of `token` to low. Lowering it needs no privilege.
-fn lower_to_low_integrity(token: &OwnedHandle) -> io::Result<()> {
-    // The identifier of the low level, `S-1-16-4096`. An array of `u32` gives it the alignment
-    // that an identifier needs; 68 bytes is the size of the largest one.
+/// Set the integrity level of `token` to the one that `level` names (`WinLowLabelSid` for low,
+/// `WinUntrustedLabelSid` for untrusted). Lowering it needs no privilege.
+pub(crate) fn set_integrity_level(
+    token: &OwnedHandle,
+    level: WELL_KNOWN_SID_TYPE,
+) -> io::Result<()> {
+    // The identifier of the level (`S-1-16-4096` for low). An array of `u32` gives it the
+    // alignment that an identifier needs; 68 bytes is the size of the largest one.
     let mut sid = [0u32; 17];
     let mut sid_size = mem::size_of_val(&sid) as u32;
     // SAFETY: `sid` is `sid_size` bytes of writable memory with the alignment of an identifier.
     #[allow(unsafe_code)]
     let made = unsafe {
         CreateWellKnownSid(
-            WinLowLabelSid,
+            level,
             ptr::null_mut(),
             sid.as_mut_ptr().cast(),
             &mut sid_size,
@@ -264,7 +273,7 @@ fn lower_to_low_integrity(token: &OwnedHandle) -> io::Result<()> {
 }
 
 /// The integrity level of `token`: the last number of the identifier of its level.
-fn integrity_level(token: &OwnedHandle) -> io::Result<u32> {
+pub(crate) fn integrity_level(token: &OwnedHandle) -> io::Result<u32> {
     // The label is a structure with a pointer, followed by the identifier that it points to.
     // An array of `u64` gives the alignment; 128 bytes hold both.
     let mut buffer = [0u64; 16];
@@ -299,7 +308,7 @@ fn integrity_level(token: &OwnedHandle) -> io::Result<u32> {
 
 /// Resume the threads of a child that was started suspended. It has one, and Rust's `Child`
 /// does not keep its handle, so the thread is looked up in a list of the system's threads.
-fn resume(child: &Child) -> io::Result<()> {
+fn resume(child: &ChildProcess) -> io::Result<()> {
     // SAFETY: a plain call; the result is checked.
     #[allow(unsafe_code)]
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
@@ -317,7 +326,7 @@ fn resume(child: &Child) -> io::Result<()> {
     #[allow(unsafe_code)]
     let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
     while more != 0 {
-        if entry.th32OwnerProcessID == child.id() {
+        if entry.th32OwnerProcessID == child.pid() {
             // SAFETY: a plain call; the result is checked.
             #[allow(unsafe_code)]
             let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
@@ -342,7 +351,7 @@ fn resume(child: &Child) -> io::Result<()> {
     if resumed == 0 {
         return Err(io::Error::other(format!(
             "process {} was started suspended, and no thread of it was found to resume",
-            child.id()
+            child.pid()
         )));
     }
     Ok(())

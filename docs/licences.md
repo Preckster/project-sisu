@@ -24,7 +24,11 @@ The files that this project wrote are under the [Mozilla Public License 2.0](../
 - JSON and CSV data;
 - golden files;
 - pictures;
-- the two test fonts that this project made itself, `preck-bitmap-cbdt.ttf` and `preck-bitmap-sbix.ttf` in `components/fonts/tests/support/bitmap-strikes`.
+- the two test fonts that this project made itself, `preck-bitmap-cbdt.ttf` and `preck-bitmap-sbix.ttf` in `components/fonts/tests/support/bitmap-strikes`;
+- the diffs (`.patch`) that a measurement ran with, kept beside the document that reports it, and the lock file that Cargo writes for a throwaway measuring crate;
+- test input that a parser reads and whose every line is part of the test, such as the made-up filter lists under `preck/blocker/tests/fixtures`.
+
+[The `Style` check](checks.md#style) holds every file of ours to this: a file of ours has the header, or is covered by a line of `etc/ci/licence_header_exceptions.txt` that says which of these kinds it is.
 
 ## Servo's files
 
@@ -38,7 +42,7 @@ Each of these keeps the licence it came with, and none carries our header.
 | --- | --- | --- | --- |
 | `components/fonts/tests/support/bitmap-strikes/NotoColorEmoji-subset.ttf` | Four glyphs cut from [Noto Color Emoji](https://github.com/googlefonts/noto-emoji). The `README.md` beside the font says how. | SIL Open Font License 1.1 | `OFL.txt`, beside the font |
 | `components/fonts/tests/support/open-sans-variable/OpenSans-VF-subset.ttf` | A subset of the variable font [Open Sans](https://github.com/googlefonts/opensans). The `README.md` beside the font says how it was made. | SIL Open Font License 1.1 | `OFL.txt`, beside the font |
-| `docs/third-party-licences/windows-build/`, every file but `index.txt` | The licence texts of the libraries that travel with the Windows download (GStreamer, FFmpeg, GLib, OpenSSL, ANGLE and others), taken from those projects. `index.txt`, which is ours, says which libraries each text covers and where their source is; [checks.md](checks.md#the-windows-download) says how the download uses them. | Each file is the licence document of its project | The files are the texts |
+| `docs/third-party-licences/windows-build/`, every file but `index.txt` | The licence text of the library that travels with the Windows download besides Microsoft's runtime (ANGLE), taken from that project. (The texts of GStreamer, FFmpeg, GLib, OpenSSL and the others were here until issue #269: published builds are made without GStreamer.) `index.txt`, which is ours, says which libraries each text covers and where their source is; [checks.md](checks.md#the-windows-download) says how the download uses them. | `ANGLE-LICENSE.txt` is the licence document of its project | The file is the text |
 
 The two `OFL.txt` files are the licence texts of the two font projects, unchanged. A licence text is its authors' own and never gets our header.
 
@@ -52,3 +56,4 @@ Servo's tree holds files from other projects too: the Web Platform Tests under `
 
 - **The crates that a build takes from crates.io and from Git.** They are not files of this repository. Which licences a crate may have is the `allow` list in `deny.toml`, and the `Dependencies` check holds every pull request to it ([checks.md](checks.md#dependencies)).
 - **The name and the logo.** The licence covers the code and gives no right to them: see "Name and logo" in the [README](../README.md#name-and-logo).
+- **The libraries that are not crates.** The C and C++ libraries that travel beside a build or are compiled into it (ANGLE, SpiderMonkey's own libraries, AWS-LC and the others; GStreamer only in a build for local testing, which is not published) are listed with their versions and licences in [licences-native.md](licences-native.md).

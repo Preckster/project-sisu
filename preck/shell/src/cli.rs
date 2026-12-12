@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use crate::look::Choice;
+
 pub const USAGE: &str = "\
 preck-shell: a minimal browser window, with an address bar, back, forward and reload.
 
@@ -36,13 +38,36 @@ Options:
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
+  --lists FILE         Put every request of a page to the content blocker, with the lists file
+                       FILE (the form of docs/design/blocker-lists.md). Without it nothing is
+                       blocked: no lists file is shipped with the program yet.
+  --profile DIR        Keep the sites where blocking was turned off in the folder DIR (one file
+                       in it). Without it they are forgotten when the window closes.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
+  --licences           Open the window on the page of third-party licences: the licences of the
+                       packages this program is built from, with the tag or commit that its source
+                       is at. The page is part of the program, so this needs no network and no
+                       other file. It cannot be combined with an address, --check, --welcome or
+                       --check-start-pages.
+  --write-licences FILE
+                       Write that page (HTML) to FILE and exit. No window is opened. With `-`, the
+                       page is printed on standard output. It cannot be combined with another
+                       option.
+  --colours NAME       The colours to draw the window in: system (the default: what the system
+                       says, which is light or dark, or a contrast theme on Windows), light,
+                       dark or high-contrast. The window's own colours only; pages are not
+                       changed. docs/design/ux/palette.md says more.
   -h, --help           Print this text.
   -V, --version        Print the version.
 
 Exit code 2: the command line was wrong, or the window could not be opened.
+
+Source code: https://github.com/Preckster/project-sisu
+Licences: this program is made available by Preck.Dev under the Mozilla Public License 2.0.
+`--licences` shows the licences of the packages it is built from, and the tag or commit that its
+source is at.
 ";
 
 /// What the command line asks for.
@@ -57,8 +82,18 @@ pub struct Options {
     pub check_start_pages: bool,
     pub screenshot: Option<PathBuf>,
     pub stats: bool,
+    /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
+    pub lists: Option<PathBuf>,
+    /// A folder to keep the choices of the site button in: the sites where blocking is off.
+    pub profile: Option<PathBuf>,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
+    /// Which colours to draw the window in: the system's choice, or one of the three variants.
+    pub colours: Choice,
+    /// Open the window on the page of third-party licences (`licences.rs`).
+    pub licences: bool,
+    /// Write that page to this file, or to standard output for `-`, and exit with no window.
+    pub write_licences: Option<String>,
 }
 
 impl Default for Options {
@@ -70,7 +105,12 @@ impl Default for Options {
             check_start_pages: false,
             screenshot: None,
             stats: false,
+            lists: None,
+            profile: None,
             size: (1100, 800),
+            colours: Choice::System,
+            licences: false,
+            write_licences: None,
         }
     }
 }
@@ -94,6 +134,23 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--welcome" => options.welcome = true,
             "--check-start-pages" => options.check_start_pages = true,
             "--stats" => options.stats = true,
+            "--lists" => {
+                let path = args
+                    .next()
+                    .ok_or("--lists needs the path of a lists file")?;
+                options.lists = Some(PathBuf::from(path));
+            },
+            "--profile" => {
+                let path = args.next().ok_or("--profile needs the path of a folder")?;
+                options.profile = Some(PathBuf::from(path));
+            },
+            "--licences" => options.licences = true,
+            "--write-licences" => {
+                let file = args
+                    .next()
+                    .ok_or("--write-licences needs a file name, or - for standard output")?;
+                options.write_licences = Some(file);
+            },
             "--screenshot" => {
                 let path = args.next().ok_or("--screenshot needs a file name")?;
                 options.screenshot = Some(PathBuf::from(path));
@@ -101,6 +158,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--size" => {
                 let size = args.next().ok_or("--size needs a size such as 1100x800")?;
                 options.size = parse_size(&size)?;
+            },
+            "--colours" => {
+                let name = args
+                    .next()
+                    .ok_or_else(|| format!("--colours needs one of: {}", Choice::NAMES))?;
+                options.colours = Choice::parse(&name)
+                    .ok_or_else(|| format!("{name:?} is not one of: {}", Choice::NAMES))?;
             },
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => {
@@ -128,6 +192,31 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
              --welcome out"
                 .to_string(),
         );
+    }
+    if options.licences &&
+        (options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages)
+    {
+        return Err(
+            "--licences opens the page of licences itself: leave the address, --check, --welcome \
+             and --check-start-pages out"
+                .to_string(),
+        );
+    }
+    if let Some(file) = &options.write_licences {
+        let alone = Options {
+            write_licences: Some(file.clone()),
+            ..Options::default()
+        };
+        if options != alone {
+            return Err(
+                "--write-licences writes the page and exits: leave every other \
+                        option and the address out"
+                    .to_string(),
+            );
+        }
     }
     Ok(Command::Run(options))
 }
@@ -210,6 +299,75 @@ mod tests {
         assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
+    }
+
+    #[test]
+    fn a_profile_folder_is_given_with_its_path() {
+        let Ok(Command::Run(options)) = parse_all(&["--profile", "folder", "example.org"]) else {
+            panic!("not a run");
+        };
+        assert_eq!(options.profile, Some(PathBuf::from("folder")));
+        assert_eq!(Options::default().profile, None);
+        assert!(parse_all(&["--profile"]).is_err());
+    }
+
+    #[test]
+    fn a_lists_file_is_given_with_its_path() {
+        let Ok(Command::Run(options)) = parse_all(&["--lists", "lists.gz", "example.org"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.lists, Some(PathBuf::from("lists.gz")));
+        assert_eq!(Options::default().lists, None);
+        assert!(parse_all(&["--lists"]).is_err());
+    }
+
+    #[test]
+    fn the_licence_page_is_asked_for_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--licences", "--screenshot", "a.png"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.licences);
+        assert!(!Options::default().licences);
+        assert!(parse_all(&["--licences", "a.org"]).is_err());
+        assert!(parse_all(&["--licences", "--check"]).is_err());
+        assert!(parse_all(&["--licences", "--welcome"]).is_err());
+        assert!(parse_all(&["--licences", "--check-start-pages"]).is_err());
+    }
+
+    #[test]
+    fn writing_the_licence_page_is_asked_for_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--write-licences", "out.html"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.write_licences.as_deref(), Some("out.html"));
+        assert_eq!(Options::default().write_licences, None);
+        assert!(parse_all(&["--write-licences"]).is_err());
+        assert!(parse_all(&["--write-licences", "out.html", "a.org"]).is_err());
+        assert!(parse_all(&["--write-licences", "out.html", "--licences"]).is_err());
+        assert!(parse_all(&["--write-licences", "out.html", "--size", "800x600"]).is_err());
+    }
+
+    #[test]
+    fn the_help_names_the_address_of_the_source_and_the_licence_options() {
+        assert!(USAGE.contains(crate::licences::SOURCE_ADDRESS));
+        assert!(USAGE.contains("--licences"));
+        assert!(USAGE.contains("--write-licences"));
+    }
+
+    #[test]
+    fn the_colours_are_asked_for_by_name() {
+        use crate::look::Variant;
+        let Ok(Command::Run(options)) = parse_all(&["--colours", "high-contrast"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.colours, Choice::Variant(Variant::HighContrast));
+        assert_eq!(Options::default().colours, Choice::System);
+        let Ok(Command::Run(options)) = parse_all(&["--colours", "dark", "a.org"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.colours, Choice::Variant(Variant::Dark));
+        assert!(parse_all(&["--colours"]).is_err());
+        assert!(parse_all(&["--colours", "blue"]).is_err());
     }
 
     #[test]

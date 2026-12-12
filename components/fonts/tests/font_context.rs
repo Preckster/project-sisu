@@ -15,10 +15,11 @@ mod font_context {
 
     use app_units::Au;
     use fonts::{
-        FallbackFontSelectionOptions, FontContext, FontDescriptor, FontFamilyDescriptor,
-        FontIdentifier, FontSearchScope, FontTemplate, FontTemplateDescriptor, FontTemplates,
-        LocalFontIdentifier, SkrifaFont, SystemFontServiceMessage, SystemFontServiceProxy,
-        SystemFontServiceProxySender, fallback_font_families,
+        FallbackFontSelectionOptions, FontContext, FontData, FontDataAndIndex, FontDescriptor,
+        FontFamilyDescriptor, FontIdentifier, FontSearchScope, FontTemplate,
+        FontTemplateDescriptor, FontTemplates, LocalFontIdentifier, SkrifaFont,
+        SystemFontServiceMessage, SystemFontServiceProxy, SystemFontServiceProxySender,
+        fallback_font_families,
     };
     use icu_locale_core::subtags::Language;
     use net_traits::ResourceThreads;
@@ -83,6 +84,21 @@ mod font_context {
     struct MockSystemFontService {
         families: Mutex<HashMap<String, FontTemplates>>,
         find_font_count: AtomicI32,
+        /// How many times the bytes of a font were asked for.
+        font_data_count: AtomicI32,
+    }
+
+    /// The directory a test font's path names, if the font has been "moved": the path of a
+    /// font in `MOVED_DIRECTORY` does not exist, and the mock service, which is the only one
+    /// that may read files, serves the bytes of the font of that name from `tests/support`.
+    const MOVED_DIRECTORY: &str = "/nonexistent-preck-test-fonts";
+
+    fn support_path(name: &str) -> PathBuf {
+        let mut path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "support", "CSSTest"]
+            .iter()
+            .collect();
+        path.push(name);
+        path
     }
 
     impl MockSystemFontService {
@@ -133,6 +149,19 @@ mod font_context {
                     SystemFontServiceMessage::GetFontInstance(_, _, _, _, _, _, result_sender) => {
                         let _ = result_sender.send(FontInstanceKey(IdNamespace(0), 0));
                     },
+                    SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
+                        self.font_data_count.fetch_add(1, Ordering::Relaxed);
+                        let path = PathBuf::from(&*identifier.path);
+                        let path = match path.strip_prefix(MOVED_DIRECTORY) {
+                            Ok(name) => support_path(name.to_str().unwrap()),
+                            Err(_) => path,
+                        };
+                        let data = std::fs::read(path).ok().map(|bytes| FontDataAndIndex {
+                            data: FontData::from_vec(bytes),
+                            index: identifier.index(),
+                        });
+                        let _ = result_sender.send(data);
+                    },
                     SystemFontServiceMessage::GetFontKey(_, result_sender) => {
                         let _ = result_sender.send(FontKey(IdNamespace(0), 0));
                     },
@@ -151,10 +180,18 @@ mod font_context {
             let proxy = Self {
                 families: Default::default(),
                 find_font_count: AtomicI32::new(0),
+                font_data_count: AtomicI32::new(0),
             };
 
             let mut csstest_ascii = FontTemplates::default();
             proxy.add_face(&mut csstest_ascii, "csstest-ascii");
+
+            let mut csstest_moved = FontTemplates::default();
+            proxy.add_face_at(
+                &mut csstest_moved,
+                PathBuf::from(MOVED_DIRECTORY).join("csstest-basic-regular.ttf"),
+                &support_path("csstest-basic-regular.ttf"),
+            );
 
             let mut csstest_basic = FontTemplates::default();
             proxy.add_face(&mut csstest_basic, "csstest-basic-regular");
@@ -165,6 +202,7 @@ mod font_context {
             {
                 let mut families = proxy.families.lock();
                 families.insert("CSSTest ASCII".to_owned(), csstest_ascii);
+                families.insert("CSSTest Moved".to_owned(), csstest_moved);
                 families.insert("CSSTest Basic".to_owned(), csstest_basic);
                 families.insert(
                     fallback_font_families(FallbackFontSelectionOptions::default())[0].to_owned(),
@@ -176,18 +214,19 @@ mod font_context {
         }
 
         fn add_face(&self, family: &mut FontTemplates, name: &str) {
-            let mut path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "support", "CSSTest"]
-                .iter()
-                .collect();
-            path.push(format!("{name}.ttf"));
+            let path = support_path(&format!("{name}.ttf"));
+            self.add_face_at(family, path.clone(), &path);
+        }
 
+        /// Add a face that is named by `path` and described by the file at `file`.
+        fn add_face_at(&self, family: &mut FontTemplates, path: PathBuf, file: &PathBuf) {
             let local_font_identifier = LocalFontIdentifier {
                 path: path.to_str().expect("Could not load test font").into(),
                 face_index: 0,
                 named_instance_index: 0,
             };
 
-            let bytes = std::fs::read(&path).unwrap();
+            let bytes = std::fs::read(file).unwrap();
             let skrifa_font = SkrifaFont::new(Blob::Shared(Arc::new(bytes)), 0).unwrap();
             let descriptor = FontTemplateDescriptor::from_skrifa_font(&skrifa_font);
 
@@ -387,6 +426,74 @@ mod font_context {
                 .fetch_add(0, Ordering::Relaxed),
             1,
             "we should only have fetched the template data from the cache thread once"
+        );
+    }
+
+    /// A process that may not open files makes its system fonts from the bytes that the
+    /// system font service sends. The font here is named by a path that does not exist, so
+    /// opening the file would fail, and the font service is asked for the bytes once.
+    #[test]
+    fn test_system_font_is_made_from_the_bytes_the_service_sends() {
+        let context = TestContext::new();
+
+        let mut font_descriptor = FontDescriptor {
+            weight: FontWeight::normal(),
+            width: FontWidth::hundred(),
+            style: FontStyle::normal(),
+            variant: FontVariantCaps::Normal,
+            pt_size: Au(10),
+            variation_settings: vec![],
+            synthesis_weight: FontSynthesis::Auto,
+            optical_sizing: FontOpticalSizing::Auto,
+        };
+
+        let family = SingleFontFamily::FamilyName(FamilyName {
+            name: "CSSTest Moved".into(),
+            syntax: FontFamilyNameSyntax::Quoted,
+        });
+        let family_descriptor = FontFamilyDescriptor::new(family, FontSearchScope::Any);
+        let font_template = context
+            .context
+            .matching_templates(&font_descriptor, &family_descriptor)[0]
+            .clone();
+
+        let FontIdentifier::Local(local_identifier) = font_template.borrow().identifier().clone()
+        else {
+            unreachable!("The test font is a system font.");
+        };
+        assert!(
+            !std::path::Path::new(&*local_identifier.path).exists(),
+            "the file of the test font must not exist, or the test shows nothing"
+        );
+
+        let font1 = context
+            .context
+            .font(font_template.clone(), &font_descriptor)
+            .expect("the font should be made from the bytes the service sent");
+        assert!(font1.glyph_index('a').is_some());
+
+        font_descriptor.pt_size = Au(20);
+        let font2 = context
+            .context
+            .font(font_template.clone(), &font_descriptor)
+            .expect("a second size of the font should be made too");
+        assert_ne!(font1.descriptor.pt_size, font2.descriptor.pt_size);
+
+        let expected = std::fs::read(support_path("csstest-basic-regular.ttf")).unwrap();
+        let data_and_index = font1
+            .font_data_and_index()
+            .expect("the font should already have its bytes, and not open the file");
+        let actual: &[u8] = data_and_index.data.as_ref();
+        assert_eq!(actual, expected.as_slice());
+        assert_eq!(data_and_index.index, 0);
+
+        assert_eq!(
+            context
+                .system_font_service
+                .font_data_count
+                .fetch_add(0, Ordering::Relaxed),
+            1,
+            "the bytes of a font should be asked for once, not once for each size"
         );
     }
 }

@@ -658,7 +658,7 @@ Put all settings back  [button, under the list of categories]
 | `offsites_empty` | Blocking is not off for any site. | In the place of the rows, when the list is empty |
 | `q_offsites_all_heading` | Remove all {n} sites from "Sites where blocking is off"? | The question before the whole list is emptied |
 | `q_offsites_all_body` | Blocking will be on again on these sites. Pages that are open follow this after they are reloaded. | That question |
-| `lists_failed` | The lists could not be updated since {date}. | Under the date of the lists, after 14 days without a check that worked (EP7) |
+| `lists_failed` | The lists could not be updated since {date}. | Under the date of the lists, after 14 days in which no check ended with the lists that the index names in use, unless it names older ones (EP7; changed with the blocker's lists, #222) |
 | `g_clear` | Clear what has been stored | Privacy and protection, fifth group |
 | `clear_name` | Clear data | Button |
 | `clear_says` | Deletes, now, what you choose in the question that opens. | The sentence beside the button |
