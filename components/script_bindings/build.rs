@@ -32,7 +32,7 @@ fn main() {
     let status = find_python()
         .arg("codegen/run.py")
         .arg("--engine")
-        .arg(&engine)
+        .arg(engine)
         .arg(&css_properties_json)
         .arg(&out_dir)
         .env("PYTHONDONTWRITEBYTECODE", "1")

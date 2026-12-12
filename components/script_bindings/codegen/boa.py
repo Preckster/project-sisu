@@ -73,7 +73,9 @@ CONVERSION_FUNCTIONS = {
 }
 
 # A line that imports one name by a path: `use crate::utils::find_enum_value;`, with a visibility or not.
-SINGLE_USE = re.compile(r"^[ \t]*(?:pub(?:\([a-z]+\))? )?use (?:[A-Za-z0-9_]+::)+([A-Za-z0-9_]+);[ \t]*\n", re.MULTILINE)
+SINGLE_USE = re.compile(
+    r"^[ \t]*(?:pub(?:\([a-z]+\))? )?use (?:[A-Za-z0-9_]+::)+([A-Za-z0-9_]+);[ \t]*\n", re.MULTILINE
+)
 
 # A sequence or a record in a signature: the stand-in has no conversions for them yet (issue 15). The same goes
 # for a buffer source (issue 19) and for a plain object that a union holds (`Heap<*mut JSObject>`, issue 15).
