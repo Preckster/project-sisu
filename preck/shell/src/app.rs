@@ -277,6 +277,9 @@ struct Access {
     surveyed: Option<access::State>,
     /// What the window showed when the look that was last answered was asked for.
     answered: Option<Box<access::State>>,
+    /// How many times in a row a look has been made again because it did not find every item of
+    /// the page of settings.
+    survey_retries: u8,
     /// What the tree was last made from.
     published: Option<(access::State, Layout)>,
     /// What became of the last trees handed over.
@@ -1138,7 +1141,61 @@ impl App {
         if !self.watched() || self.access.surveyed.as_ref() == Some(&self.surveyable_state()) {
             return None;
         }
+        self.access.survey_retries = 0;
         Some(self.survey())
+    }
+
+    /// A look at the window that was made before Iced had drawn the page of settings as it now
+    /// is does not find every item of it. The look is made again a moment later, a few times at
+    /// most, so that the tree has a place for every item (and says so, if it still has not).
+    fn look_again_if_items_are_missing(&mut self) -> Task<Message> {
+        const LIMIT: u8 = 30;
+        if self.tabs.active().content != Content::Settings || self.settings.is_none() {
+            return Task::none();
+        }
+        let wanted = self
+            .settings_items
+            .iter()
+            .filter(|item| settings_view::drawn(item))
+            .count();
+        let found = self
+            .access
+            .parts
+            .keys()
+            .filter(|part| matches!(part, Part::Settings(_)))
+            .count();
+        if found >= wanted {
+            self.access.survey_retries = 0;
+            return Task::none();
+        }
+        if self.access.survey_retries >= LIMIT {
+            if self.access.survey_retries == LIMIT {
+                self.access.survey_retries += 1;
+                eprintln!(
+                    "preck-shell: the window found the place of {found} of {wanted} items of the \
+                     settings page"
+                );
+            }
+            return Task::none();
+        }
+        if self.access.survey_retries == 0 {
+            eprintln!(
+                "preck-shell: the look at the window found the place of {found} of {wanted} items \
+                 of the settings page; it is made again"
+            );
+        }
+        self.access.survey_retries += 1;
+        let (send, wait) = iced::futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = send.send(());
+        });
+        Task::perform(
+            async move {
+                let _ = wait.await;
+            },
+            |()| Message::Input,
+        )
     }
 
     /// Makes the tree from what the window shows and where it is, and hands it to the adapter,
@@ -1636,7 +1693,7 @@ impl App {
                 self.access.answered = surveyed.of;
                 self.access.caret = surveyed.caret;
                 self.publish_tree(false);
-                Task::none()
+                self.look_again_if_items_are_missing()
             },
             Message::Input => {
                 if self.watched() {

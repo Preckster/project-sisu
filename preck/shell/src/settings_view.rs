@@ -45,6 +45,15 @@ pub fn item_id(index: usize) -> Id {
     Id::from(format!("settings-item-{index}"))
 }
 
+/// Whether an item is drawn as a widget of its own (the others are only in the tree), and so has
+/// a place that the window can find.
+pub fn drawn(item: &Item) -> bool {
+    !matches!(
+        item.kind,
+        Kind::Document | Kind::Categories | Kind::Dialog | Kind::Group
+    )
+}
+
 fn indent(depth: u8) -> f32 {
     f32::from(depth.saturating_sub(1)) * look::GAP * 3.0
 }
