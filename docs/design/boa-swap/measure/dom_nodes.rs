@@ -28,7 +28,7 @@
 //! | `none`    | No node has a wrapper. |
 //! | `lazy`    | The other way to decide D4: no wrapper is made until script reaches the node, and one node in ten is reached, as above. |
 //! | `objects` | `none`, then one `JsObject` with the data of a wrapper for each node, held outside the collector, with no box and no table: what a wrapper would cost if `*mut JSObject` were the object itself (the topic `raw-handles`). The figures are the difference over the tree that was built before. |
-//! | `boxed`   | As `objects`, but each wrapper also has one box of the stand-in's (`preck/js/src/boa/object.rs`, copied here) and one entry in its table of weak handles. The difference between the two modes is what the boxes cost. |
+//! | `boxed`   | As `objects`, but each wrapper also has one box and one entry in a table of weak handles, as the stand-in had until #150 (`ObjBox` and `OBJECT_BOXES` of `preck/js/src/boa/object.rs` at `dev` `ef100dc7`, before that issue; they are copied here because the stand-in no longer has them). The difference between the two modes is what the boxes cost, and `eager` is now close to `none` plus `objects`. |
 //!
 //! Each run is a process of its own (the program starts itself for each run), so that the memory
 //! of one run is not in the next one's baseline and the allocator starts from nothing each
@@ -262,9 +262,11 @@ mod measure {
         }
     }
 
-    // --- The boxes of the stand-in, copied --------------------------------------------------
+    // --- The boxes of the stand-in as they were until #150, copied ---------------------------
 
-    /// What `*mut JSObject` points at on the stand-in: `ObjBox` of `preck/js/src/boa/object.rs`.
+    /// What `*mut JSObject` pointed at on the stand-in until #150: `ObjBox` of
+    /// `preck/js/src/boa/object.rs`. The stand-in no longer has it; the mode `boxed` is what
+    /// shows what it cost.
     #[derive(Trace, Finalize)]
     struct BoxLike {
         obj: JsObject,
@@ -272,11 +274,11 @@ mod measure {
     }
 
     thread_local! {
-        /// The stand-in's table, which finds a box again from its object (`OBJECT_BOXES`).
+        /// The stand-in's table, which found a box again from its object (`OBJECT_BOXES`).
         static TABLE: RefCell<HashMap<u64, Vec<WeakGc<BoxLike>>>> = RefCell::new(HashMap::new());
     }
 
-    /// `object_box` of the stand-in, line for line.
+    /// `object_box` of the stand-in as it was, line for line.
     fn object_box(obj: &JsObject, realm: &Realm) -> Gc<BoxLike> {
         TABLE.with(|boxes| {
             let mut boxes = boxes.borrow_mut();

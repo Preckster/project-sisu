@@ -23,7 +23,7 @@ The plan's check for milestone 2 asks for a tree of 100,000 and of 1,000,000 nod
 | What does D4 cost? | Making every page wrapper at reflection, against none: **+503 bytes a node at 100,000 and +533 at 1,000,000**, and 10 times (100,000) and 3.6 times (1,000,000) the pause. Against making wrappers on first use: +426 and +453 bytes a node, and 4.9 and 2.6 times the pause. |
 | Are the stand-in's boxes a large part of the bytes? | **Yes: 27% to 30% of the bytes of a wrapped node** (196 bytes at 100,000, 221 at 1,000,000), against the proposed threshold of 10%. |
 | Is the live-object count zero after each tree is dropped and collected? | Yes, in all 75 runs, and after the thread's shutdown. Dead wrappers do leave something behind (section 5). |
-| Recommendation on #150 | **Start it.** Section 8. |
+| Recommendation on #150 | **Start it.** Section 8. *Done: the figures after the change are in section 11.* |
 
 ## 1. What was measured, and how
 
@@ -173,3 +173,50 @@ cd docs/design/boa-swap/probe && cargo build --release --bin gcpause && for i in
 ```
 
 `--raw` prints the line of every run (`RESULT mode=… n=… rss_kib=…`) after the table. The program ends with an assertion that no run left a DOM object or a wrapper alive.
+
+## 11. After #150 (issue 18): the same figures with the boxes gone
+
+[#150](https://github.com/Preckster/project-sisu/issues/150) applied the fork's topic `raw-handles` and removed the stand-in's `ObjBox`, `StrBox` and table (`preck/js/src/boa/object.rs`). `*mut JSObject` is now the address of the object itself. The program of this page was run again with the same command, on the same machine, in the same hour as a run of the stand-in before the change (`dev` at `ef100dc7`, the state of sections 1 to 10; ten minutes apart, in the container with the build lock held), five processes for each row. The model, the tree and the modes are those of section 1; `eager` and `lazy` go through the stand-in's own `wrap_object`, so they show the change. `objects` is the model of what a wrapper would cost with no box, and is unchanged; `boxed` is now a copy of the old design that the program keeps, so that the difference can still be shown.
+
+**Bytes for each node** (resident memory, the median of five runs; in brackets the least and the greatest):
+
+| Nodes | `eager` before | `eager` after | Difference | `lazy` before | `lazy` after |
+| ---: | --- | --- | --- | --- | --- |
+| 10,000 | 742.2 | 537.4 [528.0 to 540.7] | **−204.8 (−27.6%)** | 315.8 | 288.8 |
+| 100,000 | 724.0 | 525.6 [525.0 to 526.3] | **−198.4 (−27.4%)** | 297.5 | 276.1 |
+| 1,000,000 | 749.0 | 527.7 [527.7 to 527.8] | **−221.3 (−29.5%)** | 296.3 | 277.6 |
+
+The saving is what section 8 predicted for the boxes: 196 bytes at 100,000 and 221 at 1,000,000, so within 1.5% of the figure that the `boxed` and `objects` modes gave. A wrapped node is now `none` plus `objects` to 1% (221.0 + 299.5 = 520.5 against 525.6 at 100,000; 216.0 + 304.0 = 520.0 against 527.7 at 1,000,000). The collector's own counters agree: a wrapped node is **3 allocations and 424 bytes** (with headers) where it was 5 allocations and 472.
+
+**The pause of one collection** (milliseconds, the median of five runs of the median of five collections; in brackets the least and the greatest):
+
+| Nodes | `eager` before | `eager` after | Difference | `lazy` before | `lazy` after | `none` before | `none` after |
+| ---: | --- | --- | --- | --- | --- | --- | --- |
+| 10,000 | 0.83 | 0.62 | −25% | 0.33 | 0.31 | 0.24 | 0.24 |
+| 100,000 | 29.72 [27.77 to 60.88] | 18.51 [17.96 to 20.81] | **−11.2 ms (−38%)** | 7.08 | 4.85 | 3.33 | 3.02 |
+| 1,000,000 | 336.46 [329.77 to 403.22] | 253.92 [241.75 to 349.25] | **−82.5 ms (−25%)** | 129.22 | 124.52 | 91.61 | 94.18 |
+
+The saving in the pause is larger than section 8's estimate (44 of the 250 milliseconds that wrappers add at 1,000,000 nodes): the box and the ephemeron of the table were two of the five allocations that the collector visits for each wrapped node, and 82 of the 245 milliseconds that `eager` added over `none` are gone. `none` does not use wrappers, and its two columns are the noise of the machine: 3% to 9% between two runs ten minutes apart. A wrapper on every node (D4) still makes a collection of a million nodes **254 ms, 2.7 times** `none`'s 94, and the cost of D4 against making none is now about **+305 bytes a node** at 100,000 (525.6 − 221.0) and **+312** at 1,000,000 (527.7 − 216.0), not +503 and +533.
+
+**Other columns, at 100,000 and at 1,000,000 nodes:**
+
+| | Before | After |
+| --- | --- | --- |
+| Time to free the tree, `eager`, ms | 30.4, 382.9 | 19.4, 254.9 |
+| Time to make the tree, `eager`, ms | 112, 1,742 | 74, 975 |
+| Left behind after the tree is freed, `eager`, bytes for each wrapper | 139.4, 165.2 | **0.1, 0.0** |
+| Left behind, `lazy`, bytes for each node | 15.2, 13.9 | 0.1, 0.0 |
+| Peak resident memory, `eager`, MiB | 77, 723 | 58, 511 |
+| Live DOM objects and wrappers after collection and shutdown | 0 in 75 of 75 runs | 0 in 75 of 75 runs |
+
+The table of the stand-in kept about 150 bytes for each wrapper that was ever made until the thread ended (section 5); that is gone, and what the program still sees after a tree is freed (0.1 byte) is the process's own.
+
+**What changed besides the boxes, and what it costs.**
+
+- `*mut JSString` no longer has a box either. Boa's strings are counted, not collected, so the thread keeps each string that the stand-in hands out as a pointer in a list until the first such call after the next collection, which is as long as a string of SpiderMonkey is valid unrooted (`stand-in-slice-1.md`, "How it is built"). The list is not in the collector's byte count. No node of the model has a string, so these figures do not include it; it is the one place where this change can keep memory longer than the boxes did, for a thread that makes strings and no allocation of the collector.
+- An object's realm was recorded in its box. It is now found as row 7 of `stand-in-slice-1.md` says: in the data of a wrapper or of an object of a class, in a weak map of the thread for globals (one entry for each realm, freed with its global), and otherwise it is the current realm. The weak map costs nothing for a wrapper and a lookup in a `WeakMap` for a global.
+- A finalizer of a class is given the dying object's address (row 10).
+
+**What was run for this section**, in the build container, on the pinned fork at `5174feed` (the topic `raw-handles`), `cargo test --locked`: `-p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa`: 185 passed, 0 failed, 2 ignored (with the 8 of `-p preck-dom-trial --features boa`, the 193 of section 6); the same with `-p preck-dom-trial` and `--features boa,gc-stress`: 184 passed, 0 failed, 2 ignored; `-p preck-js-check -p preck-dom-check` with SpiderMonkey: 21 passed, 0 failed, 1 ignored. The suites were not changed. The fork's own tests: `cargo test -p boa_engine --lib` 1,134 passed (20 are the topic's), and Test262 `ours` is 43,759 passed, 8,038 failed, 1,781 ignored, 0 panics of 53,578, the baseline.
+
+**Not repeated here:** the probe's `gcpause` (it uses Boa 0.22.0 from crates.io, which this change does not touch), and the real `Node` (milestone 4, section 7).
