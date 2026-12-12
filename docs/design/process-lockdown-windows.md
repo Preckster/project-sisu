@@ -662,10 +662,12 @@ As in [section 4](#4-the-probe) and [5.10](#broken-versions), both halves were b
 | `preck/process`: the probe's child does step 2 with the starting token still on its thread | failed | the probe, with lines about: the start |
 <!-- first_channel.py: end -->
 
-1. **With the channel of step 2 made by the child again**, which is the code as it was before this change, the probe fails on the start and on nothing else: the child under `restricted`, and the child that does step 2 without the starting token, both end before they connect. Every other child of the probe starts as before, the one under `lockdown` among them, which is the point of the second child.
+1. **With the channel of step 2 made by the child again**, which is the code as it was before this change, the probe fails, and every one of its lines about what is not as required is about the start: the child under `restricted`, and the child that does step 2 without the starting token, both end before they connect. A child under `lockdown` that keeps its starting token started on that code ([5.4](#54-the-transport-under-each-token)), which is why the second child is there.
 2. **With the child's end not among the handles that it inherits**, the launcher starts neither of the two children of this section, and the probe fails on more than the start: its lines are about each of the seven pieces of `--sandbox` and about the transport as well, because the child that is started as `--sandbox` starts it does not start either.
-3. **With the starting token left on the thread**, the probe fails on its own row about the token at step 2 and on nothing else. This breaks the probe's child and not the launcher: it shows that the row is read from Windows and is not assumed.
+3. **With the starting token left on the thread**, the probe fails with one line about what is not as required, its own row about the token at step 2: the thread has one. This breaks the probe's child and not the launcher: it shows that the row is read from Windows and is not assumed.
 4. **The fork's two broken versions** each fail the one test that is about what they break, and the other tests of the topic pass.
+
+The script reads the probe's lines that begin `probe-requirement|`. The probe's older requirements are plain assertions, which print no such line, so "about the start" above is said of those lines and of nothing more.
 
 #### The runs
 
