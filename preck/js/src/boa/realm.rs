@@ -60,8 +60,8 @@ impl<'cx> AutoRealm<'cx> {
         let object = unsafe { object_from_raw(target) };
         let realm = realm_of(&mut cx.state().ctx, &object);
         // SAFETY: the new `JSContext` shares the pointer of the borrowed one, which stays
-        // borrowed for `'cx`.
-        let mut inner = unsafe { JSContext::from_ptr(cx.ptr) };
+        // borrowed, and unused, for `'cx`.
+        let mut inner = unsafe { cx.reborrow() };
         let left = inner.state().ctx.enter_realm(realm);
         let global = GlobalSlot::current(&mut inner);
         AutoRealm {
