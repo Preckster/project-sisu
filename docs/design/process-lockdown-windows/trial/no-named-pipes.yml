@@ -354,16 +354,22 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: |
-          $locked = if ('${{ matrix.version }}' -eq 'counting') { @() } else { @('--locked') }
-          .\mach build --media-stack dummy --use-crown @locked
+          if ('${{ matrix.version }}' -eq 'counting') {
+            .\mach build --media-stack dummy --use-crown
+          } else {
+            .\mach build --media-stack dummy --use-crown --locked
+          }
           if ($LASTEXITCODE -ne 0) { throw 'mach build failed' }
 
       - name: Build the headless test program (.\mach build --media-stack dummy -p preck-headless)
         env:
           RUSTFLAGS: -D warnings
         run: |
-          $locked = if ('${{ matrix.version }}' -eq 'counting') { @() } else { @('--locked') }
-          .\mach build --media-stack dummy --use-crown @locked -p preck-headless
+          if ('${{ matrix.version }}' -eq 'counting') {
+            .\mach build --media-stack dummy --use-crown -p preck-headless
+          } else {
+            .\mach build --media-stack dummy --use-crown --locked -p preck-headless
+          }
           if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-headless failed' }
 
       # A shape under which the engine fails is a result, so nothing in the steps below fails
