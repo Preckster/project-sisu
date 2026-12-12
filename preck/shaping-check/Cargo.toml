@@ -8,6 +8,7 @@
 name = "preck-shaping-check"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "Checks that HarfRust shapes text, Arabic and Devanagari included, as HarfBuzz did."
 license.workspace = true
 edition.workspace = true

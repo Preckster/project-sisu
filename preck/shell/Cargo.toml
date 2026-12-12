@@ -8,6 +8,7 @@
 name = "preck-shell"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
 license.workspace = true
 edition.workspace = true

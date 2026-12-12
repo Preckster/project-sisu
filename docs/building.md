@@ -92,7 +92,7 @@ The commands are for Debian and Ubuntu. On another distribution, only step 1 dif
 
 - **Step 3** installs the newest stable Rust as well. The build does not use it: `rust-toolchain.toml` pins the version the tree needs (1.99.1 at the commits we built), and step 6 fetches that one.
 - **Step 5** gives you the repository's default branch.
-- **Step 6** does three things: it installs the system packages listed in [`python/servo/platform/linux_packages/`](../python/servo/platform/linux_packages) with the distribution's package manager, it installs the pinned Rust toolchain, and it installs the tools `cargo-binstall`, `cargo-nextest`, `taplo`, `cargo-deny` and Servo's linter `crown` into `~/.cargo/bin`.
+- **Step 6** does three things: it installs the system packages listed in [`python/servo/platform/linux_packages/`](../python/servo/platform/linux_packages) with the distribution's package manager, it installs the pinned Rust toolchain, and it installs the tools `cargo-binstall`, `cargo-nextest`, `taplo`, `cargo-deny`, `cargo-about` (at the exact version that [`python/servo/platform/base.py`](../python/servo/platform/base.py) names) and Servo's linter `crown` into `~/.cargo/bin`. `cargo-about` writes the licence pages; you need it only to change them, not to build ([How the licence pages are made](#how-the-licence-pages-are-made)).
 - On Debian 13, step 6 says that it is skipping `libgstreamer-plugins-good1.0-dev` and `libfreetype6-dev`, "as they don't exist in this OS version". The build succeeds all the same. The FreeType headers come from the package `libfreetype-dev`, which Debian 13 installs as a dependency of two of the others.
 - **Step 7** makes a debug build, which is `mach`'s choice when no other is named: not optimised, with debug information. It runs as many compiler jobs at once as the machine has processor threads. It does not compile SpiderMonkey, the JavaScript engine; the build downloads it ready-made.
 - **Step 8** uses `./mach run -d`, which starts the debug build. Everything after the lone `--` goes to servoshell. `--headless` draws without a window, `--output` writes the page to an image file, and `--exit` ends the program once the page has loaded. In the check of this page, which was not run from a desktop session, it also printed `error: XDG_RUNTIME_DIR is invalid or not set in the environment.` The image was written correctly all the same.
@@ -103,6 +103,7 @@ Give `mach` a smaller number of jobs, for example `./mach build -j 4`. The figur
 
 ### Not covered here
 
+- **The licence pages.** A program shows the licences of the packages it is built from. How those pages are made, and what to do when `Cargo.lock` changes, is under [How the licence pages are made](#how-the-licence-pages-are-made) below.
 - **The style checks** that every pull request must pass, and the builds and tests that the automated checks run, with their times, are in [checks.md](checks.md).
 - **Optimised builds** (`./mach build --release`) and **the Web Platform Tests** (`./mach test-wpt`) are described in the Servo Book.[1] The automated checks have built a release build once on each system (14 min 49 s on Linux and 23 min 44 s on Windows, on 4-core runners), and have not run the Web Platform Tests; see [checks.md](checks.md#what-runs-on-every-pull-request-and-what-does-not). The unit tests (`./mach test-unit`) run in every pull request, with times in the same page.
 
@@ -215,6 +216,29 @@ The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.gi
 - Whether the steps above, followed from nothing on a clean Windows 10 or 11 with `winget`, give a working build of this repository. They are Servo's, and Servo's own checks built the same code on their own machines.[5]
 - Windows on ARM, and a 32-bit Windows.
 - Whether the build is possible on a machine with less memory than the runner's 16 GB: the peak above is between 11.5 and 15.3 GiB for the whole job (four runs; 15.3 GiB, 748 MiB available, on the latest). A developer's machine with 8 GB would need fewer compiler jobs, probably `.\mach build -j 2` or 3, which has not been tried.
+
+## How the licence pages are made
+
+Each program that is published (`servoshell`, `preck-shell` and `preck-headless`) carries a page that lists the packages it is built from, with their licences. The pages are written by [`cargo-about`](https://github.com/EmbarkStudios/cargo-about), from the template `etc/about.hbs` and the settings in `about.toml`, **for each program separately**: from the packages and the features that that program's manifest asks for. A program that does not build Boa does not list it, and one that does, does. The pages are checked in, so that a build needs no `cargo-about`:
+
+| Program | Manifest it is made from | Page |
+| --- | --- | --- |
+| `servoshell` | `ports/servoshell/Cargo.toml` | `resources/resource_protocol/license.html` |
+| `preck-shell` | `preck/shell/Cargo.toml` | `preck/shell/LICENCES.html` |
+| `preck-headless` | `preck/headless/Cargo.toml` | `preck/headless/LICENCES.html` |
+
+**When you change `Cargo.lock`, a manifest's dependencies or features, `about.toml` or `etc/about.hbs`,** write the pages again and commit them with the change. You need `cargo-about` (`./mach bootstrap` installs the version this tree is written for) and Cargo's cache must hold the crates (`cargo fetch --locked`, or any build):
+
+```sh
+python3 etc/ci/licence_pages.py write   # writes the three pages
+python3 etc/ci/licence_pages.py check   # what the Dependencies check runs: fails when a page is stale
+```
+
+The `Dependencies` check runs the second command on every pull request ([checks.md](checks.md#dependencies)). **Why the pages are checked in, with a check, and not made in the build:** the programs contain their page (servoshell's resource protocol serves its page; `preck-shell` and `preck-headless` will compile theirs in, which #190 adds), so it has to exist before the program is compiled, on a machine that has no `cargo-about`; and a page that is in the repository can be read in a review. The cost is a check that fails when a dependency changes, which is the point of it.
+
+**The tag in the page.** The template's opening paragraph has a place for the tag or commit that the source is at. In the pages that are checked in it says "named in the release that holds this build". A release build puts its tag there before it compiles, with `python3 etc/ci/licence_pages.py fill <tag>`, which needs no `cargo-about`; `docs/releasing.md` has the step.
+
+**A package with no licence text of its own.** A package whose published files hold no licence file (the `iced_*` packages that preck-shell is built from are examples) would get the licence's standard wording with a blank for the copyright notice. `about.toml` has an entry for each, which takes the text from the package's repository, at the commit named in the package, and checks it against a SHA-256 sum. Add an entry in the same way when a page shows `<year> <copyright holders>` for a package whose licence needs the notice.
 
 ## Building with GStreamer
 
