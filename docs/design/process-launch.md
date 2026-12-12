@@ -86,7 +86,7 @@ pub trait Lockdown: Send + Sync {
 
 Four methods, because no system confines a process from one side only. There were three until #96: `start` was added, and `adopt` now takes the crate's `ChildProcess`, because on Windows the token that a process runs under, the list of handles that it inherits and its mitigation policies are arguments of the call that makes the process, which Rust's `Command` cannot pass ([process-lockdown-windows.md, 3.1](process-lockdown-windows.md#31-the-lockdown-makes-the-process)). The default of `start` is `Command::spawn`, as before. On Windows the token and the policies are given in `start` and the job object is set by the launcher from outside in `adopt`. On Linux the namespaces and the control group are the launcher's, and the system call filter can only be the child's own. Each method has a default that does nothing, so a lockdown implements what its system needs. A method that fails stops the start, with its reason in the error. What only the child can do belongs in `enter`, but a child that skips `enter` is not confined; so what must hold whatever the child does belongs in `prepare`, `start` or `adopt`. The Linux lockdown (#92) and the Windows one (#96) are written against this trait, and `lockdown_for_this_system()` is where each is chosen, by `cfg`.
 
-**The program that is a child.** The launcher runs `<program> --content-process <connection>` (`CONTENT_PROCESS_ARGUMENT`, the same text as before, so that servoshell, the probe and the test of `servo` do not change). Since #91, `<connection>` on Windows is `inherited:` and the numbers of two handles that the child inherited, its control pipe and its first channel ([decision record 0004](../decisions/0004-windows-transport.md)); elsewhere it is the name of a connection, as before. The program must pass both to `enter` before it does anything else. This is G14: the embedder chooses the program, and a small program with no interface in it can be named instead of servoshell. servoshell names itself; `Opts::content_process_program` is where.
+**The program that is a child.** The launcher runs `<program> --content-process <connection>` (`CONTENT_PROCESS_ARGUMENT`, the same text as before, so that servoshell, the probe and the test of `servo` do not change). Since #91, `<connection>` on Windows is `inherited:` and the numbers of the handles that the child inherited: its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([decision record 0004](../decisions/0004-windows-transport.md)); elsewhere it is the name of a connection, as before. The program must pass both to `enter` before it does anything else. This is G14: the embedder chooses the program, and a small program with no interface in it can be named instead of servoshell. servoshell names itself; `Opts::content_process_program` is where.
 
 ## 3. Where the lockdown hook runs
 
@@ -95,7 +95,7 @@ The issue asks that the hook runs before the child receives its channels. Before
 | Step | The launcher | The child |
 | --- | --- | --- |
 | 1 | `prepare`; `start`, which makes the child; `adopt` | |
-| 2 | | connects, and sends a channel of its own on which to be told things. **Nothing has been sent to it yet.** |
+| 2 | | connects, and says that it is there. On Windows it makes nothing to do so: the channel on which it is told things is one of the handles that it inherited (#271). Elsewhere it makes that channel and sends its sending end. **Nothing has been sent to it yet.** |
 | 3 | sends `Begin` (its kind, and whether it is to be locked down) | receives `Begin` |
 | 4 | waits | `enter`, then sends `LockedDown` |
 | 5 | **only now serialises and sends the payload**: the channels, the options, the preferences | receives it |
@@ -176,7 +176,7 @@ The other way to do it would be to warn and start the child unconfined. It was n
 | Not done | Why, and where |
 | --- | --- |
 | Any lockdown | Issues #92 (Linux, done: [process-lockdown-linux.md](process-lockdown-linux.md)) and #96 (Windows). This is the place they plug into. |
-| A transport on Windows that needs no handle to the other process (G8) | Done in #91: [decision record 0004](../decisions/0004-windows-transport.md). On Windows the child now inherits its first channel and a control pipe, and what follows `--content-process` is `inherited:` and the numbers of the two handles (`preck/process/src/first_channel.rs`); on the other systems it is still the name of a connection. |
+| A transport on Windows that needs no handle to the other process (G8) | Done in #91: [decision record 0004](../decisions/0004-windows-transport.md). On Windows the child now inherits its first channel and a control pipe, and since #271 the channel on which it is told things, and what follows `--content-process` is `inherited:` and the numbers of the three handles (`preck/process/src/first_channel.rs`); on the other systems it is still the name of a connection. |
 | A small program with no interface for the child | G14 is the ability to name one, and that is done. Making one is not in this issue. |
 | Dead children and their tabs (G11, G12's first part) | Issue #4 of the plan. |
 | Fewer options and preferences for a child (G13) | #94. |

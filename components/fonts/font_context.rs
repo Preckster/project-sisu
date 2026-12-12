@@ -56,12 +56,15 @@ use webrender_api::{
     FontInstanceFlags, FontInstanceKey, FontInstancePlatformOptions, FontKey, FontVariation,
 };
 
-use crate::font::{Font, FontFamilyDescriptor, FontGroup, FontRef, FontSearchScope};
+use crate::font::{
+    Font, FontFamilyDescriptor, FontGroup, FontRef, FontSearchScope, PlatformFontMethods,
+};
 use crate::font_feature_values::{
     AlternateKindRequiringResolution, FontFeatureValue, FontFeatureValueMap,
     ResolvedFontVariantAlternates,
 };
 use crate::font_store::{CrossThreadFontStore, FontStore};
+use crate::platform::font::PlatformFont;
 use crate::system_font_service_proxy::SystemFontServiceProxy;
 use crate::{FontData, LowercaseFontFamilyName, SkrifaFont};
 
@@ -283,7 +286,16 @@ impl FontContext {
             FontIdentifier::Web(_) | FontIdentifier::ArrayBuffer(_) => {
                 self.font_data.read().get(identifier).cloned()
             },
-            FontIdentifier::Local(_) => None,
+            FontIdentifier::Local(local_font_identifier) => {
+                // A system font's bytes come from the system font service, so that this
+                // process does not open the file: a content process may not.
+                if !PlatformFont::LOCAL_FONTS_FROM_DATA {
+                    return None;
+                }
+                self.system_font_service_proxy
+                    .local_font_data(local_font_identifier)
+                    .map(|data_and_index| data_and_index.data)
+            },
         }
     }
 

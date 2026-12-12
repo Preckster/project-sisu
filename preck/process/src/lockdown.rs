@@ -71,10 +71,11 @@ pub trait Lockdown: Send + Sync {
 /// What a child is to inherit from the launcher at the moment it is made, for a lockdown that
 /// makes the child itself ([`Lockdown::start`]).
 ///
-/// On Windows these are the two handles of `docs/decisions/0004-windows-transport.md`, the
-/// child's control pipe and its first channel. The launcher has made them inheritable for the
-/// length of the call. On the other systems a child inherits nothing that the launcher has to
-/// name, and this is empty.
+/// On Windows these are the three handles of `docs/decisions/0004-windows-transport.md`: the
+/// child's control pipe, and its ends of the two first channels, the one on which it reports
+/// and the one on which it is told things (issue #271). The launcher has made them inheritable
+/// for the length of the call. On the other systems a child inherits nothing that the launcher
+/// has to name, and this is empty.
 #[derive(Debug, Default)]
 pub struct Inherited {
     #[cfg(windows)]

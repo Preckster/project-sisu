@@ -28,11 +28,12 @@ use boa_engine::gc::{Trace, control, force_collect};
 use boa_engine::object::JsObject;
 use boa_engine::{JsString, JsValue, js_string};
 use js::dom::{
-    DomRoot, live_wrappers, testing, unwrap_dom, unwrap_dom_value, wrap, wrap_object, wrapper_world,
+    DomRoot, collect_at_every_allocation, live_wrappers, testing, unwrap_dom, unwrap_dom_value,
+    wrap, wrap_object, wrapper_world,
 };
 use preck_dom_trial::HasParent;
 use preck_dom_trial::model::{Document, Element, EventTarget, Node, was_dropped};
-use preck_dom_trial::page::{Operation, Page, Rejection, collect_at_every_allocation, ticked};
+use preck_dom_trial::page::{Operation, Page, Rejection, ticked};
 
 /// Runs `test` on a thread of its own, and then shuts the thread down and checks that no DOM
 /// object and no wrapper is left alive.

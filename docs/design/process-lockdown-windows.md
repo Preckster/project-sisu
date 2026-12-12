@@ -76,7 +76,7 @@ pub trait Lockdown: Send + Sync {
 }
 ```
 
-The default of `start` is what the launcher did before: `Command::spawn`. `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the two handles that a child needs from the launcher since #91, its control pipe and its first channel. Every process that is made there
+The default of `start` is what the launcher did before: `Command::spawn`. `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
 
 - is made **suspended**: not one instruction of it runs until the lockdown has looked at it from outside and resumed its first thread;
 - inherits **only the handles that are listed** (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), whatever else in the first process happens to be inheritable at that moment;
@@ -394,7 +394,7 @@ The launcher starts a child under both. Windows says from outside that the token
 
 Since #91 a child inherits its first channel and its control pipe, and every handle that it is sent afterwards is put into it by the first process. That part works under every token under which the child starts. What does not work is **a channel that the child makes**: `ipc-channel` makes a channel by making a pipe with a name and opening it by that name, in the process that asks for it, and [5.1](#51-the-tokens) shows that every token but `low` refuses one of the two steps (the row "make a channel as ipc-channel does").
 
-The start itself has such a step. In step 2 of [the start](process-launch.md#3-where-the-lockdown-hook-runs) the child "sends a channel of its own on which to be told things". Under `restricted` and in an AppContainer the launcher did not start the child: it ended before it connected, and [5.1](#51-the-tokens) says that it cannot make a channel. Under `lockdown` and under `low,untrusted` the launcher did start it, and the order of the start says why: at that step the first thread of the one still has its starting token, and the other is still at low integrity. Both lock themselves down two steps later.
+The start itself has such a step. In step 2 of [the start](process-launch.md#3-where-the-lockdown-hook-runs) the child "sends a channel of its own on which to be told things". Under `restricted` and in an AppContainer the launcher did not start the child: it ended before it connected, and [5.1](#51-the-tokens) says that it cannot make a channel. Under `lockdown` and under `low,untrusted` the launcher did start it, and the order of the start says why: at that step the first thread of the one still has its starting token, and the other is still at low integrity. Both lock themselves down two steps later. (Since issue #271 the step makes no channel, and the launcher starts a child under every token: [5.11](#511-the-start-since-271). The table above is of the code as it was.)
 
 ### 5.5 An AppContainer
 
@@ -600,6 +600,91 @@ The Windows check runs `preck-headless smoke --sandbox` twice: as before, as the
 - **The engine as a third user.** The other user is a local user of the runner with a new profile. A person's account with years of settings in it was not tried.
 - **Time.** No start was timed, so what the job and the policies cost a content process's start is not known.
 
+### 5.11 The start since #271
+
+Item 2 of [the work list](#7-the-work-list) is done: **a child makes no channel in order to start.** On Windows the launcher now makes the channel on which a child is told things, before it starts the child, and the child inherits that channel's receiving end as a third handle, beside its control pipe and the channel on which it reports ([decision record 0004](../decisions/0004-windows-transport.md), `preck/process/src/first_channel.rs`). What follows `--content-process` is `inherited:` and three numbers. In step 2 of [the start](process-launch.md#3-where-the-lockdown-hook-runs) the child takes its three handles and says that it is there; it makes nothing and opens nothing. Our fork of `ipc-channel` has a topic for it, `receiver-handle`, which lets a receiving end be a handle that a process inherits.
+
+**It is half of the transport's problem, and the smaller half.** A child that has started still cannot make a channel of its own under any token but `low`, and the engine's content process makes one in its first moments ([5.7](#57-the-engine-under-the-pieces)). That is item 3, issue #272. Nothing here changes what `--sandbox` is, and nothing here is a security boundary.
+
+#### What changed in the table of 5.4
+
+The probe of [section 4](#4-the-probe), on the code of this change, as the runner's administrator. The run as a user who is no administrator gave the same answer in every cell.
+
+<!-- first_channel.py: tokens -->
+| What the child tried | `low` | `low,untrusted` | `restricted` | `restricted,untrusted` | `lockdown` | `lockdown,untrusted` | `appcontainer,profile` | `lpac,profile` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| the launcher starts the child | yes | yes | yes | yes | yes | yes | yes | yes |
+| make a channel as ipc-channel does (a pipe with a name, then open it) | yes | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) |
+| handles from the first process to the child | ok | ok | ok | ok | ok | ok | ok | ok |
+| handles from the child to the first process | ok | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) |
+| the child hears on a channel that it made | ok | not reached | not reached | not reached | not reached | not reached | not reached | not reached |
+<!-- first_channel.py: end -->
+
+1. **The launcher starts a child under every token.** Under `restricted`, and in an AppContainer that has a profile, the child ended before it connected ([5.4](#54-the-transport-under-each-token)); now it starts, and handles reach it from the first process. `restricted,untrusted` is a column that the table of 5.4 does not have. An AppContainer without a profile still does not start, for the reason of [5.5](#55-an-appcontainer), which is not about the transport.
+2. **The second row is why the first one says something.** Under every token but `low` the same child, once started, cannot make a channel (the code is "access is denied", as `ipc-channel` passes it on). So it made none in order to start. The probe requires both answers of the child under `restricted`.
+3. **The last two rows are what is left**, and they are as before: such a child can send the first process no handle that it has to make itself.
+
+#### Step 2 without the starting token
+
+Under the `lockdown` token the launcher started the child before this change too, and [5.4](#54-the-transport-under-each-token) says why: at step 2 the first thread still has its starting token, which has the access of the first process. That the step works there says nothing about what the step needs. So the probe has a child that does step 2 without it. The child is under the `lockdown` token and is started by the launcher; told so by the probe, it takes the starting token off its thread before step 2 and keeps a handle of it, says whether the thread had a token of its own when the step was done, puts the token back, closes the handle, and goes on into `enter` as every child under that token does. `enter` needs the starting token to ask Windows about the process ([3.2](#32-the-order)), and then gives it up for good.
+
+<!-- first_channel.py: step two -->
+| What is said of the child, in the order of its start | The answer |
+| --- | --- |
+| the start: the thread's own token when the program began | has one |
+| the start: the starting token is taken off before step 2 | yes |
+| the start: the thread's own token when step 2 was done | none (error 1008) |
+| the start: the starting token is put back before `enter` | yes |
+| the launcher starts the child | yes |
+| from outside: restricted token | yes |
+| about: token | unreadable (5) |
+| make a channel as ipc-channel does (a pipe with a name, then open it) | no (0x80070005) |
+| handles from the first process to the child | ok |
+<!-- first_channel.py: end -->
+
+1. **The step needs nothing that the `lockdown` token refuses.** With no token of its own on the thread (Windows' error 1008, `ERROR_NO_TOKEN`), the thread acts under the token of the process, which can open nothing by name. Under it the child took its three handles, said that it was there, and heard that it was to begin.
+2. **A thread under the `lockdown` token could put its starting token back on itself.** The call did not fail, and `enter` then opened the process's token, which is its first step and ends the start if it fails. Without the starting token that cannot be done: the same child could not read its token once `enter` had given the starting token up (the row `about: token`, error 5). This is the probe's own doing and nothing that a content process does; it is written down because it bears on question 2 of [the audit](#8-the-audit): while a process holds a handle of its starting token, giving the token up is not final. The lockdown holds no such handle, and the probe's child closes its own before it enters.
+3. **This row will have to change with item 3.** That the child cannot make a channel is what makes "the launcher starts the child" an answer about the start. When a child can ask the first process for a channel (issue #272), a child that made one in step 2 would start as well, and the test's requirement that it cannot make one fails by design, so that it is replaced there by a count of the channels that the child made by the end of step 2.
+
+#### Broken versions
+
+As in [section 4](#4-the-probe) and [5.10](#broken-versions), both halves were broken on purpose ([`trial/first_channel_broken.py`](process-lockdown-windows/trial/first_channel_broken.py)): the fork's topic, against the fork's tests, and `preck/process`, against the probe. What is not as required of the start is printed by the probe on lines that begin `probe-requirement|the start|`.
+
+<!-- first_channel.py: broken -->
+| Broken version | The tests | What failed |
+| --- | --- | --- |
+| the fork: as it is | passed | nothing |
+| the fork: a receiving end that holds bytes becomes a handle, and the bytes stay behind | failed | `a_receiving_end_that_holds_bytes_does_not_become_a_handle` |
+| the fork: a read that waits is not given up before the handle is taken | failed | `a_receiving_end_that_waited_for_nothing_becomes_a_handle` |
+| `preck/process`: restored | passed | nothing |
+| `preck/process`: the child makes the channel of step 2 itself, as before issue #271 | failed | the probe, with lines about: the start |
+| `preck/process`: the child does not inherit its end of the channel that the launcher made | failed | the probe, with lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the start, the transport |
+| `preck/process`: the probe's child does step 2 with the starting token still on its thread | failed | the probe, with lines about: the start |
+<!-- first_channel.py: end -->
+
+1. **With the channel of step 2 made by the child again**, which is the code as it was before this change, the probe fails, and every one of its lines about what is not as required is about the start: the child under `restricted`, and the child that does step 2 without the starting token, both end before they connect. A child under `lockdown` that keeps its starting token started on that code ([5.4](#54-the-transport-under-each-token)), which is why the second child is there.
+2. **With the child's end not among the handles that it inherits**, the launcher starts neither of the two children of this section, and the probe fails on more than the start: its lines are about each of the seven pieces of `--sandbox` and about the transport as well, because the child that is started as `--sandbox` starts it does not start either.
+3. **With the starting token left on the thread**, the probe fails with one line about what is not as required, its own row about the token at step 2: the thread has one. This breaks the probe's child and not the launcher: it shows that the row is read from Windows and is not assumed.
+4. **The fork's two broken versions** each fail the one test that is about what they break, and the other tests of the topic pass.
+
+The script reads the probe's lines that begin `probe-requirement|`. The probe's older requirements are plain assertions, which print no such line, so "about the start" above is said of those lines and of nothing more.
+
+#### The runs
+
+[`trial/first-channel.yml`](process-lockdown-windows/trial/first-channel.yml) is the workflow, kept as a record like the others. The tables are made by [`process-lockdown-windows/first_channel.py`](process-lockdown-windows/first_channel.py) from the log of run [48920072514](https://github.com/Preckster/project-sisu/actions/runs/48920072514) on commit `9176127be6c`, which is of the pull request's branch (the run was on a scratch branch that has the workflow added as one commit on top, and differs in nothing else), in the way of [section 4](#how-the-tables-are-made): it first compares with the log what this section relies on, among it that the two users got the same answers, and writes nothing if one differs. Its results files are `results/first-channel-probe.txt` and `results/first-channel-broken.txt`, and without a log it reads those and says whether the tables of this note are the ones that they give:
+
+```sh
+python3 docs/design/process-lockdown-windows/first_channel.py
+```
+
+The tables of 5.1 to 5.5 are left as they are: they are of the runs of issue #96, on the code as it was then, and `tables.py` still makes them from those results.
+
+#### What this does not show
+
+- **The engine.** servoshell was not run for this change. Under `--sandbox` it is the smoke test of the Windows check that runs it, as before; under the `lockdown` token it still stops at the first channel that a content process makes ([5.7](#57-the-engine-under-the-pieces)), which is item 3.
+- **The time before step 2.** The program's own start-up code still runs under the starting token ([the risks](#10-risks)). What changed is that the launcher's protocol no longer needs it.
+- **One version of Windows**, as in [5.9](#59-what-the-probe-does-not-show).
+
 ## 6. The design
 
 ### 6.1 The token
@@ -671,7 +756,7 @@ Each of these is a decision for the audit to judge, and none is hidden in the co
 In order. Each item ends with what shows that it is done. Items 1 to 3 are issues #270, #271 and #272; the others are not filed as issues yet.
 
 1. **Turn on what the engine already runs under.** *Done in issue #270: [5.10](#510-what---sandbox-is-since-270).* `--sandbox` on Windows becomes `low,job,job-ui,policies,system-fonts,no-child,strict-handles` in place of the test token; the engine was run under exactly that ([5.7](#57-the-engine-under-the-pieces)). *Shown by:* the smoke test of the Windows check passes under it, also as a user who is no administrator, which the engine has not been run as.
-2. **No pipe by name in a content process: the start.** The launcher makes the channel that the child makes in step 2 of the start, and the child inherits it with its other two handles. *Shown by:* the launcher starts the probe's child under `restricted`, and under `lockdown` without a starting token on the thread at that step.
+2. **No pipe by name in a content process: the start.** *Done in issue #271: [5.11](#511-the-start-since-271).* The launcher makes the channel that the child makes in step 2 of the start, and the child inherits it with its other two handles. *Shown by:* the launcher starts the probe's child under `restricted`, and under `lockdown` without a starting token on the thread at that step.
 3. **No pipe by name in a content process: every channel after that.** A content process asks the first process for a channel, on the control pipe that it has since #91, and gets both ends put into it. Count first how many channels a content process makes while the smoke test runs, because each becomes a round trip; if that is too many, the first process hands a child a stock of ready channels ahead of need. Running many channels over one pipe, as Chromium's transport does, is the larger change and is not proposed. *Shown by:* the probe's row "make a channel as ipc-channel does" says yes under both shapes, and servoshell under `lockdown` passes `servo.rs:1578`.
 4. **Everything is loaded before `enter`.** With item 3 done, servoshell runs further under `lockdown` and stops at the first library or file that it reaches for afterwards. Each is either loaded before `enter` or not needed in a content process. *Shown by:* an empty page opens under the first shape of [5.3](#53-the-two-shapes).
 5. **Fonts from the first process on Windows** (gap G4, the Windows half of #93): under the `lockdown` token a content process can open no font file and no registry. *Shown by:* the smoke test's pages of text render under the first shape.

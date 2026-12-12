@@ -18,9 +18,11 @@
 //!   `--sandbox` uses those that today's engine runs under (issue #270), and a test token,
 //!   `WindowsTestToken` (issue #91, `docs/decisions/0004-windows-transport.md`), which was what
 //!   `--sandbox` used before.
-//! * On Windows a child inherits its first channel, and the handles that it sends and receives
-//!   afterwards pass through the process that started it (issue #91, the same record). The
-//!   module `first_channel` is where the systems differ.
+//! * On Windows a child inherits its first channels, the one on which it reports and (issue
+//!   #271) the one on which it is told things, so that it makes no channel in order to start;
+//!   and the handles that it sends and receives afterwards pass through the process that
+//!   started it (issue #91, the same record). The module `first_channel` is where the systems
+//!   differ.
 //!
 //! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
 //!

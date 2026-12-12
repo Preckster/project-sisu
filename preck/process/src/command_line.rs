@@ -169,18 +169,18 @@ mod tests {
     fn the_child_of_the_launcher_reads_back_what_it_was_given() {
         let line = line_for(
             r"C:\Program Files\Preck\servoshell.exe",
-            &["--content-process", "inherited:1a4,2f0"],
+            &["--content-process", "inherited:1a4,2f0,2f4"],
         );
         assert_eq!(
             line,
-            r#""C:\Program Files\Preck\servoshell.exe" "--content-process" "inherited:1a4,2f0""#
+            r#""C:\Program Files\Preck\servoshell.exe" "--content-process" "inherited:1a4,2f0,2f4""#
         );
         assert_eq!(
             cut(&line),
             [
                 r"C:\Program Files\Preck\servoshell.exe",
                 "--content-process",
-                "inherited:1a4,2f0"
+                "inherited:1a4,2f0,2f4"
             ]
         );
     }

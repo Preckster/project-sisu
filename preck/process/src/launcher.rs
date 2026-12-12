@@ -15,7 +15,7 @@ use ipc_channel::TryRecvError;
 use ipc_channel::ipc::{IpcReceiver, IpcSender};
 
 use crate::error::StartError;
-use crate::first_channel::Meeting;
+use crate::first_channel::{Accepted, Meeting};
 use crate::kind::{ChildKind, Confinement};
 use crate::lockdown::{Lockdown, lockdown_for_this_system};
 use crate::process::ChildProcess;
@@ -23,9 +23,9 @@ use crate::protocol::{FromChild, ToChild};
 use crate::{Payload, lifetime};
 
 /// The argument that tells a program that it is to run as a child. It is followed by what the
-/// child needs to reach the launcher: on Windows the numbers of two handles that it inherited, and
-/// elsewhere the name of the connection to make. A program that is named for a child must pass
-/// both to [`enter`](crate::enter), and it must do so before it does anything else.
+/// child needs to reach the launcher: on Windows the numbers of three handles that it inherited,
+/// and elsewhere the name of the connection to make. A program that is named for a child must
+/// pass both to [`enter`](crate::enter), and it must do so before it does anything else.
 pub const CONTENT_PROCESS_ARGUMENT: &str = "--content-process";
 
 /// How long a new child has to connect, then to lock itself down, then to start, before the start
@@ -279,8 +279,40 @@ impl Launcher {
         let deadline = Instant::now() + self.start_timeout;
         loop {
             match result_receiver.recv_timeout(POLL_INTERVAL) {
-                Ok(Ok((receiver, FromChild::Connected(sender)))) => return Ok((receiver, sender)),
-                Ok(Ok((_, FromChild::Failed(reason)))) => {
+                Ok(Ok(Accepted {
+                    from_child,
+                    first_message: FromChild::Connected(from_the_child),
+                    to_child,
+                })) => {
+                    // The channel on which the child is told things was made by exactly one
+                    // of the two: by this process on Windows, where the child inherited its
+                    // receiving end, and by the child elsewhere, which then sent its sending
+                    // end in this message.
+                    return match (to_child, from_the_child) {
+                        (Some(sender), None) | (None, Some(sender)) => Ok((from_child, sender)),
+                        (Some(_), Some(_)) => Err(StartError::new(
+                            kind,
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "process {} sent a channel on which to be told things, and it \
+                                 inherited one",
+                                process.pid()
+                            ),
+                        )),
+                        (None, None) => Err(StartError::new(
+                            kind,
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "process {} sent no channel on which to be told things",
+                                process.pid()
+                            ),
+                        )),
+                    };
+                },
+                Ok(Ok(Accepted {
+                    first_message: FromChild::Failed(reason),
+                    ..
+                })) => {
                     return Err(StartError::new(
                         kind,
                         io::ErrorKind::ConnectionAborted,
