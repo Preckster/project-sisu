@@ -1,0 +1,39 @@
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
+# window as the step "Read the window through UI Automation" of `Windows build and test` starts
+# it for the question that a site's request brings up (issue #322, section 12 of
+# docs/design/ux/permission-prompts.md): a page of a small server on the loopback address (port
+# 8731), a profile whose file says that an allowance for notifications was taken back, and the
+# question opened from the row "Show the question" of the site button's panel, as a screen
+# reader's user opens it. The question is a window (the type `Dialog` of AccessKit is a UI
+# Automation window) named by its label, with the alert that says the sentence and how to reach
+# it, the sentence that has the keyboard, the line that says that an earlier allowance was taken
+# back, and the three answers, in the order Block, Allow this time, Always allow.
+#
+# The step compares this file with the running preck-shell.exe in the same way as with
+# uia-expected-tree.txt (see there for the form of a line), and fails, naming the control, if one
+# differs (docs/checks.md, "The window's tree on Windows"). The page's own tree is left out of the
+# comparison: it is Servo's.
+#
+# Change this file in the same pull request as a change to the words of the question
+# (preck/shell/src/strings/permission.rs) or to how the window describes it
+# (preck/shell/src/access.rs). A unit test of access.rs reads it as well, so that it cannot drift
+# before the Windows run.
+Window "Question page - Preck"
+  Tab "Tabs"
+    TabItem "Question page"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="http://127.0.0.1:8731/question.html"
+  Group "Page"
+  StatusBar "Status"
+  Window "Show notifications?"
+    Text "127.0.0.1:8731 wants to show you notifications. Press F6 to answer."
+    Group "127.0.0.1:8731 wants to show you notifications."
+    Text "They can appear while you are looking at another tab."
+    Text "You allowed this before. It was taken back after 8 weeks without use."
+    Button "Block"
+    Button "Allow this time"
+    Button "Always allow"

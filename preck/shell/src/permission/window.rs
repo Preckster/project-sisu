@@ -1,0 +1,612 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window keeps of permission questions, and how it is written into the profile (issue
+//! #322, rules PA8, PU5 and PU6 of `docs/design/ux/permission-prompts.md`).
+//!
+//! [`Permissions`] is the rules of [`World`] with a clock of its own, the question that is open
+//! and the half second that its answers wait, for the one tab that the window has. It knows
+//! neither Iced nor the engine, so that what the window does with it is tested without either
+//! (`cargo test -p preck-shell --no-default-features`). The window hands it clicks, requests and
+//! presses, and does what it answers: allows or refuses what the engine asked, draws the question.
+
+use std::time::Instant;
+
+use super::{
+    Answer, Closed, Date, Feature, Kind, OFFERED, Open, Outcome, Page, Pressed, Question,
+    Remembered, RowFacts, Saved, Stored, TabId, TakenBack, World, world::TAKE_BACK_WEEKS,
+};
+use crate::settings::profile::{Answer as Line, Context, Lists, Profile, TakenBackNote};
+use crate::settings::window::Loaded;
+
+/// The one tab that the window has.
+pub const TAB: TabId = 0;
+
+/// The words of the profile's list for an allowance and for a refusal (the list of settings, the
+/// rows of "Your answers to sites").
+pub const STATE_ALWAYS: &str = "always allowed";
+pub const STATE_BLOCK: &str = "blocked";
+
+/// The day that a line has when the profile does not say: one that is not "taken back" for a
+/// "Block", which is never taken back (rule PU1), and that is long ago for an "Always allow".
+fn no_day() -> Date {
+    Date::from_ymd(1970, 1, 1)
+}
+
+/// The permission questions of the window.
+#[derive(Debug)]
+pub struct Permissions {
+    world: World,
+    clock: Instant,
+    /// The question that is open, with its half second.
+    open: Option<Open>,
+    /// The address that the tab shows, if it shows a page of the web.
+    address: Option<String>,
+    /// Lines of the profile's list of answers that are not about a kind of this component. They are
+    /// written back as they were read.
+    others: Vec<Line>,
+    /// The minute in which the day was last looked at.
+    minute: u64,
+}
+
+impl Permissions {
+    /// A window with no answers, on this day.
+    pub fn new() -> Permissions {
+        Permissions::on(Date::today())
+    }
+
+    /// The same, on the day that the caller says: for tests.
+    pub fn on(today: Date) -> Permissions {
+        Permissions::offering(today, &OFFERED)
+    }
+
+    /// The same, with a question for these kinds: for tests of rules that are not offered yet.
+    pub fn offering(today: Date, kinds: &[Kind]) -> Permissions {
+        let mut world = World::new(kinds, today);
+        world.open_tab(TAB, Page::at("about:blank"), true);
+        Permissions {
+            world,
+            clock: Instant::now(),
+            open: None,
+            address: None,
+            others: Vec::new(),
+            minute: 0,
+        }
+    }
+
+    /// The clock, in milliseconds since the window started, given to the rules.
+    fn now(&mut self) -> u64 {
+        let now = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.world.set_now(now);
+        now
+    }
+
+    /// Takes what the profile holds, and the settings of the profile that decide what sites may
+    /// ask for and how long an allowance that is not used lasts (section 16). What has gone unused
+    /// for long enough is taken back at once, before any page is loaded (rule PU4); the host and
+    /// kind of each is returned.
+    pub fn start(&mut self, profile: &Profile, context: &Context) -> Vec<(String, Kind)> {
+        let no_ask: Vec<Kind> = Kind::ALL
+            .into_iter()
+            .filter(|kind| profile.in_force(context, kind.setting()) == "block")
+            .collect();
+        let weeks = profile
+            .in_force(context, "permissions.take_back_after_weeks")
+            .parse()
+            .unwrap_or(TAKE_BACK_WEEKS);
+        self.load(&profile.lists, &no_ask, weeks)
+    }
+
+    /// Writes the answers into the profile if they changed (rule PA8). "Allow this time" changes
+    /// nothing that is written.
+    pub fn keep(&mut self, loaded: &mut Loaded) {
+        if !self.world.take_changed() {
+            return;
+        }
+        let mut profile = loaded.profile.clone();
+        self.write_into(&mut profile.lists);
+        loaded.keep(&profile);
+    }
+
+    /// Takes the profile's answers and settings: the allowances and refusals that are kept, the
+    /// notes of what was taken back, the kinds that no site may ask for, and how long an
+    /// allowance that is not used lasts. What has gone unused for long enough is taken back at
+    /// once (rule PU4); the kinds of what was taken back are returned.
+    pub fn load(&mut self, lists: &Lists, no_ask: &[Kind], weeks: u32) -> Vec<(String, Kind)> {
+        self.others.clear();
+        let mut saved = Vec::new();
+        for line in &lists.answers {
+            match (
+                Kind::of_row(&line.what),
+                match line.state.as_str() {
+                    STATE_ALWAYS => Some(Stored::Always),
+                    STATE_BLOCK => Some(Stored::Block),
+                    _ => None,
+                },
+            ) {
+                (Some(kind), Some(answer)) => saved.push(Saved {
+                    host: line.host.clone(),
+                    kind,
+                    answer,
+                    last_use: line
+                        .last_use
+                        .as_deref()
+                        .and_then(Date::parse)
+                        .unwrap_or_else(no_day),
+                }),
+                _ => self.others.push(line.clone()),
+            }
+        }
+        let notes: Vec<TakenBack> = lists
+            .taken_back
+            .iter()
+            .filter_map(|note| {
+                Some(TakenBack {
+                    host: note.host.clone(),
+                    kind: Kind::of_row(&note.what)?,
+                    day: Date::parse(&note.day)?,
+                })
+            })
+            .collect();
+        self.world.load(&saved, &notes);
+        self.world.set_no_ask(no_ask);
+        self.world.set_weeks(weeks);
+        let today = self.world.today();
+        self.world.set_today(today)
+    }
+
+    /// What the profile holds now: written into its lists. The lines of the profile that this
+    /// component does not know are kept.
+    pub fn write_into(&self, lists: &mut Lists) {
+        lists.answers = self
+            .world
+            .saved()
+            .into_iter()
+            .map(|saved| Line {
+                host: saved.host,
+                what: saved.kind.row().to_owned(),
+                state: match saved.answer {
+                    Stored::Always => STATE_ALWAYS.to_owned(),
+                    Stored::Block => STATE_BLOCK.to_owned(),
+                },
+                last_use: (saved.answer == Stored::Always).then(|| saved.last_use.to_string()),
+            })
+            .chain(self.others.iter().cloned())
+            .collect();
+        lists.taken_back = self
+            .world
+            .notes()
+            .into_iter()
+            .map(|note| TakenBackNote {
+                host: note.host,
+                what: note.kind.row().to_owned(),
+                day: note.day.to_string(),
+            })
+            .collect();
+    }
+
+    /// Whether what the profile holds has changed since this was last asked.
+    pub fn take_changed(&mut self) -> bool {
+        self.world.take_changed()
+    }
+
+    /// Looks at the day, once a minute: an allowance that has gone unused for the time of the
+    /// setting is taken back while the browser is open, too (rule PU4).
+    pub fn new_day_maybe(&mut self) -> Vec<(String, Kind)> {
+        let minute = self.now() / 60_000;
+        if minute == self.minute {
+            return Vec::new();
+        }
+        self.minute = minute;
+        let today = Date::today();
+        if today == self.world.today() {
+            return Vec::new();
+        }
+        self.world.set_today(today)
+    }
+
+    /// The kinds that no site may ask for, and the weeks, after the settings changed.
+    pub fn set_settings(&mut self, no_ask: &[Kind], weeks: u32) {
+        self.world.set_no_ask(no_ask);
+        self.world.set_weeks(weeks);
+    }
+
+    // ---------- the page ----------
+
+    /// The tab shows this page, which is `None` if it is not a page of the web (a page of the
+    /// window's own, a failed load). `None` is returned if the page is the one it was, or of the
+    /// same host: the engine says when a document of the same host is replaced
+    /// ([`Permissions::document_replaced`]). Otherwise the document was replaced, and what is
+    /// returned is the kinds of the question that closed with it (rule PQ9), if one was open.
+    pub fn show(&mut self, address: Option<&str>) -> Option<Option<Vec<Kind>>> {
+        if self.address.as_deref() == address {
+            return None;
+        }
+        self.address = address.map(str::to_owned);
+        let page = Page::at(address.unwrap_or("about:blank"));
+        let host_was = self.world.page_host(TAB);
+        self.now();
+        self.world.set_page(TAB, page);
+        if host_was.as_deref() == self.world.page_host(TAB).as_deref() {
+            return None;
+        }
+        Some(self.document_replaced())
+    }
+
+    /// A new document began in the tab: what was asked of the old one is gone, and so is its
+    /// question (rules PQ9, PG6). Returns the kinds of the question that was open.
+    pub fn document_replaced(&mut self) -> Option<Vec<Kind>> {
+        self.now();
+        self.open = None;
+        self.world.new_document(TAB)
+    }
+
+    /// Whether the tab is in front: it is not while the window shows a page of its own in place
+    /// of the engine's page (rule PG4).
+    pub fn set_front(&mut self, front: bool) {
+        if self.world.set_front(TAB, front) && front {
+            // The question appears again, so its half second starts again (rule PQ10).
+            let now = self.now();
+            if let Some(open) = &mut self.open {
+                open.shown_again(now);
+            }
+        }
+    }
+
+    /// A click on the page (rule PG1). A key press on the page counts the same, and the window
+    /// does not pass those on yet (section 15 of the specification).
+    pub fn click_on_page(&mut self) {
+        self.now();
+        self.world.click(TAB);
+    }
+
+    /// A click on the page, as the pointer meets it: whether it closes the question that is open
+    /// (rule PK9). The click reaches the page either way.
+    pub fn click_elsewhere(&mut self) -> Option<Closed> {
+        let now = self.now();
+        let closes = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.click_elsewhere_closes(now));
+        self.world.click(TAB);
+        if closes { self.dismiss() } else { None }
+    }
+
+    // ---------- requests and answers ----------
+
+    /// What happens to a request of the engine's own list. A question that appears starts its half
+    /// second now.
+    pub fn request(&mut self, feature: Feature) -> Outcome {
+        let now = self.now();
+        let outcome = self.world.request_feature(TAB, feature);
+        if matches!(outcome, Outcome::Question(_)) {
+            self.open = Some(Open::new(now));
+        }
+        outcome
+    }
+
+    /// The page was given what it asked for, which is use (rule PU3).
+    pub fn used(&mut self, kinds: &[Kind]) {
+        self.now();
+        self.world.used(TAB, kinds);
+    }
+
+    /// The question that is open, with its words.
+    pub fn question(&self) -> Option<Question> {
+        self.world.question(TAB)
+    }
+
+    /// The kinds of the question that is open.
+    pub fn open_kinds(&self) -> Option<Vec<Kind>> {
+        self.world.open_kinds(TAB).map(<[Kind]>::to_vec)
+    }
+
+    /// A press on an answer, with the pointer or with a key (rule PQ10): the answer is given, or
+    /// it is dropped because the question appeared a moment ago. Returns what the rules say
+    /// closed, if anything did.
+    pub fn press(&mut self, answer: Answer) -> (Pressed, Option<Closed>) {
+        let now = self.now();
+        let Some(open) = &mut self.open else {
+            return (Pressed::Dropped, None);
+        };
+        let pressed = open.press(answer, now);
+        match pressed {
+            Pressed::Dropped => (pressed, None),
+            Pressed::Answered(answer) => {
+                let closed = self.world.answer(TAB, answer);
+                self.open = closed
+                    .as_ref()
+                    .and_then(|closed| closed.next.as_ref().map(|_| Open::new(now)));
+                (pressed, closed)
+            },
+        }
+    }
+
+    /// The question is closed without an answer (rules PA7, PG6, PG7).
+    pub fn dismiss(&mut self) -> Option<Closed> {
+        let now = self.now();
+        let closed = self.world.dismiss(TAB);
+        self.open = closed
+            .as_ref()
+            .and_then(|closed| closed.next.as_ref().map(|_| Open::new(now)));
+        closed
+    }
+
+    /// "Remove" in the panel (rule PL3).
+    pub fn remove(&mut self, kind: Kind) {
+        self.now();
+        self.world.remove(TAB, kind);
+    }
+
+    /// "Show the question" in the panel (rule PL4). Returns the kinds of the question that opened.
+    pub fn show_question(&mut self, kind: Kind) -> Option<Vec<Kind>> {
+        let now = self.now();
+        let opened = self.world.show_question(TAB, kind);
+        if opened.is_some() {
+            self.open = Some(Open::new(now));
+        }
+        opened
+    }
+
+    /// The rows of the panel, for the page that is on screen.
+    pub fn rows(&self) -> Vec<RowFacts> {
+        self.world.rows(TAB)
+    }
+
+    /// How many weeks an allowance that is not used lasts.
+    pub fn weeks(&self) -> u32 {
+        self.world.weeks()
+    }
+
+    /// What the tab remembers for a kind: for the tests of what the window does with it.
+    pub fn remembered(&self, kind: Kind) -> Option<Remembered> {
+        self.world.remembered(TAB, kind)
+    }
+
+    /// The label beside the site button after a blocked request that followed a click (rule
+    /// PA6), and the kinds it is about.
+    pub fn blocked_label(&self) -> Option<String> {
+        self.world.blocked_label(TAB)
+    }
+
+    pub fn blocked_kinds(&self) -> Option<Vec<Kind>> {
+        self.world.blocked_kinds(TAB).map(<[Kind]>::to_vec)
+    }
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Permissions::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permission::world::GUARD_MS;
+
+    fn lists_with(answers: &[(&str, &str, &str, Option<&str>)]) -> Lists {
+        Lists {
+            answers: answers
+                .iter()
+                .map(|(host, what, state, day)| Line {
+                    host: (*host).to_owned(),
+                    what: (*what).to_owned(),
+                    state: (*state).to_owned(),
+                    last_use: day.map(str::to_owned),
+                })
+                .collect(),
+            ..Lists::default()
+        }
+    }
+
+    /// A window in which every kind has a question, on this day.
+    fn all(today: &str) -> Permissions {
+        Permissions::offering(day(today), &Kind::ALL)
+    }
+
+    #[test]
+    fn the_location_has_no_question_in_this_build() {
+        // Rule PQ3 and note 5 of section 17: until it is known and said where a position comes
+        // from, a request for the location is refused without a question.
+        let mut permissions = Permissions::on(day("2026-12-12"));
+        permissions.show(Some("https://example.org/"));
+        permissions.click_on_page();
+        assert_eq!(
+            permissions.request(Feature::Geolocation),
+            Outcome::NotOffered
+        );
+        assert!(matches!(
+            permissions.request(Feature::Notifications),
+            Outcome::Question(_)
+        ));
+    }
+
+    fn day(text: &str) -> Date {
+        Date::parse(text).expect("a day")
+    }
+
+    /// A window on `example.org` with a click on the page just now.
+    fn on_example(today: &str) -> Permissions {
+        let mut permissions = all(today);
+        permissions.show(Some("https://example.org/"));
+        permissions
+    }
+
+    #[test]
+    fn what_is_written_is_what_is_read_after_a_restart() {
+        // PA8 and PA5 across a restart: the profile holds the answers as lines, a window that
+        // starts again from them allows without a question, and writes the same lines.
+        let mut first = on_example("2026-12-12");
+        first.click_on_page();
+        first.request(Feature::Geolocation);
+        std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
+        first.press(Answer::Always);
+        first.click_on_page();
+        first.request(Feature::Notifications);
+        first.press(Answer::Block);
+        let (pressed, _) = first.press(Answer::Block);
+        assert_eq!(pressed, Pressed::Dropped, "nothing is open any more");
+        assert!(first.take_changed());
+        let mut lists = Lists::default();
+        first.write_into(&mut lists);
+        assert_eq!(
+            lists.answers,
+            [
+                Line {
+                    host: "example.org".to_owned(),
+                    what: "Use your location".to_owned(),
+                    state: "always allowed".to_owned(),
+                    last_use: Some("2026-12-12".to_owned()),
+                },
+                Line {
+                    host: "example.org".to_owned(),
+                    what: "Show notifications".to_owned(),
+                    state: "blocked".to_owned(),
+                    last_use: None,
+                },
+            ]
+        );
+
+        let mut second = all("2026-12-13");
+        assert!(second.load(&lists, &[], 8).is_empty());
+        second.show(Some("https://example.org/"));
+        second.click_on_page();
+        assert_eq!(second.request(Feature::Geolocation), Outcome::Allowed);
+        assert!(matches!(
+            second.request(Feature::Notifications),
+            Outcome::Blocked { .. }
+        ));
+        // The same on another host: a question.
+        second.show(Some("https://example.net/"));
+        second.click_on_page();
+        assert!(matches!(
+            second.request(Feature::Geolocation),
+            Outcome::Question(_)
+        ));
+    }
+
+    #[test]
+    fn an_allowance_that_was_not_used_for_eight_weeks_is_taken_back_at_the_start() {
+        // PU2 and PU4: 56 days is taken back before any page is loaded, 55 is not, and a "Block"
+        // of any age stays. PU6: a note is kept, so that the question says so.
+        let lists = lists_with(&[
+            (
+                "old.example",
+                "Use your location",
+                "always allowed",
+                Some("2026-10-17"),
+            ),
+            (
+                "new.example",
+                "Use your location",
+                "always allowed",
+                Some("2026-10-18"),
+            ),
+            ("blocked.example", "Use your location", "blocked", None),
+        ]);
+        let mut permissions = all("2026-12-12");
+        let taken = permissions.load(&lists, &[], 8);
+        assert_eq!(taken, [("old.example".to_owned(), Kind::Location)]);
+        assert!(permissions.take_changed());
+        let mut written = Lists::default();
+        permissions.write_into(&mut written);
+        assert_eq!(
+            written
+                .answers
+                .iter()
+                .map(|line| line.host.as_str())
+                .collect::<Vec<_>>(),
+            ["blocked.example", "new.example"]
+        );
+        assert_eq!(
+            written.taken_back,
+            [TakenBackNote {
+                host: "old.example".to_owned(),
+                what: "Use your location".to_owned(),
+                day: "2026-12-12".to_owned(),
+            }]
+        );
+        // The note survives another restart, and the question for that host has the extra line.
+        let mut third = all("2026-12-12");
+        third.load(&written, &[], 8);
+        third.show(Some("https://old.example/"));
+        third.click_on_page();
+        assert!(matches!(
+            third.request(Feature::Geolocation),
+            Outcome::Question(_)
+        ));
+        let question = third.question().expect("the question");
+        assert!(
+            question.lines.len() > 1,
+            "the line that says it was taken back: {:?}",
+            question.lines
+        );
+    }
+
+    #[test]
+    fn lines_this_component_does_not_know_are_kept() {
+        let lists = lists_with(&[
+            ("a.example", "Something else", "always allowed", None),
+            ("b.example", "Use your location", "sometimes", None),
+        ]);
+        let mut permissions = all("2026-12-12");
+        permissions.load(&lists, &[], 8);
+        let mut written = Lists::default();
+        permissions.write_into(&mut written);
+        assert_eq!(written.answers, lists.answers);
+    }
+
+    #[test]
+    fn the_setting_that_no_site_may_ask_refuses_without_a_question() {
+        let mut permissions = on_example("2026-12-12");
+        permissions.set_settings(&[Kind::Location], 8);
+        permissions.click_on_page();
+        assert_eq!(
+            permissions.request(Feature::Geolocation),
+            Outcome::SettingBlocks
+        );
+        assert!(permissions.question().is_none());
+    }
+
+    #[test]
+    fn a_press_in_the_half_second_is_dropped_and_after_it_the_answer_is_given() {
+        let mut permissions = on_example("2026-12-12");
+        permissions.click_on_page();
+        assert!(matches!(
+            permissions.request(Feature::Geolocation),
+            Outcome::Question(_)
+        ));
+        let (pressed, closed) = permissions.press(Answer::Once);
+        assert_eq!((pressed, closed), (Pressed::Dropped, None));
+        std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
+        let (pressed, closed) = permissions.press(Answer::Once);
+        assert_eq!(pressed, Pressed::Answered(Answer::Once));
+        assert!(closed.is_some());
+        assert_eq!(
+            permissions.remembered(Kind::Location),
+            Some(Remembered::Once)
+        );
+        // "Allow this time" writes nothing (PA4).
+        assert!(!permissions.take_changed());
+    }
+
+    #[test]
+    fn a_page_of_the_window_is_not_a_site_and_a_question_goes_with_its_page() {
+        let mut permissions = on_example("2026-12-12");
+        permissions.click_on_page();
+        permissions.request(Feature::Geolocation);
+        assert!(permissions.question().is_some());
+        // The tab shows another host: the question closes with the page (PQ9).
+        let closed = permissions.show(Some("https://example.net/"));
+        assert_eq!(closed, Some(Some(vec![Kind::Location])));
+        assert!(permissions.question().is_none());
+        // A page of the window's own cannot ask (PQ7).
+        permissions.show(None);
+        permissions.click_on_page();
+        assert_eq!(permissions.request(Feature::Geolocation), Outcome::NotASite);
+    }
+}

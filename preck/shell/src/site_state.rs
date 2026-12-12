@@ -365,6 +365,9 @@ impl SiteState {
                 }
                 Pressed::Nothing
             },
+            // The rows of what the site may do belong to the window, which keeps the answers
+            // (`permission/world.rs`); the panel only stays open.
+            Control::Remove(_) | Control::Ask(_) => Pressed::Nothing,
         }
     }
 }

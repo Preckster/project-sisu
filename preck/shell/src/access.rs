@@ -50,13 +50,14 @@ use accesskit::{
 
 use crate::commands::Command;
 use crate::field::{self, Caret};
-use crate::focus::Focus;
+use crate::focus::{Focus, QuestionStop};
 use crate::notice::{Row as LineRow, Screen};
 use crate::panel::{Control, Panel, Row, View};
+use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
-use crate::strings::{self, Control as Kind, broken as strings_broken};
+use crate::strings::{self, Control as Kind, broken as strings_broken, permission as strings_permission};
 
 /// The window itself: the root of the tree.
 pub const WINDOW: NodeId = NodeId(1);
@@ -115,6 +116,18 @@ const REPORT_COPIED_TEXT: NodeId = NodeId(83);
 /// SA4 and SK1).
 pub const PANEL: NodeId = NodeId(50);
 pub const PANEL_HEADING: NodeId = NodeId(51);
+/// The question that a site's request brings up (`docs/design/ux/permission-prompts.md`, section
+/// 12): a dialog named by its label, that is not modal; the alert that says it opened without
+/// moving the keyboard (rule PS1); the sentence, where the keyboard lands (rule PK3); and the label
+/// after a blocked request, a button beside the site button (rule PS6).
+pub const QUESTION: NodeId = NodeId(90);
+pub const QUESTION_ALERT: NodeId = NodeId(91);
+pub const QUESTION_SENTENCE: NodeId = NodeId(92);
+pub const BLOCKED: NodeId = NodeId(93);
+/// The three answers, `QUESTION_ANSWER + the number of the answer`, and the lines under the
+/// sentence, `QUESTION_TEXT + the number of the line`.
+const QUESTION_ANSWER: u64 = 400_000;
+const QUESTION_TEXT: u64 = 410_000;
 /// The nodes of the panel's controls: one for each [`Control`], so that a request from an
 /// assistive tool names the control whatever the panel shows now.
 const PANEL_CONTROL: u64 = 3000;
@@ -147,7 +160,25 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Line(index) => line_button_node(index),
         Focus::Heading => PANEL_HEADING,
         Focus::Panel(control) => control_node(control),
+        Focus::Blocked => BLOCKED,
+        Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
+        Focus::Question(QuestionStop::Answer(answer)) => answer_node(answer),
     }
+}
+
+/// The node of one of the three answers of the question.
+pub fn answer_node(answer: Answer) -> NodeId {
+    let index = Answer::ALL
+        .iter()
+        .position(|candidate| *candidate == answer)
+        .unwrap_or(0);
+    NodeId(QUESTION_ANSWER + index as u64)
+}
+
+/// The answer that a node stands for, if it is one of the three.
+pub fn answer_of(node: NodeId) -> Option<Answer> {
+    let index = usize::try_from(node.0.checked_sub(QUESTION_ANSWER)?).ok()?;
+    Answer::ALL.get(index).copied()
 }
 
 /// The node of the button of the line with this number.
@@ -196,7 +227,25 @@ pub fn control_node(control: Control) -> NodeId {
         Control::CopyList => PANEL_CONTROL + 5,
         Control::UpdateList => PANEL_CONTROL + 6,
         Control::Site(index) => PANEL_SITE + index as u64,
+        // The rows of what the site may do (rules PL3 and PL4), one pair for each kind.
+        Control::Remove(kind) => PANEL_CONTROL + 10 + kind_number(kind),
+        Control::Ask(kind) => PANEL_CONTROL + 20 + kind_number(kind),
     })
+}
+
+/// The place of a kind in the order of the panel's rows.
+fn kind_number(kind: crate::permission::Kind) -> u64 {
+    crate::permission::Kind::ALL
+        .iter()
+        .position(|candidate| *candidate == kind)
+        .unwrap_or(0) as u64
+}
+
+/// The kind with this place, if there is one.
+fn kind_at(number: u64) -> Option<crate::permission::Kind> {
+    crate::permission::Kind::ALL
+        .get(usize::try_from(number).ok()?)
+        .copied()
 }
 
 /// The control of the panel that a node stands for, if it is one.
@@ -214,6 +263,8 @@ pub fn control_of(node: NodeId) -> Option<Control> {
         4 => Some(Control::Back),
         5 => Some(Control::CopyList),
         6 => Some(Control::UpdateList),
+        number @ 10..=19 => kind_at(number - 10).map(Control::Remove),
+        number @ 20..=29 => kind_at(number - 20).map(Control::Ask),
         _ => None,
     }
 }
@@ -233,6 +284,15 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if node == PANEL_HEADING {
         return Some(Focus::Heading);
+    }
+    if node == BLOCKED {
+        return Some(Focus::Blocked);
+    }
+    if node == QUESTION_SENTENCE {
+        return Some(Focus::Question(QuestionStop::Sentence));
+    }
+    if let Some(answer) = answer_of(node) {
+        return Some(Focus::Question(QuestionStop::Answer(answer)));
     }
     if let Some(control) = control_of(node) {
         return Some(Focus::Panel(control));
@@ -313,6 +373,12 @@ pub enum Part {
     /// The line under the toolbar, and its button with this number.
     Line,
     LineButton(usize),
+    /// The question that a site's request brought up, its sentence and one of its answers, and
+    /// the label that stands beside the site button while it is open or after a blocked request.
+    Question,
+    QuestionSentence,
+    QuestionAnswer(Answer),
+    Blocked,
     /// The page of ours for a failed load, and its button with this number.
     Ours,
     OursButton(usize),
@@ -413,6 +479,12 @@ pub struct State {
     pub page_tree: Option<PageTree>,
     /// The settings page, while a tab shows it.
     pub settings: Option<SettingsTree>,
+    /// The question that a site's request brought up, while it is open and its tab is shown
+    /// (`permission/question.rs`).
+    pub question: Option<Question>,
+    /// The label that stands beside the site button after a blocked request that followed a
+    /// click or key press: "Location blocked" (rule PA6). Not while a question is open.
+    pub blocked: Option<String>,
 }
 
 impl State {
@@ -484,6 +556,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.panel.is_some() {
         window_children.push(PANEL);
     }
+    if state.question.is_some() {
+        window_children.push(QUESTION);
+    }
     window.set_children(window_children);
     let mut nodes = vec![(WINDOW, window)];
 
@@ -521,7 +596,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     let toolbar_children: Vec<NodeId> = BUTTONS
         .into_iter()
         .filter_map(button_node)
-        .chain([SITE_BUTTON, ADDRESS])
+        .chain([SITE_BUTTON])
+        .chain(state.blocked.is_some().then_some(BLOCKED))
+        .chain([ADDRESS])
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
@@ -647,6 +724,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if let Some(panel) = &state.panel {
         panel_nodes(panel, layout, &mut nodes);
     }
+    question_nodes(state, layout, &mut nodes);
     notice_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);
 
@@ -816,6 +894,68 @@ fn settings_item_node(item: &SettingsItem) -> Node {
         },
         SettingsKind::Dialog => named(Role::Dialog),
         SettingsKind::Group => named(Role::Group),
+    }
+}
+
+/// The nodes of the question that a site's request brought up, and of the label that stands beside
+/// the site button after a blocked request (section 12 of
+/// `docs/design/ux/permission-prompts.md`, rules PS1 to PS3 and PS6).
+///
+/// The question is a dialog that is not modal, named by its label, described by its sentence and
+/// its last line. An alert inside it says the sentence and how to reach it when it opens, and the
+/// keyboard does not move (rule PS1). The sentence is a group that can hold the keyboard (rule PK3).
+/// Each answer is a button named by the word that is drawn, whose description is what it remembers
+/// (rule PS3). The label after a blocked request is a button.
+fn question_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    if let Some(question) = &state.question {
+        let mut dialog = Node::new(Role::Dialog);
+        dialog.set_label(question.label);
+        dialog.set_description(question.description());
+        set_bounds(&mut dialog, layout, Part::Question);
+        let mut children = vec![QUESTION_ALERT, QUESTION_SENTENCE];
+
+        let mut alert = Node::new(Role::Alert);
+        alert.set_label(question.said_when_opened());
+        alert.set_live(Live::Assertive);
+        set_bounds(&mut alert, layout, Part::Question);
+        nodes.push((QUESTION_ALERT, alert));
+
+        let mut sentence = Node::new(Role::Group);
+        sentence.set_label(question.sentence().to_owned());
+        sentence.add_action(Action::Focus);
+        set_bounds(&mut sentence, layout, Part::QuestionSentence);
+        nodes.push((QUESTION_SENTENCE, sentence));
+
+        for (index, line) in question.lines.iter().enumerate().skip(1) {
+            let id = NodeId(QUESTION_TEXT + index as u64);
+            let mut text = Node::new(Role::Label);
+            text.set_value(line.clone());
+            set_bounds(&mut text, layout, Part::Question);
+            nodes.push((id, text));
+            children.push(id);
+        }
+        for answer in Answer::ALL {
+            let id = answer_node(answer);
+            let mut button = Node::new(Role::Button);
+            button.set_label(answer.words());
+            button.set_description(question.tip(answer));
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+            set_bounds(&mut button, layout, Part::QuestionAnswer(answer));
+            nodes.push((id, button));
+            children.push(id);
+        }
+        dialog.set_children(children);
+        nodes.push((QUESTION, dialog));
+    }
+    if let Some(label) = &state.blocked {
+        let mut button = Node::new(Role::Button);
+        button.set_label(label.clone());
+        button.set_description(strings_permission::OPENS_SITE_INFORMATION);
+        button.add_action(Action::Click);
+        button.add_action(Action::Focus);
+        set_bounds(&mut button, layout, Part::Blocked);
+        nodes.push((BLOCKED, button));
     }
 }
 
@@ -1369,6 +1509,8 @@ mod tests {
             focus: Focus::Page,
             page_tree: None,
             settings: None,
+            question: None,
+            blocked: None,
         }
     }
 
@@ -2371,6 +2513,7 @@ mod tests {
             Role::RadioButton => "RadioButton",
             Role::CheckBox => "CheckBox",
             Role::Dialog => "Window",
+            Role::Alert => "Text",
             other => panic!("no UI Automation type for {other:?} in this test"),
         }
     }
@@ -2455,6 +2598,8 @@ mod tests {
             focus: Focus::Page,
             page_tree: None,
             settings: Some(SettingsTree { items, keyboard }),
+            question: None,
+            blocked: None,
         }
     }
 
@@ -2473,6 +2618,126 @@ mod tests {
             text, expected,
             "the tree of the page of settings differs from preck/shell/uia-expected-settings-tree.txt; \
              this is what the tree says:\n{text}"
+        );
+    }
+
+    /// The window as the Windows run starts it for the question: a page of a server on the
+    /// loopback address, with a note in the profile that an allowance for the location was taken
+    /// back, and the question opened from the panel's row (`Show the question`).
+    fn question_state() -> State {
+        State {
+            title: "Question page - Preck".to_owned(),
+            tabs: vec!["Question page".to_owned()],
+            address: "http://127.0.0.1:8731/question.html".to_owned(),
+            site: crate::site_button::button(Connection::ThisComputer, Some(Blocking::On), 0),
+            question: Some(Question::new(
+                &[crate::permission::Kind::Notifications],
+                "127.0.0.1:8731",
+                false,
+                Some(8),
+            )),
+            focus: Focus::Question(QuestionStop::Sentence),
+            status: None,
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_question_is_a_dialog_with_its_alert_its_sentence_and_three_answers() {
+        // Section 12 of docs/design/ux/permission-prompts.md, as UI Automation reports it. What
+        // the Windows run compares with the window is preck/shell/uia-expected-question-tree.txt.
+        let update = build(&question_state(), &Layout::default());
+        let text = uia_lines(&update);
+        let expected = include_str!("../uia-expected-question-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the question differs from preck/shell/uia-expected-question-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+        let nodes: HashMap<NodeId, &Node> = update
+            .nodes
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect();
+        // Rule PS2: the question is a dialog, named by its label, described by the sentence and
+        // the last line.
+        let dialog = nodes[&QUESTION];
+        assert_eq!(dialog.role(), Role::Dialog);
+        assert_eq!(dialog.label(), Some("Show notifications?"));
+        assert_eq!(
+            dialog.description(),
+            Some(
+                "127.0.0.1:8731 wants to show you notifications. You can change your answer later, \
+                 in Site information."
+            )
+        );
+        // Rule PS1: the alert says the sentence and how to reach the question, and is announced.
+        let alert = nodes[&QUESTION_ALERT];
+        assert_eq!(alert.role(), Role::Alert);
+        assert_eq!(alert.live(), Some(Live::Assertive));
+        assert_eq!(
+            alert.label(),
+            Some("127.0.0.1:8731 wants to show you notifications. Press F6 to answer.")
+        );
+        // Rule PS3: each answer is named by the word drawn and described by what it remembers.
+        for (answer, tip) in [
+            (
+                Answer::Block,
+                "Refuses this now and on later visits, until you change it.",
+            ),
+            (
+                Answer::Once,
+                "Allows this in this tab, until you close the tab or leave 127.0.0.1:8731.",
+            ),
+            (
+                Answer::Always,
+                "Allows this now and on later visits. It is taken back if it is not used for 8 weeks.",
+            ),
+        ] {
+            let button = nodes[&answer_node(answer)];
+            assert_eq!(button.role(), Role::Button);
+            assert_eq!(button.label(), Some(answer.words()));
+            assert_eq!(button.description(), Some(tip));
+        }
+        // The keyboard is on the sentence, which is not a control (rule PK3), and the three
+        // answers are not marked as the one that answers (rule PQ11).
+        assert_eq!(update.focus, QUESTION_SENTENCE);
+        assert!(!nodes[&QUESTION_SENTENCE].supports_action(Action::Click));
+        for answer in Answer::ALL {
+            assert!(nodes[&answer_node(answer)].supports_action(Action::Click));
+            assert!(!nodes[&answer_node(answer)].is_selected().unwrap_or(false));
+        }
+    }
+
+    #[test]
+    fn the_label_after_a_blocked_request_is_a_button_beside_the_site_button() {
+        // Rule PS6 and the table of section 12: a button named by its words, described "Opens
+        // Site information.", between the site button and the address field.
+        let state = State {
+            blocked: Some("Location blocked".to_owned()),
+            ..state()
+        };
+        let update = build(&state, &Layout::default());
+        let text = uia_lines(&update);
+        let names: Vec<&str> = text.lines().map(str::trim).collect();
+        let site = names
+            .iter()
+            .position(|line| *line == "Button \"Site information\"")
+            .expect("the site button");
+        assert_eq!(names[site + 1], "Button \"Location blocked\"");
+        assert!(names[site + 2].starts_with("Edit \"Address\""));
+        let nodes: HashMap<NodeId, &Node> = update
+            .nodes
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect();
+        assert_eq!(
+            nodes[&BLOCKED].description(),
+            Some("Opens Site information.")
         );
     }
 

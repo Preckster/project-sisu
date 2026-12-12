@@ -626,6 +626,66 @@ jobs:
             'dump'
           )
 
+          # The question that a site's request brings up (docs/design/ux/permission-prompts.md,
+          # issue #322): a page of a small server on the loopback address, and a profile whose file
+          # says that an allowance for notifications was taken back. The panel of the site button
+          # then has the row "taken back after 8 weeks without use" with the button "Show the
+          # question", which opens the question with no page asking and no click, as a screen
+          # reader's user opens it (rule PL4). The question is a window named by its label, with
+          # its alert, its sentence (which has the keyboard) and its three answers, compared with
+          # the file; "Block" is then pressed through UI Automation, and the status says what
+          # was done.
+          $questionProfile = Join-Path $env:RUNNER_TEMP 'uia-question-profile'
+          New-Item -ItemType Directory -Force -Path $questionProfile | Out-Null
+          Set-Content -Path (Join-Path $questionProfile 'settings.json') -Encoding utf8 -Value '{"form":1,"mode":"user-friendly","lists":{"taken back":[{"host":"127.0.0.1:8731","what":"Show notifications","day":"2026-12-01"}]}}'
+          $pages = Join-Path $PWD 'preck\shell\tests\pages'
+          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8731', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          # A picture of the screen while the question is open, taken by a job of its own at three
+          # moments (the question stays open for a quarter of a minute after the comparison). It
+          # is for people to look at, and the step does not depend on it.
+          $shotJob = Start-Job -ScriptBlock {
+            param($folder)
+            Start-Sleep -Seconds 20
+            foreach ($n in 1, 2, 3) {
+              try {
+                Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+                $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+                $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+                $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+                $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $bitmap.Save((Join-Path $folder "preck-question-screen-$n.png"))
+                $graphics.Dispose(); $bitmap.Dispose()
+              } catch { "no picture $n`: $_" }
+              Start-Sleep -Seconds 5
+            }
+          } -ArgumentList $env:RUNNER_TEMP
+          try {
+            Start-Sleep -Seconds 2
+            Read-Window 'question' @('--profile', $questionProfile, 'http://127.0.0.1:8731/question.html') @(
+              'expect', 'Button', 'Site information',
+              'expect', 'Edit', 'Address',
+              'sleep', '3000',
+              'expand', 'Site information', 'sleep', '1500',
+              'expect', 'Button', 'Show the question: Show notifications',
+              'invoke', 'Show the question: Show notifications', 'sleep', '1500',
+              'expect', 'Window', 'Show notifications?',
+              'expect', 'Button', 'Block',
+              'expect', 'Button', 'Allow this time',
+              'expect', 'Button', 'Always allow',
+              'expect-focused', 'Group', '127.0.0.1:8731 wants to show you notifications.',
+              'check-tree', 'preck\shell\uia-expected-question-tree.txt',
+              'sleep', '15000',
+              'invoke', 'Block', 'sleep', '1500',
+              'expect', 'Text', 'Blocked for 127.0.0.1:8731: Show notifications.',
+              'dump'
+            )
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            Wait-Job $shotJob -Timeout 30 | Out-Null
+            Receive-Job $shotJob -ErrorAction SilentlyContinue
+            Remove-Job $shotJob -Force -ErrorAction SilentlyContinue
+          }
+
           $left = @(Get-Process -Name preck-shell, servoshell -ErrorAction SilentlyContinue)
           if ($left.Count -gt 0) {
             $left | Stop-Process -Force
@@ -638,6 +698,15 @@ jobs:
             throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If a control of the window was changed on purpose, change preck/shell/uia-expected-tree.txt in the same pull request. A line that says expect-focused means that the tree and the window disagree about where the keyboard is, and one that says forbid means that a password or a hidden text has reached UI Automation: see docs/checks.md.'
           }
           if (@($script:codes.Values | Where-Object { $_ -ne 0 }).Count -gt 0) { throw "uia-dump ended with a code other than 0 or 1 (see above)" }
+
+      - name: Keep the pictures of the question (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-question-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-question-screen-*.png
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}

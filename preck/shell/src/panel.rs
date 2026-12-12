@@ -20,9 +20,11 @@
 //! kind of storage, rule SD2), "Settings for all sites" and "Open settings" (#79).
 
 use crate::counter::{BlockedList, kind_word};
+use crate::permission::{Kind, RowFacts};
 use crate::site::{Connection, Site};
 use crate::site_button::{Blocking, Waiting, count_row};
 use crate::strings;
+use crate::strings::permission as permission_words;
 
 /// A control of the panel, as the keyboard goes through them and as a press names them.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -45,6 +47,12 @@ pub enum Control {
     UpdateList,
     /// The row of the site with this number in the list: opens and closes its addresses.
     Site(usize),
+    /// "Remove" in the row of a kind that has an answer (rule PL3 of
+    /// `docs/design/ux/permission-prompts.md`): the answer is forgotten for this host.
+    Remove(Kind),
+    /// "Show the question" in the row of a kind that was asked and not answered, or whose
+    /// allowance was taken back (rule PL4).
+    Ask(Kind),
 }
 
 impl Control {
@@ -60,6 +68,8 @@ impl Control {
             Control::CopyList => "panel-copy-list".to_owned(),
             Control::UpdateList => "panel-update-list".to_owned(),
             Control::Site(index) => format!("panel-site-{index}"),
+            Control::Remove(kind) => format!("panel-remove-{}", kind.id()),
+            Control::Ask(kind) => format!("panel-ask-{}", kind.id()),
         }
     }
 }
@@ -208,6 +218,48 @@ impl Panel {
             description,
             sections,
         }
+    }
+
+    /// The same panel with the rows of section 8 of `docs/design/ux/permission-prompts.md` in
+    /// its section "What this site may do": one for each kind that has something to say, in the
+    /// fixed order of the rows, each with what it is about, its state in words and one button
+    /// (rules PL1 to PL4). With none, the section keeps the line that says that the site has to ask
+    /// first. A panel that has no such section (a page that is not from a site) is left as it is.
+    pub fn with_permissions(mut self, rows: &[RowFacts], weeks: u32) -> Panel {
+        if self.view != View::Main {
+            return self;
+        }
+        let Some(section) = self
+            .sections
+            .iter_mut()
+            .find(|section| section.name == strings::SECTION_MAY_DO)
+        else {
+            return self;
+        };
+        if rows.is_empty() {
+            return self;
+        }
+        section.rows = vec![Row::Title(strings::SECTION_MAY_DO.to_owned())];
+        for row in rows {
+            let (what, state) = row.texts(weeks);
+            let line = format!("{what}: {state}");
+            let control = match row.state {
+                crate::permission::RowState::InUse |
+                crate::permission::RowState::Remembered(_) => Control::Remove(row.kind),
+                crate::permission::RowState::Asked | crate::permission::RowState::TakenBack => {
+                    Control::Ask(row.kind)
+                },
+            };
+            section.rows.push(Row::Button {
+                control,
+                beside: Some(line.clone()),
+                label: row.button().to_owned(),
+                name: permission_words::button_name(row.button(), &what),
+                description: Some(line),
+                expanded: None,
+            });
+        }
+        self
     }
 
     fn blocking_section(facts: &Facts<'_>, blocking: Blocking) -> Section {

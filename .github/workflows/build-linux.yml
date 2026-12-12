@@ -336,6 +336,16 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test failure_pages
 
+      # The page test of permission questions (issue #322, docs/checks.md): a page asks for
+      # notifications from a server on the loopback address, with no click first and refused, then
+      # after a click and with the question; each of the three answers is kept as it should be,
+      # also after the window is started again from the same profile folder. It needs no display.
+      - name: Permission questions on a page that asks for notifications (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test permission_page
+
       # The page test of the site button (issue #278, docs/checks.md): a page with a tracker is
       # loaded in the engine from a server on the loopback address; the count is shown, the
       # switch turns blocking off and the tracker loads, the site is in the list, and the switch
