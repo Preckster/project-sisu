@@ -93,7 +93,10 @@ jobs:
       # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
       # which the runner does not have and does not need: it has all three.
       # So the Rust toolchain and GStreamer are installed here, by the same
-      # commands that bootstrap runs for them.
+      # commands that bootstrap runs for them. GStreamer is for the unit tests
+      # only (`.\mach test-unit` builds and runs the engine's GStreamer back end).
+      # The programs are built without it, with `--media-stack dummy`, and so is
+      # the download (issues #191 and #269).
       - name: Show the tools that the runner provides
         run: |
           clang-cl --version
@@ -140,12 +143,16 @@ jobs:
           cargo install --path support/crown --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo install crown failed' }
 
-      - name: Build (.\mach build)
+      # The programs are built without GStreamer (`--media-stack dummy`, issue #269), the way a
+      # published build is: what the download offers is what was tested. `.\mach build` copies
+      # the GStreamer DLLs next to the programs unless it is given this flag, so every
+      # `.\mach build` of this job has it.
+      - name: Build (.\mach build --media-stack dummy)
         id: build
         env:
           RUSTFLAGS: -D warnings
         run: |
-          .\mach build --use-crown --locked
+          .\mach build --media-stack dummy --use-crown --locked
           if ($LASTEXITCODE -ne 0) { throw 'mach build failed' }
 
       # A content process is servoshell.exe started with --content-process, and it is to run
@@ -185,13 +192,13 @@ jobs:
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
 
-      - name: Build the headless test program (.\mach build -p preck-headless)
+      - name: Build the headless test program (.\mach build --media-stack dummy -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
-          .\mach build --use-crown --locked -p preck-headless
+          .\mach build --media-stack dummy --use-crown --locked -p preck-headless
           if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-headless failed' }
 
       # The headless smoke test of issue #5 (docs/headless.md). Page content
@@ -222,16 +229,27 @@ jobs:
           target\debug\preck-headless.exe smoke --sandbox
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox failed' }
 
+      # Issue #269: the engine that was just built is the one without GStreamer. The page of
+      # docs/media-probe asks it what it can play, and the script compares the answers with the
+      # file next to the page: `canPlayType` gives "" for every type. The same script runs again
+      # on the collected copy of the download, below.
+      - name: Media probe (etc\ci\check-media-probe.ps1)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          .\etc\ci\check-media-probe.ps1 -Headless target\debug\preck-headless.exe
+          if (-not $?) { throw 'The media probe failed' }
+
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
-      # fails on that second build, so it is built without crown.
-      - name: Build the browser window (.\mach build -p preck-shell)
+      # fails on that second build, so it is built without crown. Without GStreamer: the window's
+      # `media-gstreamer` feature is off unless it is asked for (docs/building.md).
+      - name: Build the browser window (.\mach build --media-stack dummy -p preck-shell)
         id: build-shell
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
-          .\mach build --locked -p preck-shell
+          .\mach build --media-stack dummy --locked -p preck-shell
           if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell failed' }
 
       - name: Self-check of the browser window (preck-shell --check)
@@ -493,11 +511,13 @@ jobs:
           To test with a screen reader: servoshell.exe --pref accessibility_enabled=true
           How to run both, and what is known not to work: docs/shell.md in the repository.
 
+          These programs are built without GStreamer: they play no audio or video.
+
           Licences: the programs are under the Mozilla Public Licence 2.0 (LICENSE). SOURCE.txt
           says which commit they were built from and where its source is. The DLLs are other
-          people's libraries, including GStreamer's (GNU Lesser General Public Licence); the
-          folder licences has the licence text of each, and licences\index.txt says which DLLs it
-          covers and where the source of each library is.
+          people's libraries (ANGLE and Microsoft's Visual C++ runtime); the folder licences has
+          the licence text of each, and licences\index.txt says which DLLs it covers and where
+          the source of each library is.
           "@ | Set-Content -Encoding utf8 "$stage\README.txt"
 
       # The programs are run from the collected copy, in another directory and with a PATH that
@@ -533,6 +553,15 @@ jobs:
           Invoke-Collected 'servoshell.exe' @('-f', $page)
           Invoke-Collected 'preck-shell.exe' @('--check')
           if ($failed.Count -gt 0) { throw ($failed -join '; ') }
+
+      # Issue #269: the same probe, with the engine of the collected copy and the same bare PATH.
+      - name: Media probe on the collected copy (etc\ci\check-media-probe.ps1)
+        if: ${{ success() && env.PUBLISH == 'true' }}
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
+          $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+          .\etc\ci\check-media-probe.ps1 -Headless (Join-Path $PWD 'target\debug\preck-headless.exe') -Servoshell "$stage\servoshell.exe"
+          if (-not $?) { throw 'The media probe failed' }
 
       - name: Upload the programs (kept for 30 days)
         id: upload

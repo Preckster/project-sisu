@@ -199,7 +199,7 @@ Our tree differs from `5118b4a` only in documents, one data file, the workflow f
 
 The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.github/workflows/build-windows.yml)) first passed on 9 December 2026, on pull request #30, and it runs on every pull request. On the runner (4 processor cores, 16 GB of memory):
 
-- **The debug profile builds on Windows.** The job runs `.\mach build --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile, which is what this page uses on Linux. It ends without a warning in our crates. (The jobs ask for line tables only instead of full debugging information, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: see checks.md.) A release build (`--release`) also built, once, in 23 min 44 s.
+- **The debug profile builds on Windows.** The job runs `.\mach build --media-stack dummy --use-crown --locked` (without GStreamer since issue #269; [Building with GStreamer](#building-with-gstreamer)) with `RUSTFLAGS=-D warnings`, in the debug profile, which is what this page uses on Linux. It ends without a warning in our crates. (The jobs ask for line tables only instead of full debugging information, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: see checks.md.) A release build (`--release`) also built, once, in 23 min 44 s.
 - **What it ran.** `.\mach smoketest` (Servo's, passes), `preck-headless smoke` (the headless smoke test of [headless.md](headless.md), six checks, all pass, so the headless program works on Windows as well as on Linux), and `.\mach test-unit`: 1,109 tests run and pass, one skipped by the settings in `.config/nextest.toml`.
 - **Build time.** 8 min 20 s to 18 min 9 s for the debug build on the runner (six measurements, over several configurations and several runners), and 31 min 40 s for the whole job at its last measurement, which includes fetching the crates and GStreamer (3 min) and building and running the unit tests (11 min). Details are in checks.md.
 - **Memory.** This is the tight figure: the job has come close to the 16 GiB the runner has. Four runs measured the lowest memory available, sampled every five seconds (run ids in checks.md): 4,077, 3,031, 4,557 and, on the final head of pull request #30, **748 MiB** of 16,379 MiB, which is about 15.3 GiB in use (15,631 MiB, about 95%). All four passed, but the margin is about 0.7 GiB at worst, and between runs it varied by a factor of six. (Windows counts the file cache it can give back as available, so the real squeeze is a little worse than the figure suggests.) If a run fails for lack of memory, checks.md proposes `.\mach build -j 3`, `CARGO_BUILD_JOBS=3` for the tests, and then `CARGO_PROFILE_DEV_DEBUG=0`; none of those has been tried.
@@ -239,6 +239,25 @@ The `Dependencies` check runs the second command on every pull request ([checks.
 **The tag in the page.** The template's opening paragraph has a place for the tag or commit that the source is at. In the pages that are checked in it says "named in the release that holds this build". A release build puts its tag there before it compiles, with `python3 etc/ci/licence_pages.py fill <tag>`, which needs no `cargo-about`; `docs/releasing.md` has the step.
 
 **A package with no licence text of its own.** A package whose published files hold no licence file (the `iced_*` packages that preck-shell is built from are examples) would get the licence's standard wording with a blank for the copyright notice. `about.toml` has an entry for each, which takes the text from the package's repository, at the commit named in the package, and checks it against a SHA-256 sum. Add an entry in the same way when a page shows `<year> <copyright holders>` for a package whose licence needs the notice.
+
+## Building with GStreamer
+
+**A published build has no GStreamer.** The download and the release zip are built with `--media-stack dummy`, as decided on issue #191 ([licences-native.md](licences-native.md#4-gstreamer-the-decision) says why). The engine then has its dummy media back end: `<audio>` and `<video>` elements play nothing, and `canPlayType` answers `""` for every type. Build with GStreamer only to test media on your own machine, and do not hand such a build to anyone: GStreamer is under the LGPL, and a copy that carries it asks for what that page lists.
+
+| Program | Without GStreamer | With GStreamer, for local media testing |
+| --- | --- | --- |
+| `servoshell` | `./mach build --media-stack dummy` | `./mach build` (GStreamer is Servo's default) |
+| `preck-shell` | `./mach build -p preck-shell` (GStreamer is off by default) | `./mach build -p preck-shell --features media-gstreamer` |
+
+On Windows the same commands begin with `.\mach`, and each of them needs `--media-stack dummy` for a build without GStreamer, because `.\mach build` otherwise looks for an installed GStreamer and copies its 86 DLLs beside the program (`.\mach build --media-stack dummy -p preck-shell`, as the automated checks do). A build with it needs `.\mach bootstrap-gstreamer` first, which downloads GStreamer 1.22.8 from Servo's `servo-build-deps` releases and asks for administrator rights. On Linux `./mach bootstrap` installs the system's GStreamer packages (step 6 above), and nothing is copied beside the program. For a build of one package (`-p`), `mach` hands the features named with `--features` to Cargo as they are (it does not add the engine's own features there, because the package may not have them).
+
+To see which one you have, load the probe page, which prints what the engine says about media:
+
+```sh
+target/debug/preck-headless load docs/media-probe/media-probe.html --text -
+```
+
+Without GStreamer every `canPlayType` line ends in `""`, and the output is the file `docs/media-probe/media-probe.expected.txt`; the checks compare it with that file. With it, most types answer `"probably"` or `"maybe"`: in the team's build container (Debian 13, GStreamer 1.26 from the system, 11 December 2026) eleven answered `"probably"`, four (`audio/mpeg`, `audio/wav`, `audio/flac` and the HLS list) `"maybe"`, and H.265 `""`. `MediaSource`, `MediaKeySystemAccess`, `VideoDecoder` and `RTCPeerConnection` are not defined either way.
 
 ## Sources
 
