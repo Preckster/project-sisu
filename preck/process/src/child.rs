@@ -60,7 +60,9 @@ pub fn enter<P: Payload>(token: String) -> io::Result<Bootstrap<P>> {
 ///
 /// On Windows the child makes no channel here (issue #271): the launcher made the one on which
 /// the child is told things, and the child inherited its receiving end. So this works under a
-/// token that can make no pipe with a name and open none.
+/// token that can make no pipe with a name and open none. A channel that the child makes later
+/// it asks the first process for (issue #272); the start needs none, and the probe of the
+/// Windows lockdown requires that a child has asked for none when it enters its lockdown.
 pub fn enter_with<P: Payload>(
     token: String,
     lockdown: Option<&dyn Lockdown>,

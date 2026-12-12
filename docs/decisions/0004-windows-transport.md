@@ -11,7 +11,7 @@
 - **Issue:** [#91](https://github.com/Preckster/project-sisu/issues/91)
 - **Builds on:** [the process split](../design/process-split.md), section 4 (gap G8) and section 6 (step 7); [the process launcher](../design/process-launch.md); [0003](0003-boa-and-wasmtime.md), whose way of carrying a fork is used again here
 - **Used by:** #96 (the Windows lockdown)
-- **Changed by:** [#243](https://github.com/Preckster/project-sisu/issues/243): the fork's topic `large-send`, and a limit that the launcher sets ([section 8](#8-a-large-message-whose-receiver-is-gone))
+- **Changed by:** [#243](https://github.com/Preckster/project-sisu/issues/243): the fork's topic `large-send`, and a limit that the launcher sets ([section 8](#8-a-large-message-whose-receiver-is-gone)); [#271](https://github.com/Preckster/project-sisu/issues/271): the topic `receiver-handle`, and a third handle that a child inherits ([section 3](#in-preckprocess-the-first-channel-is-inherited)); [#272](https://github.com/Preckster/project-sisu/issues/272): the topic `child-channel`, by which a child asks the first process for every channel that it makes ([section 9](#9-a-child-asks-the-first-process-for-its-channels))
 
 A content process is to run with almost no permissions. On Windows, the crate that carries every message between the engine's processes, `ipc-channel`, needs each process to be able to open another one, with a right that amounts to full control of it. This record says what is done about that, what else could have been done, and what the choice costs.
 
@@ -23,6 +23,7 @@ A content process is to run with almost no permissions. On Windows, the crate th
 - **A test token, not a lockdown.** With `--sandbox`, a content process on Windows now runs at low integrity, and the first process labels itself so that a process of a lower level cannot open it with any right. It is there so that a test can show the transport working without a handle to the first process. The lockdown itself is #96.
 - **A check keeps it so.** `etc/ci/check_no_openprocess.py`, a step of the `Dependencies` check, fails when the word `OpenProcess` appears in the source of the workspace or of a crate it depends on for Windows, outside a short list of places with a reason each.
 - **The fault that this record was merged with is fixed (#243).** A thread that sent a large message to a process that ended before taking it could stay in `send` for ever, because the first process itself held the handle that kept the message's channel open. With the fork's topic `large-send`, that `send` returns an error within about a tenth of a second of the receiver's end, and a process can set a limit for a receiver that is there and takes nothing, which the launcher sets to 30 seconds in a process that starts children. [Section 8](#8-a-large-message-whose-receiver-is-gone) says how, what was measured, and what is still open.
+- **Since #272 a child makes no pipe of its own for a channel.** `ipc-channel` makes a channel by making a pipe with a name and opening it by that name, and the tokens of the Windows lockdown refuse that. A child now asks the first process, over the same control pipe, for every channel that it makes; the first process makes the pipe, puts both ends into the child, and keeps neither. [Section 9](#9-a-child-asks-the-first-process-for-its-channels).
 - **Nothing is offered to, asked of or reported to the ipc-channel project.** Whether that ever changes is the owner's decision, as in [0003](0003-boa-and-wasmtime.md#what-is-offered-upstream).
 
 ## 1. The problem
@@ -117,8 +118,10 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
   | `lock` | Adds a `Cargo.lock`, so that the fork's tests build the same crates every time they run in our checks ([section 5](#5-what-the-fork-costs)). It has no effect on this workspace, which has its own. |
   | `broker-handles` | [Section 3](#in-the-fork-tickets). Windows only. |
   | `large-send` | [Section 8](#8-a-large-message-whose-receiver-is-gone), from #243. Windows only. |
+  | `receiver-handle` | A receiving end can be a handle that a child inherits, as a sending end could ([section 3](#in-preckprocess-the-first-channel-is-inherited)), from #271. Windows only. |
+  | `child-channel` | [Section 9](#9-a-child-asks-the-first-process-for-its-channels), from #272. Windows only. |
 
-- **The pin** in the root `Cargo.toml` is the full id of the commit of the newest topic: since #243 the second commit of `large-send`, `ddc6922d83a100defb8473da00fa5d9332d53da9`; before, that of `broker-handles`, `4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321`. `deny.toml` allows that one address as a Git source, beside those of our other forks.
+- **The pin** in the root `Cargo.toml` is the full id of the commit of the newest topic: since #272 that of `child-channel`, `dd1cb11512b88b3834ffc2491c3ad34d975176ee`; before, that of `receiver-handle` (#271), `ac5d645e176e1ffd6a8ec59ca6503c955cc754e8`, the second commit of `large-send` (#243), `ddc6922d83a100defb8473da00fa5d9332d53da9`, and that of `broker-handles`, `4db1d3d7d6cf6491d2ad84bd47eb0bd035c7c321`. `deny.toml` allows that one address as a Git source, beside those of our other forks.
 - **A change to the fork** goes through a pull request in the fork, and then a pull request here moves the pin and does nothing else ([0003, section 4](0003-boa-and-wasmtime.md#4-who-may-move-a-pin-and-how)). For this fork the evidence of a move is: the pull request in the fork; the fork's tests passing on Linux, and on Windows in our `Windows build and test` check; and the smoke test with `--sandbox` passing there. The pull request of #243 moved the pin and, in the same change, made the launcher use what the pin brought (the limit of [section 8](#8-a-large-message-whose-receiver-is-gone), and a test through the launcher): the two are one fix, and the pull request says so.
 - **Why 0.23.1 and not 0.23.2.** The ipc-channel project published 0.23.2 on 5 December 2026. This tree had 0.23.1, and nobody moves a pin in passing. Moving to 0.23.2 is a change of its own: a branch `preck-0.23.2`, the topics applied again, and a pull request here.
 
@@ -141,7 +144,7 @@ Everything that [0003](0003-boa-and-wasmtime.md#2-boa) says about how the fork o
 - **Because of that, a large message to a process that had ended could block its sender for ever. Since #243 it does not.** When this record was merged, the reading end of a large message's channel waited in the first process's table, and a receiver that ended first left the thread that sent in `send`. It was seen on a runner and not only reasoned: in a version of the fork that was broken on purpose, so that a child could not take its handles, the test in which the first process sends that child 300,000 bytes did not end in 200 seconds, and the same broken version with a small message in place of the large one failed after the 60 seconds that the test waits. [Section 8](#8-a-large-message-whose-receiver-is-gone) has the cause, the change, how 0.23.1 compares, and what is left: above all, that a channel end inside a message which was sent and never received still stays open, so that whoever waits at its other end waits for ever. That belongs with what happens when a content process dies (G11 of [process-split.md](../design/process-split.md)).
 - **The first process does not look at what kind of object a child deposits.**
 - **Only a first process and its children pass handles.** A process that was not started through the launcher can still exchange messages without handles with any of them. Nothing in the engine starts a process any other way.
-- **A channel is still a named pipe underneath**, made and connected at once by the process that calls `ipc::channel()`. A content process makes channels of its own, so #96 has to allow that or move it to the first process.
+- **A channel is still a named pipe underneath**, made and connected at once by the process that calls `ipc::channel()`. A content process makes channels of its own, so #96 has to allow that or move it to the first process. (It was moved, in issue #272: [section 9](#9-a-child-asks-the-first-process-for-its-channels). A channel is still a named pipe; it is the first process that makes it.)
 - **A child inherits every handle of the first process that is inheritable at the moment it starts**, not only the two it is meant to get. Rust's standard library makes its own handles non-inheritable, and the launcher marks the two for one start at a time; a library that makes inheritable handles of its own would leak them into every child. Giving a child an exact list needs a call that Rust's `Command` does not offer in a stable release. This is for #96 as well.
 - **The first process still trusts the framing of a message from a content process**: its lengths, and the size of a large message. The ipc-channel project has an open report about that on Linux.[4] It is not this gap and is not changed here.
 
@@ -234,6 +237,41 @@ The launcher's test was shown to fail in the same run: against a copy of the pin
 - **A channel whose buffer is full of unread messages makes every `send` to it wait,** large or small, as on the other systems: about 68 KiB of messages that the receiver has not taken. The limit does not cover that wait. Nor does it cover the question at each step when another thread is in such a wait on the same channel: the sending ends of a channel are opened for one operation at a time, so the question waits behind that write (reasoned from how Windows treats such a handle, not measured). Both end when the receiver ends.
 - **The limit is one number for the whole process,** not one for each channel or each child.
 - **Nothing ends a content process that hangs.** After 30 seconds its large message is given up; the process is still there (G11).
+
+## 9. A child asks the first process for its channels
+
+Added by issue #272. Windows only; the fork's topic `child-channel`.
+
+### What was in the way
+
+`ipc-channel` makes a channel in the process that asks for it, in two steps: it makes a pipe with a name (`\\.\pipe\rust-ipc-` and a random number), and opens that pipe by the name to get the other end. Under the tokens that the lockdown of issue #96 is to use, Windows refuses one step or the other: the probe's child, started alone, is refused a channel under every token but the plainest one ([sections 5.1 and 5.4 of the design note](../design/process-lockdown-windows.md#54-the-transport-under-each-token)). A content process of the engine makes channels as soon as it has started, and under the token of the design that was the first thing that ended it ([section 5.7](../design/process-lockdown-windows.md#57-the-engine-under-the-pieces)). Issue #271 took the channel of the start itself out of the child; this takes the rest.
+
+### What the fork does now
+
+- **A child asks.** `platform::channel()`, which is what `ipc::channel()` and `ipc::bytes_channel()` call, begins with three lines: in a process that has a control pipe, which is a child that the first process started ([section 3](#in-the-fork-tickets)), it sends a request over that pipe and gets the numbers of two handles back. The channel for the data of a large message ([section 8](#8-a-large-message-whose-receiver-is-gone)) is asked for in the same way, as a second kind, because its sending end is opened otherwise.
+- **The first process makes the pipe, moves both ends into the child, and keeps neither.** It makes the channel as it makes its own, and moves each end with `DuplicateHandle` and the flag that closes the handle where it came from, with the handle to the child that it has had since it started the child. So the two handles in the child are the only ones, and the channel closes when the last holder of an end lets go, as a channel that the child had made would. Nothing calls `OpenProcess`.
+- **Every channel of a child is asked for,** also under a token that would allow the name. There is then one way, and it is the one that the checks run under the tokens that are turned on today, which do allow the name.
+- **A first process, and a program with one process, make their channels as before.**
+- **Each process counts** the channels that it made itself, those that it asked for, and those that it made for its children (`platform::broker::channel_counts`). The probe of the Windows lockdown reads the first two in the child.
+
+No process gets a new right by this. What a child gets is two handles to a pipe that only it holds, which under the test token of issue #91 it could have made itself.
+
+### In `preck/process`
+
+Nothing but the pin: the launcher serves a child's control pipe from the moment the child exists, and a channel is one more kind of request on it. The crate's tests and the probe changed, and are what shows the change.
+
+### What it costs, and what was measured
+
+One request and one answer on the control pipe for each channel that a child makes. [Section 5.12 of the design note](../design/process-lockdown-windows.md#512-a-childs-channels-since-272) has what was measured, made from the log of its run: what a channel costs a child beside one that the first process makes itself, how many channels a content process of the engine asked for, the probe under each token, the engine under them, and the broken versions that each test was shown to fail on.
+
+Issue #272 asked whether the first process should hand a child a stock of ready channels, if a request for each is too costly. The count says that it need not, and there is no stock: [the same section](../design/process-lockdown-windows.md#what-a-channel-costs-and-how-many-there-are).
+
+### What it does not do
+
+- **Nothing limits how many channels a child asks for,** beyond 64 in one request (a child asks for one at a time). Both ends go into the child, so the handles count against the child; the pipes are objects that the first process made, and each lasts until the child closes its ends or ends.
+- **A one-shot server is still a pipe that the process makes by name,** and so is the control pipe that a process makes for a child of its own. A search of the engine's code (`components`, `ports`) finds no one-shot server, and `preck/process` uses one on the other systems only; a control pipe is made by the launcher alone. A child of a child is not thought of.
+- **A child with no first process** (a control pipe that is broken, a first process that has ended) gets an error for a channel, where before it got a channel. `ipc::channel()` could always return an error; code that unwraps it ends the process. What the engine's content process does then was not tried.
+- **The request is one more thing that a child can send the first process.** A request for a kind of channel that does not exist, or whose count does not fit its bytes, is treated as bytes that are no request were before: the first process stops serving that child's control pipe. A request for more than 64 channels is answered with an error, and the next request is served. The fork's tests require both.
 
 ## Rejected in the design of the chosen option
 
