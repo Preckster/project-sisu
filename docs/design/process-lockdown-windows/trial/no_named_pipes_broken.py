@@ -366,8 +366,15 @@ def probe(fork: pathlib.Path) -> int:
                 )
             shown = f"lines about: {', '.join(about) or 'nothing'}"
         else:
-            failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED$", out, re.MULTILINE)))
-            failed = [test.rsplit("::", 1)[-1] for test in failed]
+            # With `--nocapture` what a test prints stands between its name and how it ended, so the tests
+            # that failed are read from the list that the test program prints at the end.
+            failed = []
+            if "\nfailures:\n" in out:
+                for line in out.rsplit("\nfailures:\n", 1)[1].splitlines():
+                    if not line.strip():
+                        break
+                    failed.append(line.strip().rsplit("::", 1)[-1])
+            failed.sort()
             if not expected:
                 as_expected = ended == "exit 0" and not failed
             else:

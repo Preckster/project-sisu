@@ -14,7 +14,9 @@
 //!   child's end of each is a handle that the child inherits, and the three numbers are what
 //!   follows `--content-process` on its command line. The child looks up no name, opens
 //!   nothing and makes no channel, so it can be started under a token that may do none of
-//!   these.
+//!   these. The control pipe is also how the child gets every channel that it makes later
+//!   (issue #272): it asks, and the first process makes the channel and puts both ends into
+//!   the child.
 //! * **Elsewhere** it is a meeting point with a name, as before: the launcher makes a one-shot
 //!   server, the child connects to the name on its command line, makes the channel on which it
 //!   is to be told things, and sends that channel's sending end in its first message.

@@ -23,6 +23,12 @@
 //!   and the handles that it sends and receives afterwards pass through the process that
 //!   started it (issue #91, the same record). The module `first_channel` is where the systems
 //!   differ.
+//! * On Windows a child also asks the process that started it for every channel that it makes
+//!   afterwards (issue #272): `ipc-channel` makes a channel by making a pipe with a name and
+//!   opening it by that name, which a child under the tokens of the Windows lockdown may not
+//!   do. That is in our fork of `ipc-channel` and needs nothing from a caller of this crate;
+//!   the launcher serves the requests from the moment the child exists, on the control pipe
+//!   that the child inherits.
 //!
 //! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
 //!
