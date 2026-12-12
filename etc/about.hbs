@@ -41,8 +41,13 @@
             <h1>Third Party Licenses</h1>
             <p>
                 This build has been made available by Preck.Dev.
+                <!-- if-package servo -->
                 It is built on the <a href="https://servo.org/">Servo</a> engine, which is the work of the Servo project and its contributors.
                 It is not a product of the Servo project.
+                <!-- else -->
+                This program starts the <a href="https://servo.org/">Servo</a> engine as a separate program and does not contain it. The engine has its own list of licences.
+                The engine is the work of the Servo project and its contributors; this program is not a product of the Servo project.
+                <!-- end-if -->
                 Its source code is licensed under the <a href="https://www.mozilla.org/en-US/MPL/2.0/">Mozilla Public License Version 2.0 (MPL)</a>
                 and is at <a href="https://github.com/Preckster/project-sisu">https://github.com/Preckster/project-sisu</a>,
                 at the tag or commit PLACEHOLDER: the tag or commit of this build.
@@ -54,8 +59,12 @@
         </div>
 
         <ul class="licenses-overview">
+            <!-- if-package freetype-sys -->
             <li><a href="#FTL">FTL</a></li>
+            <!-- end-if -->
+            <!-- if-package mozjs_sys aws-lc-sys mozangle libz-sys zstd-sys fontsan glslopt libsqlite3-sys tikv-jemalloc-sys freetype-sys -->
             <li><a href="#NATIVE">Libraries that are not Rust crates</a></li>
+            <!-- end-if -->
             {{#each overview}}
             <li><a href="#{{id}}">{{name}}</a></li>
             {{/each}}
@@ -63,6 +72,7 @@
 
         <h2>All license text:</h2>
         <ul class="licenses-list">
+            <!-- if-package freetype-sys -->
             <li class="license">
                 <h3 id="FTL">FTL</h3>
                 <pre class="license-text">
@@ -234,6 +244,8 @@ Legal Terms
     https://freetype.org
                 </pre>
             </li>
+            <!-- end-if -->
+            <!-- if-package mozjs_sys aws-lc-sys mozangle libz-sys zstd-sys fontsan glslopt libsqlite3-sys tikv-jemalloc-sys freetype-sys -->
             <li class="license">
                 <h3 id="NATIVE">Libraries that are not Rust crates</h3>
                 <p>
@@ -244,6 +256,7 @@ Legal Terms
                     which file and where its source is. The list of both kinds, with versions, is
                     <a href="https://github.com/Preckster/project-sisu/blob/dev/docs/licences-native.md">docs/licences-native.md</a>.
                 </p>
+                <!-- if-package mozjs_sys -->
                 <h4>SpiderMonkey's own libraries</h4>
                 <p>In every build, inside the JavaScript engine (<code>mozjs_sys</code> 153.8.0, whose own licence is the MPL 2.0 above).</p>
                 <h5>ICU 78.3, the International Components for Unicode (C++)</h5>
@@ -1014,6 +1027,8 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</pre>
+                <!-- end-if -->
+                <!-- if-package aws-lc-sys -->
                 <h4>AWS-LC</h4>
                 <p>In every build: the cryptography library of <code>aws-lc-sys</code> 0.47.0 (AWS-LC 5.12.0), which rustls uses. The Apache License 2.0 that this text refers to is the one listed above under Apache-2.0.</p>
                 <h5>AWS-LC and the code it contains</h5>
@@ -1333,6 +1348,8 @@ MIT No Attribution (MIT-0)
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. </pre>
+                <!-- end-if -->
+                <!-- if-package mozangle -->
                 <h4>ANGLE</h4>
                 <p>In every build: the shader translator and, on Windows, the two library files <code>libEGL.dll</code> and <code>libGLESv2.dll</code> (<code>mozangle</code> 0.7.1, from the ANGLE sources of Firefox 153.3.0 ESR).</p>
                 <h5>ANGLE</h5>
@@ -1368,6 +1385,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 // LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 // ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.</pre>
+                <!-- end-if -->
+                <!-- if-package libz-sys -->
                 <h4>zlib</h4>
                 <p>In every build: <code>libz-sys</code> 1.1.33 compiles zlib into the program where the system has no zlib (on Windows always; on Linux the program uses the system's copy).</p>
                 <h5>zlib</h5>
@@ -1393,6 +1412,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
   Jean-loup Gailly        Mark Adler
   jloup@gzip.org          madler@alumni.caltech.edu</pre>
+                <!-- end-if -->
+                <!-- if-package zstd-sys -->
                 <h4>Zstandard</h4>
                 <p>In every build: <code>zstd-sys</code> 2.2.0, which holds Zstandard 1.6.0. It is offered under the BSD licence below or under the GPL 2.0; this build takes the BSD licence.</p>
                 <h5>Zstandard</h5>
@@ -1426,6 +1447,8 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</pre>
+                <!-- end-if -->
+                <!-- if-package fontsan -->
                 <h4>OpenType Sanitiser (OTS) and its libraries</h4>
                 <p>In every build: <code>fontsan</code> 0.7.0 holds OTS 9.2.0 and LZ4 1.10.0 (the notice of LZ4 is above).</p>
                 <h5>OTS</h5>
@@ -1484,6 +1507,8 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</pre>
+                <!-- end-if -->
+                <!-- if-package glslopt -->
                 <h4>GLSL Optimizer</h4>
                 <p>In every build: <code>glslopt</code> 0.1.14.</p>
                 <h5>GLSL Optimizer</h5>
@@ -1508,8 +1533,12 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
 BRIAN PAUL BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
 AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</pre>
+                <!-- end-if -->
+                <!-- if-package libsqlite3-sys -->
                 <h4>SQLite</h4>
                 <p>In every build: <code>libsqlite3-sys</code> 0.36.0 holds SQLite 3.51.1. SQLite is in the public domain. Its source files say: &ldquo;The author disclaims copyright to this source code. In place of a legal notice, here is a blessing: May you do good and not evil. May you find forgiveness for yourself and forgive others. May you share freely, never taking more than you give.&rdquo;</p>
+                <!-- end-if -->
+                <!-- if-package tikv-jemalloc-sys -->
                 <h4>jemalloc</h4>
                 <p>In Linux builds of <code>servoshell</code> only: <code>tikv-jemalloc-sys</code> 0.8.0 holds jemalloc 5.4.0.</p>
                 <h5>jemalloc</h5>
@@ -1540,6 +1569,8 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
 OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
 ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 --------------------------------------------------------------------------------</pre>
+                <!-- end-if -->
+                <!-- if-package freetype-sys -->
                 <h4>libpng</h4>
                 <p>In Linux builds only: <code>freetype-sys</code> 0.23.0 holds FreeType 2.13.2 (its notice is the FTL entry above) and libpng 1.6.44.</p>
                 <h5>libpng</h5>
@@ -1677,7 +1708,9 @@ without fee, and encourage the use of this source code as a component
 to supporting the PNG file format in commercial products.  If you use
 this source code in a product, acknowledgment is not required but would
 be appreciated.</pre>
+                <!-- end-if -->
             </li>
+            <!-- end-if -->
             {{#each licenses}}
             <li class="license">
                 <h3 id="{{id}}">{{name}}</h3>
