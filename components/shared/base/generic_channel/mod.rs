@@ -39,14 +39,14 @@ static USE_IPC: OnceLock<bool> = OnceLock::new();
 
 /// Return if we should be in IPC Mode
 #[cfg(feature = "multiprocess")]
-fn use_ipc() -> bool {
+pub fn use_ipc() -> bool {
     *USE_IPC.get_or_init(|| {
         servo_config::opts::get().multiprocess || servo_config::opts::get().force_ipc
     })
 }
 
 #[cfg(not(feature = "multiprocess"))]
-fn use_ipc() -> bool {
+pub fn use_ipc() -> bool {
     false
 }
 

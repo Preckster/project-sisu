@@ -140,6 +140,8 @@ Every refusal, once, with the number of content processes (of 18) that asked for
 
 ### #93: fonts through the broker (G4)
 
+**Done in #93 ([process-fonts.md](process-fonts.md)): none of the lines below is refused any more, and the smoke test with `--sandbox` passes 8 of 8. What follows is the list as it was, before.**
+
 | Refused | Where | Of 18 | What it did |
 | --- | --- | --- | --- |
 | `/usr/share/fonts/truetype/dejavu/`: `DejaVuSans.ttf`, `DejaVuSans-Bold.ttf`, `DejaVuSans-Oblique.ttf`, `DejaVuSansMono.ttf`, `DejaVuSansMono-Bold.ttf`, `DejaVuSansMono-Oblique.ttf`, `DejaVuSerif.ttf`, `DejaVuSerif-Bold.ttf`, `DejaVuSerif-Italic.ttf` | `components/fonts/platform/freetype/font.rs:99`: `PlatformFont::new_from_local_font_identifier` opens the file that the font's identifier names. Called from `FontContext::create_font` (`components/fonts/font_context.rs:471`), through `find_fallback_using_system_font_list` (`components/fonts/font.rs`) | 6 for each of the six regular and bold files, 1 for each of the three italic and oblique ones | No glyphs. The two failures above |

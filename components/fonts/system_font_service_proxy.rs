@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use fonts_traits::{
+    FontDataAndIndex, LocalFontIdentifier, SystemFontServiceMessage, SystemFontServiceProxySender,
+};
 use hashlink::LruCache;
 use log::debug;
 use malloc_size_of_derive::MallocSizeOf;
@@ -72,6 +74,9 @@ pub struct SystemFontServiceProxy {
     templates: RwLock<HashMap<FontTemplateCacheKey, Vec<FontTemplateRef>>>,
     system_font_cache: Mutex<LruCache<FontCacheKey, Option<FontRef>>>,
     skrifa_fonts: RwLock<HashMap<FontIdentifier, SkrifaFontCacheEntry>>,
+    /// The bytes of the system fonts that this process has asked the [`SystemFontService`] for,
+    /// so that each is asked for once. `None` is an answer too: the service could not read it.
+    local_font_data: RwLock<HashMap<LocalFontIdentifier, Option<FontDataAndIndex>>>,
 }
 
 impl SystemFontServiceProxy {
@@ -81,6 +86,7 @@ impl SystemFontServiceProxy {
             templates: Default::default(),
             system_font_cache: Mutex::new(LruCache::new(SYSTEM_FONT_CACHE_CAPACITY)),
             skrifa_fonts: Default::default(),
+            local_font_data: Default::default(),
         }
         .into()
     }
@@ -175,6 +181,30 @@ impl SystemFontServiceProxy {
         self.templates.write().insert(cache_key, templates.clone());
 
         templates
+    }
+
+    /// The bytes of a system font's file, from the [`SystemFontService`], which is the one
+    /// that reads the file. A process that is not allowed to open files gets the font this way.
+    /// `None` if the service could not read the file or is gone.
+    pub fn local_font_data(&self, identifier: &LocalFontIdentifier) -> Option<FontDataAndIndex> {
+        if let Some(data) = self.local_font_data.read().get(identifier) {
+            return data.clone();
+        }
+
+        let (response_chan, response_port) =
+            generic_channel::channel().expect("failed to create IPC channel");
+        self.sender
+            .send(SystemFontServiceMessage::GetFontData(
+                identifier.clone(),
+                response_chan,
+            ))
+            .ok()?;
+        // A reply that does not come is not cached: the service may be on its way out.
+        let data = response_port.recv().ok()?;
+        self.local_font_data
+            .write()
+            .insert(identifier.clone(), data.clone());
+        data
     }
 
     pub fn generate_font_key(&self, painter_id: PainterId) -> FontKey {
