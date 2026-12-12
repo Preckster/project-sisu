@@ -1,0 +1,89 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# 0006: A `JSContext` in a native function of Boa
+
+- **Status:** proposed; it becomes the decision when its pull request is merged
+- **Date:** 12 December 2026
+- **Issue:** [#297](https://github.com/Preckster/project-sisu/issues/297), issue 3 of [milestone 3](../design/boa-swap/milestone-3.md)
+- **Builds on:** [the plan](../design/boa-swap.md), section 4.1; milestone 3, section 1 (the fifth finding) and decision D5; [the stand-in](../design/boa-swap/stand-in-slice-1.md), rows 14 and 21
+- **Used by:** every generated entry point on Boa (milestone 3, issues 9 to 22); the Boa version of `permanent_root.rs` (issue 6)
+
+Every method of every `…Methods` trait of the bindings takes `&mut JSContext`, `&NoGC` or `&mut CurrentRealm`. A generated entry point on Boa is a native function, `fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>`, and has Boa's context and nothing else (D5). This record says how the one becomes the other, why that is sound, and what it changes in `preck-js`.
+
+## The decision in brief
+
+- **A `JSContext` is a pointer to Boa's `Context` alone.** `RawJSContext`, what `*mut js::jsapi::JSContext` points at, is `#[repr(transparent)]` over `Context`. The exception that is pending on a context, which was a field beside the context, is in the context's own host data (`Context::insert_data`).
+- **`js::context::in_native_function(context, |cx| …)`** makes a `JSContext` from the native function's `&mut Context` for the length of the closure, and returns the closure's value, or the exception that the closure left pending as the error that the native function returns.
+- **Any other `JSContext` of the thread is refused while a native function runs.** The thread counts the calls of `in_native_function` that are running inside each other. `JSContext::from_ptr` panics if the count is not 0, and every `JSContext` panics if it is used at a count other than the one it was made at. Both messages say that this would be a second `&mut JSContext` to the context.
+- **`js::rust::Runtime::get()`** gives the context of the thread's runtime, as `mozjs` does, for the places where `script_bindings` has no `JSContext` at hand.
+
+## 1. The problem
+
+Before this record, `JSContext` held a pointer to a struct that owned Boa's `Context` and the pending exception (`preck/js/src/boa/context.rs` at `52b8c459`):
+
+```rust
+pub struct RawJSContext {
+    pub(crate) ctx: Context,
+    pub(crate) pending_exception: Option<JsError>,
+}
+```
+
+A native function is given `&mut Context`, which points at the field `ctx` of that struct when the runtime's context is running the script. Casting it to `*mut RawJSContext` gives a pointer whose referent is larger than what the reference covers. Writing the pending exception through it writes memory that the reference does not reach, which Rust does not allow, whatever the layout happens to be. And a native function of a context that no runtime made has no such struct around its `Context` at all.
+
+## 2. The options
+
+The issue named two. A third and a fourth were looked at.
+
+| | Option | Verdict |
+| --- | --- | --- |
+| A | **Move the pending exception out of the struct, so that a `JSContext` is a pointer to the `Context` alone,** and make the native function's `JSContext` from its own `&mut Context`. | **Chosen,** with the guard of B for what the compiler cannot see. |
+| B | **Keep a per-thread pointer to the runtime's context**, make the native function's `JSContext` from it, and stop two `&mut` from being used at once with a check. | Rejected as the way to make the `JSContext`. The pointer comes from the runtime's allocation, not from the borrow that Boa passed in. Boa holds `&mut Context` across the call and uses it again when the native function returns. A `&mut` made from the runtime's pointer meanwhile is a second unique borrow of the same `Context`, which Rust's aliasing rules forbid even if Boa's reference is not used while it lives: in the model that Miri checks, using the runtime's pointer invalidates the borrows derived from it before, Boa's included. It also does not work for a native function of a context that no runtime made. Its check is kept, for the other `JSContext`s. |
+| C | **Carry the caller's `JSContext` into the native function** (a closure with captures, or a pointer in the host data). | Rejected. The caller's `JSContext` is mutably borrowed by the call that runs the script until the native function returns, so using it inside is the second `&mut` again. A generated entry point is a plain function pointer (D5), which carries no data. |
+| D | **Let the `…Methods` traits take `&mut Context` on Boa.** | Rejected. The traits are the half that is shared with SpiderMonkey and generated by the same classes (milestone 3, D1 and D3); a second signature would fork every DOM method in `script`. |
+
+## 3. Why it is sound
+
+1. **The pointer covers what the reference covers.** `RawJSContext` is `#[repr(transparent)]` with one field, `Context`, so `*mut Context` and `*mut RawJSContext` have the same address and the same extent. Nothing is reached through a `JSContext` that is not inside the `Context`: the pending exception is in the context's host data, a map that the `Context` owns.
+2. **The native function's `JSContext` is a reborrow.** `in_native_function` takes `context: &mut Context`, turns it into the pointer, and does not use `context` again. The `JSContext` lives in the frame of `in_native_function` and is lent to the closure as `&mut JSContext` for a lifetime that the closure cannot extend (the closure's result type does not mention it). So every use of the pointer happens inside the borrow that Boa passed in, and the uses nest: the caller's `JSContext` lent its context to Boa, Boa lent it to the native function, the native function lends it to the closure. Each one is unused until the one inside it has finished, as with any chain of `&mut` reborrows.
+3. **The other `JSContext`s cannot be used meanwhile.** The caller's own is mutably borrowed by the call that runs the script, so the compiler refuses its use. What the compiler cannot see is a `JSContext` made with `unsafe` from a raw pointer (`JSContext::from_ptr(Runtime::get())`), or one made earlier and reached through a raw pointer. The thread's count refuses both at run time: `from_ptr` panics while the count is not 0, and a `JSContext` made at count *n* panics when it is used at any other count. A `JSContext` is used only through `state()`, `raw_cx()`, `raw_cx_no_gc()` and the functions of the pending exception, and each of them checks. `AutoRealm` makes its inner `JSContext` by a reborrow that copies the count, and keeps the outer one borrowed.
+4. **The count is right when it matters.** It is a `const` thread-local without a destructor. `in_native_function` raises it before it makes the `JSContext` and lowers it in a guard's `Drop`, so it is right after a panic too. The count is per thread, not per context; there is one runtime per thread (`Runtime::new` asserts it), and a context that no runtime made, on the same thread, is held to the same rule, which is stricter than it need be and never weaker.
+5. **The pending exception belongs to the call.** One that was pending when the native function was called is put aside and put back afterwards, so the native function's exception and its caller's do not mix. An exception that is pending when the closure returns is taken off the context and returned as the error, which Boa throws to the script that called the function.
+
+What is left is the promise that `from_ptr` has always asked for: its pointer must point at a live context. The checks make a second `&mut` impossible to use without a panic, not impossible to write.
+
+## 4. What changes in `preck-js`
+
+| Item | Before | After |
+| --- | --- | --- |
+| `js::context::RawJSContext` (`js::jsapi::JSContext`) | A struct of the `Context` and the pending exception | `#[repr(transparent)]` over the `Context` |
+| `js::context::in_native_function` | Not there | `fn in_native_function<R>(&mut Context, impl FnOnce(&mut JSContext) -> R) -> JsResult<R>` |
+| `js::context::native_functions_running` | Not there | The thread's count, for tests |
+| `JSContext::from_ptr` | Wraps the pointer | The same, and panics while a native function runs |
+| Every use of a `JSContext` | Unchecked | Panics if a native function that it did not make is running |
+| `js::rust::Runtime::get` | Not there | `fn get() -> Option<NonNull<js::jsapi::JSContext>>`, as in `mozjs` |
+| `size_of::<JSContext>()` | 8 | 16 (the pointer and the count) |
+
+The pending exception still cannot be read, only tested and cleared (row 14 of the stand-in): issue 12 adds what it needs. `js::interop::object_to_pointer_in`, which takes `&mut Context`, stays for code that does not make a `JSContext`.
+
+## 5. What it costs and what it does not do
+
+- **A look-up in a small map** for each test or change of the pending exception, where it was a field. The map is the context's host data, which holds one entry today.
+- **A read of a thread-local** each time a `JSContext` is used. On SpiderMonkey nothing is checked; on Boa the stand-in has not been measured for speed, and milestone 3's issue 23 measures the glue as a whole.
+- **`from_ptr` inside a native function panics on Boa.** Servo's own comment on `temp_cx()` (`components/script_bindings/script_runtime.rs`) says that "no other JSContext may be constructed apart from initial ones" and calls the function a temporary workaround; on Boa that rule is enforced inside native functions. `grep -rn 'JSContext::from_ptr' components/` finds 180 calls and `grep -rn 'temp_cx()' components/` 23. Those that a DOM method reaches from generated glue panic on Boa until the method is given the `JSContext` of its caller, which is milestone 4's work; outside native functions (the event loop, a task, a timer) they work as before.
+- **A native function that does not call `in_native_function` is not guarded.** The trial's functions and `js::dom`'s helpers take `&mut Context` directly (`ContextAccess`); they make no `JSContext` and need no guard, but a `from_ptr` inside one is not refused either. Generated entry points all go through `in_native_function` (D5).
+- **An exception pending before a native function panics is lost.** The count is put back; the exception that was set aside is not.
+
+## 6. The tests
+
+`preck/js/tests/native_context.rs`, Boa only, every test on a thread of its own with a runtime, so that the row with `--features boa,gc-stress` in [`docs/checks.md`](../checks.md) runs it with a collection at every allocation as well:
+
+- **Re-entrancy.** Script calls `reenter(3)`, a native function that roots an object, frees one that nothing roots with `JS_GC`, runs script that calls `reenter(2)`, and so on to four levels; each level collects again after the inner call has returned and reads its rooted object back.
+- **Two `&mut JSContext`.** Inside a native function, `JSContext::from_ptr(Runtime::get())` panics, and so does a `JSContext` that was made before the native function ran; the panic message names the cause. Outside, both work.
+- **Exceptions.** `js::error::throw_type_error` inside a native function throws a `TypeError` to the script that called it; a getter that throws inside `JS_GetProperty` leaves the very error pending, and it is thrown on to the script, through two native functions inside each other; a native function that clears it returns normally; an exception pending before a native function ran is pending after it.
+- **`Runtime::get()`.** `None` before the runtime, on another thread and after the runtime; the runtime's pointer while it lives, also after the runtime has moved.
+
+The broken versions that each test catches are listed in the pull request.

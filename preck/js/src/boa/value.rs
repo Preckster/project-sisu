@@ -19,7 +19,7 @@ use super::object::{object_from_raw, object_to_raw, string_from_raw, string_to_r
 
 /// Stores `error` as the exception that is pending on the context.
 pub(crate) fn set_pending(cx: &mut JSContext, error: JsError) {
-    cx.state().pending_exception = Some(error);
+    cx.set_pending(error);
 }
 
 /// Stores a `TypeError` with `message` as the pending exception.
