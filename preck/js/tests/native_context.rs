@@ -154,10 +154,11 @@ fn eval(cx: &mut JSContext, code: &str) -> JsResult<JsValue> {
     js::interop::context(cx).eval(Source::from_bytes(code))
 }
 
-/// Evaluates `code`, which must give `true`.
+/// Evaluates `code`, which must give `true`. The code runs in a block of its own, so that the
+/// names that two checks of one test declare do not meet.
 #[track_caller]
 fn check(cx: &mut JSContext, code: &str) {
-    match eval(cx, code) {
+    match eval(cx, &format!("{{\n{code}\n}}")) {
         Ok(value) => assert_eq!(value.as_boolean(), Some(true), "{code}"),
         Err(error) => panic!("script failed: {error}\n{code}"),
     }
@@ -311,7 +312,7 @@ fn use_outer(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsRes
         let used = catch_unwind(AssertUnwindSafe(|| unsafe {
             JS_IsExceptionPending(&*outer)
         }));
-        let message = panic_message(used.err().expect("the outer JSContext is refused"));
+        let message = panic_message(used.expect_err("the outer JSContext is refused"));
         assert!(
             message.contains("a second `&mut JSContext`") && message.contains("native function"),
             "the assertion names the cause: {message}"
