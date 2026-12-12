@@ -8,9 +8,10 @@
 //!
 //! Two things live here:
 //!
-//! * [`reader`]: what Skrifa says about a font, in pixels at a size, in the same terms as the
-//!   FreeType backend of `servo-fonts` (`components/fonts/platform/freetype/font.rs`). The
-//!   integration test `tests/freetype_vs_skrifa.rs` sets the two side by side.
+//! * [`reader`]: what Skrifa says about a font, in pixels at a size, in the terms of the font
+//!   backend of `servo-fonts` (`components/fonts/platform/skrifa/font.rs`). The integration
+//!   test `tests/freetype_figures.rs` holds the backend to it and to the figures that the
+//!   FreeType backend gave before it was removed.
 //! * [`png`]: a comparison of two screenshots, pixel by pixel, for the page-level check.
 
 pub mod png;

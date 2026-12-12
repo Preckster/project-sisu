@@ -6,7 +6,8 @@
 
 These fonts test how a font backend of `servo-fonts` handles fonts with embedded
 bitmaps (colour emoji): the test in `preck/fonts-check` loads each of them through the
-FreeType backend and the Skrifa backend and compares what they say
+Skrifa backend and compares what it says with what the FreeType backend said, which was
+recorded before FreeType was removed
 (`cargo test -p preck-fonts-check`). They are the test fonts of step 2 of
 `docs/design/fonts-skrifa.md`.
 

@@ -82,7 +82,7 @@ stdenv.mkDerivation (androidEnvironment // {
   # or for NixOS, enable the option: `programs.wireshark.enable = true;`
   buildInputs = [
     # Native dependencies
-    fontconfig freetype libunwind
+    fontconfig libunwind
     libxcb
     libx11
 

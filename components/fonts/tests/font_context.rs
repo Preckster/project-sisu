@@ -2,9 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// This currently only works on FreeType platforms as it requires being able to create
-// local font identifiers from paths.
-#[cfg(target_os = "linux")]
+// The test fonts are made into local font identifiers from their paths, which is different on
+// each platform (see `local_identifier` and `identifier_path` below); everything else here is the
+// same on all of them.
 mod font_context {
     use std::collections::HashMap;
     use std::ffi::OsStr;
@@ -70,11 +70,66 @@ mod font_context {
         }
     }
 
+    /// The identifier of a local font that the test makes from the path of a file. The test
+    /// fonts are not installed, so there is no system identifier for them. Linux and the other
+    /// platforms of Fontconfig name a font by its path and index, macOS by its PostScript name
+    /// and path, and Windows by a descriptor (family, weight, stretch and style), which has
+    /// no path: the descriptor of a test font takes the path for its family name, so that
+    /// each test font has an identifier of its own and `identifier_path` can give it back.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    fn local_identifier(path: &std::path::Path) -> LocalFontIdentifier {
+        LocalFontIdentifier {
+            path: path.to_str().expect("Could not load test font").into(),
+            face_index: 0,
+            named_instance_index: 0,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn local_identifier(path: &std::path::Path) -> LocalFontIdentifier {
+        LocalFontIdentifier {
+            postscript_name: path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .expect("Could not load test font")
+                .into(),
+            path: path.to_str().expect("Could not load test font").into(),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn local_identifier(path: &std::path::Path) -> LocalFontIdentifier {
+        LocalFontIdentifier {
+            font_descriptor: Arc::new(dwrote::FontDescriptor {
+                family_name: path.to_str().expect("Could not load test font").to_owned(),
+                weight: dwrote::FontWeight::Regular,
+                stretch: dwrote::FontStretch::Normal,
+                style: dwrote::FontStyle::Normal,
+            }),
+        }
+    }
+
+    /// The path that [`local_identifier`] was made from.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "macos"
+    ))]
+    fn identifier_path(identifier: &LocalFontIdentifier) -> PathBuf {
+        PathBuf::from(&*identifier.path)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn identifier_path(identifier: &LocalFontIdentifier) -> PathBuf {
+        PathBuf::from(&identifier.font_descriptor.family_name)
+    }
+
     fn font_face_name(identifier: &FontIdentifier) -> String {
         let FontIdentifier::Local(local_identifier) = identifier else {
             unreachable!("Should never create a web font for this test.");
         };
-        PathBuf::from(&*local_identifier.path)
+        identifier_path(local_identifier)
             .file_name()
             .and_then(OsStr::to_str)
             .map(|string| string.replace(".ttf", ""))
@@ -151,7 +206,7 @@ mod font_context {
                     },
                     SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
                         self.font_data_count.fetch_add(1, Ordering::Relaxed);
-                        let path = PathBuf::from(&*identifier.path);
+                        let path = identifier_path(&identifier);
                         let path = match path.strip_prefix(MOVED_DIRECTORY) {
                             Ok(name) => support_path(name.to_str().unwrap()),
                             Err(_) => path,
@@ -220,11 +275,7 @@ mod font_context {
 
         /// Add a face that is named by `path` and described by the file at `file`.
         fn add_face_at(&self, family: &mut FontTemplates, path: PathBuf, file: &PathBuf) {
-            let local_font_identifier = LocalFontIdentifier {
-                path: path.to_str().expect("Could not load test font").into(),
-                face_index: 0,
-                named_instance_index: 0,
-            };
+            let local_font_identifier = local_identifier(&path);
 
             let bytes = std::fs::read(file).unwrap();
             let skrifa_font = SkrifaFont::new(Blob::Shared(Arc::new(bytes)), 0).unwrap();
@@ -462,7 +513,7 @@ mod font_context {
             unreachable!("The test font is a system font.");
         };
         assert!(
-            !std::path::Path::new(&*local_identifier.path).exists(),
+            !identifier_path(&local_identifier).exists(),
             "the file of the test font must not exist, or the test shows nothing"
         );
 

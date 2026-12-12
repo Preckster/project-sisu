@@ -21,42 +21,23 @@ use unicode_script::Script;
     not(target_env = "ohos")
 ))]
 use crate::FallbackFontSelectionOptions;
-#[cfg(all(
-    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
-    not(all(
-        feature = "skrifa_backend",
-        not(feature = "freetype_backend"),
-        target_os = "linux",
-        not(target_env = "ohos")
-    ))
-))]
-pub use crate::platform::freetype::font;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub use crate::platform::freetype::font_list;
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::{font, font_list};
-#[cfg(all(
-    feature = "skrifa_backend",
-    not(feature = "freetype_backend"),
-    target_os = "linux",
-    not(target_env = "ohos")
-))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub use crate::platform::skrifa::font;
 #[cfg(target_os = "windows")]
 pub use crate::platform::windows::{font, font_list};
 
+/// The lists of fonts for Linux, Android, FreeBSD and OpenHarmony. The directory is still called
+/// `freetype`, though nothing in it uses FreeType any more (see its `mod.rs`).
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub mod freetype;
 
-/// The Skrifa backend (Linux only, the feature `skrifa_backend`, which `servo` and `servoshell`
-/// turn on by default; the feature `freetype_backend` chooses FreeType instead). The FreeType
-/// backend stays: its font list is used by both, and the test of `preck/fonts-check` compares
-/// the two.
-#[cfg(all(
-    feature = "skrifa_backend",
-    target_os = "linux",
-    not(target_env = "ohos")
-))]
+/// The font backend of Linux, Android, FreeBSD and OpenHarmony: fonts are read with Skrifa
+/// (step 6 of `docs/design/fonts-skrifa.md` removed the FreeType backend).
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub mod skrifa;
 
 #[cfg(target_os = "macos")]
