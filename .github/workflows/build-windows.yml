@@ -258,6 +258,19 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # The pictures the self-check took (one at each stop of the keyboard, and one with the site
+      # button's panel open), kept for 14 days so that what the window looked like on Windows can
+      # be seen, as the page `docs/checks.md` says. They are made by the step above, and are not
+      # a check of their own.
+      - name: Keep the pictures of the self-check (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-check-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check*.png
+          retention-days: 14
+          if-no-files-found: warn
+
       # Issue #78: opening the window's own pages asks the engine for nothing (docs/shell.md).
       - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
@@ -365,7 +378,7 @@ jobs:
           Read-Window 'panel' 'about:blank' @(
             'expect', 'Button', 'Site information',
             'focus', 'Site information', 'expect-focused', 'Button', 'Site information',
-            'invoke', 'Site information', 'sleep', '1500',
+            'expand', 'Site information', 'sleep', '1500',
             'expect', 'Window', 'Site information',
             'expect-heading', 'Page of the browser',
             'expect', 'Group', 'Connection',

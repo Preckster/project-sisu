@@ -415,6 +415,8 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         site.set_description(state.site.description.clone());
     }
     site.set_expanded(state.panel.is_some());
+    site.add_action(Action::Expand);
+    site.add_action(Action::Collapse);
     site.add_action(Action::Click);
     site.add_action(Action::Focus);
     set_bounds(&mut site, layout, Part::Site);
@@ -607,6 +609,8 @@ fn panel_nodes(panel: &Panel, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) 
                     }
                     if let Some(expanded) = expanded {
                         node.set_expanded(*expanded);
+                        node.add_action(Action::Expand);
+                        node.add_action(Action::Collapse);
                     }
                     node.add_action(Action::Click);
                     node.add_action(Action::Focus);

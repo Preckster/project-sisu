@@ -42,6 +42,9 @@
 //!   element called NAME, as an element of the page is below the group `Page` (issue #119). The
 //!   same wait.
 //! - `invoke NAME`: press it (the Invoke pattern).
+//! - `expand NAME`, `collapse NAME`: open or close it (the ExpandCollapse pattern), for a
+//!   control that keeps a state of open or closed and so has no Invoke pattern, such as the site
+//!   button that opens its panel (issue #278).
 //! - `set-value NAME VALUE`: type into it (the Value pattern).
 //! - `select-text NAME START END`: select its text from the character numbered START up to
 //!   the one numbered END (the Text pattern), as a screen reader does to move the caret.
@@ -884,6 +887,32 @@ mod client {
                     });
                     println!(
                         "uia-dump: invoke {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                // A control that keeps a state of open or closed (the site button, which opens
+                // its panel) has no Invoke pattern: UI Automation gives it ExpandCollapse.
+                "expand" | "collapse" => {
+                    let wanted = command.clone();
+                    let name = need(&mut args, "a name")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                                UIA_ExpandCollapsePatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe {
+                            if wanted == "expand" {
+                                pattern.Expand()
+                            } else {
+                                pattern.Collapse()
+                            }
+                        })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: {command} {name:?}: {}",
                         if done.is_some() { "done" } else { "FAILED" }
                     );
                     passed &= done.is_some();

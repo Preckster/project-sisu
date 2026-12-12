@@ -48,7 +48,7 @@ use crate::focus::{self, Focus};
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
 use crate::paint::Paint;
-use crate::panel::Control;
+use crate::panel::{Control, Row};
 use crate::site::site_key;
 use crate::site_state::{Pressed, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
@@ -922,6 +922,35 @@ impl App {
                 eprintln!("preck-shell: an assistive tool pressed the site button");
                 self.toggle_site_panel()
             },
+            // The button keeps a state (its panel is open or not), so UI Automation gives it
+            // Expand and Collapse and no Invoke: a request that the panel be in the state it is
+            // in already does nothing.
+            AccessAction::Expand | AccessAction::Collapse
+                if request.target_node == access::SITE_BUTTON =>
+            {
+                let wanted = request.action == AccessAction::Expand;
+                if wanted == self.site.is_open() {
+                    return Task::none();
+                }
+                eprintln!(
+                    "preck-shell: an assistive tool {} the site panel",
+                    if wanted { "opened" } else { "closed" }
+                );
+                self.toggle_site_panel()
+            },
+            // A row of the list of what was blocked opens and closes its addresses the same way.
+            AccessAction::Expand | AccessAction::Collapse
+                if access::control_of(request.target_node).is_some() =>
+            {
+                let Some(control) = access::control_of(request.target_node) else {
+                    return Task::none();
+                };
+                let wanted = request.action == AccessAction::Expand;
+                if self.panel_row_expanded(control) == Some(wanted) {
+                    return Task::none();
+                }
+                self.panel_press(control)
+            },
             AccessAction::Click
                 if self.site.is_open() && access::control_of(request.target_node).is_some() =>
             {
@@ -1704,6 +1733,23 @@ impl App {
         self.site.open_panel();
         self.panel_closed_by_page = false;
         self.set_focus(Focus::Heading)
+    }
+
+    /// Whether the row of the panel's list for this control is open, if it is a row that opens.
+    fn panel_row_expanded(&self, control: Control) -> Option<bool> {
+        let panel = self.access_state().panel?;
+        panel
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .find_map(|row| match row {
+                Row::Button {
+                    control: row_control,
+                    expanded,
+                    ..
+                } if *row_control == control => *expanded,
+                _ => None,
+            })
     }
 
     /// A control of the panel was pressed, with the mouse, a key or an assistive tool.
