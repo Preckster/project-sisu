@@ -283,7 +283,9 @@ pub mod wrappers2 {
     }
 
     /// Makes an object of a class in the current realm. Boa calls the class's `finalize` when it
-    /// frees the object, with null for both arguments.
+    /// frees the object. The first argument is null (there is no `GCContext`); the second is the
+    /// dying object's address (`ClassData::this`), which is good while the finalizer runs and
+    /// must not be used to make a handle (`stand-in-slice-1.md`, row 10).
     ///
     /// # Safety
     /// `clasp` must outlive the object. As on SpiderMonkey, the result must be rooted before
