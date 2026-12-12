@@ -1,0 +1,32 @@
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
+# window as it opens on `http://127.0.0.1:25/`: an address on a port that browsers do not connect
+# to, which the engine refuses by itself, with no network involved. The window then shows a page of
+# its own in the place of the engine's (issue #291, `preck/shell/src/notice.rs`): the page "This
+# address cannot be opened". It is a Document named by its heading, which is also the name of the
+# tab and the window's title (rule NA5 of docs/design/ux/broken-site.md), with its two sentences as
+# text and, because the engine said something, the one button "Details". This page of ours has no
+# "Try again" (rule NP3). The engine's own page stays behind it, hidden, below the group "Page".
+#
+# The step "Read the window through UI Automation" of `Windows build and test` compares this file
+# with the running preck-shell.exe in the same way as with uia-expected-tree.txt (see there for
+# the form of a line), and fails, naming the control, if one differs (docs/checks.md, "The
+# window's tree on Windows").
+#
+# Change this file in the same pull request as a change to the words of the page for a port
+# (preck/shell/src/strings/broken.rs) or to how the window describes a page of its own
+# (preck/shell/src/access.rs).
+Window "This address cannot be opened - Preck"
+  Tab "Tabs"
+    TabItem "This address cannot be opened"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="http://127.0.0.1:25/"
+  Group "Page"
+  Document "This address cannot be opened"
+    Text "The address has :25 after the name of the site. That is a port number which browsers do not connect to, because it is used for other things than web pages."
+    Text "Check the address."
+    Button "Details"
+  StatusBar "Status"
