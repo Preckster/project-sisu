@@ -9,9 +9,9 @@
 //! The child makes the connection, so that it needs no name for the launcher but the one on its
 //! command line. The launcher's messages to the child travel on a second channel. On Windows
 //! the launcher makes that one too, before it starts the child, and the child inherits its
-//! receiving end (issue #271): a child that is locked down can make no channel. Elsewhere the
-//! child makes it and sends its sending end in its first message. The module `first_channel`
-//! is where the systems differ.
+//! receiving end (issue #271): a child that is locked down can make no channel itself, and is
+//! to ask for none in order to start. Elsewhere the child makes it and sends its sending end
+//! in its first message. The module `first_channel` is where the systems differ.
 
 use ipc_channel::ipc::IpcSender;
 use serde::{Deserialize, Serialize};

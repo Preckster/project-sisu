@@ -21,7 +21,7 @@ use super::jsval::{
     BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, StringValue, UInt32Value,
     UndefinedValue,
 };
-use super::object::{string_box, string_to_raw};
+use super::object::string_to_raw;
 use super::value::{from_jsval, set_pending};
 
 /// Converts a Rust value into a `JSVal`.
@@ -245,9 +245,8 @@ impl FromJSValConvertible for f64 {
 impl ToJSValConvertible for str {
     #[inline]
     fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {
-        let string = string_box(boa_engine::JsString::from(self));
-        let raw = string_to_raw(&string);
-        // SAFETY: `string` is alive until the end of this function, and `set` takes a counted
+        let raw = string_to_raw(boa_engine::JsString::from(self));
+        // SAFETY: the pointer stays valid until the next collection, and `set` takes a counted
         // handle of its own.
         rval.set(StringValue(unsafe { &*raw }));
     }

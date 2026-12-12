@@ -22,7 +22,9 @@ use crate::field::{self, Caret};
 use crate::focus::Focus;
 use crate::page::PageState;
 use crate::page_tree::{FORBIDDEN, PageFacts};
+use crate::report_page::{Screen, Stop as ReportStop};
 use crate::start_page::{self, StartPage};
+use crate::tab::REPORT_ADDRESS;
 
 /// A key as a person presses it, with nothing held down with it.
 fn press(key: Key) -> Shortcut {
@@ -50,6 +52,9 @@ pub enum Action {
     FocusAddress,
     /// Press this key, as if a person had.
     Key(Shortcut),
+    /// Put this text in the description of the report page, as an assistive tool does through
+    /// UI Automation (`SetValue` on the field).
+    ReportDescribe(String),
     /// Ask for the address field's whole text to be replaced, as an assistive tool does through
     /// UI Automation (`SetValue`), by the window's own handler of such a request.
     AccessSetValue(String),
@@ -197,6 +202,9 @@ pub struct Observed<'a> {
 /// The only address the engine may be asked for, or report, while the window's own pages are open.
 const BLANK: &str = "about:blank";
 
+/// What the check writes as the description on the report page.
+pub const REPORT_DESCRIPTION: &str = "The outline in the settings is as thin as before.";
+
 /// One key press of the tour of the window's controls: the key, where it must put the keyboard,
 /// and, if the window is to be photographed there, the word that goes into the file's name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,6 +235,7 @@ pub fn tour() -> Vec<TourStep> {
         tab(Focus::Button(Command::Back), "back"),
         tab(Focus::Button(Command::Forward), "forward"),
         tab(Focus::Button(Command::Reload), "reload"),
+        tab(Focus::Site, "site"),
         tab(Focus::Address, "address"),
         tab(Focus::Page, "page"),
         TourStep {
@@ -244,6 +253,37 @@ pub fn tour() -> Vec<TourStep> {
             expect: Focus::Address,
             shot: None,
         },
+        // The site button's panel (section 11.3 of `docs/design/ux/site-button.md`): from the
+        // address field Shift+Tab reaches the button in one press, Enter opens the panel with
+        // the keyboard on its heading (and the window is photographed so), Tab stays in the panel
+        // (these pages are not from a site, so it has no control to go to, and stays on the
+        // heading), Escape closes it with the keyboard back on the button, and Tab goes on to
+        // the address field. The page never sees one of these keys.
+        TourStep {
+            key: key(true, Key::Tab),
+            expect: Focus::Site,
+            shot: None,
+        },
+        TourStep {
+            key: key(false, Key::Enter),
+            expect: Focus::Heading,
+            shot: Some("panel"),
+        },
+        TourStep {
+            key: key(false, Key::Tab),
+            expect: Focus::Heading,
+            shot: None,
+        },
+        TourStep {
+            key: key(false, Key::Escape),
+            expect: Focus::Site,
+            shot: None,
+        },
+        TourStep {
+            key: key(false, Key::Tab),
+            expect: Focus::Address,
+            shot: None,
+        },
     ]
 }
 
@@ -253,8 +293,12 @@ fn describe(focus: Focus) -> String {
         Focus::Tab(_) => "the tab".to_owned(),
         Focus::Button(command) => format!("the {} button", command.label()),
         Focus::Address => "the address field".to_owned(),
+        Focus::Site => "the site button".to_owned(),
+        Focus::Heading => "the heading of the site panel".to_owned(),
+        Focus::Panel(_) => "a control of the site panel".to_owned(),
         Focus::Page => "the page".to_owned(),
         Focus::Stop(_) => "a stop of the window's own page".to_owned(),
+        Focus::Line(_) => "a button of the line under the toolbar".to_owned(),
     }
 }
 
@@ -271,6 +315,14 @@ enum Stage {
     /// Continue was pressed. Waiting for the new tab page, then a few redraws of it.
     Continued {
         since: Option<u64>,
+    },
+    /// The address of the report page was typed on the new tab page. Waiting for the page, with
+    /// the keyboard on its first stop (rule NK2).
+    ReportOpen,
+    /// The report page is open and is being worked on, as a person works on it: this step is
+    /// next (see [`REPORT_STEPS`]).
+    Report {
+        step: usize,
     },
     /// Waiting for the page the window was started with.
     FirstLoad,
@@ -367,6 +419,8 @@ pub struct Script {
     tree_asked: bool,
     /// What a reader of the window's tree finds of the page, once it is joined on.
     tree: Option<PageFacts>,
+    /// The report page, if the window shows it (`report_page.rs`), as it was last seen.
+    report_page: Option<Screen>,
 }
 
 impl Script {
@@ -384,6 +438,7 @@ impl Script {
             tree_updates: 0,
             tree_asked: false,
             tree: None,
+            report_page: None,
         }
     }
 
@@ -401,6 +456,7 @@ impl Script {
             tree_updates: 0,
             tree_asked: false,
             tree: None,
+            report_page: None,
         }
     }
 
@@ -421,6 +477,7 @@ impl Script {
             tree_updates: 0,
             tree_asked: false,
             tree: None,
+            report_page: None,
         }
     }
 
@@ -439,6 +496,12 @@ impl Script {
         self.field = Some((address.to_owned(), caret));
     }
 
+    /// Tells the script what the report page shows, if the window shows it. Call it before
+    /// [`Script::poll`].
+    pub fn see_report(&mut self, report: Option<Screen>) {
+        self.report_page = report;
+    }
+
     /// What the steps have shown so far, one line per step, for the program to print.
     pub fn report(&self) -> &[String] {
         &self.report
@@ -455,6 +518,8 @@ impl Script {
             Stage::Welcome => "the welcome page to be drawn",
             Stage::Tabbing { .. } => "the keyboard to reach Continue",
             Stage::Continued { .. } => "Continue to lead to the new tab page",
+            Stage::ReportOpen => "the report page to open",
+            Stage::Report { .. } => "the report page to answer what was done on it",
             Stage::Again { .. } => "the first page to load again",
             Stage::BackAgain { .. } => "going back from the third page",
             Stage::Tour { .. } | Stage::TourShot { .. } => {
@@ -542,7 +607,15 @@ impl Script {
 
         match self.stage {
             Stage::FirstLoad => {
-                let ready = page.loaded && page.loads > 0 && url.is_some();
+                // The engine's own page for a load that failed is replaced by the window's once
+                // the window has read it, a moment after the load completes (`notice.rs`): the
+                // picture of such a page waits for that.
+                let unread = page.failure.is_none() &&
+                    matches!(
+                        page.title.as_deref(),
+                        Some("Error loading page" | "Certificate error")
+                    );
+                let ready = page.loaded && page.loads > 0 && url.is_some() && !unread;
                 let on_page_one = self.pages.is_none() || at(0);
                 if !(ready && on_page_one) {
                     return None;
@@ -669,9 +742,29 @@ impl Script {
                      still asked for about:blank only"
                         .to_string(),
                 );
-                self.stage = Stage::Settle { redraws };
-                None
+                // The check goes on to the report page (issue #291, rule NT2): its address is
+                // typed on the new tab page, it is worked on as a person works on it, and left.
+                // The engine must be asked for nothing, and report nothing, through all of it.
+                self.stage = Stage::ReportOpen;
+                Some(Action::TypeAddress(REPORT_ADDRESS.to_string()))
             },
+            Stage::ReportOpen => {
+                self.report_page.as_ref()?;
+                if focus != Focus::Stop(0) {
+                    return Some(self.fail(
+                        "the report page opened, but the keyboard is not on its first stop \
+                         (rule NK2)",
+                    ));
+                }
+                self.report.push(
+                    "the report page opened with the keyboard on \"What goes wrong?\"; the \
+                     engine was still asked for about:blank only"
+                        .to_string(),
+                );
+                self.stage = Stage::Report { step: 0 };
+                Some(Action::Key(press(Key::Down)))
+            },
+            Stage::Report { step } => self.report_step(step, focus, redraws),
             Stage::Again { loads } => {
                 if !(page.loaded && page.loads > loads && at(0)) {
                     return None;
@@ -965,6 +1058,82 @@ impl Script {
         None
     }
 
+    /// One step of the work on the report page. Each waits until the window shows what the step
+    /// before it should have caused, and fails if the page is not there. The steps are the ones of
+    /// a person who chooses with an arrow key, writes a description, goes by Tab to the report's
+    /// text and to "Copy the report", presses it with Space, and leaves with Back. None of them
+    /// may cause a request: [`Script::network`] looks at that at every poll.
+    fn report_step(&mut self, step: usize, focus: Focus, redraws: u64) -> Option<Action> {
+        let Some(screen) = self.report_page.clone() else {
+            if step < 6 {
+                return Some(self.fail(&format!(
+                    "the report page went away at step {step} of working on it"
+                )));
+            }
+            // Back: the page the report was opened from is shown again, with the keyboard in the
+            // address field as the new tab page has it.
+            if self.shown != Some(StartPage::NewTab) || focus != Focus::Address {
+                return None;
+            }
+            self.report.push(
+                "the report page was worked on (an arrow key, a description, Tab, Space on the button \
+                 that copies) and left with Back; the engine was still asked for about:blank only"
+                    .to_string(),
+            );
+            return self.settle(redraws);
+        };
+        let at = |stop: ReportStop| screen.stops.iter().position(|other| *other == stop);
+        match step {
+            0 => {
+                if !screen.problems.iter().any(|(_, chosen)| *chosen) {
+                    return None;
+                }
+                self.stage = Stage::Report { step: 1 };
+                Some(Action::Key(press(Key::Tab)))
+            },
+            1 => {
+                if Some(focus) != at(ReportStop::Describe).map(Focus::Stop) {
+                    return None;
+                }
+                self.stage = Stage::Report { step: 2 };
+                Some(Action::ReportDescribe(REPORT_DESCRIPTION.to_string()))
+            },
+            2 => {
+                if screen.description != REPORT_DESCRIPTION ||
+                    !screen
+                        .text
+                        .contains(&format!("Description: {REPORT_DESCRIPTION}"))
+                {
+                    return None;
+                }
+                self.stage = Stage::Report { step: 3 };
+                Some(Action::Key(press(Key::Tab)))
+            },
+            3 => {
+                if Some(focus) != at(ReportStop::Text).map(Focus::Stop) {
+                    return None;
+                }
+                self.stage = Stage::Report { step: 4 };
+                Some(Action::Key(press(Key::Tab)))
+            },
+            4 => {
+                if Some(focus) != at(ReportStop::Copy).map(Focus::Stop) {
+                    return None;
+                }
+                self.stage = Stage::Report { step: 5 };
+                Some(Action::Key(press(Key::Space)))
+            },
+            5 => {
+                if !screen.copied {
+                    return None;
+                }
+                self.stage = Stage::Report { step: 6 };
+                Some(Action::Back)
+            },
+            _ => None,
+        }
+    }
+
     fn fail(&mut self, message: &str) -> Action {
         self.stage = Stage::Done;
         Action::Finish(Err(message.to_string()))
@@ -988,7 +1157,9 @@ mod tests {
     use accesskit::{NodeId, TreeId};
 
     use super::*;
+    use crate::broken::report::Facts;
     use crate::page_tree::Link;
+    use crate::report_page::ReportPage;
 
     const ONE: &str = "file:///tmp/one.html";
     const TWO: &str = "file:///tmp/two.html";
@@ -1003,6 +1174,7 @@ mod tests {
             can_go_back: true,
             can_go_forward: true,
             crashed: None,
+            failure: None,
         }
     }
 
@@ -1111,10 +1283,10 @@ mod tests {
             script.screenshot_taken(Ok("saved".to_string())),
             Some(Action::Finish(Ok(())))
         );
-        // Seven steps of the pages loading and going back and forth, nine moves of the keyboard
-        // (six of them with a picture), seven edits of the address field, four of the page's
+        // Seven steps of the pages loading and going back and forth, fifteen moves of the keyboard
+        // (eight of them with a picture), seven edits of the address field, four of the page's
         // tree, and the last picture.
-        assert_eq!(script.report().len(), 7 + 9 + 6 + 7 + 4 + 1);
+        assert_eq!(script.report().len(), 7 + 15 + 8 + 7 + 4 + 1);
     }
 
     /// What the reader of the window's tree finds on the second test page.
@@ -1462,12 +1634,14 @@ mod tests {
         let words: Vec<&str> = steps.iter().filter_map(|step| step.shot).collect();
         assert_eq!(
             words,
-            ["tab", "back", "forward", "reload", "address", "page"]
+            [
+                "tab", "back", "forward", "reload", "site", "address", "page", "panel"
+            ]
         );
         // Every control that Tab stops at is in it once, before the keyboard comes round.
         let stops: Vec<Focus> = steps
             .iter()
-            .filter(|step| step.shot.is_some())
+            .filter(|step| step.shot.is_some() && step.expect != Focus::Heading)
             .map(|step| step.expect)
             .collect();
         let state = crate::access::State {
@@ -1603,6 +1777,15 @@ mod tests {
     fn blank_request() -> Vec<String> {
         vec![BLANK_PAGE.to_string()]
     }
+    fn observe_nothing_shown(script: &mut Script, requested: &[String]) {
+        script.observe(Observed {
+            requested,
+            shown: None,
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
+        });
+    }
 
     fn observe(script: &mut Script, requested: &[String], shown: StartPage) {
         script.observe(Observed {
@@ -1650,18 +1833,78 @@ mod tests {
         observe(&mut script, &asked, StartPage::NewTab);
         assert_eq!(
             script.poll(&blank(), 1, 13 + SETTLE_REDRAWS, Focus::Address),
-            None
+            Some(Action::TypeAddress("about:report".to_string()))
         );
+
+        // The report page is not there yet, and then it is, with the keyboard on its first stop.
+        let mut report = ReportPage::new(Facts::browser("1.4.2", "windows-x86_64"));
+        script.see_report(None);
+        observe_nothing_shown(&mut script, &asked);
+        assert_eq!(script.poll(&blank(), 1, 30, Focus::Address), None);
+        script.see_report(Some(report.screen()));
+        assert_eq!(
+            script.poll(&blank(), 1, 31, Focus::Stop(0)),
+            Some(Action::Key(press(Key::Down)))
+        );
+        // Nothing is chosen yet: the script waits for the choice.
+        assert_eq!(script.poll(&blank(), 1, 32, Focus::Stop(0)), None);
+        report.step_problem(1);
+        script.see_report(Some(report.screen()));
+        assert_eq!(
+            script.poll(&blank(), 1, 33, Focus::Stop(0)),
+            Some(Action::Key(press(Key::Tab)))
+        );
+        assert_eq!(script.poll(&blank(), 1, 34, Focus::Stop(0)), None);
+        assert_eq!(
+            script.poll(&blank(), 1, 35, Focus::Stop(1)),
+            Some(Action::ReportDescribe(REPORT_DESCRIPTION.to_string()))
+        );
+        assert_eq!(script.poll(&blank(), 1, 36, Focus::Stop(1)), None);
+        report.describe(REPORT_DESCRIPTION);
+        script.see_report(Some(report.screen()));
+        assert_eq!(
+            script.poll(&blank(), 1, 37, Focus::Stop(1)),
+            Some(Action::Key(press(Key::Tab)))
+        );
+        // Tab, Tab: the report's text, then "Copy the report", which Space presses.
+        assert_eq!(
+            script.poll(&blank(), 1, 38, Focus::Stop(2)),
+            Some(Action::Key(press(Key::Tab)))
+        );
+        assert_eq!(
+            script.poll(&blank(), 1, 39, Focus::Stop(3)),
+            Some(Action::Key(press(Key::Space)))
+        );
+        assert_eq!(script.poll(&blank(), 1, 40, Focus::Stop(3)), None);
+        let copy = report
+            .screen()
+            .stops
+            .iter()
+            .position(|stop| *stop == ReportStop::Copy)
+            .unwrap();
+        report.press(copy);
+        script.see_report(Some(report.screen()));
+        assert_eq!(
+            script.poll(&blank(), 1, 41, Focus::Stop(3)),
+            Some(Action::Back)
+        );
+
+        // Back leaves it, and the new tab page is there with the keyboard in the address field.
+        script.see_report(Some(report.screen()));
+        assert_eq!(script.poll(&blank(), 1, 42, Focus::Stop(3)), None);
+        script.see_report(None);
+        observe(&mut script, &asked, StartPage::NewTab);
+        assert_eq!(script.poll(&blank(), 1, 43, Focus::Address), None);
         observe(&mut script, &asked, StartPage::NewTab);
         assert_eq!(
-            script.poll(&blank(), 1, 13 + 2 * SETTLE_REDRAWS, Focus::Address),
+            script.poll(&blank(), 1, 43 + SETTLE_REDRAWS, Focus::Address),
             Some(Action::Screenshot(PathBuf::from("shot.png")))
         );
         assert_eq!(
             script.screenshot_taken(Ok("saved".to_string())),
             Some(Action::Finish(Ok(())))
         );
-        assert_eq!(script.report().len(), 3);
+        assert_eq!(script.report().len(), 5);
     }
 
     #[test]
@@ -1748,6 +1991,24 @@ mod tests {
         assert_eq!(ask(&mut script, &any, 0, 99), None);
         assert_eq!(
             ask(&mut script, &any, 1, 99),
+            Some(Action::Screenshot(PathBuf::from("a.png")))
+        );
+    }
+
+    #[test]
+    fn the_screenshot_waits_for_the_window_to_read_the_engines_page_for_a_failed_load() {
+        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
+        let mut failed = page("http://127.0.0.1:25/", "Error loading page", true, 1, 3);
+        assert_eq!(ask(&mut script, &failed, 1, 4), None);
+        assert_eq!(ask(&mut script, &failed, 1, 99), None);
+        failed.failure = Some(crate::page::LoadFailure {
+            kind: crate::page::LoadFailureKind::Error,
+            reason: "Request attempted on bad port".to_owned(),
+            address: "http://127.0.0.1:25/".to_owned(),
+        });
+        assert_eq!(ask(&mut script, &failed, 1, 100), None);
+        assert_eq!(
+            ask(&mut script, &failed, 1, 110),
             Some(Action::Screenshot(PathBuf::from("a.png")))
         );
     }

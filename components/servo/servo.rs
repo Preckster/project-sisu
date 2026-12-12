@@ -857,10 +857,12 @@ impl ServoInner {
                 webview_id,
                 pipeline_id,
                 servo_url,
+                is_top_level,
             ) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     let request = NavigationRequest {
                         url: servo_url.into_url(),
+                        is_top_level,
                         pipeline_id,
                         constellation_proxy: self.constellation_proxy.clone(),
                         response_sent: false,
@@ -1523,7 +1525,12 @@ pub fn run_content_process(token: String) {
             FetchThread::exit();
         },
         UnprivilegedContent::ServiceWorker(content) => {
-            content.start::<ServiceWorkerManager>();
+            // Without the join, this process would end as soon as the manager's thread started.
+            content
+                .start::<ServiceWorkerManager>()
+                .join()
+                .expect("Failed to join on the service worker manager thread.");
+            FetchThread::exit();
         },
         UnprivilegedContent::SharedWorker(content) => {
             init_media_in_content_process();

@@ -489,7 +489,7 @@ It asks nothing first: stopping is the safe direction, and the page can be asked
 
 ### 7.3 Worked examples
 
-From the model. What the site button itself shows (its shape, its number, "Not secure", and the first sentences of its description) is asked of [the site button's model](site-button/model/README.md), so the two cannot disagree. `(S)`, `(S/)` and `(!)` are that document's signs for blocking on, blocking off and not secure. The counts are made up.
+From the model. What the site button itself shows (its shape, its number, "Not secure", and the first sentences of its description) was asked of the site button's model (deleted with issue #278; its tables are now unit tests of `preck/shell/src/site_button.rs`), so the two could not disagree. `(S)`, `(S/)` and `(!)` are that document's signs for blocking on, blocking off and not secure. The counts are made up.
 
 | # | Page on screen | In use | Also | Room in the field | Beside the address | Description of the site button | Name of the tab |
 | --- | --- | --- | --- | --- | --- | --- | --- |

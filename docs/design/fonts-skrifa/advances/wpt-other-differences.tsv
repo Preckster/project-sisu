@@ -1,0 +1,68 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The web platform tests outside css (and outside the directories that the review ran, see README.md): every test whose
+# result differs between the before build and the after build in one run each, by wpt_diff.py. Four slices:
+#   C1  html/semantics except forms: 2469 tests in both; pass completely 1688 before, 1688 after; 3 differ
+#   C2  the rest of html except rendering: 7297 tests in both; pass completely 4496 before, 4495 after; 9 differ
+#   D1  webvtt, html-ruby-extensions, infrastructure, png, jpegxl, forced-colors-mode, scroll-animations, quirks, compat,
+#       shadow-dom, selection, density-size-correction, web-animations, animation-worklet: 2122 tests in both; 764 and 764; 0 differ
+#   D2  fetch, content-security-policy, fullscreen, dom, content-dpr, encoding, custom-elements, xml, resize-observer, webgl,
+#       focus, editing, avif, acid, trusted-types, tools, intersection-observer, pointerevents, uievents, visual-viewport,
+#       scroll-to-text-fragment, largest-contentful-paint, layout-instability, input-events, inert, element-timing,
+#       touch-events, contenteditable, fonts: 6672 tests in both; 4486 before, 4484 after; 9 differ
+# In all: 18560 tests in both builds; pass completely 11434 before, 11431 after.
+# Columns: slice, test, subtest ("" for the test itself), result before, result after. Each test was then run ten times
+# with each build: wpt-other-repeats.txt.
+C1	/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_nonescaping-3.html		OK	CRASH
+C1	/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_nonescaping-3.html	Check that popups from a sandboxed iframe do not escape the sandbox	PASS	(absent)
+C1	/html/semantics/scripting-1/the-script-element/execution-timing/077.html	 adding several types of scripts through the DOM and removing some of them confuses scheduler 	FAIL	PASS
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html		OK	TIMEOUT
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking div with exit-fullscreen action is a no-op	PASS	NOTRUN
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking div with request-fullscreen action and preventDefault is a no-op	PASS	NOTRUN
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking div with request-fullscreen action makes div fullscreen	FAIL	NOTRUN
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking fullscreen div with exit-fullscreen action and preventDefault is a no-op	PASS	NOTRUN
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking fullscreen div with exit-fullscreen action exits fullscreen	FAIL	NOTRUN
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking fullscreen div with request-fullscreen action is a no-op	PASS	NOTRUN
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking fullscreen div with toggle-fullscreen (case-insensitive) action exits fullscreen	FAIL	NOTRUN
+C1	/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html	invoking fullscreen div with toggle-fullscreen action exits fullscreen	FAIL	TIMEOUT
+C2	/html/anonymous-iframe/session-storage.tentative.https.window.html		OK	CRASH
+C2	/html/anonymous-iframe/session-storage.tentative.https.window.html	Session storage is correctly partitioned with regards to credentialless iframe	FAIL	(absent)
+C2	/html/browsers/history/the-history-interface/001.html	traversing history must also traverse hash changes	FAIL	PASS
+C2	/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&5-last		OK	CRASH
+C2	/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&5-last	about:blank gets the initiator's origin again after reload	PASS	(absent)
+C2	/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&5-last	about:blank gets the initiator's origin again after traversal	PASS	(absent)
+C2	/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&5-last	about:blank in a popup that escaped the sandbox gets the initiator's origin, not its opener's opaque one	PASS	(absent)
+C2	/html/browsers/the-window-object/BarProp.window.html		OK	CRASH
+C2	/html/browsers/the-window-object/BarProp.window.html	BarBrop objects of a nested Window	FAIL	(absent)
+C2	/html/browsers/the-window-object/BarProp.window.html	BarProp objects of an auxiliary Window	FAIL	(absent)
+C2	/html/browsers/the-window-object/length-attribute.window.html		CRASH	OK
+C2	/html/browsers/the-window-object/length-attribute.window.html	Window object's length IDL attribute (and named access)	(absent)	PASS
+C2	/html/browsers/windows/consume-user-activation/window-open-multi-global.html		CRASH	OK
+C2	/html/browsers/windows/consume-user-activation/window-open-multi-global.html	window.open() and consuming user activation with multiple globals in play	(absent)	FAIL
+C2	/html/canvas/element/text/2d.text.draw.fill.maxWidth.fontface.html		OK	CRASH
+C2	/html/canvas/element/text/2d.text.draw.fill.maxWidth.fontface.html	fillText works on @font-face fonts	PASS	(absent)
+C2	/html/cross-origin-opener-policy/resource-popup.https.html	/common/dummy.xml - parent COOP: "same-origin"; child COOP: ""	PASS	FAIL
+C2	/html/cross-origin-opener-policy/resource-popup.https.html	/common/dummy.xml - parent COOP: "same-origin"; child COOP: "same-origin"	PASS	FAIL
+C2	/html/cross-origin-opener-policy/resource-popup.https.html	/common/text-plain.txt - parent COOP: ""; child COOP: "same-origin"	PASS	FAIL
+C2	/html/user-activation/navigation-state-reset-sameorigin.html		OK	TIMEOUT
+C2	/html/user-activation/navigation-state-reset-sameorigin.html	Post-navigation state reset.	FAIL	TIMEOUT
+D2	/content-security-policy/worker-src/service-worker-src-child-fallback.https.sub.html		OK	TIMEOUT
+D2	/content-security-policy/worker-src/service-worker-src-child-fallback.https.sub.html	Same-origin service worker allowed by child-src 'self'.	PASS	TIMEOUT
+D2	/content-security-policy/worker-src/service-worker-src-self-fallback.https.sub.html		OK	TIMEOUT
+D2	/content-security-policy/worker-src/service-worker-src-self-fallback.https.sub.html	Same-origin service worker allowed by worker-src 'self'.	PASS	TIMEOUT
+D2	/dom/nodes/NodeList-static-length-getter-tampered-1.html		TIMEOUT	CRASH
+D2	/dom/nodes/NodeList-static-length-getter-tampered-1.html	NodeList (static collection) "length" getter tampered	PASS	(absent)
+D2	/dom/nodes/NodeList-static-length-getter-tampered-2.html		CRASH	TIMEOUT
+D2	/dom/nodes/NodeList-static-length-getter-tampered-2.html	NodeList (static collection) "length" getter tampered	(absent)	PASS
+D2	/editing/other/trailing-linebreak-of-inline-editing-host.tentative.html?linebreak=linefeed		TIMEOUT	OK
+D2	/editing/other/trailing-linebreak-of-inline-editing-host.tentative.html?linebreak=linefeed	"paste", "<br>" should make the editing host has 2 lines (<div>child block</div><span contenteditable></span><div>child block</div>)	TIMEOUT	FAIL
+D2	/fetch/api/redirect/redirect-keepalive.https.any.html		TIMEOUT	OK
+D2	/fetch/api/redirect/redirect-keepalive.https.any.html	[keepalive][iframe][load] mixed content redirect	(absent)	PASS
+D2	/fetch/api/redirect/redirect-keepalive.https.any.html	[keepalive][iframe][load] mixed content redirect; setting up	TIMEOUT	PASS
+D2	/fetch/stale-while-revalidate/stale-image.html	Cache returns stale resource	PASS	FAIL
+D2	/fetch/stale-while-revalidate/stale-script.html	Cache returns stale resource	PASS	FAIL
+D2	/intersection-observer/v2/animated-opacity.html		ERROR	OK

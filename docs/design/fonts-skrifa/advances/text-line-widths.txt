@@ -1,0 +1,28 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Text page: where the first and last ink column of each line of preck/fonts-check/pages/text.html are, before and after (line-widths.py).
+line rows     before (first-last)  after (first-last)  width change
+   1  10-20        9-371                9-382            +11
+   2  28-41        9-462                9-456            -6
+   3  51-66        9-523                9-529            +6
+   4  78-102       9-540                9-539            -1
+   5 119-166      10-799               10-796            -3
+   6 179-194       9-573                9-579            +6
+   7 202-220       9-766                9-772            +6
+   8 230-247       9-572                9-578            +6
+   9 257-272       8-666                8-642            -24
+  10 281-299       9-719                9-729            +10
+  11 310-334       8-414                8-413            -1
+  12 346-370       8-468                8-469            +1
+  13 381-395       8-320                8-318            -2
+  14 408-423       9-439                9-442            +3
+  15 434-449       9-427                9-431            +4
+  16 460-475       7-408                7-408            +0
+  17 480-495       9-407                9-407            +0
+  18 500-515       9-407                9-406            -1
+  19 520-535       8-407                7-406            +0
+  20 540-555       9-240                8-310            +71

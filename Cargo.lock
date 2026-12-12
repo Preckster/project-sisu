@@ -1089,7 +1089,7 @@ dependencies = [
 [[package]]
 name = "boa_ast"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1104,7 +1104,7 @@ dependencies = [
 [[package]]
 name = "boa_engine"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -1156,7 +1156,7 @@ dependencies = [
 [[package]]
 name = "boa_gc"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "arrayvec",
  "boa_macros",
@@ -1168,7 +1168,7 @@ dependencies = [
 [[package]]
 name = "boa_interner"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "boa_gc",
  "boa_macros",
@@ -1183,7 +1183,7 @@ dependencies = [
 [[package]]
 name = "boa_macros"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "cfg-if",
  "cow-utils",
@@ -1196,7 +1196,7 @@ dependencies = [
 [[package]]
 name = "boa_parser"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "bitflags 2.13.2",
  "boa_ast",
@@ -1213,7 +1213,7 @@ dependencies = [
 [[package]]
 name = "boa_string"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "fast-float2",
  "itoa",
@@ -5394,7 +5394,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=ac5d645e176e1ffd6a8ec59ca6503c955cc754e8#ac5d645e176e1ffd6a8ec59ca6503c955cc754e8"
+source = "git+https://github.com/Preckster/ipc-channel?rev=dd1cb11512b88b3834ffc2491c3ad34d975176ee#dd1cb11512b88b3834ffc2491c3ad34d975176ee"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -8026,6 +8026,7 @@ dependencies = [
  "iced",
  "image",
  "preck-blocker",
+ "psl",
  "rustls",
  "servo",
  "tempfile",
@@ -11337,7 +11338,7 @@ dependencies = [
 [[package]]
 name = "small_btree"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 dependencies = [
  "arrayvec",
 ]
@@ -11887,7 +11888,7 @@ dependencies = [
 [[package]]
 name = "tag_ptr"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=7c4285cc62e31c8648de7e82bebe2be1c852d36f#7c4285cc62e31c8648de7e82bebe2be1c852d36f"
+source = "git+https://github.com/Preckster/boa?rev=5174feedc5c2c653a0badfdab4fce8e4d5314366#5174feedc5c2c653a0badfdab4fce8e4d5314366"
 
 [[package]]
 name = "tap"

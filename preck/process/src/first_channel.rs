@@ -14,7 +14,9 @@
 //!   child's end of each is a handle that the child inherits, and the three numbers are what
 //!   follows `--content-process` on its command line. The child looks up no name, opens
 //!   nothing and makes no channel, so it can be started under a token that may do none of
-//!   these.
+//!   these. The control pipe is also how the child gets every channel that it makes later
+//!   (issue #272): it asks, and the first process makes the channel and puts both ends into
+//!   the child.
 //! * **Elsewhere** it is a meeting point with a name, as before: the launcher makes a one-shot
 //!   server, the child connects to the name on its command line, makes the channel on which it
 //!   is to be told things, and sends that channel's sending end in its first message.
@@ -319,7 +321,73 @@ mod system {
 
     #[cfg(test)]
     mod tests {
-        use super::parse;
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        use ipc_channel::{IpcError, TryRecvError};
+
+        use super::*;
+        use crate::kind::{ChildKind, Confinement};
+
+        /// The launcher makes both channels of a child, and the child inherits one end of each
+        /// (issue #271). Once the child has been started, the launcher must hold no handle to
+        /// an end that is the child's: then each channel closes when the child ends, and the
+        /// launcher's own end says so. A launcher that kept the child's receiving end would
+        /// write to nobody for ever; one that kept the child's sending end would wait for a
+        /// child that is gone.
+        ///
+        /// A program of Windows that ends at once stands for the child: it inherits the three
+        /// handles, as a child does, and closes them by ending.
+        #[test]
+        fn once_the_child_is_started_the_launcher_holds_neither_of_its_ends() {
+            const NOTICED_WITHIN: Duration = Duration::from_secs(5);
+
+            let mut meeting = Meeting::<String>::new().expect("the three ends can be made");
+            let system = std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into());
+            let mut command = Command::new(PathBuf::from(system).join("System32\\cmd.exe"));
+            command.args(["/c", "exit"]);
+            let mut child = meeting
+                .spawn(&mut command, |command, _| {
+                    ChildProcess::spawn(ChildKind::Content, command)
+                })
+                .expect("a program of Windows starts");
+            assert!(meeting.for_child.is_empty());
+            child.wait();
+            let ended = Instant::now();
+
+            // To the child: a small message, which a pipe takes without a reader.
+            let error = loop {
+                let begin = ToChild::<String>::Begin {
+                    kind: ChildKind::Content,
+                    confinement: Confinement::Open,
+                };
+                match meeting.to_child.send(begin) {
+                    Err(error) => break error,
+                    Ok(()) => {
+                        assert!(
+                            ended.elapsed() < NOTICED_WITHIN,
+                            "{NOTICED_WITHIN:?} after the child ended, the launcher can still \
+                             write to the channel on which the child was told things: it holds \
+                             the child's receiving end itself"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    },
+                }
+            };
+            println!(
+                "a small message to a child that has ended: an error {} ms after its end, \
+                 with: {error:?}",
+                ended.elapsed().as_millis()
+            );
+
+            // From the child: nothing was sent, and the channel has closed.
+            let heard = meeting.from_child.try_recv_timeout(NOTICED_WITHIN);
+            assert!(
+                matches!(heard, Err(TryRecvError::IpcError(IpcError::Disconnected))),
+                "{NOTICED_WITHIN:?} after the child ended, the channel on which it reports \
+                 has not closed: the launcher holds the child's sending end itself"
+            );
+        }
 
         #[test]
         fn a_token_is_three_different_numbers() {

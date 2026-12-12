@@ -61,11 +61,16 @@ pub struct Asked {
 /// How many questions the hook remembers: the last ones. A session of any length holds no more.
 pub const ASKED_KEPT: usize = 512;
 
+/// Says, for the address of the page that causes a request, whether blocking is off for it (the
+/// site button's rules SW1 and SE4). It is called for every request that would be asked about.
+pub type Exception = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The blocker, as the window's delegate uses it.
 #[derive(Clone)]
 pub struct Hook {
     blocker: Blocker,
     asked: Arc<Mutex<VecDeque<Asked>>>,
+    exception: Option<Exception>,
 }
 
 impl Hook {
@@ -73,7 +78,18 @@ impl Hook {
         Hook {
             blocker,
             asked: Arc::new(Mutex::new(VecDeque::new())),
+            exception: None,
         }
+    }
+
+    /// The same hook, with a way to say that blocking is off for the page of the tab that
+    /// causes a request: the tab's own page, not the page of a frame inside it (the site
+    /// button's rule SW1). Such a request is not put to the blocker, which needs no notion of
+    /// an exception for a site (rule SE4: the switch is carried out by not asking), and it is
+    /// let go without a trace in [`Hook::asked`].
+    pub fn with_exception(mut self, exception: Exception) -> Hook {
+        self.exception = Some(exception);
+        self
     }
 
     pub fn blocker(&self) -> &Blocker {
@@ -95,11 +111,36 @@ impl Hook {
     /// `ServoDelegate::load_web_resource` (a service worker's requests) is not wired, as the
     /// feature is off (BQ10).
     pub fn intercept(&self, load: WebResourceLoad, tab: Option<&str>) -> Answer {
-        let Some(question) = question_for(&load.request, tab) else {
-            // BQ5: the tab's own document; BQ12: a request that is already refused.
-            return Answer::LetGo;
-        };
+        self.intercept_asked(load, tab)
+            .map_or(Answer::LetGo, |asked| asked.answer)
+    }
+
+    /// Like [`Hook::intercept`], and says what was asked and answered, so that the window can
+    /// count the stops (the site button's rule SE3). `None` if the blocker was not asked: the
+    /// tab's own document (BQ5), a request that is already refused (BQ12), or a page for which
+    /// blocking is off ([`Hook::with_exception`]).
+    pub fn intercept_asked(&self, load: WebResourceLoad, tab: Option<&str>) -> Option<Asked> {
+        // BQ5: the tab's own document; BQ12: a request that is already refused.
+        let question = question_for(&load.request, tab)?;
+        // The switch follows the tab's own page (the site button's rule SW1): a frame of another
+        // site inside the page is stopped or let go with the page, not with the frame's site.
+        // `question.page` is the referrer, which is the blocker's own business (the
+        // third-party test); the exception asks about the tab, or about the referrer if the
+        // tab's address is not known.
+        if self
+            .exception
+            .as_ref()
+            .is_some_and(|off| off(tab.unwrap_or(&question.page)))
+        {
+            return None;
+        }
         let answer = self.blocker.ask(&question);
+        let entry = Asked {
+            question,
+            answer,
+            is_redirect: load.request.is_redirect,
+            cause: cause_of(&load.request),
+        };
         {
             let mut asked = self
                 .asked
@@ -108,18 +149,13 @@ impl Hook {
             if asked.len() >= ASKED_KEPT {
                 asked.pop_front();
             }
-            asked.push_back(Asked {
-                question,
-                answer,
-                is_redirect: load.request.is_redirect,
-                cause: cause_of(&load.request),
-            });
+            asked.push_back(entry.clone());
         }
         if answer == Answer::Stop {
             let url = load.request.url.clone().into_url();
             load.intercept(WebResourceResponse::new(url)).cancel();
         }
-        answer
+        Some(entry)
     }
 }
 

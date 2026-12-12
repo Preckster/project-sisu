@@ -28,7 +28,8 @@
 //!    counterpart of Servo's `mark_runtime_dead`: the debug guard in
 //!    [`Dom::downcast`](super::Dom::downcast) fires on a DOM object that is touched after this;
 //! 2. sweeps and empties the table of [`Trusted`](super::Trusted) ([`destruct_trusted`]) and
-//!    the tables of the stand-in (its roots and its boxes for objects), which hold handles;
+//!    the tables of the stand-in (its roots, its registered realms and the strings that it
+//!    handed out), which hold handles;
 //! 3. drops the `Context` it is given, and with it the realms and the tables of each world
 //!    (prototypes and document) in their host data;
 //! 4. runs a collection, and reads the count of live DOM objects: what is left now is what
@@ -190,7 +191,7 @@ pub unsafe fn shut_down_thread(context: Option<Context>) -> Teardown {
     sweep_trusted();
     let trusted_entries = trusted_entries();
     destruct_trusted();
-    super::super::object::clear_object_boxes();
+    super::super::object::clear_thread_state();
     super::super::roots::clear();
 
     // The context, with the realms and the worlds in them.

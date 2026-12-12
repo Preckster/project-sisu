@@ -1,0 +1,40 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# 29 target sites (positions 1 to 200, every seventh; 26 loaded with both builds), loaded with the before build, the after build and the before build again (before2): pixels that differ, by pair (compare-sites.py diff).
+001 google.com                   before/before2: 0 (0.00%) - | before/after: 74604 (7.29%) 48,22-1257,799 | before2/after: 74604 (7.29%) 48,22-1257,799
+008 x.com                        before/before2: 0 (0.00%) - | before/after: 10148 (0.99%) 44,77-993,781 | before2/after: 10148 (0.99%) 44,77-993,781
+015 duckduckgo.com               before/before2: 20 (0.00%) 340,49-340,68 | before/after: 6840 (0.67%) 349,44-1167,723 | before2/after: 6860 (0.67%) 340,44-1167,723
+022 weather.com                  before/before2: 60730 (5.93%) 100,24-899,799 | before/after: 65517 (6.40%) 27,12-1246,799 | before2/after: 65529 (6.40%) 27,12-1246,799
+029 dzen.ru                      before/before2: 20 (0.00%) 197,26-197,45 | before/after: 1697 (0.17%) 198,28-1082,44 | before2/after: 1717 (0.17%) 197,26-1082,45
+036 twitch.tv                    before/before2: 248195 (24.24%) 0,279-1279,799 | before/after: 296332 (28.94%) 0,19-1279,799 | before2/after: 61820 (6.04%) 59,19-1222,779
+043 samsung.com                  before/before2: 0 (0.00%) - | before/after: 55823 (5.45%) 99,13-1235,643 | before2/after: 55823 (5.45%) 99,13-1235,643
+050 discord.com                  before/before2: 18553 (1.81%) 129,62-1245,665 | before/after: 41872 (4.09%) 32,55-1250,787 | before2/after: 41460 (4.05%) 32,55-1250,787
+057 quora.com                    before/before2: 111509 (10.89%) 673,105-1279,793 | before/after: 119809 (11.70%) 345,105-1279,799 | before2/after: 88844 (8.68%) 345,170-1279,799
+064 indeed.com                   before/before2: 254171 (24.82%) 0,16-1279,799 | before/after: 38596 (3.77%) 1,30-1278,799 | before2/after: 255163 (24.92%) 0,16-1279,799
+071 espn.com                     before/before2: 0 (0.00%) - | before/after: not loaded | before2/after: not loaded
+078 rakuten.co.jp                before/before2: 42871 (4.19%) 305,409-851,580 | before/after: 760207 (74.24%) 0,9-1279,799 | before2/after: 760254 (74.24%) 0,9-1279,799
+085 wordpress.com                before/before2: 173233 (16.92%) 24,130-1254,769 | before/after: 746013 (72.85%) 0,11-1279,799 | before2/after: 743892 (72.65%) 0,11-1279,799
+092 tumblr.com                   before/before2: 0 (0.00%) - | before/after: 54227 (5.30%) 272,84-1001,722 | before2/after: 54227 (5.30%) 272,84-1001,722
+099 nbcnews.com                  before/before2: 60 (0.01%) 1141,26-1148,33 | before/after: 58409 (5.70%) 43,26-1198,787 | before2/after: 58349 (5.70%) 43,26-1198,787
+106 primevideo.com               before/before2: not loaded | before/after: not loaded | before2/after: not loaded
+113 google.com.mx                before/before2: 0 (0.00%) - | before/after: 74604 (7.29%) 48,22-1257,799 | before2/after: 74604 (7.29%) 48,22-1257,799
+120 onlyfans.com                 before/before2: 0 (0.00%) - | before/after: 6228 (0.61%) 398,363-882,449 | before2/after: 6228 (0.61%) 398,363-882,449
+127 sofascore.com                before/before2: 0 (0.00%) - | before/after: 138878 (13.56%) 0,7-1279,795 | before2/after: 138878 (13.56%) 0,7-1279,795
+134 bet365.com                   before/before2: 373 (0.04%) 649,751-718,760 | before/after: 12774 (1.25%) 229,136-1080,781 | before2/after: 12790 (1.25%) 229,136-1080,781
+141 timesofindia.indiatimes.com  before/before2: not loaded | before/after: not loaded | before2/after: not loaded
+148 livehindustan.com            before/before2: 0 (0.00%) - | before/after: 4394 (0.43%) 276,394-1002,407 | before2/after: 4394 (0.43%) 276,394-1002,407
+155 amazon.fr                    before/before2: 0 (0.00%) - | before/after: 0 (0.00%) - | before2/after: 0 (0.00%) -
+162 homedepot.com                before/before2: 4268 (0.42%) 133,117-499,164 | before/after: 12890 (1.26%) 17,27-667,167 | before2/after: 13175 (1.29%) 17,27-667,167
+169 zara.com                     before/before2: 412295 (40.26%) 48,181-1231,643 | before/after: 429431 (41.94%) 24,181-1231,775 | before2/after: 18002 (1.76%) 24,233-1188,775
+176 mercari.com                  before/before2: 528 (0.05%) 649,751-718,760 | before/after: 13162 (1.29%) 229,144-1080,781 | before2/after: 13220 (1.29%) 229,144-1080,781
+183 tripadvisor.com              before/before2: 383437 (37.45%) 0,30-1279,615 | before/after: 383431 (37.44%) 0,30-1279,615 | before2/after: 16252 (1.59%) 374,87-852,568
+190 doordash.com                 before/before2: 508 (0.05%) 649,751-718,760 | before/after: 14065 (1.37%) 229,136-1080,781 | before2/after: 14060 (1.37%) 229,136-1080,781
+197 khanacademy.org              before/before2: 412833 (40.32%) 0,0-1279,799 | before/after: 412832 (40.32%) 0,0-1279,799 | before2/after: 122241 (11.94%) 40,29-1202,752
+
+before with before2: 27 sites, 10 the same; share of pixels that differ: median 0.04%, mean 7.68%, largest 40.32%
+before with after: 26 sites, 1 the same; share of pixels that differ: median 5.37%, mean 14.40%, largest 74.24%
+before2 with after: 26 sites, 1 the same; share of pixels that differ: median 4.67%, mean 10.19%, largest 74.24%

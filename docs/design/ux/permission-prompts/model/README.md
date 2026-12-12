@@ -8,7 +8,7 @@
 
 This folder belongs to [../../permission-prompts.md](../../permission-prompts.md). It holds the small program that produced the drawings and the worked tables of that document (sections 3.1, 3.3, 3.4, 4.3, 5.2, 6.2, 7.3, 9.1, 11.3, 12 and 13), and its output.
 
-It is a throwaway. It is written in JavaScript, not Rust, so that it can be run with nothing to build, like [the model of the site button](../../site-button/model/README.md). It is not part of the browser and nothing depends on it. When the unit tests of section 14.1 of the document exist, this folder should be deleted.
+It is a throwaway. It is written in JavaScript, not Rust, so that it can be run with nothing to build, like the model of the site button, which issue #278 replaced with unit tests. It is not part of the browser and nothing depends on it. When the unit tests of section 14.1 of the document exist, this folder should be deleted.
 
 | File | What it is |
 | --- | --- |
@@ -34,7 +34,7 @@ Node 22.23.3, on Linux.
 
 ## It leans on two other models
 
-- **The site button's.** What the site button itself shows for a page (its shape, its number, the words "Not secure", and the first sentences of its description) is not worked out here: `beside()` asks `button()` of [the site button's model](../../site-button/model/README.md) and adds the mark and the labels to it. All 13 rows of the table in section 7.3 go through it, so the two documents cannot say different things about one page. The kind of a page's connection (`connectionKind`), which decides whether a page may ask at all (PQ7), is that model's too.
+- **The site button's.** What the site button itself shows for a page (its shape, its number, the words "Not secure", and the first sentences of its description) is not worked out here: `beside()` asked `button()` of the site button's model, which issue #278 deleted (its tables are now the unit tests of `preck/shell/src/site_button.rs`; this model imports it, and will not run until it has its own copy of `button()` and `connectionKind`, which is a follow-up of that issue) and adds the mark and the labels to it. All 13 rows of the table in section 7.3 go through it, so the two documents cannot say different things about one page. The kind of a page's connection (`connectionKind`), which decides whether a page may ask at all (PQ7), is that model's too.
 - **The first-run screen's.** The names of the two protection modes in the table of section 9.1 are `MODE_NAME` of [the first-run screen's model](../../../first-run/model/README.md), and the model fails if they are not "User-friendly" and "Privacy first".
 
 If either of those folders is deleted first, this one no longer runs; they are all three to go.

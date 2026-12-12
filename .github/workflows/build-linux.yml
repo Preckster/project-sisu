@@ -174,18 +174,20 @@ jobs:
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do
       # not. The runs: the new tab page, the welcome page, and the welcome page followed by
-      # Continue, with the new tab page after it, and the page of licences (issue #190), which
+      # Continue, with the new tab page after it and then the report page worked on and left (issue
+      # #291), the report page opened by its address, and the page of licences (issue #190), which
       # the window opens from a file and so must not need the network.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue licences; do
+          for run in new-tab welcome continue report licences; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               continue) args="--check-start-pages" ;;
+              report) args="about:report --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"
@@ -319,6 +321,26 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test blocker_page
+
+      # The page test of the broken-site flow's engine side (issue #291, docs/checks.md): a host
+      # that cannot be found, a connection that is refused and a certificate that has expired
+      # (a TLS server on the loopback address) are each read from the engine's own page, and a
+      # `mailto:` address that a page's link leads to is refused. It needs no display.
+      - name: Failed loads and refused addresses on pages of loopback servers (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test failure_pages
+
+      # The page test of the site button (issue #278, docs/checks.md): a page with a tracker is
+      # loaded in the engine from a server on the loopback address; the count is shown, the
+      # switch turns blocking off and the tracker loads, the site is in the list, and the switch
+      # turns blocking on again and the tracker is stopped. It needs no display.
+      - name: Site button on a page with a tracker (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test site_button_page
 
       - name: Report disk and memory use
         if: ${{ always() }}
