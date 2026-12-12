@@ -1,6 +1,6 @@
 Broken versions of the channels of a child on Windows (issue #272), as the runner's administrator.
-Run https://github.com/Preckster/project-sisu/actions/runs/48935272682, jobs "The fork's tests, as they are and broken" and "Broken versions
-of the channels of a child", commit 06db31db85b7752b08d2bc943634e6ccb76b5479. The script is trial/no_named_pipes_broken.py.
+Run https://github.com/Preckster/project-sisu/actions/runs/48939398725, jobs "The fork's tests, as they are and broken" and "Broken versions
+of the channels of a child", commit c17cd62541b77af49aad24ee2947173d39a0fbf5. The script is trial/no_named_pipes_broken.py.
 
 First the tests of our fork of ipc-channel at the pinned commit: as they are, the tests of the topic
 `child-channel` alone with what two of them print, and those tests on each broken version of the topic, with
@@ -12,24 +12,24 @@ or the place at which a test gave up, and a row for each version at the end.
 ===== the fork's tests, as they are
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_closes_with_its_sending_end ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_has_no_end_left_in_the_first_process ... ok
+test platform::windows::tests::child_channel::a_channel_whose_sender_was_killed_says_that_it_closed ... ok
 test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_kind_of_channel_that_does_not_exist_ends_the_service ... ok
-test platform::windows::tests::child_channel::a_channel_whose_sender_was_killed_says_that_it_closed ... ok
-test platform::windows::tests::child_channel::too_many_channels_at_once_are_refused_and_the_child_is_still_served ... ok
 test platform::windows::tests::child_channel::a_small_message_to_a_child_that_was_killed_is_an_error ... ok
+test platform::windows::tests::child_channel::too_many_channels_at_once_are_refused_and_the_child_is_still_served ... ok
 test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 2.05s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 2.05s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 2.08s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 2.10s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 2.10s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 3.28s
-test result: ok. 131 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.04s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 3.20s
+test result: ok. 131 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.79s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
 ===== the tests of the topic, with what they print
 test platform::windows::tests::child_channel::a_small_message_to_a_child_that_was_killed_is_an_error ... a small message to a child that was killed: an error 10 ms after the kill, with: Windows Error The pipe is being closed. (0x800700E8).
-test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... a channel that a child asks the first process for: 45 microseconds; one that the first process makes itself: 12 microseconds (each the mean of 200)
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.05s
+test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... a channel that a child asks the first process for: 80 microseconds; one that the first process makes itself: 17 microseconds (each the mean of 200)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.06s
 ===== a child makes its channels itself, as before the topic
 test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_closes_with_its_sending_end ... ok
@@ -37,9 +37,9 @@ test platform::windows::tests::child_channel::a_channel_that_was_asked_for_has_n
 test platform::windows::tests::child_channel::a_kind_of_channel_that_does_not_exist_ends_the_service ... ok
 test platform::windows::tests::child_channel::too_many_channels_at_once_are_refused_and_the_child_is_still_served ... ok
 test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... FAILED
-test platform::windows::tests::child_channel::a_channel_whose_sender_was_killed_says_that_it_closed ... FAILED
 test platform::windows::tests::child_channel::a_small_message_to_a_child_that_was_killed_is_an_error ... FAILED
-test result: FAILED. 5 passed; 3 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.05s
+test platform::windows::tests::child_channel::a_channel_whose_sender_was_killed_says_that_it_closed ... FAILED
+test result: FAILED. 5 passed; 3 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.06s
 ===== a child makes the channel for the data of a large message itself
 test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_closes_with_its_sending_end ... ok
@@ -49,7 +49,7 @@ test platform::windows::tests::child_channel::too_many_channels_at_once_are_refu
 test platform::windows::tests::child_channel::a_channel_whose_sender_was_killed_says_that_it_closed ... ok
 test platform::windows::tests::child_channel::a_small_message_to_a_child_that_was_killed_is_an_error ... ok
 test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... FAILED
-test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.05s
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.07s
 ===== the first process keeps the receiving end of a channel that it made for a child
 test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_closes_with_its_sending_end ... ok
@@ -59,7 +59,7 @@ test platform::windows::tests::child_channel::too_many_channels_at_once_are_refu
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_has_no_end_left_in_the_first_process ... FAILED
 test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... ok
 test platform::windows::tests::child_channel::a_small_message_to_a_child_that_was_killed_is_an_error ... FAILED
-test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 124 filtered out; finished in 5.01s
+test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 124 filtered out; finished in 5.02s
 ===== the first process keeps the sending end of a channel that it made for a child
 test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_has_no_end_left_in_the_first_process ... ok
@@ -69,17 +69,17 @@ test platform::windows::tests::child_channel::too_many_channels_at_once_are_refu
 test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_closes_with_its_sending_end ... FAILED
 test platform::windows::tests::child_channel::a_channel_whose_sender_was_killed_says_that_it_closed ... FAILED
-test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 124 filtered out; finished in 5.02s
+test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 124 filtered out; finished in 5.03s
 ===== a request may ask for any number of channels
-test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_closes_with_its_sending_end ... ok
+test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_has_no_end_left_in_the_first_process ... ok
 test platform::windows::tests::child_channel::a_kind_of_channel_that_does_not_exist_ends_the_service ... ok
 test platform::windows::tests::child_channel::a_channel_whose_sender_was_killed_says_that_it_closed ... ok
 test platform::windows::tests::child_channel::a_small_message_to_a_child_that_was_killed_is_an_error ... ok
 test platform::windows::tests::child_channel::too_many_channels_at_once_are_refused_and_the_child_is_still_served ... FAILED
 test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... ok
-test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.03s
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.05s
 ===== a kind of channel that does not exist is taken for a plain one
 test platform::windows::tests::child_channel::a_child_can_ask_for_several_channels_of_both_kinds_at_once ... ok
 test platform::windows::tests::child_channel::a_channel_that_was_asked_for_closes_with_its_sending_end ... ok
@@ -89,7 +89,7 @@ test platform::windows::tests::child_channel::too_many_channels_at_once_are_refu
 test platform::windows::tests::child_channel::a_small_message_to_a_child_that_was_killed_is_an_error ... ok
 test platform::windows::tests::child_channel::a_kind_of_channel_that_does_not_exist_ends_the_service ... FAILED
 test platform::windows::tests::child_channel::cross_process_a_child_asks_for_every_channel ... ok
-test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.03s
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.06s
 ===== summary
 fork|as it is|exit 0|passed: 8 of the topic's 8|as expected: True
 fork|a child makes its channels itself, as before the topic|exit 101|failed: a_channel_whose_sender_was_killed_says_that_it_closed, a_small_message_to_a_child_that_was_killed_is_an_error, cross_process_a_child_asks_for_every_channel|as expected: True
@@ -128,9 +128,9 @@ thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/li
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.46s
 ===== restored (windows_token)
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.59s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
 ===== restored (the unit tests)
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 ===== the fork as it is, as a copy beside the checkout (windows_lockdown)
@@ -160,7 +160,7 @@ thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/li
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.97s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.84s
 ===== the fork: a child makes its channels itself, as before the topic (windows_lockdown)
 probe-requirement|channels|channels that the child made itself, each a pipe with a name, in all|launcher, under `low`, the answer is Some("2") and not "0"
 probe-requirement|channels|make a channel (the first process is asked for it)|launcher, under `restricted`, the answer is Some("refused (error 0x80070005)") and not "works"
@@ -230,7 +230,7 @@ thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/li
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:884:5:
-test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.50s
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.38s
 ===== the fork: a child makes the channel for the data of a large message itself (windows_lockdown)
 probe-requirement|channels|channels that the child made itself, each a pipe with a name, in all|launcher, under `low`, the answer is Some("1") and not "0"
 probe-requirement|channels|handles from the child to the first process|launcher, under `restricted`, the answer is None and not "ok"
@@ -292,17 +292,17 @@ thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/li
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:884:5:
-test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.80s
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.56s
 ===== the fork: the first process keeps the receiving end of a channel that it made for a child (windows_token)
 thread 'a_large_message_to_a_child_that_is_killed_returns_an_error' (N) panicked at preck\process\tests\windows_token.rs:420:29:
 thread 'a_small_message_to_a_child_that_is_killed_returns_an_error' (N) panicked at preck\process\tests\windows_token.rs:494:21:
-test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.53s
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.47s
 ===== preck/process: the launcher keeps the child's receiving end of the channel on which it is told things (the unit tests)
 thread 'first_channel::system::tests::once_the_child_is_started_the_launcher_holds_neither_of_its_ends' (N) panicked at preck\process\src\first_channel.rs:368:25:
 test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.01s
 ===== preck/process: the launcher keeps the child's sending end of the channel on which it reports (the unit tests)
 thread 'first_channel::system::tests::once_the_child_is_started_the_launcher_holds_neither_of_its_ends' (N) panicked at preck\process\src\first_channel.rs:386:13:
-test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.02s
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.01s
 ===== preck/process: the child makes one channel more in step 2 of the start (windows_lockdown)
 probe-requirement|the start|the start: channels that the child had made when step 2 was done|under `restricted` the answer is Some("made itself: 0, asked the first process for: 1") and not "made itself: 0, asked the first process for: 0"
 probe-requirement|the start|the start: channels that the child had made when step 2 was done|under `lockdown, step 2 without the starting token` the answer is Some("made itself: 0, asked the first process for: 1") and not "made itself: 0, asked the first process for: 0"
@@ -333,7 +333,7 @@ thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/li
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:884:5:
-test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.20s
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.81s
 ===== preck/process: the child makes the channel of step 2 itself, as before issue #271 (windows_lockdown)
 probe-requirement|the start|the start: channels that the child had made when step 2 was done|under `restricted` the answer is Some("made itself: 0, asked the first process for: 1") and not "made itself: 0, asked the first process for: 0"
 probe-requirement|the start|the start: channels that the child had made when step 2 was done|under `lockdown, step 2 without the starting token` the answer is Some("made itself: 0, asked the first process for: 1") and not "made itself: 0, asked the first process for: 0"
@@ -364,7 +364,7 @@ thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/li
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:884:5:
-test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.04s
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.77s
 ===== preck/process: the probe's child does step 2 with the starting token still on its thread (windows_lockdown)
 probe-requirement|the start|the start: the thread's own token when step 2 was done|under `lockdown, step 2 without the starting token` the answer is Some("has one") and not "none (error 1008)"
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
@@ -394,7 +394,7 @@ thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/li
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'main' (N) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\pal\windows\winsock.rs:25:9:
 thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:884:5:
-test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.00s
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.74s
 ===== summary
 broken|restored|windows_lockdown|exit 0|lines about: nothing|as expected: True
 broken|restored|windows_token|exit 0|failed: nothing|as expected: True

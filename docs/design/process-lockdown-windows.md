@@ -726,8 +726,8 @@ Each channel that a child makes is now one request and one answer on its control
 <!-- no_named_pipes.py: cost -->
 | Who ran the probe | A channel that the first process makes itself | A channel that a child asks the first process for: the least, the median and the most of the children |
 | --- | --- | --- |
-| the runner's administrator | 16 microseconds | 64, 77 and 92 microseconds, of 23 children |
-| a user who is no administrator | 18 microseconds | 67, 80 and 94 microseconds, of 22 children |
+| the runner's administrator | 18 microseconds | 76, 79 and 93 microseconds, of 23 children |
+| a user who is no administrator | 17 microseconds | 79, 82 and 111 microseconds, of 22 children |
 <!-- no_named_pipes.py: end -->
 
 In this run a channel cost every child more than it cost the first process, and less than a millisecond. As a user who is no administrator one child fewer says what it cost: the child under `low,no-win32k` does not finish as that user ([5.6](#56-as-a-user-who-is-no-administrator)), which is among the questions of item 11. The fork's own test of the same, with a child that is not locked down, prints its two figures too; they are in `results/no-named-pipes-broken.txt`.
@@ -739,8 +739,8 @@ Issue #272 asks that the channels of a content process be counted before anythin
 | --- | --- | --- | --- |
 | an empty page, three times, with `--sandbox` | 3 | 9, 9, 9 | 27 |
 | an empty page, three times, without it | 3 | 9, 9, 9 | 27 |
-| `preck-headless smoke --sandbox` | 20 | 9, 10.5, 22 | 239 |
-| `preck-headless smoke` | 18 | 9, 10.5, 24 | 222 |
+| `preck-headless smoke --sandbox` | 20 | 9, 9.5, 22 | 229 |
+| `preck-headless smoke` | 18 | 9, 10.5, 22 | 213 |
 | an empty page, three times, with `--sandbox` under the token `lockdown` | 3 | 9, 9, 9 | 27 |
 | a page with text, three times, with `--sandbox` under the token `lockdown` | 3 | 7, 7, 7 | 21 |
 <!-- no_named_pipes.py: end -->
@@ -760,13 +760,13 @@ servoshell, built as the Windows check builds it since issue #269 (`.\mach build
 <!-- no_named_pipes.py: engine -->
 | The pieces | An empty page | Of those runs, with the line about a receiver | The smoke test | A page with text |
 | --- | --- | --- | --- | --- |
-| the pieces that are turned on (the variable not set) | exit code 0, 10 times of 10 | 6 | 9 passed, 0 failed | exit code 0, 3 times of 3 |
-| `low,untrusted` | exit code 0, 3 times of 3 | 0 | 9 passed, 0 failed | not run |
-| `restricted` | exit code 0, 3 times of 3 | 2 | 9 passed, 0 failed | not run |
-| `lockdown` | exit code 0, 3 times of 3 | 2 | 0 passed, 9 failed | exit code 1, 3 times of 3 |
-| `lockdown,untrusted` | exit code 0, 3 times of 3 | 0 | 0 passed, 9 failed | not run |
-| `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles` | exit code 0, 3 times of 3 | 2 | 0 passed, 9 failed | not run |
-| `lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles` | exit code 0, 3 times of 3 | 1 | 0 passed, 9 failed | not run |
+| the pieces that are turned on (the variable not set) | exit code 0, 10 times of 10 | 2 | 9 passed, 0 failed | exit code 0, 3 times of 3 |
+| `low,untrusted` | exit code 0, 3 times of 3 | 2 | 9 passed, 0 failed | not run |
+| `restricted` | exit code 0, 3 times of 3 | 1 | 9 passed, 0 failed | not run |
+| `lockdown` | exit code 0, 3 times of 3 | 1 | 0 passed, 9 failed | exit code 1, 3 times of 3 |
+| `lockdown,untrusted` | exit code 0, 3 times of 3 | 1 | 0 passed, 9 failed | not run |
+| `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles` | exit code 0, 3 times of 3 | 0 | 0 passed, 9 failed | not run |
+| `lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles` | exit code 0, 3 times of 3 | 0 | 0 passed, 9 failed | not run |
 <!-- no_named_pipes.py: end -->
 
 1. **Under the token of the design a content process gets past its first channel, and an empty page opens.** Before this change an empty page under `lockdown` ended with exit code 1, three times of three: the content process panicked at `components/servo/servo.rs:1578` after an error of the transport with the code `0x80070005` ([5.7](#57-the-engine-under-the-pieces)). Now it ends with exit code 0 each time, under `lockdown`, under `lockdown,untrusted` and under the first shape of [5.3](#53-the-two-shapes). How far the content process got is in the count above, which was taken under `lockdown` as well: for an empty page it asked for as many channels as it does without the token.
@@ -826,11 +826,13 @@ The script reads the probe's lines that begin `probe-requirement|`, which since 
 
 #### The runs
 
-[`trial/no-named-pipes.yml`](process-lockdown-windows/trial/no-named-pipes.yml) is the workflow, kept as a record like the others. The tables are made by [`process-lockdown-windows/no_named_pipes.py`](process-lockdown-windows/no_named_pipes.py) from the log of run [48935272682](https://github.com/Preckster/project-sisu/actions/runs/48935272682) on commit `06db31db85b`, which is of the pull request's branch (the run was on a scratch branch that has the workflow added as one commit on top, and differs in nothing else), in the way of [section 4](#how-the-tables-are-made): it first compares with the log what this section relies on, among it that the two users got the same answers, and writes nothing if one differs. Its results files are `results/no-named-pipes-probe.txt`, `results/no-named-pipes-broken.txt` and `results/no-named-pipes-engine.txt`, and without a log it reads those and says whether the tables of this note are the ones that they give:
+[`trial/no-named-pipes.yml`](process-lockdown-windows/trial/no-named-pipes.yml) is the workflow, kept as a record like the others. The tables are made by [`process-lockdown-windows/no_named_pipes.py`](process-lockdown-windows/no_named_pipes.py) from the log of run [48939398725](https://github.com/Preckster/project-sisu/actions/runs/48939398725) on commit `c17cd62541b`, which is of the pull request's branch (the run was on a scratch branch that has the workflow added as one commit on top, and differs in nothing else), in the way of [section 4](#how-the-tables-are-made): it first compares with the log what this section relies on, among it that the two users got the same answers, and writes nothing if one differs. Its results files are `results/no-named-pipes-probe.txt`, `results/no-named-pipes-broken.txt` and `results/no-named-pipes-engine.txt`, and without a log it reads those and says whether the tables of this note are the ones that they give:
 
 ```sh
 python3 docs/design/process-lockdown-windows/no_named_pipes.py
 ```
+
+The run before it, [48935272682](https://github.com/Preckster/project-sisu/actions/runs/48935272682) on commit `06db31db85b`, pinned the fork's commit as it was before its description was written, `c3394dd`, which holds the same files. Its lines of the probe and of the broken versions are the same as this run's, apart from the times. So are the engine's exit codes, what the smoke test came to, and the counts for an empty page and for a page with text. What differed is which runs of an empty page had the line about a receiver, and how many channels single content processes of the smoke test asked for: the most was 24 there.
 
 The tables of the sections before this one are left as they are: they are of the runs of their own issues, on the code as it was then.
 
@@ -916,7 +918,7 @@ In order. Each item ends with what shows that it is done. Items 1 to 3 are issue
 1. **Turn on what the engine already runs under.** *Done in issue #270: [5.10](#510-what---sandbox-is-since-270).* `--sandbox` on Windows becomes `low,job,job-ui,policies,system-fonts,no-child,strict-handles` in place of the test token; the engine was run under exactly that ([5.7](#57-the-engine-under-the-pieces)). *Shown by:* the smoke test of the Windows check passes under it, also as a user who is no administrator, which the engine has not been run as.
 2. **No pipe by name in a content process: the start.** *Done in issue #271: [5.11](#511-the-start-since-271).* The launcher makes the channel that the child makes in step 2 of the start, and the child inherits it with its other two handles. *Shown by:* the launcher starts the probe's child under `restricted`, and under `lockdown` without a starting token on the thread at that step.
 3. **No pipe by name in a content process: every channel after that.** *Done in issue #272: [5.12](#512-a-childs-channels-since-272).* A content process asks the first process for a channel, on the control pipe that it has since #91, and gets both ends put into it. Count first how many channels a content process makes while the smoke test runs, because each becomes a round trip; if that is too many, the first process hands a child a stock of ready channels ahead of need. Running many channels over one pipe, as Chromium's transport does, is the larger change and is not proposed. *Shown by:* the probe's row "make a channel as ipc-channel does" says yes under both shapes, and servoshell under `lockdown` passes `servo.rs:1578`. *As it was shown:* the row that says yes under both shapes is a new one, "make a channel (the first process is asked for it)", of the child that the launcher started; the old row is of the child that is started alone, which has no first process to ask, and it still says no there, which is what shows that it is not the token that changed. servoshell under `lockdown` opens an empty page with exit code 0. The count was taken first, and there is no stock.
-4. **Everything is loaded before `enter`.** With item 3 done, servoshell runs further under `lockdown` and stops at the first library or file that it reaches for afterwards. (Issue #272 found the first: with a page that has text the content process cannot load `dwrite.dll`, Windows' library for text, and servoshell ends with exit code 1; an empty page opens. [5.12](#the-engine-under-the-tokens).) Each is either loaded before `enter` or not needed in a content process. *Shown by:* an empty page opens under the first shape of [5.3](#53-the-two-shapes).
+4. **Everything is loaded before `enter`.** With item 3 done, servoshell runs further under `lockdown` and stops at the first library or file that it reaches for afterwards. (Issue #272 found the first: with a page that has text the content process cannot load `dwrite.dll`, Windows' library for text, and servoshell ends with exit code 1; an empty page opens. [5.12](#the-engine-under-the-tokens).) Each is either loaded before `enter` or not needed in a content process. *Shown by:* an empty page opens under the first shape of [5.3](#53-the-two-shapes). (Since issue #272 an empty page opens under the first shape with nothing of this item done, so that does not show it. A page with text that gets past the load of `dwrite.dll` does.)
 5. **Fonts from the first process on Windows** (gap G4, the Windows half of #93): under the `lockdown` token a content process can open no font file and no registry. *Shown by:* the smoke test's pages of text render under the first shape.
 6. **No media library in a content process on Windows** (gap G6, #94). `docs/checks.md` names two libraries beside servoshell.exe that import `OpenProcess`, `gio-2.0-0.dll` and `libwinpthread-1.dll`, which come with GStreamer, and leaves them to this issue. Under the `lockdown` token the call is refused whoever makes it ([5.1](#51-the-tokens)); the libraries go when the media library leaves the content process. (Since issue #269 a published Windows build has no GStreamer, so neither library is beside the program in it; a build made with GStreamer for local testing still has both, and this item still stands for the day media comes back.) *Shown by:* the import check, extended to the libraries that a content process loads.
 7. **A desktop of its own**, while a content process can still reach the window system. *Shown by:* a row of the probe that sends a message to a window of the first process.
