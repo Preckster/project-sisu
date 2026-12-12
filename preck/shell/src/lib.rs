@@ -16,6 +16,8 @@
 //! * [`access`] is the accessibility tree: the name and role of every control of the window.
 //! * [`address`] reads what is typed in the address bar.
 //! * [`appearance`] reads what the system says about colours: whether a contrast theme is on.
+//! * [`broken`] is what the window says when a site does not work: the line under the toolbar,
+//!   the pages for a load that failed, the two warnings and the report, as data and rules.
 //! * [`check`] is the self-check script behind `preck-shell --check`.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
@@ -51,6 +53,7 @@
 pub mod access;
 pub mod address;
 pub mod appearance;
+pub mod broken;
 pub mod check;
 pub mod cli;
 pub mod commands;
