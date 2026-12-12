@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use accesskit::{Action as AccessAction, ActionData, ActionRequest, Rect, TextSelection, TreeId};
 use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
-use iced::advanced::widget::operation::{Outcome, TextInput};
+use iced::advanced::widget::operation::{Outcome, Scrollable, TextInput};
 use iced::advanced::widget::{self, Operation};
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -103,7 +103,11 @@ fn tab_id(index: usize) -> widget::Id {
 }
 
 /// The parts whose place is asked for, each with the id it has in Iced.
-fn surveyed_parts(tabs: usize, panel: Option<&crate::panel::Panel>) -> Vec<(widget::Id, Part)> {
+fn surveyed_parts(
+    tabs: usize,
+    panel: Option<&crate::panel::Panel>,
+    settings: usize,
+) -> Vec<(widget::Id, Part)> {
     let mut parts = vec![
         (widget::Id::new(TOOLBAR_ID), Part::Toolbar),
         (widget::Id::new(ADDRESS_ID), Part::Address),
@@ -124,6 +128,9 @@ fn surveyed_parts(tabs: usize, panel: Option<&crate::panel::Panel>) -> Vec<(widg
     for index in 0..tabs {
         parts.push((tab_id(index), Part::Tab(index)));
     }
+    for index in 0..settings {
+        parts.push((settings_view::item_id(index), Part::Settings(index)));
+    }
     parts
 }
 
@@ -143,6 +150,11 @@ struct Surveyed {
 struct Survey {
     wanted: Vec<(widget::Id, Part)>,
     found: Surveyed,
+    /// The items of the settings page that stand in the part that scrolls.
+    scrolled: std::collections::HashSet<usize>,
+    /// How far that part has scrolled: Iced reports the places of what is in it as if it had
+    /// not, and draws it moved.
+    scroll: f32,
 }
 
 impl Survey {
@@ -152,13 +164,17 @@ impl Survey {
         };
         for (wanted, part) in &self.wanted {
             if wanted == id {
+                let moved = match part {
+                    Part::Settings(index) if self.scrolled.contains(index) => self.scroll,
+                    _ => 0.0,
+                };
                 self.found.parts.insert(
                     *part,
                     Rect {
                         x0: f64::from(bounds.x),
-                        y0: f64::from(bounds.y),
+                        y0: f64::from(bounds.y - moved),
                         x1: f64::from(bounds.x + bounds.width),
-                        y1: f64::from(bounds.y + bounds.height),
+                        y1: f64::from(bounds.y + bounds.height - moved),
                     },
                 );
             }
@@ -173,6 +189,20 @@ impl Operation<Surveyed> for Survey {
 
     fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
         self.note(id, bounds);
+    }
+
+    /// The part of the settings page that scrolls, which Iced asks about before what is in it.
+    fn scrollable(
+        &mut self,
+        id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: iced::Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&widget::Id::new(settings_view::MAIN_ID)) {
+            self.scroll = translation.y;
+        }
     }
 
     fn text_input(
@@ -1009,8 +1039,17 @@ impl App {
             wanted: surveyed_parts(
                 self.tabs.len(),
                 self.site.panel(&self.page_address()).as_ref(),
+                self.settings_items.len(),
             ),
             found: Surveyed::default(),
+            scrolled: self
+                .settings_items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
+                .map(|(index, _)| index)
+                .collect(),
+            scroll: 0.0,
         })
         .map(Message::Surveyed)
     }
@@ -1735,7 +1774,7 @@ impl App {
         }
         tab.page = page;
         if let Some(address) = remembered {
-            self.remember_tab(&address);
+            self.loaded.remember_tab(&address);
         }
         // A page of another site replaces the one the panel was about: the panel closes and says
         // so (rule SP3).
@@ -2218,6 +2257,10 @@ impl App {
             self.site.set_off_sites(sites);
         }
         self.loaded.keep(profile);
+        // The tabs of last time are kept only while the setting asks for them.
+        if !settings_window::opens_last_tabs(profile, &self.context) {
+            self.loaded.forget_tabs();
+        }
         self.text_scale = settings_window::text_scale(profile, &self.context);
         self.apply_blocking();
         self.apply_zoom();
@@ -2239,17 +2282,6 @@ impl App {
     fn apply_zoom(&self) {
         if let Some(engine) = &self.engine {
             engine.set_zoom(settings_window::zoom(&self.loaded.profile, &self.context));
-        }
-    }
-
-    /// Remembers the address of the page on screen, for the setting `startup.open`.
-    fn remember_tab(&self, address: &str) {
-        if let Some(store) = &self.loaded.store &&
-            self.loaded.unreadable.is_none() &&
-            address != "about:blank" &&
-            let Err(error) = store.write_last_tabs(&[address.to_owned()])
-        {
-            eprintln!("preck-shell: the tab could not be remembered: {error}");
         }
     }
 

@@ -117,6 +117,15 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// Takes the file of the tabs of last time away: while the setting `startup.open` does not
+    /// ask for them, nothing of the tabs is kept on disk.
+    pub fn clear_last_tabs(&self) -> io::Result<()> {
+        match std::fs::remove_file(self.directory.join(LAST_TABS_FILE)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     pub fn write_last_tabs(&self, addresses: &[String]) -> io::Result<()> {
         std::fs::create_dir_all(&self.directory)?;
         let mut text = addresses.join("\n");

@@ -164,6 +164,36 @@ impl Loaded {
         }
     }
 
+    /// Remembers the address of the page on screen, for the setting `startup.open`. Only while
+    /// the setting asks for the tabs of last time: otherwise nothing of them is kept on disk, and
+    /// a file left from a time when it did is taken away. Nothing is touched where the file of the
+    /// settings could not be read.
+    pub fn remember_tab(&self, address: &str) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        if self.unreadable.is_some() {
+            return;
+        }
+        if !opens_last_tabs(&self.profile, &context()) {
+            self.forget_tabs();
+        } else if address != "about:blank" &&
+            let Err(error) = store.write_last_tabs(&[address.to_owned()])
+        {
+            eprintln!("preck-shell: the tab could not be remembered: {error}");
+        }
+    }
+
+    /// Takes the file of the tabs of last time away, if the profile has one.
+    pub fn forget_tabs(&self) {
+        if let Some(store) = &self.store &&
+            self.unreadable.is_none() &&
+            let Err(error) = store.clear_last_tabs()
+        {
+            eprintln!("preck-shell: the file of the tabs could not be removed: {error}");
+        }
+    }
+
     /// The facts the page states (rules EB1, EA2, and follow-up 18).
     pub fn facts(&self) -> Facts {
         let mut notices = Vec::new();

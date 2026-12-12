@@ -184,7 +184,13 @@ pub fn searched_text(
         thing.name.to_owned(),
         thing.says.to_owned(),
     ];
-    parts.extend(thing.extra.iter().map(|line| (*line).to_owned()));
+    parts.extend(
+        thing
+            .extra
+            .iter()
+            .filter(|line| context.build.says(line))
+            .map(|line| (*line).to_owned()),
+    );
     parts.extend(thing.values.iter().map(|(_, words)| (*words).to_owned()));
     if thing.id == "search.engine" {
         parts.extend(context.engines.iter().map(|engine| engine.name.clone()));

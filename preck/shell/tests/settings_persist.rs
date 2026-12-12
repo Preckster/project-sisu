@@ -129,7 +129,7 @@ fn a_setting_that_the_file_fixes_cannot_be_changed_and_says_why() {
     assert!(page.is_fixed("blocking.update_lists"));
     assert_eq!(page.value("blocking.update_lists"), "off");
     let before = page.profile.clone();
-    // The keyboard goes to the switch and Space presses it.
+    // A press on the switch, as a click does it.
     page.click(Stop::Thing("blocking.update_lists"));
     assert_eq!(
         page.value("blocking.update_lists"),
@@ -209,5 +209,95 @@ fn a_file_that_cannot_be_read_is_left_as_it_is_and_the_page_says_so() {
     assert_eq!(
         std::fs::read_to_string(folder.path().join("settings.json")).expect("the file"),
         "{ not json"
+    );
+}
+
+#[test]
+fn the_address_of_the_page_is_written_to_disk_only_while_the_setting_asks_for_the_tabs() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("last-tabs.txt");
+    let (mut loaded, mut page) = start(folder.path(), None, OpenAt::Menu);
+
+    // The usual setting, "A new tab": a page was opened, and nothing of it is on disk.
+    loaded.remember_tab("https://example.org/two.html");
+    assert!(
+        !file.exists(),
+        "an address was written with nobody having asked for it"
+    );
+
+    // "The tabs of last time": the address is kept, and read back at the next start.
+    page.choose("startup.open", "last_tabs");
+    loaded.keep(&page.profile);
+    loaded.remember_tab("https://example.org/two.html");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("the file").trim(),
+        "https://example.org/two.html"
+    );
+    let (mut loaded, mut page) = start(folder.path(), None, OpenAt::Menu);
+    assert_eq!(
+        loaded.store.as_ref().expect("a store").last_tabs(),
+        ["https://example.org/two.html".to_owned()]
+    );
+
+    // Back to "A new tab", by hand: the file goes, and the next page does not bring it back.
+    page.choose("startup.open", "new_tab");
+    loaded.keep(&page.profile);
+    loaded.forget_tabs();
+    assert!(
+        !file.exists(),
+        "the file stayed after the setting was changed back"
+    );
+    loaded.remember_tab("https://example.org/three.html");
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_line_that_promises_what_this_build_does_not_do_is_not_on_the_page() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (_loaded, mut page) = start(folder.path(), None, OpenAt::Menu);
+
+    // Rule EG2: nothing brings the tabs back after an update or a crash in this build.
+    let items = describe(&page);
+    assert!(
+        !names(&items)
+            .iter()
+            .any(|name| name.contains("your tabs come back")),
+        "{:?}",
+        names(&items)
+    );
+    page.type_search("crash");
+    assert!(
+        !describe(&page)
+            .iter()
+            .any(|item| item.name == "When the browser starts, open"),
+        "a search for a crash found the setting of the start"
+    );
+    page.type_search("");
+
+    // Rule EA4: "Check now" is not on the page, so the line under the switch for updates
+    // does not point at it, and the version is said once.
+    page.show_category(Cat::About);
+    let items = describe(&page);
+    let lines = names(&items);
+    assert!(
+        !lines.iter().any(|name| name.contains("Check now")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"This copy does not check for updates."),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.iter().filter(|name| **name == "This version").count(),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|name| name.starts_with("Version "))
+            .count(),
+        1,
+        "{lines:?}"
     );
 }

@@ -306,7 +306,9 @@ impl Page {
     pub fn lines_of(&self, thing: &Thing) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         for line in thing.always {
-            lines.push((*line).to_owned());
+            if self.context.build.says(line) {
+                lines.push((*line).to_owned());
+            }
         }
         if thing.id == "protection.mode" {
             for (id, line) in &self.after_act {
@@ -322,7 +324,12 @@ impl Page {
         if thing.is_check() && self.value(thing.id) == "off" {
             let managed = thing.id == "updates.automatic" &&
                 self.profile.fixed.get(thing.id).map(String::as_str) == Some("off");
-            if managed {
+            // Where "Check now" is not on the page, the line that speaks of it would point at
+            // nothing, and the line of rule EA4 stands in its place (rule EE10).
+            let check_now = self
+                .profile
+                .shown(&self.context, super::tree::thing("check now"));
+            if managed || (thing.id == "updates.automatic" && !check_now) {
                 lines.push(words::FIXED_NO_CHECK.to_owned());
             } else if thing.id == "updates.automatic" {
                 lines.push(words::UPDATES_OFF.to_owned());

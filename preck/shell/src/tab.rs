@@ -43,9 +43,6 @@ pub struct Tab {
     pub address_edited: bool,
     /// A message for the status panel: an address that was refused.
     pub notice: Option<String>,
-    /// What the window shows while the engine is on its blank page: the new tab page, or the
-    /// settings page, whichever was opened last. Back and Forward come back to it.
-    pub blank: Content,
 }
 
 impl Tab {

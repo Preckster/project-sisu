@@ -34,6 +34,13 @@
 //!   `Text`…) and this name. Prints the name and the type as a screen reader pairs them. It
 //!   looks again for up to ten seconds, because the window hands over the page's tree after the
 //!   page has loaded (issue #119).
+//! - `expect-place TYPE NAME POSITION SIZE`: fail unless the element with this type and name
+//!   says it is entry POSITION of SIZE (UI Automation counts from one: the first of seven is
+//!   `1 7`), which is what a screen reader says as "1 of 7" (issue #285).
+//! - `expect-bounds TYPE NAME`: fail unless the element with this type and name has a place on
+//!   the screen: a rectangle that is not empty and is not at the corner, which is where
+//!   Narrator's focus rectangle and Magnifier's tracking go for an element that has none
+//!   (issue #285).
 //! - `expect-heading NAME`: fail unless an element with this name says it is a heading (the
 //!   same wait).
 //! - `expect-focused TYPE NAME`: fail unless the element that has the keyboard has this control
@@ -780,6 +787,77 @@ mod client {
                         },
                         None => {
                             println!("uia-dump: FAIL expect {wanted_type} {name:?}: not found");
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-place" => {
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let position: i32 = need(&mut args, "a position")?
+                        .parse()
+                        .map_err(|_| "expect-place needs two numbers")?;
+                    let size: i32 = need(&mut args, "a size")?
+                        .parse()
+                        .map_err(|_| "expect-place needs two numbers")?;
+                    let in_set = |element: &Element, property: UIA_PROPERTY_ID| {
+                        unsafe { element.GetCurrentPropertyValue(property) }
+                            .ok()
+                            .and_then(|value| i32::try_from(&value).ok())
+                            .unwrap_or(0)
+                    };
+                    let found = client.find_waiting(&window, &|element| {
+                        text(unsafe { element.CurrentName() }) == name &&
+                            control_type_name(
+                                unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                            ) == wanted_type &&
+                            in_set(element, UIA_PositionInSetPropertyId) == position &&
+                            in_set(element, UIA_SizeOfSetPropertyId) == size
+                    });
+                    match found {
+                        Some(element) => {
+                            println!(
+                                "uia-dump: PASS expect-place {wanted_type} {name:?} {position} {size}: \
+                                 a screen reader says \"{position} of {size}\""
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!(
+                                "uia-dump: FAIL expect-place {wanted_type} {name:?} {position} {size}: \
+                                 no such element says it is {position} of {size}"
+                            );
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-bounds" => {
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let found = client.find_waiting(&window, &|element| {
+                        text(unsafe { element.CurrentName() }) == name &&
+                            control_type_name(
+                                unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                            ) == wanted_type &&
+                            unsafe { element.CurrentBoundingRectangle() }.is_ok_and(|rect| {
+                                rect.right > rect.left &&
+                                    rect.bottom > rect.top &&
+                                    (rect.left > 0 || rect.top > 0)
+                            })
+                    });
+                    match found {
+                        Some(element) => {
+                            println!(
+                                "uia-dump: PASS expect-bounds {wanted_type} {name:?}: it has a \
+                                 place on the screen"
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!(
+                                "uia-dump: FAIL expect-bounds {wanted_type} {name:?}: no such \
+                                 element has a place that is not empty and not at the corner"
+                            );
                             passed = false;
                         },
                     }

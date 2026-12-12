@@ -319,6 +319,16 @@ impl Build {
         self
     }
 
+    /// Whether the build can say this line of a thing (rule EE10 reaches lines too). The line
+    /// that tabs come back after an update or a crash (rule EG2) is said only where they do: this
+    /// build has no updater and brings no tab back after a crash.
+    pub fn says(&self, line: &str) -> bool {
+        match self.shows {
+            Shows::Everything => true,
+            Shows::These(_) => line != words::STARTUP_NOTE,
+        }
+    }
+
     /// Whether the build carries out what the thing says.
     pub fn carries(&self, thing: &Thing) -> bool {
         if thing.hidden {

@@ -332,9 +332,6 @@ fn main(page: &Page, items: &mut Vec<Item>) {
             items.push(Item::new(1, Region::Main, Kind::Status, line.clone()));
         }
     }
-    if page.cat == Cat::About && found.is_none() && !page.leaves {
-        about_lines(page, items);
-    }
     let mut last_cat: Option<Cat> = None;
     let mut last_group: Option<&str> = None;
     for entry in page.shown() {
@@ -389,21 +386,6 @@ fn main(page: &Page, items: &mut Vec<Item>) {
     }
 }
 
-/// The lines under the version (rules EB1, EA2): what the file beside the program says is not
-/// used.
-fn about_lines(page: &Page, items: &mut Vec<Item>) {
-    items.push(Item::new(
-        1,
-        Region::Main,
-        Kind::Heading(3),
-        words::G_VERSION,
-    ));
-    items.push(Item::new(1, Region::Main, Kind::Text, page.version_line()));
-    for line in &page.facts.file_lines {
-        items.push(Item::new(2, Region::Main, Kind::Text, line.clone()));
-    }
-}
-
 fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth: u8) {
     let region = Region::Main;
     let engine = page.context.engine_name(&page.profile);
@@ -427,6 +409,13 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                         item.stop = Some(stop);
                     }),
                 );
+                // The lines under the version (rule EA2): what the file beside the program says
+                // is not used.
+                if page.text.trim().is_empty() && !page.leaves {
+                    for line in &page.facts.file_lines {
+                        items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
+                    }
+                }
                 return;
             }
             items.push(

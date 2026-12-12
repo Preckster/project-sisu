@@ -228,6 +228,9 @@ pub enum Part {
     Panel,
     PanelHeading,
     PanelControl(Control),
+    /// The item with this number of the settings page's list. Only the items that are drawn as
+    /// widgets have a place of their own.
+    Settings(usize),
 }
 
 /// Where the parts are, in Iced's logical pixels from the top left of the window's content.
@@ -502,7 +505,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     nodes.push((PAGE, page));
     if let Some(settings) = &state.settings {
-        settings_nodes(settings, &mut nodes);
+        settings_nodes(settings, layout, &mut nodes);
     }
     if let Some(tree) = state.page_tree {
         let mut holder = Node::new(Role::GenericContainer);
@@ -561,30 +564,67 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
 /// settings"; a list named "Categories" whose entries say their place and whether they are the
 /// one shown; a switch whose name never says on or off; a group of two modes of which one is
 /// chosen; a list that opens; and a dialog for a question (rules ED1 to ED6).
-fn settings_nodes(settings: &SettingsTree, nodes: &mut Vec<(NodeId, Node)>) {
+fn settings_nodes(settings: &SettingsTree, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
     let items = &settings.items;
-    let mut children: Vec<Vec<NodeId>> = vec![Vec::new(); items.len()];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
     let mut open: Vec<(u8, usize)> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         while open.last().is_some_and(|(depth, _)| *depth >= item.depth) {
             open.pop();
         }
         if let Some((_, parent)) = open.last() {
-            children[*parent].push(settings_node(index));
+            children[*parent].push(index);
         }
         open.push((item.depth, index));
     }
+
+    // Where each item is, so that a screen reader's focus rectangle and a magnifier's tracking
+    // land on it. An item drawn as a widget has the place the survey found for it. One that is
+    // not drawn (the list of categories, a group) has the place of the items in it, and the
+    // document the place of the page. Anything left has the place of the page.
+    let page = layout.parts.get(&Part::Page).copied();
+    let mut places: Vec<Option<Rect>> = vec![None; items.len()];
+    for index in (0..items.len()).rev() {
+        let own = layout.parts.get(&Part::Settings(index)).copied();
+        let within = children[index]
+            .iter()
+            .filter_map(|child| places[*child])
+            .reduce(|a, b| Rect {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            });
+        places[index] = if matches!(items[index].kind, SettingsKind::Document) {
+            page
+        } else {
+            own.or(within).or(page)
+        };
+    }
+
     for (index, item) in items.iter().enumerate() {
         let mut node = settings_item_node(item);
         if !item.description.is_empty() {
             node.set_description(item.description.join(" "));
         }
         if !children[index].is_empty() {
-            node.set_children(children[index].clone());
+            node.set_children(
+                children[index]
+                    .iter()
+                    .map(|child| settings_node(*child))
+                    .collect::<Vec<_>>(),
+            );
         }
-        if let Some((place, of)) = item.place {
-            node.set_position_in_set(place);
+        // AccessKit counts places from zero (the adapters add one) and reads the size of the set
+        // from the item that holds the set, not from each member (the list of categories).
+        if let Some((place, _)) = item.place {
+            node.set_position_in_set(place.saturating_sub(1));
+        }
+        if let Some((_, of)) = children[index].iter().find_map(|child| items[*child].place) {
             node.set_size_of_set(of);
+        }
+        if let Some(rect) = places[index] {
+            node.set_bounds(rect);
         }
         if item.stop.is_some() {
             node.add_action(Action::Focus);
@@ -2087,6 +2127,104 @@ mod tests {
             text, expected,
             "the tree of the page of settings differs from preck/shell/uia-expected-settings-tree.txt; \
              this is what the tree says:\n{text}"
+        );
+    }
+
+    /// The tree of the page of settings with a place for the page, and one for every item that
+    /// is drawn as a widget (what the survey finds), as the window gives them.
+    fn settings_update_with_places() -> (State, TreeUpdate) {
+        let state = settings_state();
+        let mut layout = Layout::default();
+        layout
+            .parts
+            .insert(Part::Page, Rect::new(6.0, 82.0, 906.0, 682.0));
+        let items = &state.settings.as_ref().expect("a page of settings").items;
+        for (index, item) in items.iter().enumerate() {
+            let drawn = !matches!(
+                item.kind,
+                SettingsKind::Document |
+                    SettingsKind::Categories |
+                    SettingsKind::Dialog |
+                    SettingsKind::Group
+            );
+            if drawn {
+                let top = 100.0 + 30.0 * index as f64;
+                layout.parts.insert(
+                    Part::Settings(index),
+                    Rect::new(20.0, top, 300.0, top + 24.0),
+                );
+            }
+        }
+        let update = build(&state, &layout);
+        (state, update)
+    }
+
+    #[test]
+    fn the_categories_say_their_place_as_accesskit_and_the_adapters_read_it() {
+        // AccessKit counts places from zero and the adapters add one; the size of the set is
+        // read from the list that holds the set, not from each member (issue #285, rule ED1).
+        let (_, update) = settings_update_with_places();
+        let nodes: HashMap<NodeId, &Node> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        let list = nodes
+            .values()
+            .find(|node| node.role() == Role::List && node.label() == Some("Categories"))
+            .expect("the list of categories");
+        assert_eq!(list.size_of_set(), Some(7));
+        let places: Vec<(Option<&str>, Option<usize>, Option<usize>)> = list
+            .children()
+            .iter()
+            .map(|child| {
+                let node = nodes[child];
+                (node.label(), node.position_in_set(), node.size_of_set())
+            })
+            .collect();
+        assert_eq!(places.len(), 7);
+        for (index, (name, place, size)) in places.iter().enumerate() {
+            assert_eq!(*place, Some(index), "the place of {name:?}");
+            assert_eq!(*size, None, "a member does not carry the size of the set");
+        }
+        assert_eq!(places[0].0, Some("General"));
+        assert_eq!(places[6].0, Some("About"));
+    }
+
+    #[test]
+    fn every_item_of_the_page_of_settings_has_a_place_on_the_screen() {
+        // Narrator's focus rectangle and Magnifier's tracking follow the node that has the
+        // keyboard: a node with no place sends them to the corner of the screen.
+        let (state, update) = settings_update_with_places();
+        let first = settings_node(0).0;
+        let count = state.settings.as_ref().expect("a page").items.len() as u64;
+        let mut seen = 0;
+        for (id, node) in &update.nodes {
+            if id.0 >= first && id.0 < first + count {
+                seen += 1;
+                let bounds = node
+                    .bounds()
+                    .unwrap_or_else(|| panic!("{:?} {:?} has no place", node.role(), node.label()));
+                assert!(
+                    bounds.width() > 0.0 && bounds.height() > 0.0,
+                    "{:?} {:?} has an empty place",
+                    node.role(),
+                    node.label()
+                );
+            }
+        }
+        assert_eq!(seen, count);
+        // The item that has the keyboard has the place that the survey found for it.
+        let keyboard = state
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.keyboard)
+            .expect("an item has the keyboard");
+        let (_, focused) = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == settings_node(keyboard))
+            .expect("the node");
+        assert_eq!(
+            focused.bounds().map(|rect| rect.y0),
+            Some(100.0 + 30.0 * keyboard as f64)
         );
     }
 

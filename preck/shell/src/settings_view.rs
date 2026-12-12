@@ -10,7 +10,9 @@
 //! act of the item that was pressed. Sizes and colours are the palette's (`look.rs`).
 
 use iced::font::Weight;
-use iced::widget::{Space, button, checkbox, column, container, mouse_area, row, scrollable, text};
+use iced::widget::{
+    Id, Space, button, checkbox, column, container, mouse_area, row, scrollable, text,
+};
 use iced::{Element, Fill, Font};
 
 use crate::look;
@@ -37,6 +39,12 @@ fn stop<'a, M: 'a>(paint: Paint, body: impl Into<Element<'a, M>>, focused: bool)
         .into()
 }
 
+/// The id of the widget of an item, so that the window can ask where it is (`Part::Settings`):
+/// a screen reader's focus rectangle and a magnifier's tracking need the place of the item.
+pub fn item_id(index: usize) -> Id {
+    Id::from(format!("settings-item-{index}"))
+}
+
 fn indent(depth: u8) -> f32 {
     f32::from(depth.saturating_sub(1)) * look::GAP * 3.0
 }
@@ -45,6 +53,7 @@ fn indent(depth: u8) -> f32 {
 fn item<'a, M: Clone + 'a>(
     paint: Paint,
     page: &Page,
+    index: usize,
     item: &'a Item,
     send: fn(Act) -> M,
 ) -> Option<Element<'a, M>> {
@@ -192,7 +201,7 @@ fn item<'a, M: Clone + 'a>(
     } else {
         widget
     };
-    Some(widget)
+    Some(container(widget).id(item_id(index)).into())
 }
 
 /// The page: the heading, the search field and what is under them at the top, the list of
@@ -207,8 +216,8 @@ pub fn page<'a, M: Clone + 'a>(
     let mut top = column![].spacing(look::GAP);
     let mut side = column![].spacing(look::GAP).width(260);
     let mut main = column![].spacing(look::GAP);
-    for entry in items {
-        let Some(widget) = item(paint, state, entry, send) else {
+    for (index, entry) in items.iter().enumerate() {
+        let Some(widget) = item(paint, state, index, entry, send) else {
             continue;
         };
         match entry.region {
