@@ -640,13 +640,13 @@ jobs:
           Set-Content -Path (Join-Path $questionProfile 'settings.json') -Encoding utf8 -Value '{"form":1,"mode":"user-friendly","lists":{"taken back":[{"host":"127.0.0.1:8731","what":"Show notifications","day":"2026-12-01"}]}}'
           $pages = Join-Path $PWD 'preck\shell\tests\pages'
           $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8731', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
-          # A picture of the screen while the question is open, taken by a job of its own at three
+          # A picture of the screen while the question is open, taken by a job of its own at six
           # moments (the question stays open for a quarter of a minute after the comparison). It
           # is for people to look at, and the step does not depend on it.
           $shotJob = Start-Job -ScriptBlock {
             param($folder)
-            Start-Sleep -Seconds 20
-            foreach ($n in 1, 2, 3) {
+            Start-Sleep -Seconds 35
+            foreach ($n in 1, 2, 3, 4, 5, 6) {
               try {
                 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
                 $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -656,7 +656,7 @@ jobs:
                 $bitmap.Save((Join-Path $folder "preck-question-screen-$n.png"))
                 $graphics.Dispose(); $bitmap.Dispose()
               } catch { "no picture $n`: $_" }
-              Start-Sleep -Seconds 5
+              Start-Sleep -Seconds 6
             }
           } -ArgumentList $env:RUNNER_TEMP
           try {
@@ -665,6 +665,7 @@ jobs:
               'expect', 'Button', 'Site information',
               'expect', 'Edit', 'Address',
               'sleep', '3000',
+              'focus', 'Site information', 'expect-focused', 'Button', 'Site information',
               'expand', 'Site information', 'sleep', '1500',
               'expect', 'Button', 'Show the question: Show notifications',
               'invoke', 'Show the question: Show notifications', 'sleep', '1500',

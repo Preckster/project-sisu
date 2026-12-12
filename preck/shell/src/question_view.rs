@@ -30,7 +30,7 @@ pub const BLOCKED_ID: &str = "blocked-label";
 pub const QUESTION_LABEL_ID: &str = "question-label";
 
 /// How wide the question is, in logical pixels.
-const WIDTH: f32 = 440.0;
+const WIDTH: f32 = 540.0;
 
 /// The id of an answer.
 pub fn answer_id(answer: Answer) -> Id {
