@@ -18,8 +18,10 @@
 //! * FreeType scales a font unit to 1/64 of a pixel with a 16.16 fixed-point factor
 //!   ([`div_fix`], [`mul_fix`]). Each coordinate is rounded once, to 1/64 of a pixel.
 //! * With the hinting that Linux asks for (light), FreeType returns every advance as a whole
-//!   number of pixels: the advance in 1/64 of a pixel, rounded half up ([`pixel_round`]). The
-//!   plan keeps this, and drops it only in step 5. With no hinting the advance is left alone.
+//!   number of pixels, and the first version of this backend did the same (step 1 of the plan:
+//!   the advance in 1/64 of a pixel, rounded half up). Step 5 dropped that: the advance is what
+//!   the font states, to 1/64 of a pixel, with or without hinting. The glyphs are still drawn
+//!   hinted; only their advances are not rounded.
 //! * The ink box of a glyph is the box of the points of the unhinted outline, which Skrifa's
 //!   `extents` does not give for a TrueType font (it gives the box stated in the glyph's
 //!   header, which is looser in some fonts). The box is measured from the outline here.
@@ -56,8 +58,8 @@ use crate::font::{FontMetrics, FractionalPixel, PlatformFontMethods};
 use crate::glyph::GlyphId;
 use crate::platform::skrifa::bitmap::{BitmapFont, LineMetrics, Selected};
 
-/// The hinting that WebRender is asked to use, and so the hinting whose advances this backend
-/// has to return. It is the same as the FreeType backend's `FALLBACK_HINTING_STYLE` on Linux
+/// The hinting that WebRender is asked to use. It is the same as the FreeType backend's
+/// `FALLBACK_HINTING_STYLE` on Linux
 /// (`freetype_face.rs`); the test of `preck/fonts-check` fails if the two stop agreeing.
 const HINTING_STYLE: FontHinting = FontHinting::Light;
 
@@ -77,11 +79,6 @@ pub(super) fn mul_fix(a: i64, b: i64) -> i64 {
     let negative = (a < 0) != (b < 0);
     let product = (a.abs() * b.abs() + 0x8000) >> 16;
     if negative { -product } else { product }
-}
-
-/// FreeType's `FT_PIX_ROUND`: a length in 1/64 of a pixel, rounded to a whole pixel, halves up.
-fn pixel_round(value: i64) -> i64 {
-    (value + 32) & !63
 }
 
 /// A table of the font's file. The type is the FreeType backend's, which holds the font's bytes
@@ -368,10 +365,8 @@ impl PlatformFontMethods for PlatformFont {
             .glyph_metrics()
             .h_advance_exact(SkrifaGlyphId::new(glyph))
             .to_f64();
+        // Not rounded to a whole pixel, as FreeType does with light hinting (step 5 of the plan).
         let mut advance = self.scaled(units);
-        if !matches!(HINTING_STYLE, FontHinting::None) {
-            advance = pixel_round(advance);
-        }
         if self.synthetic_bold {
             advance += self.synthetic_bold_strength();
         }
