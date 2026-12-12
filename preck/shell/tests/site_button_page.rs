@@ -28,7 +28,7 @@ use preck_shell::engine::Engine;
 use preck_shell::panel::{Control, Row};
 use preck_shell::site_button::{Blocking, Shape};
 use preck_shell::site_state::{Pressed, SiteState};
-use preck_shell::switch::{Blocker as SwitchBlocker, Profile, Shared};
+use preck_shell::switch::{Blocker as SwitchBlocker, Profile};
 use url::Url;
 
 /// What reached the server, in order: the path of each request.
@@ -97,7 +97,7 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
         ),
         "/ok.js" | "/tracker.js" | "/frametracker.js" => {
             ("200 OK", "text/javascript", "void 0;".to_owned())
-        }
+        },
         _ => ("404 Not Found", "text/plain", String::new()),
     };
     let _ = write!(
@@ -151,8 +151,10 @@ fn the_count_the_switch_the_list_and_the_switch_again() {
     // The same arrangement as the window's: the hook does not ask the blocker about a page of a
     // site where blocking is off.
     let shared = site.shared();
-    let hook = Hook::new(Blocker::from_list_texts(&["||localhost^$third-party\n"]))
-        .with_exception(Arc::new(move |page| shared.is_off_for(page)));
+    let hook = Hook::new(Blocker::from_list_texts(&[
+        "||localhost^$third-party\n/frametracker.js\n",
+    ]))
+    .with_exception(Arc::new(move |page| shared.is_off_for(page)));
     let address = format!("http://127.0.0.1:{port}/");
     let engine = Engine::with_blocker(
         || {},
@@ -244,50 +246,35 @@ fn the_count_the_switch_the_list_and_the_switch_again() {
     );
     assert!(site.count() >= 1, "the tracker was not counted again");
     assert_eq!(site.blocking(&address), Some(Blocking::On));
-}
 
-/// Loads `address` (with `PORT` for the server's port) with blocking off for the site `off`, and
-/// says whether the tracker of the frame in it reached the server.
-fn frame_tracker_reached(address: &str, off: &str) -> bool {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
-    let port = listener.local_addr().unwrap().port();
-    let seen: Seen = Arc::default();
-    {
-        let seen = Arc::clone(&seen);
-        thread::spawn(move || serve(listener, port, seen));
-    }
-    let sites = std::collections::BTreeSet::from([off.to_owned()]);
-    let shared = Shared::new(&sites);
-    let hook = Hook::new(Blocker::from_list_texts(&["/frametracker.js\n"]))
-        .with_exception(Arc::new(move |page| shared.is_off_for(page)));
-    let address = address.replace("PORT", &port.to_string());
-    let engine = Engine::with_blocker(
-        || {},
-        PhysicalSize::new(800, 600),
-        1.0,
-        Url::parse(&address).unwrap(),
-        Some(hook),
-    )
-    .expect("the engine starts");
-    let mut site = SiteState::new(SwitchBlocker::On, None);
-    load(&engine, &mut site, 1);
+    // 4. Rule SW1: the switch follows the tab's own page, also for a frame. `127.0.0.1` and
+    // `localhost` are two sites that this one server answers for. Blocking is turned off for
+    // `127.0.0.1`, and the list stops `/frametracker.js` wherever it comes from.
+    assert_eq!(site.press(Control::Switch, &address), Pressed::Reload);
+    assert!(site.off_sites().contains("127.0.0.1"));
+    assert_eq!(times(&seen, "/frametracker.js"), 0);
+    // 4a. A page of `127.0.0.1` (off) with a frame from `localhost` (on): the frame's tracker
+    // is let go, because the tab's page says so.
+    engine.load(Url::parse(&format!("http://127.0.0.1:{port}/top")).unwrap());
+    load(&engine, &mut site, 4);
     assert!(times(&seen, "/frame") >= 1, "the frame did not load");
-    times(&seen, "/frametracker.js") >= 1
-}
-
-/// Rule SW1: the switch follows the tab's own page. A frame from another site inside a page of
-/// a site where blocking is off is not blocked; a frame from a site where blocking is off,
-/// inside a page of another site, is still blocked.
-#[test]
-fn the_switch_follows_the_tabs_page_for_frames() {
-    // The tab is a page of `127.0.0.1` (off); the frame is from `localhost` (on).
     assert!(
-        frame_tracker_reached("http://127.0.0.1:PORT/top", "127.0.0.1"),
+        times(&seen, "/frametracker.js") >= 1,
         "a frame inside a page where blocking is off was blocked"
     );
-    // The tab is a page of `localhost` (on); the frame is from `127.0.0.1` (off).
+    // 4b. A page of `localhost` (on) with a frame from `127.0.0.1` (off): the frame's tracker
+    // is still stopped, because the tab's page says so.
+    let framed = times(&seen, "/frametracker.js");
+    let frames = times(&seen, "/frame");
+    engine.load(Url::parse(&format!("http://localhost:{port}/top2")).unwrap());
+    load(&engine, &mut site, 5);
     assert!(
-        !frame_tracker_reached("http://localhost:PORT/top2", "127.0.0.1"),
+        times(&seen, "/frame") > frames,
+        "the frame did not load in a page where blocking is on"
+    );
+    assert_eq!(
+        times(&seen, "/frametracker.js"),
+        framed,
         "a frame from a site where blocking is off was let go inside a page where it is on"
     );
 }
