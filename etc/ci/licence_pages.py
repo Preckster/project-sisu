@@ -444,7 +444,9 @@ def self_test() -> int:
     assert has_package(words + link, "servo") and not has_package(words + link, "serv")
     assert not has_package(words + '<a href="y">servo-media 0.1.0</a>', "servo")
     assert mistakes_in("p", words, packages=["servo"]) == ["p: the page does not list the package servo"]
-    assert mistakes_in("p", words + link, no_packages=["servo"]) == ["p: the page lists the package servo, and must not"]
+    assert mistakes_in("p", words + link, no_packages=["servo"]) == [
+        "p: the page lists the package servo, and must not"
+    ]
     assert mistakes_in("p", words + link, packages=["servo"], no_packages=["mozjs_sys"]) == []
     # Parts of the template that belong to a package are left out when the program lacks it.
     template = "\n".join(
