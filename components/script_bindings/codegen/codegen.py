@@ -2996,7 +2996,9 @@ def UnionTypes(
         name = str(t)
         if name not in unionStructs:
             provider = descriptor or config.getDescriptorProvider()
-            unionStructs[name] = CGList([CGUnionStruct(t, provider, config), CGUnionConversionStruct(t, provider)])
+            unionStructs[name] = config.backend.shared(
+                "union", name, CGList([CGUnionStruct(t, provider, config), CGUnionConversionStruct(t, provider)])
+            )
 
     # Sort unionStructs by key, retrieve value
     unionStructsCG = (i[1] for i in sorted(list(unionStructs.items()), key=operator.itemgetter(0)))
@@ -8974,7 +8976,7 @@ class CGBindingRoot(CGThing):
             return
 
         # Do codegen for all the enums.
-        cgthings: list = [CGEnum(e, config) for e in enums]
+        cgthings: list = [config.backend.shared("enum", e.identifier.name, CGEnum(e, config)) for e in enums]
 
         # Do codegen for all the typedefs
         for t in typedefs:
@@ -8993,11 +8995,22 @@ class CGBindingRoot(CGThing):
             cgthings.append(CGGeneric(typeDefinition))
 
         # Do codegen for all the dictionaries.
-        cgthings.extend([CGDictionary(d, config.getDescriptorProvider(), config) for d in dictionaries])
+        cgthings.extend(
+            [
+                config.backend.shared(
+                    "dictionary", d.identifier.name, CGDictionary(d, config.getDescriptorProvider(), config)
+                )
+                for d in dictionaries
+            ]
+        )
 
         # Do codegen for all the callbacks.
         cgthings.extend(
-            CGList([CGCallbackFunction(c, config.getDescriptorProvider()), CGCallbackFunctionImpl(c)], "\n")
+            config.backend.shared(
+                "callback function",
+                c.identifier.name,
+                CGList([CGCallbackFunction(c, config.getDescriptorProvider()), CGCallbackFunctionImpl(c)], "\n"),
+            )
             for c in mainCallbacks
         )
 
@@ -9006,7 +9019,11 @@ class CGBindingRoot(CGThing):
 
         # Do codegen for all the callback interfaces.
         cgthings.extend(
-            CGList([CGCallbackInterface(x), CGCallbackFunctionImpl(assert_type(x.interface, IDLInterface))], "\n")
+            config.backend.shared(
+                "callback interface",
+                x.interface.identifier.name,
+                CGList([CGCallbackInterface(x), CGCallbackFunctionImpl(assert_type(x.interface, IDLInterface))], "\n"),
+            )
             for x in callbackDescriptors
         )
 
