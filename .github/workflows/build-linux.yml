@@ -174,17 +174,19 @@ jobs:
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do
       # not. The runs: the new tab page, the welcome page, and the welcome page followed by
-      # Continue, with the new tab page after it.
+      # Continue, with the new tab page after it, and the page of licences (issue #190), which
+      # the window opens from a file and so must not need the network.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue; do
+          for run in new-tab welcome continue licences; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               continue) args="--check-start-pages" ;;
+              licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"
             # shellcheck disable=SC2086
@@ -264,6 +266,17 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa
+
+      # The same tests, and the trial's, in the mode that collects at every allocation (issue
+      # #147, docs/design/boa-swap/gc-stress.md): the thread of each test starts with a threshold
+      # of 0 and the growth rule off (a few tests are outside it, and the document lists them).
+      # The tests of `preck-dom-check` that must not compile are not
+      # part of it (their file is empty with the feature).
+      - name: JavaScript engine tests with Boa, collecting at every allocation (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa,gc-stress
 
       # The test suite of issue #39 (docs/design/boa-swap/stand-in-slice-1.md): the same source,
       # built and run once with each JavaScript engine. `./mach test-unit` does not cover it.

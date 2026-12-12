@@ -22,6 +22,9 @@ path = "src/lib.rs"
 # Everything in this crate is for Boa. Without the feature the crate is empty, so that a build of
 # the whole workspace with the default features does not need Boa. Build with `--features boa`.
 boa = ["preck-js/boa", "dep:boa_engine"]
+# Hands the feature of `preck-js` on: every test thread starts in the mode that collects at every
+# allocation (issue 15). Does nothing without `boa`.
+gc-stress = ["preck-js/gc-stress"]
 
 [dependencies]
 boa_engine = { workspace = true, optional = true }

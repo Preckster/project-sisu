@@ -327,6 +327,7 @@ fn the_context_goes_with_its_worlds_and_what_they_hold() {
 #[test]
 fn a_new_thread_is_not_in_the_test_mode_and_the_helper_puts_it_there() {
     thread::spawn(|| {
+        js::dom::start_thread();
         assert!(!test_mode());
         set_test_mode(true);
         assert!(test_mode());
@@ -343,6 +344,7 @@ fn a_new_thread_is_not_in_the_test_mode_and_the_helper_puts_it_there() {
 #[test]
 fn in_the_test_mode_a_leak_fails_and_names_its_type() {
     let result = thread::spawn(|| {
+        js::dom::start_thread();
         set_test_mode(true);
         leak_on_purpose("leaked");
         // SAFETY: no handle of this thread is alive outside its heap.
@@ -384,6 +386,7 @@ fn the_helper_fails_a_test_that_leaks_and_names_the_type() {
 #[test]
 fn outside_the_test_mode_a_leak_is_reported_and_does_not_fail() {
     thread::spawn(|| {
+        js::dom::start_thread();
         leak_on_purpose("reported");
         // SAFETY: no handle of this thread is alive outside its heap.
         let report = unsafe { shut_down_thread(None) };
@@ -401,6 +404,7 @@ fn outside_the_test_mode_a_leak_is_reported_and_does_not_fail() {
 #[test]
 fn the_count_names_the_type_of_a_leak_on_purpose() {
     thread::spawn(|| {
+        js::dom::start_thread();
         leak_on_purpose("untraced");
         // SAFETY: no handle of this thread is alive outside its heap.
         let report = unsafe { shut_down_thread(None) };
@@ -435,6 +439,7 @@ fn the_count_names_the_type_of_a_leak_on_purpose() {
 #[test]
 fn the_registry_counts_by_type_and_counts_down() {
     thread::spawn(|| {
+        js::dom::start_thread();
         // Two leaked objects of one type, and a holder of another type for each, which the
         // collector frees: the registry has the one and no longer the other.
         leak_on_purpose("first");
@@ -495,6 +500,7 @@ const CHILD_TEST: &str = "the_thread_of_the_crash_regression_test_in_a_child_pro
 /// runs before the heap's, and the thread ends with a DOM object alive in the heap.
 fn the_thread_that_ends(with_the_call: bool) {
     thread::spawn(move || {
+        js::dom::start_thread();
         // The heap's thread-local is made here, by the first allocation.
         let object = Dom::new(UsesNotes {
             uses: UsesAThreadLocal,
@@ -623,6 +629,7 @@ unsafe impl DomStruct for Observer {}
 #[test]
 fn the_thread_is_dead_to_the_drop_of_what_the_shutdown_frees() {
     thread::spawn(|| {
+        js::dom::start_thread();
         assert!(thread_is_alive());
         drop(Dom::new(Observer {
             looks: LooksAtTheThread,
@@ -652,6 +659,7 @@ fn the_thread_is_dead_to_the_drop_of_what_the_shutdown_frees() {
 #[test]
 fn a_debug_build_refuses_to_downcast_after_the_thread_has_shut_down() {
     thread::spawn(|| {
+        js::dom::start_thread();
         // A downcast works while the thread is alive.
         let up = DomRoot::upcast::<Thing>(new_sub("before"));
         assert!(DomRoot::downcast::<Sub>(up).is_some());
