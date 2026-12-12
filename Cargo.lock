@@ -7928,6 +7928,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-broker"
+version = "0.1.0"
+dependencies = [
+ "cookie 0.18.3",
+ "crossbeam-channel",
+ "http",
+ "ipc-channel",
+ "preck-process",
+ "serde",
+ "servo-base",
+ "servo-config",
+ "servo-default-resources",
+ "servo-embedder-traits",
+ "servo-hyper-serde",
+ "servo-net-traits",
+ "servo-profile-traits",
+ "servo-storage-traits",
+ "servo-url",
+ "uuid",
+]
+
+[[package]]
 name = "preck-dom-check"
 version = "0.1.0"
 dependencies = [
@@ -9572,6 +9594,7 @@ dependencies = [
  "keyboard-types",
  "log",
  "parking_lot",
+ "preck-broker",
  "preck-process",
  "rand 0.10.4",
  "rustc-hash 2.1.3",

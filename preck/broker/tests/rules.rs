@@ -1,0 +1,575 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The rules of the first process, one check to a test (issue #95).
+//!
+//! Each test says what a content process that holds one site may ask for and may not, for every
+//! message that its check covers. Take the check out of the code (the function named in the
+//! comment of each test) and its test fails, and the others do not: that is how each one was shown
+//! to be needed. The table of `docs/design/process-broker.md` lists the checks by the same
+//! numbers.
+
+use std::time::{Duration, Instant};
+
+use cookie::Cookie;
+use embedder_traits::EmbedderMsg;
+use hyper_serde::Serde;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::{CookieSource, CoreResourceMsg, FetchChannels};
+use preck_broker::{ProcessRecord, USER_ACTION_WINDOW, embedder, resource, storage};
+use servo_base::generic_channel::{GenericCallback, channel};
+use servo_base::id::{CookieStoreId, PipelineNamespace, TEST_NAMESPACE, TEST_WEBVIEW_ID};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use servo_url::{ImmutableOrigin, ServoUrl};
+use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::client_storage::{
+    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
+};
+use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
+use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
+use uuid::Uuid;
+
+fn url(text: &str) -> ServoUrl {
+    ServoUrl::parse(text).expect("an address")
+}
+
+fn own() -> ServoUrl {
+    url("http://www.own.example/page.html")
+}
+
+fn other() -> ServoUrl {
+    url("https://shop.other.example/basket")
+}
+
+fn origin(url: &ServoUrl) -> ImmutableOrigin {
+    url.origin()
+}
+
+/// A process that holds one site and nothing else.
+fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
+    let record = ProcessRecord::quiet("test");
+    record.hold_url(&own());
+    record
+}
+
+fn cookie_store_id() -> CookieStoreId {
+    // The namespace of ids is one for each thread, and each test runs on a thread of its own.
+    thread_local! {
+        static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    INSTALLED.with(|installed| {
+        if !installed.replace(true) {
+            PipelineNamespace::install(TEST_NAMESPACE);
+        }
+    });
+    CookieStoreId::new()
+}
+
+fn proxy(bottle_id: i64) -> StorageProxyMap {
+    let (handle, _port) = channel::<ClientStorageThreadMessage>().expect("a channel");
+    StorageProxyMap {
+        bottle_id,
+        handle: ClientStorageThreadHandle::new(handle),
+    }
+}
+
+/// One message of the network for each kind that asks for the cookies of an address.
+fn cookie_messages(of: &ServoUrl) -> Vec<(&'static str, CoreResourceMsg)> {
+    let (string_reply, _a) = channel().expect("a channel");
+    let (list_reply, _b) = channel().expect("a channel");
+    let (confirm_reply, _c) = channel().expect("a channel");
+    let listener = GenericCallback::new(|_| {}).expect("a callback");
+    vec![
+        (
+            "SetCookieForUrl",
+            CoreResourceMsg::SetCookieForUrl(
+                of.clone(),
+                Serde(Cookie::new("a", "b")),
+                CookieSource::NonHTTP,
+                Some(confirm_reply),
+            ),
+        ),
+        (
+            "SetCookiesForUrl",
+            CoreResourceMsg::SetCookiesForUrl(of.clone(), Vec::new(), CookieSource::NonHTTP),
+        ),
+        (
+            "SetCookieForUrlAsync",
+            CoreResourceMsg::SetCookieForUrlAsync(
+                cookie_store_id(),
+                of.clone(),
+                Serde(Cookie::new("a", "b")),
+                CookieSource::NonHTTP,
+            ),
+        ),
+        (
+            "GetCookieStringForUrl",
+            CoreResourceMsg::GetCookieStringForUrl(of.clone(), string_reply, CookieSource::NonHTTP),
+        ),
+        (
+            "GetCookiesForUrl",
+            CoreResourceMsg::GetCookiesForUrl(of.clone(), list_reply, CookieSource::NonHTTP),
+        ),
+        (
+            "GetCookieDataForUrlAsync",
+            CoreResourceMsg::GetCookieDataForUrlAsync(cookie_store_id(), of.clone(), None),
+        ),
+        (
+            "GetAllCookieDataForUrlAsync",
+            CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id(), of.clone(), None),
+        ),
+        (
+            "DeleteCookie",
+            CoreResourceMsg::DeleteCookie(of.clone(), "a".to_owned()),
+        ),
+        (
+            "NewCookieListener",
+            CoreResourceMsg::NewCookieListener(cookie_store_id(), listener, of.clone()),
+        ),
+    ]
+}
+
+fn fetch(of: &str) -> CoreResourceMsg {
+    CoreResourceMsg::Fetch(
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url(of)).expect("not a blob address"),
+            Referrer::NoReferrer,
+        ),
+        FetchChannels::Prefetch,
+    )
+}
+
+/// Check 1, cookies: `cookies_of` in `src/resource.rs`.
+#[test]
+fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {
+    let record = holding_one_site();
+    for (name, message) in cookie_messages(&other()) {
+        let refused = resource::check(&record, &message)
+            .expect_err(&format!("{name} for another site must be refused"));
+        assert_eq!(refused.message, name);
+        assert!(
+            refused.reason.contains("other.example"),
+            "{}",
+            refused.reason
+        );
+        assert!(refused.reason.contains("own.example"), "{}", refused.reason);
+    }
+    // Its own site, on another host of it, is allowed for every one of them.
+    for of in [own(), url("https://login.own.example/")] {
+        for (name, message) in cookie_messages(&of) {
+            resource::check(&record, &message)
+                .unwrap_or_else(|refused| panic!("{name} for {of}: {}", refused.reason));
+        }
+    }
+    // An address that names no site names no other site's cookies.
+    for (name, message) in cookie_messages(&url("data:text/plain,hi")) {
+        resource::check(&record, &message)
+            .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
+    }
+}
+
+/// Check 2, storage by origin: `storage_of` in `src/storage.rs`.
+#[test]
+fn check_2_storage_of_an_origin_that_the_process_does_not_hold_is_refused() {
+    let record = holding_one_site();
+    let web_storage = |of: &ServoUrl| {
+        let o = origin(of);
+        let (length, _a) = channel().expect("a channel");
+        let (key, _b) = channel().expect("a channel");
+        let (keys, _c) = channel().expect("a channel");
+        let (get, _d) = channel().expect("a channel");
+        let (set, _e) = channel().expect("a channel");
+        let (remove, _f) = channel().expect("a channel");
+        let (clear, _g) = channel().expect("a channel");
+        vec![
+            (
+                "Length",
+                WebStorageThreadMsg::Length(
+                    length,
+                    WebStorageType::Local,
+                    TEST_WEBVIEW_ID,
+                    o.clone(),
+                ),
+            ),
+            (
+                "Key",
+                WebStorageThreadMsg::Key(key, WebStorageType::Local, TEST_WEBVIEW_ID, o.clone(), 0),
+            ),
+            (
+                "Keys",
+                WebStorageThreadMsg::Keys(
+                    keys,
+                    WebStorageType::Session,
+                    TEST_WEBVIEW_ID,
+                    o.clone(),
+                ),
+            ),
+            (
+                "GetItem",
+                WebStorageThreadMsg::GetItem(
+                    get,
+                    WebStorageType::Local,
+                    TEST_WEBVIEW_ID,
+                    o.clone(),
+                    "k".to_owned(),
+                ),
+            ),
+            (
+                "SetItem",
+                WebStorageThreadMsg::SetItem(
+                    set,
+                    WebStorageType::Local,
+                    TEST_WEBVIEW_ID,
+                    o.clone(),
+                    "k".to_owned(),
+                    "v".to_owned(),
+                ),
+            ),
+            (
+                "RemoveItem",
+                WebStorageThreadMsg::RemoveItem(
+                    remove,
+                    WebStorageType::Local,
+                    TEST_WEBVIEW_ID,
+                    o.clone(),
+                    "k".to_owned(),
+                ),
+            ),
+            (
+                "Clear",
+                WebStorageThreadMsg::Clear(clear, WebStorageType::Local, TEST_WEBVIEW_ID, o),
+            ),
+        ]
+    };
+    for (name, message) in web_storage(&other()) {
+        let refused = storage::check_web_storage(&record, &message)
+            .expect_err(&format!("{name} on another origin must be refused"));
+        assert_eq!(refused.message, name);
+        assert!(
+            refused.reason.contains("https://shop.other.example"),
+            "{}",
+            refused.reason
+        );
+    }
+    for (name, message) in web_storage(&own()) {
+        storage::check_web_storage(&record, &message)
+            .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
+    }
+
+    // IndexedDB, the client-storage thread's questions about an origin, and the Cache API.
+    let databases = |of: &ServoUrl| {
+        let callback =
+            profile_traits::generic_callback::GenericCallback::new(|_| {}).expect("a callback");
+        IndexedDBThreadMsg::Sync(SyncOperation::GetDatabases(callback, origin(of)))
+    };
+    assert!(storage::check_indexed_db(&record, &databases(&other())).is_err());
+    assert!(storage::check_indexed_db(&record, &databases(&own())).is_ok());
+
+    let persisted = |of: &ServoUrl| {
+        let (callback, _r) = GenericCallback::new_blocking().expect("a callback");
+        ClientStorageThreadMessage::Persisted {
+            origin: origin(of),
+            sender: callback,
+        }
+    };
+    assert!(storage::check_client_storage(&record, &persisted(&other())).is_err());
+    assert!(storage::check_client_storage(&record, &persisted(&own())).is_ok());
+
+    let names = |of: &ServoUrl| {
+        let (callback, _r) = GenericCallback::new_blocking().expect("a callback");
+        CacheStorageThreadMessage::CacheNames {
+            origin: origin(of),
+            callback,
+        }
+    };
+    assert!(storage::check_cache_storage(&record, &names(&other())).is_err());
+    assert!(storage::check_cache_storage(&record, &names(&own())).is_ok());
+
+    // An opaque origin names no site.
+    let (reply, _r) = channel().expect("a channel");
+    assert!(
+        storage::check_web_storage(
+            &record,
+            &WebStorageThreadMsg::Length(
+                reply,
+                WebStorageType::Local,
+                TEST_WEBVIEW_ID,
+                ImmutableOrigin::new_opaque()
+            )
+        )
+        .is_ok()
+    );
+}
+
+/// Check 3, bottles: `bottle_of` in `src/storage.rs`.
+#[test]
+fn check_3_a_bottle_that_the_first_process_did_not_give_is_refused() {
+    let record = holding_one_site();
+    let (reply, _a) = channel().expect("a channel");
+    let create = ClientStorageThreadMessage::CreateDatabase {
+        bottle_id: 41,
+        name: "d".to_owned(),
+        sender: reply,
+    };
+    let refused =
+        storage::check_client_storage(&record, &create).expect_err("a bottle it was not given");
+    assert!(refused.reason.contains("41"), "{}", refused.reason);
+
+    let callback =
+        profile_traits::generic_callback::GenericCallback::new(|_| {}).expect("a callback");
+    let open = IndexedDBThreadMsg::Sync(SyncOperation::OpenDatabase(
+        callback,
+        origin(&own()),
+        "d".to_owned(),
+        None,
+        Uuid::nil(),
+        proxy(41),
+    ));
+    assert!(
+        storage::check_indexed_db(&record, &open).is_err(),
+        "its own origin, a bottle it was not given"
+    );
+
+    let (callback, _c) = GenericCallback::new_blocking().expect("a callback");
+    let has = CacheStorageThreadMessage::HasCache {
+        cache_name: "c".to_owned(),
+        callback,
+        proxy: proxy(41),
+        origin: origin(&own()),
+    };
+    assert!(storage::check_cache_storage(&record, &has).is_err());
+
+    // Once the first process has given it the bottle, all three pass.
+    record.grant_bottle(41);
+    let (reply, _d) = channel().expect("a channel");
+    let create = ClientStorageThreadMessage::CreateDatabase {
+        bottle_id: 41,
+        name: "d".to_owned(),
+        sender: reply,
+    };
+    assert!(storage::check_client_storage(&record, &create).is_ok());
+    let (callback, _e) = GenericCallback::new_blocking().expect("a callback");
+    let has = CacheStorageThreadMessage::HasCache {
+        cache_name: "c".to_owned(),
+        callback,
+        proxy: proxy(41),
+        origin: origin(&own()),
+    };
+    assert!(storage::check_cache_storage(&record, &has).is_ok());
+}
+
+/// Check 4, `file:`: `file_request` in `src/resource.rs`.
+#[test]
+fn check_4_a_file_request_from_a_page_that_is_not_a_file_page_is_refused() {
+    let record = holding_one_site();
+    let refused =
+        resource::check(&record, &fetch("file:///etc/hostname")).expect_err("a file: request");
+    assert_eq!(refused.message, "Fetch");
+    assert!(
+        refused.reason.contains("file:///etc/hostname"),
+        "{}",
+        refused.reason
+    );
+    assert!(resource::check(&record, &fetch("http://www.own.example/picture.png")).is_ok());
+    assert!(resource::check(&record, &fetch("https://shop.other.example/picture.png")).is_ok());
+
+    // The same for the request of a redirect.
+    let (callback, _r) = GenericCallback::new_blocking().expect("a callback");
+    let redirect = CoreResourceMsg::FetchRedirect(
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url("file:///etc/hostname")).expect("not a blob address"),
+            Referrer::NoReferrer,
+        ),
+        net_traits::response::ResponseInit {
+            url: url("http://www.own.example/"),
+            headers: http::HeaderMap::new(),
+            status_code: 302,
+            referrer: None,
+            location_url: None,
+        },
+        callback,
+    );
+    assert!(resource::check(&record, &redirect).is_err());
+
+    // A process that holds a file: page may ask for file: resources.
+    record.hold_url(&url("file:///home/user/page.html"));
+    assert!(resource::check(&record, &fetch("file:///home/user/picture.png")).is_ok());
+}
+
+/// Check 5, the clipboard: `clipboard_read` in `src/embedder.rs`.
+#[test]
+fn check_5_the_clipboard_is_read_only_after_a_user_action() {
+    let record = holding_one_site();
+    let read = || {
+        let (callback, _r) = GenericCallback::new_blocking().expect("a callback");
+        EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, callback)
+    };
+    let refused = embedder::check(&record, &read()).expect_err("no user action yet");
+    assert_eq!(refused.message, "GetClipboardText");
+    assert!(
+        refused.reason.contains("done nothing"),
+        "{}",
+        refused.reason
+    );
+
+    record.note_user_action();
+    assert!(embedder::check(&record, &read()).is_ok());
+
+    // A user action that is older than the window does not count.
+    record.note_user_action_at(Instant::now() - USER_ACTION_WINDOW - Duration::from_secs(1));
+    assert!(embedder::check(&record, &read()).is_err());
+
+    // The clipboard can be written and cleared as before (not checked: see the table).
+    assert!(
+        embedder::check(
+            &record,
+            &EmbedderMsg::SetClipboardText(TEST_WEBVIEW_ID, "x".to_owned())
+        )
+        .is_ok()
+    );
+}
+
+/// Check 7, on whose behalf a request is made: `made_for_a_held_origin` in `src/resource.rs`.
+#[test]
+fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refused() {
+    let record = holding_one_site();
+    let request_for = |origin_of: &ServoUrl| {
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url("https://shop.other.example/api"))
+                .expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(origin_of))
+    };
+    let fetch = |builder| CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+
+    // Another site's address, asked for by a page of its own site: an ordinary request.
+    assert!(resource::check(&record, &fetch(request_for(&own()))).is_ok());
+    // The same request, made for another site's origin, would carry that site's cookies.
+    let refused = resource::check(&record, &fetch(request_for(&other())))
+        .expect_err("a request made for another origin");
+    assert_eq!(refused.message, "Fetch");
+    assert!(
+        refused.reason.contains("https://shop.other.example"),
+        "{}",
+        refused.reason
+    );
+    // An opaque origin names no site.
+    assert!(resource::check(&record, &fetch(request_for(&url("data:text/plain,hi")))).is_ok());
+}
+
+/// Check 8, navigation: `navigation_to_a_held_site` in `src/resource.rs`.
+#[test]
+fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_refused() {
+    let record = holding_one_site();
+    let navigation = |to: &str| {
+        CoreResourceMsg::Fetch(
+            RequestBuilder::new(
+                Some(TEST_WEBVIEW_ID),
+                UrlWithBlobClaim::for_url(url(to)).expect("not a blob address"),
+                Referrer::NoReferrer,
+            )
+            .mode(RequestMode::Navigate),
+            FetchChannels::Prefetch,
+        )
+    };
+    assert!(resource::check(&record, &navigation("http://www.own.example/next.html")).is_ok());
+    let refused = resource::check(&record, &navigation("https://shop.other.example/basket"))
+        .expect_err("a navigation to another site");
+    assert!(
+        refused.reason.contains("navigated to"),
+        "{}",
+        refused.reason
+    );
+    // Another site's address asked for by a request that is no navigation is not this check's.
+    assert!(resource::check(&record, &fetch("https://shop.other.example/basket")).is_ok());
+    // Once the first process has put a page of that site in the process, it is held.
+    record.hold_url(&url("https://shop.other.example/"));
+    assert!(resource::check(&record, &navigation("https://shop.other.example/basket")).is_ok());
+}
+
+/// Check 6, what is not a content process's to send: `first_process_only` in `src/resource.rs`
+/// and `src/storage.rs`.
+#[test]
+fn check_6_what_only_the_first_process_sends_is_refused_from_a_content_process() {
+    let record = holding_one_site();
+    let (list, _a) = channel().expect("a channel");
+    let (session, _b) = channel().expect("a channel");
+    let (entries, _c) = channel().expect("a channel");
+    let (disk, _d) = channel().expect("a channel");
+    let (sites, _e) = channel().expect("a channel");
+    let (web_list, _f) = channel().expect("a channel");
+    let (web_clear, _g) = channel().expect("a channel");
+    let (web_exit, _h) = channel().expect("a channel");
+    let (client_exit, _i) = channel().expect("a channel");
+    for (name, message) in [
+        ("ListCookies", CoreResourceMsg::ListCookies(list)),
+        (
+            "DeleteSessionCookies",
+            CoreResourceMsg::DeleteSessionCookies(session),
+        ),
+        ("GetCacheEntries", CoreResourceMsg::GetCacheEntries(entries)),
+        ("StoreCacheToDisk", CoreResourceMsg::StoreCacheToDisk(disk)),
+        (
+            "DeleteCookiesForSites",
+            CoreResourceMsg::DeleteCookiesForSites(vec!["x".to_owned()], sites),
+        ),
+        ("DeleteCookies", CoreResourceMsg::DeleteCookies(None, None)),
+        ("ClearCache", CoreResourceMsg::ClearCache(None)),
+    ] {
+        let refused = resource::check(&record, &message).expect_err(name);
+        assert_eq!(refused.message, name);
+        assert!(
+            refused.reason.contains("only the first process"),
+            "{}",
+            refused.reason
+        );
+    }
+    for (name, message) in [
+        (
+            "ListOrigins",
+            WebStorageThreadMsg::ListOrigins(web_list, WebStorageType::Local),
+        ),
+        (
+            "ClearDataForSites",
+            WebStorageThreadMsg::ClearDataForSites(web_clear, WebStorageType::Local, Vec::new()),
+        ),
+        ("Exit", WebStorageThreadMsg::Exit(web_exit)),
+    ] {
+        let refused = storage::check_web_storage(&record, &message).expect_err(name);
+        assert_eq!(refused.message, name);
+    }
+    assert!(
+        storage::check_client_storage(&record, &ClientStorageThreadMessage::Exit(client_exit))
+            .is_err()
+    );
+}
+
+/// What is not checked is passed on: the table lists it, and a test that it is not refused by
+/// mistake keeps the checks from growing past what the table says.
+#[test]
+fn what_the_table_says_is_not_checked_is_passed_on() {
+    let record = holding_one_site();
+    assert!(resource::check(&record, &CoreResourceMsg::Cancel(Vec::new())).is_ok());
+    assert!(resource::check(&record, &CoreResourceMsg::RemoveHistoryStates(Vec::new())).is_ok());
+    let (reply, _r) = channel().expect("a channel");
+    assert!(
+        resource::check(
+            &record,
+            &CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(
+                servo_base::id::TEST_PIPELINE_ID,
+                reply
+            )
+        )
+        .is_ok()
+    );
+    assert!(embedder::check(&record, &EmbedderMsg::Status(TEST_WEBVIEW_ID, None)).is_ok());
+}

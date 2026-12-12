@@ -1,0 +1,73 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A channel of a content process's own.
+//!
+//! Servo gives every content process copies of the same sending ends: the one to the network, the
+//! ones to storage. The thread that receives cannot tell which process a message came from, and
+//! so it cannot refuse a process anything (gap G7 of `docs/design/process-split.md`).
+//!
+//! A gate is a channel made for one process. The content process gets its sending end, in place
+//! of the one that all of them shared. In the first process, a thread of the gate receives each
+//! message, asks a rule whether this process may send it, and passes it on to the channel that
+//! the network or storage reads, or answers a refusal.
+
+use std::sync::Arc;
+use std::thread;
+
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{self, GenericSender};
+
+use crate::record::ProcessRecord;
+
+/// Make a channel for the content process that `record` stands for. What a content process sends
+/// into the returned sender goes through `rule`, on a thread of its own, and then into `target`.
+///
+/// `rule` takes the message and returns it if it may go on. A rule that does not pass a message on
+/// says so itself, with [`ProcessRecord::refuse`], and answers the sender if one is waiting.
+///
+/// The thread ends when every copy of the returned sender is gone: the content process's, which
+/// goes with the process, and the first process's, which is dropped once the process has been
+/// started.
+pub fn gate<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    let (sender, receiver) =
+        generic_channel::channel().expect("a channel for the content process's own gate");
+    let routed = receiver.route_preserving_errors();
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name(format!("Gate:{channel}"))
+        .spawn(move || {
+            while let Ok(received) = routed.recv() {
+                let message = match received {
+                    Ok(message) => message,
+                    Err(error) => {
+                        // A message that does not read as what the channel carries is not
+                        // passed on; the process that sent it is the one at fault.
+                        record.refuse(channel, "(unreadable)", error.to_string());
+                        continue;
+                    },
+                };
+                let Some(message) = rule(&record, message) else {
+                    continue;
+                };
+                if target.send(message).is_err() {
+                    // What the message was for has gone: the first process is shutting down.
+                    break;
+                }
+            }
+        })
+        .expect("a thread for the content process's own gate");
+    sender
+}

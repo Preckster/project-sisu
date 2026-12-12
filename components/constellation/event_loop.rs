@@ -8,6 +8,8 @@
 
 use std::marker::PhantomData;
 use std::rc::Rc;
+#[cfg(feature = "multiprocess")]
+use std::sync::Arc;
 
 use background_hang_monitor_api::{BackgroundHangMonitorControlMsg, HangAlert};
 use embedder_traits::ScriptToEmbedderChan;
@@ -25,6 +27,7 @@ use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::prefs::{self, Preferences};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
+use servo_url::ServoUrl;
 
 use crate::Constellation;
 #[cfg(feature = "multiprocess")]
@@ -39,6 +42,11 @@ pub struct EventLoop {
     /// on the other side of the process boundary. When running in the same process, the
     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
     background_hang_monitor_sender: Option<GenericSender<BackgroundHangMonitorControlMsg>>,
+    /// What the first process knows about the content process of this event loop: the sites it
+    /// holds, and when its user last did something to it (docs/design/process-broker.md). `None`
+    /// when the event loop is a thread of the first process.
+    #[cfg(feature = "multiprocess")]
+    process_record: Option<Arc<preck_broker::ProcessRecord>>,
     dont_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -48,6 +56,12 @@ impl Drop for EventLoop {
 
         if let Err(error) = self.script_chan.send(ScriptThreadMessage::ExitScriptThread) {
             error!("Did not successfully request EventLoop exit: {error}");
+        }
+
+        // Let go of what keeps the process's gates alive, so that they end with the process.
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.close();
         }
     }
 }
@@ -62,7 +76,6 @@ impl EventLoop {
 
         let embedder_chan = constellation.embedder_proxy.sender.clone();
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
-        let script_to_embedder_sender = ScriptToEmbedderChan::new(embedder_chan, eventloop_waker);
 
         let resource_threads = if is_private {
             constellation.private_resource_threads.clone()
@@ -76,6 +89,37 @@ impl EventLoop {
         };
 
         let event_loop_id = ScriptEventLoopId::new();
+
+        // A content process of its own gets channels of its own, which the first process
+        // checks (docs/design/process-broker.md, issue #95). A thread of the first process
+        // has no process boundary to check.
+        #[cfg(feature = "multiprocess")]
+        let (resource_threads, storage_threads, script_to_embedder_sender, process_record) =
+            if opts::get().multiprocess {
+                let admitted = preck_broker::admit(
+                    format!("{event_loop_id:?}"),
+                    &resource_threads,
+                    &storage_threads,
+                    embedder_chan,
+                    eventloop_waker,
+                );
+                (
+                    admitted.resource_threads,
+                    admitted.storage_threads,
+                    admitted.script_to_embedder_sender,
+                    Some(admitted.record),
+                )
+            } else {
+                (
+                    resource_threads,
+                    storage_threads,
+                    ScriptToEmbedderChan::new(embedder_chan, eventloop_waker),
+                    None,
+                )
+            };
+        #[cfg(not(feature = "multiprocess"))]
+        let script_to_embedder_sender = ScriptToEmbedderChan::new(embedder_chan, eventloop_waker);
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             script_to_constellation_sender: constellation.script_sender.clone(),
@@ -108,7 +152,12 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
-            Self::spawn_in_process(constellation, initial_script_state, is_private)?
+            Self::spawn_in_process(
+                constellation,
+                initial_script_state,
+                is_private,
+                process_record,
+            )?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
@@ -144,6 +193,8 @@ impl EventLoop {
             id,
             is_private,
             background_hang_monitor_sender: None,
+            #[cfg(feature = "multiprocess")]
+            process_record: None,
             dont_send_or_sync: PhantomData,
         }
     }
@@ -153,6 +204,7 @@ impl EventLoop {
         constellation: &mut Constellation<STF, SWF>,
         initial_script_state: InitialScriptState,
         is_private: bool,
+        process_record: Option<Arc<preck_broker::ProcessRecord>>,
     ) -> Result<Self, SendError> {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
@@ -186,8 +238,30 @@ impl EventLoop {
             id,
             is_private,
             background_hang_monitor_sender: Some(background_hand_monitor_sender),
+            process_record,
             dont_send_or_sync: PhantomData,
         })
+    }
+
+    /// The constellation puts a page at `url` into this event loop: its process now holds the
+    /// site of that address, and a `file:` page if it is one (docs/design/process-broker.md).
+    /// This must happen before the page's pipeline is sent to the process, so that what the page
+    /// asks for in its first moments is already allowed.
+    pub(crate) fn hold_url(&self, url: &ServoUrl) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.hold_url(url);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = url;
+    }
+
+    /// The constellation forwards an input event of the user to this event loop.
+    pub(crate) fn note_user_action(&self) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.note_user_action();
+        }
     }
 
     pub(crate) fn id(&self) -> ScriptEventLoopId {

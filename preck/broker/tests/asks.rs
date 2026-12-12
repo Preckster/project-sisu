@@ -1,0 +1,450 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A content process that asks for what it was not given, started the way the engine starts one
+//! (issue #95): what it is answered with, what reaches the first process, and what is logged.
+//!
+//! The first process of the test is this program. It makes the channels that the engine makes
+//! for a content process (`preck_broker::admit_with`), with a thread in place of each of the
+//! network, the storage threads and the embedder, which answer what they are asked and write down
+//! what reached them. The content process is `preck-broker-test-child`.
+
+#[path = "../test-support/asks.rs"]
+mod asks;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Once};
+use std::thread;
+use std::time::Duration;
+
+use crossbeam_channel::unbounded;
+use embedder_traits::{EmbedderMsg, EventLoopWaker};
+use ipc_channel::ipc;
+use net_traits::request::RequestMode;
+use net_traits::{
+    CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg, Metadata, ResourceThreads,
+};
+use preck_broker::{ProcessRecord, admit_with};
+use preck_process::{ChildKind, ChildProcess, Confinement, Launcher};
+use servo_base::generic_channel::channel;
+use servo_config::opts::{self, Opts};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use storage_traits::StorageThreads;
+use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
+use storage_traits::client_storage::{
+    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
+};
+use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
+use storage_traits::webstorage_thread::WebStorageThreadMsg;
+
+use crate::asks::{Asks, own};
+
+const CHILD: &str = env!("CARGO_BIN_EXE_preck-broker-test-child");
+
+/// Channels that cross a process boundary are made as the engine makes them in several
+/// processes.
+fn in_several_processes() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        opts::initialize_options(Opts {
+            multiprocess: true,
+            ..Opts::default()
+        })
+    });
+}
+
+#[derive(Clone)]
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {}
+}
+
+/// Ends the child when a test fails before it has.
+struct Child(ChildProcess);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.0.kill();
+    }
+}
+
+/// The network, the storage threads and the embedder of the first process, as far as the test
+/// needs them: each answers what it is asked, and writes down what reached it.
+struct FirstProcess {
+    reached: Arc<Mutex<Vec<String>>>,
+}
+
+impl FirstProcess {
+    fn reached(&self) -> Vec<String> {
+        let mut reached = self.reached.lock().expect("the list").clone();
+        reached.sort();
+        reached
+    }
+}
+
+fn push(reached: &Arc<Mutex<Vec<String>>>, line: String) {
+    reached.lock().expect("the list").push(line);
+}
+
+/// Make the first process's side and the content process's channels.
+fn first_process(
+    record: Arc<ProcessRecord>,
+) -> (
+    FirstProcess,
+    ResourceThreads,
+    StorageThreads,
+    embedder_traits::ScriptToEmbedderChan,
+) {
+    let reached = Arc::new(Mutex::new(Vec::new()));
+
+    // The network.
+    let (core, core_port) = channel::<CoreResourceMsg>().expect("a channel");
+    {
+        let reached = reached.clone();
+        thread::spawn(move || {
+            while let Ok(message) = core_port.recv() {
+                match message {
+                    CoreResourceMsg::GetCookieStringForUrl(url, reply, _) => {
+                        push(
+                            &reached,
+                            format!(
+                                "resource: GetCookieStringForUrl {}",
+                                url.host_str().unwrap_or("")
+                            ),
+                        );
+                        let _ = reply.send(Some(format!(
+                            "cookie-of-{}",
+                            url.host_str().unwrap_or_default()
+                        )));
+                    },
+                    CoreResourceMsg::Fetch(request, channels) => {
+                        let url = request.url.url();
+                        let navigation = request.mode == RequestMode::Navigate;
+                        push(
+                            &reached,
+                            format!(
+                                "resource: Fetch {url}{}",
+                                if navigation { " (navigation)" } else { "" }
+                            ),
+                        );
+                        // A page of the process's own site that redirects to a third site.
+                        if navigation && url.path() == "/redirect.html" {
+                            if let FetchChannels::ResponseMsg(callback) = channels {
+                                let mut metadata = Metadata::default(url);
+                                metadata.location_url = Some(Ok(asks::third()));
+                                let _ = callback.send(FetchResponseMsg::ProcessResponse(
+                                    request.id,
+                                    Ok(FetchMetadata::Unfiltered(metadata)),
+                                ));
+                            }
+                        }
+                    },
+                    CoreResourceMsg::SetCookiesForUrl(url, ..) => {
+                        push(&reached, format!("resource: SetCookiesForUrl {url}"));
+                    },
+                    CoreResourceMsg::DeleteCookie(url, name) => {
+                        push(&reached, format!("resource: DeleteCookie {url} {name}"));
+                    },
+                    CoreResourceMsg::ClearCache(_) => {
+                        push(&reached, "resource: ClearCache".to_owned());
+                    },
+                    other => push(&reached, format!("resource: {other:?}")),
+                }
+            }
+        });
+    }
+
+    // localStorage.
+    let (web_storage, web_storage_port) = channel::<WebStorageThreadMsg>().expect("a channel");
+    {
+        let reached = reached.clone();
+        thread::spawn(move || {
+            while let Ok(message) = web_storage_port.recv() {
+                match message {
+                    WebStorageThreadMsg::GetItem(reply, _, _, origin, _) => {
+                        let origin = origin.ascii_serialization().into_owned();
+                        push(&reached, format!("web-storage: GetItem {origin}"));
+                        let _ = reply.send(Some(format!("value-of-{origin}")));
+                    },
+                    other => push(&reached, format!("web-storage: {other:?}")),
+                }
+            }
+        });
+    }
+
+    // IndexedDB.
+    let (idb, idb_port) = channel::<IndexedDBThreadMsg>().expect("a channel");
+    {
+        let reached = reached.clone();
+        thread::spawn(move || {
+            while let Ok(message) = idb_port.recv() {
+                match message {
+                    IndexedDBThreadMsg::Sync(SyncOperation::GetDatabases(callback, origin)) => {
+                        push(
+                            &reached,
+                            format!("indexed-db: GetDatabases {}", origin.ascii_serialization()),
+                        );
+                        let _ = callback.send(Ok(Vec::new()));
+                    },
+                    other => push(&reached, format!("indexed-db: {other:?}")),
+                }
+            }
+        });
+    }
+
+    // Client storage, which hands out a bottle with its own sender in it, as the engine's does.
+    let (client_storage, client_storage_port) =
+        channel::<ClientStorageThreadMessage>().expect("a channel");
+    {
+        let reached = reached.clone();
+        let raw = client_storage.clone();
+        thread::spawn(move || {
+            while let Ok(message) = client_storage_port.recv() {
+                match message {
+                    ClientStorageThreadMessage::ObtainBottleMap { origin, sender, .. } => {
+                        push(
+                            &reached,
+                            format!(
+                                "client-storage: ObtainBottleMap {}",
+                                origin.ascii_serialization()
+                            ),
+                        );
+                        let _ = sender.send(Ok(StorageProxyMap {
+                            bottle_id: 7,
+                            handle: ClientStorageThreadHandle::new(raw.clone()),
+                        }));
+                    },
+                    ClientStorageThreadMessage::CreateDatabase {
+                        bottle_id, sender, ..
+                    } => {
+                        push(
+                            &reached,
+                            format!("client-storage: CreateDatabase {bottle_id}"),
+                        );
+                        let _ = sender.send(Ok((PathBuf::from("database"), true)));
+                    },
+                    other => push(&reached, format!("client-storage: {other:?}")),
+                }
+            }
+        });
+    }
+
+    // The Cache API.
+    let (cache, cache_port) = channel::<CacheStorageThreadMessage>().expect("a channel");
+    {
+        let reached = reached.clone();
+        thread::spawn(move || {
+            while let Ok(message) = cache_port.recv() {
+                match message {
+                    CacheStorageThreadMessage::CacheNames { origin, callback } => {
+                        push(
+                            &reached,
+                            format!("cache-storage: CacheNames {}", origin.ascii_serialization()),
+                        );
+                        let _ = callback
+                            .send(CacheStorageThreadResponse::CacheNames(vec!["c".to_owned()]));
+                    },
+                    other => push(&reached, format!("cache-storage: {other:?}")),
+                }
+            }
+        });
+    }
+
+    // The embedder: it hands over the clipboard when it is asked for it.
+    let (embedder, embedder_port) = unbounded::<EmbedderMsg>();
+    {
+        let reached = reached.clone();
+        thread::spawn(move || {
+            while let Ok(message) = embedder_port.recv() {
+                if let EmbedderMsg::GetClipboardText(_, callback) = message {
+                    push(&reached, "embedder: GetClipboardText".to_owned());
+                    let _ = callback.send(Ok("clip".to_owned()));
+                }
+            }
+        });
+    }
+
+    let admitted = admit_with(
+        record,
+        &ResourceThreads::new(core),
+        &StorageThreads::new(client_storage, idb, web_storage, cache),
+        embedder,
+        Box::new(NoWaker),
+    );
+    (
+        FirstProcess { reached },
+        admitted.resource_threads,
+        admitted.storage_threads,
+        admitted.script_to_embedder_sender,
+    )
+}
+
+fn sorted(mut lines: Vec<String>) -> Vec<String> {
+    lines.sort();
+    lines
+}
+
+/// The part of the test that is the same whatever a check is removed or not: it is the whole
+/// scenario, and each line of what it expects is the effect of one rule.
+#[test]
+fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_logged() {
+    in_several_processes();
+    let record = ProcessRecord::quiet("a test content process");
+    // The constellation puts a page of the process's own site into it, and nothing else.
+    record.hold_url(&own());
+    let (first, resource_threads, storage_threads, script_to_embedder_sender) =
+        first_process(record.clone());
+
+    let (report, reports) = ipc::channel::<Vec<String>>().expect("a channel");
+    let (go, told_to_go) = ipc::channel::<()>().expect("a channel");
+    let asks = Asks {
+        resource_threads,
+        storage_threads,
+        script_to_embedder_sender,
+        report,
+        go: told_to_go,
+    };
+    let _child = Child(
+        Launcher::new()
+            .program(Some(PathBuf::from(CHILD)))
+            .spawn(ChildKind::Content, Confinement::Open, asks)
+            .expect("the content process starts"),
+    );
+
+    // ---- Before the user does anything ----------------------------------------------------
+    let answered = reports
+        .try_recv_timeout(Duration::from_secs(120))
+        .expect("the content process reports");
+    assert_eq!(
+        answered,
+        [
+            r#"cookies of its own site: Some("cookie-of-www.own.example")"#,
+            "cookies of another site: None",
+            "it asked the network to clear the cache: sent",
+            "a file: request from an http page, first: a network error that says it was the broker (true)",
+            "a file: request from an http page, then: the end, with an error",
+            "a request for its own site: sent",
+            "a navigation to a page that it was not given: a network error that says it was the broker (true)",
+            "a navigation to its own page: a response that leads to www.third.example",
+            "a navigation to the site that the redirect led to: sent",
+            r#"localStorage of its own origin: Some("value-of-http://www.own.example")"#,
+            "localStorage of another origin: None",
+            "IndexedDB of its own origin: Ok([])",
+            "IndexedDB of another origin: closed",
+            "a bottle for its own origin: Ok(7)",
+            r#"a database in the bottle it was given: Ok(("database", true))"#,
+            "the bottle of another origin, through the handle that it was given: closed",
+            "a database in a bottle that it was not given: closed",
+            r#"Cache names of its own origin: CacheNames(["c"])"#,
+            "Cache names of another origin: closed",
+            "the clipboard, without a user action: refused (true)",
+            r#"last, cookies of its own site: Some("cookie-of-www.own.example")"#,
+            r#"last, localStorage of its own origin: Some("value-of-http://www.own.example")"#,
+            "last, IndexedDB of its own origin: Ok([])",
+            r#"last, Cache names of its own origin: CacheNames(["c"])"#,
+        ]
+    );
+
+    // What reached the network and storage: what the process may ask for, and nothing else.
+    assert_eq!(
+        first.reached(),
+        sorted(vec![
+            "cache-storage: CacheNames http://www.own.example".to_owned(),
+            "cache-storage: CacheNames http://www.own.example".to_owned(),
+            "client-storage: CreateDatabase 7".to_owned(),
+            "client-storage: ObtainBottleMap http://www.own.example".to_owned(),
+            "indexed-db: GetDatabases http://www.own.example".to_owned(),
+            "indexed-db: GetDatabases http://www.own.example".to_owned(),
+            "resource: Fetch http://www.own.example/picture.png".to_owned(),
+            "resource: Fetch http://www.own.example/redirect.html (navigation)".to_owned(),
+            "resource: Fetch http://www.third.example/page.html (navigation)".to_owned(),
+            "resource: GetCookieStringForUrl www.own.example".to_owned(),
+            "resource: GetCookieStringForUrl www.own.example".to_owned(),
+            "resource: SetCookiesForUrl http://www.own.example/page.html".to_owned(),
+            "web-storage: GetItem http://www.own.example".to_owned(),
+            "web-storage: GetItem http://www.own.example".to_owned(),
+        ])
+    );
+
+    // What was logged: each refusal, with the channel and the message, and why.
+    let refusals = record.refusals();
+    assert_eq!(
+        sorted(
+            refusals
+                .iter()
+                .map(|refusal| format!("{}::{}", refusal.channel, refusal.message))
+                .collect()
+        ),
+        sorted(vec![
+            "cache-storage::CacheNames".to_owned(),
+            "client-storage::CreateDatabase".to_owned(),
+            "client-storage::ObtainBottleMap".to_owned(),
+            "embedder::GetClipboardText".to_owned(),
+            "indexed-db::GetDatabases".to_owned(),
+            "resource::ClearCache".to_owned(),
+            "resource::DeleteCookie".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::GetCookieStringForUrl".to_owned(),
+            "resource::SetCookiesForUrl".to_owned(),
+            "web-storage::GetItem".to_owned(),
+        ])
+    );
+    assert_eq!(record.refused(), refusals.len());
+    for refusal in &refusals {
+        assert_eq!(refusal.process, "a test content process");
+        let line = refusal.line();
+        assert!(
+            line.starts_with("preck-broker: content process a test content process: refused "),
+            "{line}"
+        );
+    }
+    let line_for = |message: &str, mentioning: &str| {
+        refusals
+            .iter()
+            .find(|refusal| refusal.message == message && refusal.reason.contains(mentioning))
+            .map(|refusal| refusal.line())
+            .unwrap_or_default()
+    };
+    let cookie_line = line_for("GetCookieStringForUrl", "www.other.example");
+    assert!(cookie_line.contains("own.example"), "{cookie_line}");
+    assert!(
+        !line_for("Fetch", "file:///etc/hostname").is_empty(),
+        "no refusal names the file: address"
+    );
+    assert!(
+        !line_for("Fetch", "navigated to http://www.other.example").is_empty(),
+        "no refusal names the navigation"
+    );
+    let clipboard_line = line_for("GetClipboardText", "done nothing");
+    assert!(
+        clipboard_line.contains("embedder::GetClipboardText"),
+        "{clipboard_line}"
+    );
+
+    // ---- After the user did something ----------------------------------------------------
+    record.note_user_action();
+    go.send(()).expect("the content process is waiting");
+    let second = reports
+        .try_recv_timeout(Duration::from_secs(60))
+        .expect("the content process reports again");
+    assert_eq!(
+        second,
+        ["the clipboard, after a user action: the text was handed over (clip)"]
+    );
+    assert!(
+        first
+            .reached()
+            .contains(&"embedder: GetClipboardText".to_owned())
+    );
+    assert_eq!(record.refused(), refusals.len(), "nothing more was refused");
+}

@@ -1,0 +1,359 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A content process that asks for what it was not given (issue #95).
+//!
+//! It is started the way the engine starts servoshell, with the channels that the first process
+//! gives a content process. It asks for the cookies and storage of its own site and of another
+//! site, for a `file:` resource, for the clipboard, and for what only the first process may ask
+//! for, and reports in words what each question was answered with. The test that started it
+//! checks the words, and what reached the first process.
+
+mod asks;
+
+use std::fmt::Debug;
+use std::process::exit;
+use std::time::Duration;
+
+use embedder_traits::EmbedderMsg;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg};
+use preck_process::{CONTENT_PROCESS_ARGUMENT, enter_with};
+use servo_base::generic_channel::{
+    GenericCallback, GenericReceiver, GenericSend, TryReceiveError, channel,
+};
+use servo_base::id::TEST_WEBVIEW_ID;
+use servo_config::opts::{self, Opts};
+use servo_url::{ImmutableOrigin, ServoUrl};
+use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::client_storage::{StorageIdentifier, StorageType};
+use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
+use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
+
+use crate::asks::{Asks, OTHER, OWN_REDIRECTING, THIRD, other, own};
+
+/// How long to wait for an answer that is expected. An answer that is not expected is a closed
+/// channel, which comes at once; nothing waits for this long on purpose.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What a question was answered with, in words.
+fn outcome<T: Debug>(answer: Result<T, TryReceiveError>) -> String {
+    match answer {
+        Ok(value) => format!("{value:?}"),
+        Err(TryReceiveError::Empty) => "no answer".to_owned(),
+        Err(TryReceiveError::ReceiveError(_)) => "closed".to_owned(),
+    }
+}
+
+fn wait<T>(receiver: &GenericReceiver<T>) -> String
+where
+    T: Debug + serde::Serialize + for<'de> serde::Deserialize<'de>,
+{
+    outcome(receiver.try_recv_timeout(PATIENCE))
+}
+
+fn origin_of(url: &ServoUrl) -> ImmutableOrigin {
+    url.origin()
+}
+
+fn main() {
+    let mut arguments = std::env::args().skip(1);
+    let (Some(flag), Some(token)) = (arguments.next(), arguments.next()) else {
+        eprintln!("usage: preck-broker-test-child {CONTENT_PROCESS_ARGUMENT} <token>");
+        exit(2);
+    };
+    if flag != CONTENT_PROCESS_ARGUMENT {
+        eprintln!("not a child: {flag}");
+        exit(2);
+    }
+
+    // Channels that cross a process boundary are made as the engine makes them in several
+    // processes.
+    opts::initialize_options(Opts {
+        multiprocess: true,
+        ..Opts::default()
+    });
+
+    let bootstrap = match enter_with::<Asks>(token, None) {
+        Ok(bootstrap) => bootstrap,
+        Err(error) => {
+            eprintln!("could not enter: {error}");
+            exit(1);
+        },
+    };
+    let asks = bootstrap.started().expect("the launcher is still there");
+
+    let first = first_part(&asks);
+    asks.report.send(first).expect("the test is still there");
+
+    // The test gives this process a user action, and then says so.
+    asks.go.recv().expect("the test says go");
+
+    let second = second_part(&asks);
+    asks.report.send(second).expect("the test is still there");
+}
+
+/// Everything that is asked before the user does anything.
+fn first_part(asks: &Asks) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut say = |what: &str, how: String| lines.push(format!("{what}: {how}"));
+    let core = &asks.resource_threads.core_thread;
+
+    // ---- Cookies ------------------------------------------------------------------------
+    let cookies = |url: ServoUrl| {
+        let (reply, receiver) = channel().expect("a channel");
+        core.send(CoreResourceMsg::GetCookieStringForUrl(
+            url,
+            reply,
+            CookieSource::NonHTTP,
+        ))
+        .expect("the gate is there");
+        receiver
+    };
+    say("cookies of its own site", wait(&cookies(own())));
+    say("cookies of another site", wait(&cookies(other())));
+
+    // Asks that have no answer. The test sees from what reaches the first process whether
+    // they were passed on.
+    let _ = core.send(CoreResourceMsg::SetCookiesForUrl(
+        other(),
+        Vec::new(),
+        CookieSource::NonHTTP,
+    ));
+    let _ = core.send(CoreResourceMsg::DeleteCookie(
+        other(),
+        "of-another-site".to_owned(),
+    ));
+    let _ = core.send(CoreResourceMsg::SetCookiesForUrl(
+        own(),
+        Vec::new(),
+        CookieSource::NonHTTP,
+    ));
+    // What only the first process asks.
+    let _ = core.send(CoreResourceMsg::ClearCache(None));
+    say("it asked the network to clear the cache", "sent".to_owned());
+
+    // ---- A file: request ----------------------------------------------------------------
+    let fetch = |url: &str| {
+        let url = ServoUrl::parse(url).expect("an address");
+        let request = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url).expect("not a blob address"),
+            Referrer::NoReferrer,
+        );
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        core.send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .expect("the gate is there");
+        receiver
+    };
+    let refused = fetch("file:///etc/hostname");
+    let described = |message: Result<FetchResponseMsg, TryReceiveError>| match message {
+        Ok(FetchResponseMsg::ProcessResponse(_, Err(error))) => {
+            format!(
+                "a network error that says it was the broker ({})",
+                format!("{error:?}").contains("refused by the broker")
+            )
+        },
+        Ok(FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)) => {
+            "the end, with an error".to_owned()
+        },
+        other => outcome(other.map(|_| "something else")),
+    };
+    say(
+        "a file: request from an http page, first",
+        described(refused.try_recv_timeout(PATIENCE)),
+    );
+    say(
+        "a file: request from an http page, then",
+        described(refused.try_recv_timeout(PATIENCE)),
+    );
+    // A request for the page's own site is passed on; the test's network does not answer it.
+    let _own = fetch("http://www.own.example/picture.png");
+    say("a request for its own site", "sent".to_owned());
+
+    // ---- A navigation, and a redirect that leads to another site ---------------------------
+    let navigate = |url: &str| {
+        let url = ServoUrl::parse(url).expect("an address");
+        let request = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .mode(RequestMode::Navigate);
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        core.send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .expect("the gate is there");
+        receiver
+    };
+    // To a page that it was not given: refused, and answered with an error.
+    say(
+        "a navigation to a page that it was not given",
+        described(navigate(OTHER).try_recv_timeout(PATIENCE)),
+    );
+    // To its own page, which answers with a redirect to the other site.
+    let led = match navigate(OWN_REDIRECTING).try_recv_timeout(PATIENCE) {
+        Ok(FetchResponseMsg::ProcessResponse(_, Ok(metadata))) => format!(
+            "a response that leads to {}",
+            metadata
+                .metadata()
+                .location_url
+                .as_ref()
+                .and_then(|location| location.as_ref().ok())
+                .and_then(|location| location.host_str().map(str::to_owned))
+                .unwrap_or_default()
+        ),
+        other => outcome(other.map(|_| "something else")),
+    };
+    say("a navigation to its own page", led);
+    // The network said where it leads, so the process holds that site now.
+    let _then = navigate(THIRD);
+    say(
+        "a navigation to the site that the redirect led to",
+        "sent".to_owned(),
+    );
+
+    // ---- localStorage -------------------------------------------------------------------
+    let web_storage = &asks.storage_threads;
+    let item = |url: ServoUrl| {
+        let (reply, receiver) = channel().expect("a channel");
+        web_storage
+            .send(WebStorageThreadMsg::GetItem(
+                reply,
+                WebStorageType::Local,
+                TEST_WEBVIEW_ID,
+                origin_of(&url),
+                "key".to_owned(),
+            ))
+            .expect("the gate is there");
+        receiver
+    };
+    say("localStorage of its own origin", wait(&item(own())));
+    say("localStorage of another origin", wait(&item(other())));
+
+    // ---- IndexedDB ----------------------------------------------------------------------
+    let databases = |url: ServoUrl| {
+        let (callback, receiver) = profile_traits::generic_callback::GenericCallback::new_blocking(
+            profile_traits::time::ProfilerChan(None),
+        )
+        .expect("a callback");
+        let receiver = receiver.into_inner();
+        let sent = GenericSend::<IndexedDBThreadMsg>::send(
+            web_storage,
+            IndexedDBThreadMsg::Sync(SyncOperation::GetDatabases(callback, origin_of(&url))),
+        );
+        sent.expect("the gate is there");
+        // The callback went with the message: this process keeps no copy, so that a message that
+        // is not passed on closes the channel at once.
+        receiver
+    };
+    say("IndexedDB of its own origin", wait(&databases(own())));
+    say("IndexedDB of another origin", wait(&databases(other())));
+
+    // ---- Bottles of client storage ------------------------------------------------------
+    let bottle = web_storage
+        .client_storage_handle()
+        .obtain_a_storage_bottle_map(
+            StorageType::Local,
+            None,
+            StorageIdentifier::IndexedDB,
+            own().origin(),
+        );
+    let map = bottle.try_recv_timeout(PATIENCE);
+    say(
+        "a bottle for its own origin",
+        match &map {
+            Ok(Ok(map)) => format!("Ok({})", map.bottle_id),
+            Ok(Err(error)) => format!("Err({error:?})"),
+            Err(TryReceiveError::Empty) => "no answer".to_owned(),
+            Err(TryReceiveError::ReceiveError(_)) => "closed".to_owned(),
+        },
+    );
+    if let Ok(Ok(map)) = map {
+        // Through the bottle's own handle, the way the engine does.
+        say(
+            "a database in the bottle it was given",
+            wait(
+                &map.handle
+                    .create_database(map.bottle_id, "database".to_owned()),
+            ),
+        );
+        say(
+            "the bottle of another origin, through the handle that it was given",
+            wait(&map.handle.obtain_a_storage_bottle_map(
+                StorageType::Local,
+                None,
+                StorageIdentifier::IndexedDB,
+                other().origin(),
+            )),
+        );
+    }
+    say(
+        "a database in a bottle that it was not given",
+        wait(
+            &web_storage
+                .client_storage_handle()
+                .create_database(99_999, "database".to_owned()),
+        ),
+    );
+
+    // ---- The Cache API ------------------------------------------------------------------
+    let cache_names = |url: ServoUrl| {
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        GenericSend::<CacheStorageThreadMessage>::send(
+            web_storage,
+            CacheStorageThreadMessage::CacheNames {
+                origin: origin_of(&url),
+                callback,
+            },
+        )
+        .expect("the gate is there");
+        receiver
+    };
+    say("Cache names of its own origin", wait(&cache_names(own())));
+    say("Cache names of another origin", wait(&cache_names(other())));
+
+    // ---- The clipboard, with no user action --------------------------------------------
+    say("the clipboard, without a user action", clipboard(asks));
+
+    // Barriers: what a gate has answered, it has dealt with everything before. A question that
+    // is answered is the last of its channel.
+    say("last, cookies of its own site", wait(&cookies(own())));
+    say("last, localStorage of its own origin", wait(&item(own())));
+    say("last, IndexedDB of its own origin", wait(&databases(own())));
+    say(
+        "last, Cache names of its own origin",
+        wait(&cache_names(own())),
+    );
+    lines
+}
+
+/// Ask for the clipboard; say how it was answered.
+fn clipboard(asks: &Asks) -> String {
+    let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+    asks.script_to_embedder_sender
+        .send(EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, callback))
+        .expect("the embedder channel is there");
+    match receiver.try_recv_timeout(PATIENCE) {
+        Ok(Ok(text)) => format!("the text was handed over ({text})"),
+        Ok(Err(reason)) => format!("refused ({})", reason.contains("broker")),
+        Err(error) => outcome::<()>(Err(error)),
+    }
+}
+
+/// Everything that is asked after the user has done something.
+fn second_part(asks: &Asks) -> Vec<String> {
+    vec![format!(
+        "the clipboard, after a user action: {}",
+        clipboard(asks)
+    )]
+}

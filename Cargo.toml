@@ -214,6 +214,8 @@ preck-blocker = { version = "=0.1.0", path = "preck/blocker" }
 # (preck/js-check), which chooses its engine by a feature of its own. Its `intl` and `libz-sys`
 # are the ones that `js` asks for, so that SpiderMonkey is built as the browser builds it.
 preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, features = ["intl", "libz-sys"] }
+# What the first process checks of what a content process asks for (issue #95).
+preck-broker = { version = "=0.1.0", path = "preck/broker" }
 # The one crate through which Servo's constellation starts child processes (issue #90).
 preck-process = { version = "=0.1.0", path = "preck/process" }
 prettyplease = "0.2.32"

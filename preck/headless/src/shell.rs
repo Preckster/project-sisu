@@ -52,6 +52,41 @@ pub fn take_refusals() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The refusals of the first process (issue #95) that the shells of this program have logged and
+/// that nobody has taken yet (see [`take_broker_refusals`]).
+static BROKER_REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Every refusal of the first process that the runs of this program have logged since the last
+/// call, as the lines of servoshell's log that say them
+/// (`preck-broker: content process <id>: refused <channel>::<message>: <why>`), and forget them.
+/// A shell logs them when it is dropped. The smoke test asks at its end, because it requires that
+/// no page asked for what its process does not hold (`docs/design/process-broker.md`).
+pub fn take_broker_refusals() -> Vec<String> {
+    BROKER_REFUSALS
+        .lock()
+        .map(|mut refusals| std::mem::take(&mut *refusals))
+        .unwrap_or_default()
+}
+
+/// Put refusals back that [`take_broker_refusals`] took, ahead of any that came since. A check
+/// that refuses on purpose takes what came before it, runs, takes its own, and puts the rest back.
+pub fn give_back_broker_refusals(lines: Vec<String>) {
+    if let Ok(mut refusals) = BROKER_REFUSALS.lock() {
+        refusals.splice(0..0, lines);
+    }
+}
+
+/// The lines of a servoshell log that say that the first process refused a content process
+/// something. The line that says that a process's refusals are no longer logged is not one.
+pub fn broker_refusals_in(log: &str) -> Vec<String> {
+    log.lines()
+        .filter(|line| {
+            line.starts_with("preck-broker: content process ") && line.contains(": refused ")
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// How the shell is started.
 #[derive(Clone, Debug)]
 pub struct ShellOptions {
@@ -363,10 +398,23 @@ impl Shell {
     /// that the engine does not expect usually ends in one. They are the work list of issues #93
     /// and #94 (docs/design/process-lockdown-linux.md), so they must not be lost with the profile.
     fn report_refusals(&self) {
-        if !self.sandbox {
+        if !self.sandbox && !self.multiprocess {
             return;
         }
         let text = fs::read_to_string(&self.log_path).unwrap_or_default();
+        // What the first process refused a content process (issue #95): in every run in several
+        // processes, locked down or not.
+        if self.multiprocess {
+            for line in broker_refusals_in(&text) {
+                eprintln!("servoshell log: {line}");
+                if let Ok(mut refusals) = BROKER_REFUSALS.lock() {
+                    refusals.push(line);
+                }
+            }
+        }
+        if !self.sandbox {
+            return;
+        }
         // With PRECK_LOCKDOWN_STACKS set, the child also writes the stack of each refusal, one
         // frame to a line, ending in the address in brackets.
         let stacks = std::env::var_os("PRECK_LOCKDOWN_STACKS").is_some_and(|value| value != "0");
@@ -996,5 +1044,22 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), WINDOWS_POLICIES_OF_PIECES.len());
+    }
+
+    #[test]
+    fn the_first_process_refusals_are_found_in_a_log() {
+        let log = "\
+            servoshell started\n\
+            preck-broker: content process ScriptEventLoopId(3): refused resource::GetCookieStringForUrl: it asked for the cookies of http://b.example/\n\
+            preck-lockdown: content process 4242: openat(\"/x\") was refused (EPERM)\n\
+            preck-broker: content process ScriptEventLoopId(3): 100 refusals were logged, that is enough; the count goes on\n\
+            a line that mentions preck-broker: content process x: refused y but does not begin with it\n";
+        assert_eq!(
+            broker_refusals_in(log),
+            [
+                "preck-broker: content process ScriptEventLoopId(3): refused resource::GetCookieStringForUrl: it asked for the cookies of http://b.example/"
+            ]
+        );
+        assert!(broker_refusals_in("").is_empty());
     }
 }

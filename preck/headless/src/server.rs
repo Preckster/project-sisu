@@ -26,6 +26,9 @@ use crate::error::{Result, ResultExt};
 
 const ISOLATION_PAGE: &str = include_str!("../tests/isolation/isolation.html");
 const CACHED_SCRIPT: &str = include_str!("../tests/isolation/cached.js");
+/// The page of the check that the first process refuses a `file:` request from an http page
+/// (issue #95).
+const FILE_REQUEST_PAGE: &str = include_str!("../tests/broker/file-request.html");
 /// The validator of the built-in cached script. A client that kept the script from an earlier run
 /// would send it back in `If-None-Match`.
 const CACHED_SCRIPT_ETAG: &str = "\"preck-cached-1\"";
@@ -210,13 +213,34 @@ fn handle(
     }
     thread::sleep(pause);
     match path.as_str() {
-        "/isolation.html" => respond(
+        "/isolation.html" | "/redirected.html" => respond(
             &mut stream,
             200,
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             ISOLATION_PAGE.as_bytes(),
         ),
+        "/file-request.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            FILE_REQUEST_PAGE.as_bytes(),
+        ),
+        // A redirect to the same server by another name, which is another site to the browser:
+        // the smoke test's check that a page that a redirect leads to another site can use its
+        // cookies and storage (issue #95).
+        "/to-localhost.html" => {
+            let port = stream.local_addr()?.port();
+            let location = format!("http://localhost:{port}/redirected.html");
+            respond(
+                &mut stream,
+                302,
+                "text/plain",
+                &[("Location", &location), ("Cache-Control", "no-store")],
+                b"moved",
+            )
+        },
         "/cached.js" => {
             if if_none_match.as_deref() == Some(CACHED_SCRIPT_ETAG) {
                 respond(
@@ -314,6 +338,7 @@ fn respond(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        302 => "Found",
         304 => "Not Modified",
         404 => "Not Found",
         _ => "Error",
