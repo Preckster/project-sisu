@@ -28,7 +28,7 @@ use preck_shell::engine::Engine;
 use preck_shell::panel::{Control, Row};
 use preck_shell::site_button::{Blocking, Shape};
 use preck_shell::site_state::{Pressed, SiteState};
-use preck_shell::switch::{Blocker as SwitchBlocker, Profile};
+use preck_shell::switch::{Blocker as SwitchBlocker, Profile, Shared};
 use url::Url;
 
 /// What reached the server, in order: the path of each request.
@@ -70,7 +70,34 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
                  </head><body><p>a page with a tracker</p></body></html>"
             ),
         ),
-        "/ok.js" | "/tracker.js" => ("200 OK", "text/javascript", "void 0;".to_owned()),
+        // The pages of rule SW1: a page of one site with a frame from the other (`127.0.0.1` and
+        // `localhost` are two sites that this one server answers for).
+        "/top" => (
+            "200 OK",
+            "text/html",
+            format!(
+                "<!doctype html><html><head><title>top</title></head><body>\
+                 <iframe src=\"http://localhost:{port}/frame\"></iframe></body></html>"
+            ),
+        ),
+        "/top2" => (
+            "200 OK",
+            "text/html",
+            format!(
+                "<!doctype html><html><head><title>top2</title></head><body>\
+                 <iframe src=\"http://127.0.0.1:{port}/frame\"></iframe></body></html>"
+            ),
+        ),
+        "/frame" => (
+            "200 OK",
+            "text/html",
+            "<!doctype html><html><head><script src=\"/frametracker.js\"></script></head>\
+             <body>a frame</body></html>"
+                .to_owned(),
+        ),
+        "/ok.js" | "/tracker.js" | "/frametracker.js" => {
+            ("200 OK", "text/javascript", "void 0;".to_owned())
+        }
         _ => ("404 Not Found", "text/plain", String::new()),
     };
     let _ = write!(
@@ -217,4 +244,50 @@ fn the_count_the_switch_the_list_and_the_switch_again() {
     );
     assert!(site.count() >= 1, "the tracker was not counted again");
     assert_eq!(site.blocking(&address), Some(Blocking::On));
+}
+
+/// Loads `address` (with `PORT` for the server's port) with blocking off for the site `off`, and
+/// says whether the tracker of the frame in it reached the server.
+fn frame_tracker_reached(address: &str, off: &str) -> bool {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
+    let port = listener.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    {
+        let seen = Arc::clone(&seen);
+        thread::spawn(move || serve(listener, port, seen));
+    }
+    let sites = std::collections::BTreeSet::from([off.to_owned()]);
+    let shared = Shared::new(&sites);
+    let hook = Hook::new(Blocker::from_list_texts(&["/frametracker.js\n"]))
+        .with_exception(Arc::new(move |page| shared.is_off_for(page)));
+    let address = address.replace("PORT", &port.to_string());
+    let engine = Engine::with_blocker(
+        || {},
+        PhysicalSize::new(800, 600),
+        1.0,
+        Url::parse(&address).unwrap(),
+        Some(hook),
+    )
+    .expect("the engine starts");
+    let mut site = SiteState::new(SwitchBlocker::On, None);
+    load(&engine, &mut site, 1);
+    assert!(times(&seen, "/frame") >= 1, "the frame did not load");
+    times(&seen, "/frametracker.js") >= 1
+}
+
+/// Rule SW1: the switch follows the tab's own page. A frame from another site inside a page of
+/// a site where blocking is off is not blocked; a frame from a site where blocking is off,
+/// inside a page of another site, is still blocked.
+#[test]
+fn the_switch_follows_the_tabs_page_for_frames() {
+    // The tab is a page of `127.0.0.1` (off); the frame is from `localhost` (on).
+    assert!(
+        frame_tracker_reached("http://127.0.0.1:PORT/top", "127.0.0.1"),
+        "a frame inside a page where blocking is off was blocked"
+    );
+    // The tab is a page of `localhost` (on); the frame is from `127.0.0.1` (off).
+    assert!(
+        !frame_tracker_reached("http://localhost:PORT/top2", "127.0.0.1"),
+        "a frame from a site where blocking is off was let go inside a page where it is on"
+    );
 }

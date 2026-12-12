@@ -82,10 +82,11 @@ impl Hook {
         }
     }
 
-    /// The same hook, with a way to say that blocking is off for the page that causes a
-    /// request. Such a request is not put to the blocker, which needs no notion of an exception
-    /// for a site (the site button's rule SE4: the switch is carried out by not asking), and it
-    /// is let go without a trace in [`Hook::asked`].
+    /// The same hook, with a way to say that blocking is off for the page of the tab that
+    /// causes a request: the tab's own page, not the page of a frame inside it (the site
+    /// button's rule SW1). Such a request is not put to the blocker, which needs no notion of
+    /// an exception for a site (rule SE4: the switch is carried out by not asking), and it is
+    /// let go without a trace in [`Hook::asked`].
     pub fn with_exception(mut self, exception: Exception) -> Hook {
         self.exception = Some(exception);
         self
@@ -121,10 +122,15 @@ impl Hook {
     pub fn intercept_asked(&self, load: WebResourceLoad, tab: Option<&str>) -> Option<Asked> {
         // BQ5: the tab's own document; BQ12: a request that is already refused.
         let question = question_for(&load.request, tab)?;
+        // The switch follows the tab's own page (the site button's rule SW1): a frame of another
+        // site inside the page is stopped or let go with the page, not with the frame's site.
+        // `question.page` is the referrer, which is the blocker's own business (the
+        // third-party test); the exception asks about the tab, or about the referrer if the
+        // tab's address is not known.
         if self
             .exception
             .as_ref()
-            .is_some_and(|off| off(&question.page))
+            .is_some_and(|off| off(tab.unwrap_or(&question.page)))
         {
             return None;
         }

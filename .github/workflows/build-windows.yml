@@ -460,7 +460,7 @@ jobs:
 
           # The panel of the site button (docs/design/ux/site-button.md, issue #278), as UI
           # Automation shows it. The button is in the tree above, named `Site information`; it
-          # is given the keyboard, and pressed through UI Automation, which is what a screen
+          # is given the keyboard, and opened through UI Automation, which is what a screen
           # reader's user does. The panel is then a window of the same name (the type `Dialog` of
           # AccessKit is a UI Automation window), whose heading names the page (on about:blank:
           # "Page of the browser") and which has a group `Connection`.
