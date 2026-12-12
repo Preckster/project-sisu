@@ -52,6 +52,20 @@ A file from another project is added only by the rules in [CONTRIBUTING.md](../C
 
 Servo's tree holds files from other projects too: the Web Platform Tests under `tests/wpt/tests`, for example, and the DejaVu and CSSTest fonts under `components/fonts/tests/support`. They keep the licences they came with. Each one's notice is where Servo left it, in the file or in a licence file near it. They are not listed here.
 
+## What a published build has to carry (issue #179)
+
+A binary that we publish carries the licence texts and notices that its parts ask for, and shows them in one place. This is what each licence asks for, and what meets it. Each row was built by an earlier issue (#187 to #190) except the NOTICE row, which issue #179 added.
+
+| What the licences ask | What meets it | What fails when it is missing |
+| --- | --- | --- |
+| **MPL 2.0:** the source of the files under it, and where to get it | Each page says that the source is at `https://github.com/Preckster/project-sisu`, at the tag or commit of the build (`etc/about.hbs`; a release build puts its tag in with `etc/ci/licence_pages.py fill`) | The release build fails if a page does not name the tag, or still holds the word PLACEHOLDER ([releasing.md](releasing.md)) |
+| **MIT, BSD, ISC, Zlib, Unicode, the font licences (OFL, Ubuntu) and the rest of the accepted list:** the copyright notice and the licence text | Written for every package of the build by `cargo about` from the package's own licence files, one page for each program (`PAGES` in `etc/ci/licence_pages.py`), kept checked in | `cargo about generate --fail` stops at a package whose licence is not in `accepted` in `about.toml`; `cargo deny` stops at it first (`allow` in `deny.toml`, the same list); a page that is not what `cargo about` writes now fails the `Dependencies` check |
+| **Apache 2.0:** the licence text, and the NOTICE file of a package that has one (section 4(d)) | The text as in the row above. The NOTICE: `etc/ci/licence_pages.py` reads the packages of each program (for Linux and for Windows), and for one with an Apache licence and a `NOTICE` file at the top of its directory requires that the page holds every line of it | The `Dependencies` check fails, and says which package and what to do: put the file on the page through `about.toml`, or read it and add the package to `NOTICES_REVIEWED` with the reason. **No package of the three programs has such a file today** (12 December 2026); the check is what keeps it so |
+| **The libraries that are not crates** (SpiderMonkey's own, AWS-LC, ANGLE, zlib, Zstandard, OTS, GLSL Optimizer, SQLite, jemalloc) | Parts of the template that stay only on the page of a program that lists the crate that holds each library; [licences-native.md](licences-native.md) lists them with versions | The check holds the pages of servoshell and preck-shell to the parts they need, and the page of preck-headless to none of them |
+| **Shown in one place** | `preck-shell --licences` (opens the page; `--write-licences FILE` writes it), `preck-headless licences` (writes it), and servoshell's own page `servo:license`; the same page is the file `LICENCES.html` beside the program in a package | The tests of both programs (`preck/headless/tests/licences.rs`; `cargo test -p preck-shell`) and the checks of the Windows download and of the release build |
+
+The pages are generated from the build, not kept by hand: `python3 etc/ci/licence_pages.py write` writes them again after `Cargo.lock` changes, and [How the licence pages are made](building.md#how-the-licence-pages-are-made) says how.
+
 ## What this page does not cover
 
 - **The crates that a build takes from crates.io and from Git.** They are not files of this repository. Which licences a crate may have is the `allow` list in `deny.toml`, and the `Dependencies` check holds every pull request to it ([checks.md](checks.md#dependencies)).
