@@ -39,8 +39,10 @@ use preck_process::{
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
 use crate::windows_lockdown_probe::{
-    Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HEARD, Probe, Report, Targets,
-    WAITING, many_bytes,
+    A_TOKEN, Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HEARD, NO_TOKEN,
+    Probe, Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO,
+    THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING,
+    many_bytes,
 };
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-windows-lockdown-child");
@@ -125,12 +127,53 @@ const DESCRIPTIONS: [&str; 22] = [
     AS_SANDBOX,
 ];
 
+/// Not a description either (issue #271): the `lockdown` token, started by the launcher, and
+/// the child is told to do step 2 of the start without the starting token on its thread.
+const WITHOUT_THE_STARTING_TOKEN: &str = "lockdown, step 2 without the starting token";
+
+/// The answer that says that a child cannot make a channel: `ipc-channel` makes a pipe with a
+/// name and opens it by that name, and Windows refuses, with "access is denied" as
+/// `ipc-channel` passes it on.
+const A_CHANNEL: &str = "make a channel as ipc-channel does (a pipe with a name, then open it)";
+const NO_CHANNEL: &str = "refused (error 0x80070005)";
+
 /// The lockdown that a description names; for [`AS_SANDBOX`], the one that the crate chooses.
 fn lockdown_of(description: &str) -> Arc<dyn Lockdown> {
     if description == AS_SANDBOX {
         lockdown_for_this_system().expect("Windows has a lockdown")
+    } else if description == WITHOUT_THE_STARTING_TOKEN {
+        Arc::new(StepTwoWithoutTheStartingToken(
+            WindowsLockdown::from_description("lockdown").expect("a known description"),
+        ))
     } else {
         Arc::new(WindowsLockdown::from_description(description).expect("a known description"))
+    }
+}
+
+/// The `lockdown` token, with one thing more: the child is told, through its environment, to
+/// take the starting token off its thread before step 2 of the start and to put it back for
+/// `enter` (issue #271; the child's side is in `test-support/windows_lockdown_child.rs`). The
+/// first process does to the child what the lockdown does.
+struct StepTwoWithoutTheStartingToken(WindowsLockdown);
+
+impl Lockdown for StepTwoWithoutTheStartingToken {
+    fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
+        self.0.prepare(kind, command)?;
+        command.env(STEP_TWO_WITHOUT_THE_STARTING_TOKEN, "1");
+        Ok(())
+    }
+
+    fn start(
+        &self,
+        kind: ChildKind,
+        command: &mut Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        self.0.start(kind, command, inherited)
+    }
+
+    fn adopt(&self, kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
+        self.0.adopt(kind, child)
     }
 }
 
@@ -722,7 +765,15 @@ fn what_a_child_can_still_do_under_each_piece() {
 
     // What `--sandbox` is (issue #270) is looked at first and required last, so that its lines
     // are in the log whatever the older requirements below make of the run.
-    let wrong = not_as_required_as_sandbox(&all, &handle_users);
+    let mut wrong = not_as_required_as_sandbox(&all, &handle_users);
+
+    // The start (issue #271): a child under the `lockdown` token that does step 2 of the start
+    // without the starting token on its thread. It is started by the launcher only: started
+    // alone, a child has no such step.
+    let without_the_token = through_the_launcher(WITHOUT_THE_STARTING_TOKEN, &stage, CHILD);
+    print("launcher", WITHOUT_THE_STARTING_TOKEN, &without_the_token);
+    wrong.extend(not_as_required_of_the_start(&all, &without_the_token));
+
     for line in &wrong {
         println!("probe-requirement|{line}");
     }
@@ -856,12 +907,77 @@ fn what_a_child_can_still_do_under_each_piece() {
         }
     }
 
-    // What `--sandbox` is, last: the answers that were not as required were printed above.
+    // What `--sandbox` is, and the start, last: the answers that were not as required were
+    // printed above.
     assert!(
         wrong.is_empty(),
-        "as --sandbox, {} answers are not as required: {wrong:#?}",
+        "as --sandbox, and of the start, {} answers are not as required: {wrong:#?}",
         wrong.len()
     );
+}
+
+/// What is not as required of the start (issue #271), in words; nothing, if everything is.
+///
+/// Since that issue the launcher makes the channel on which a child is told things, and the
+/// child inherits its receiving end, so that a child makes no channel in order to start. Two
+/// children show it, each under a token under which a child cannot make a channel, which the
+/// same child is required to say:
+///
+/// * under `restricted`, the launcher starts the child. Before, the child ended before it
+///   connected.
+/// * under `lockdown`, the launcher starts a child that had no token on its thread when it did
+///   step 2 of the start. Before, step 2 worked under that token only because the thread still
+///   had its starting token, which has the access of the first process.
+///
+/// If a later change lets such a child have a channel in another way (issue #272: it asks the
+/// first process for one), the requirement that it cannot make one fails here, and has to give
+/// way to one that counts the channels that the child made by the end of step 2. That it
+/// cannot make one is what makes "the launcher starts the child" an answer about the start.
+fn not_as_required_of_the_start(
+    all: &[(&str, Findings, Findings)],
+    without_the_token: &Findings,
+) -> Vec<String> {
+    let (_, _, restricted) = all
+        .iter()
+        .find(|(description, _, _)| *description == "restricted")
+        .expect("a child was started under `restricted`");
+    let mut wrong = Vec::new();
+    let mut require = |under: &str, findings: &Findings, name: &str, required: &str| {
+        let answer = finding(findings, name);
+        if answer != Some(required) {
+            wrong.push(format!(
+                "the start|{name}|under {under} the answer is {answer:?} and not {required:?}"
+            ));
+        }
+    };
+    for (name, required) in [
+        ("the launcher starts the child", "yes"),
+        ("from outside: restricted token", "yes"),
+        (A_CHANNEL, NO_CHANNEL),
+        ("handles from the first process to the child", "ok"),
+    ] {
+        require("`restricted`", restricted, name, required);
+    }
+    for (name, required) in [
+        ("the launcher starts the child", "yes"),
+        ("from outside: restricted token", "yes"),
+        // The thread had its starting token, the child took it off, and at the end of step 2
+        // the thread had none; then the child put it back, for the lockdown to give up.
+        (THE_TOKEN_AT_THE_BEGINNING, A_TOKEN),
+        (THE_TOKEN_IS_TAKEN_OFF, "works"),
+        (THE_TOKEN_AT_STEP_TWO, NO_TOKEN),
+        (THE_TOKEN_IS_PUT_BACK, "works"),
+        (A_CHANNEL, NO_CHANNEL),
+        ("handles from the first process to the child", "ok"),
+    ] {
+        require(
+            &format!("`{WITHOUT_THE_STARTING_TOKEN}`"),
+            without_the_token,
+            name,
+            required,
+        );
+    }
+    wrong
 }
 
 /// What is not as required of the child that was started as `--sandbox` starts it (issue #270),

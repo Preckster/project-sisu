@@ -28,6 +28,26 @@ pub const HEARD: &str = "the first process on the child's own channel";
 /// The last line that a child writes in the mode without the launcher.
 pub const DONE: &str = "done";
 
+/// The environment variable by which the probe tells a child that the launcher starts to do
+/// step 2 of the start without the starting token on its thread (issue #271).
+pub const STEP_TWO_WITHOUT_THE_STARTING_TOKEN: &str =
+    "PRECK_PROBE_STEP_TWO_WITHOUT_THE_STARTING_TOKEN";
+
+/// What such a child says about the starting token, in the order in which it comes to know it:
+/// whether its thread had a token of its own when the program began, whether that token could
+/// be taken off before step 2, whether the thread had one when step 2 was done, and whether it
+/// could be put back for `enter`, which needs it and then gives it up for good.
+pub const THE_TOKEN_AT_THE_BEGINNING: &str =
+    "the start: the thread's own token when the program began";
+pub const THE_TOKEN_IS_TAKEN_OFF: &str = "the start: the starting token is taken off before step 2";
+pub const THE_TOKEN_AT_STEP_TWO: &str = "the start: the thread's own token when step 2 was done";
+pub const THE_TOKEN_IS_PUT_BACK: &str = "the start: the starting token is put back before `enter`";
+
+/// What a thread says of its own token when it has none (Windows' error 1008,
+/// `ERROR_NO_TOKEN`), and when it has one.
+pub const NO_TOKEN: &str = "none (error 1008)";
+pub const A_TOKEN: &str = "has one";
+
 /// More bytes than one write to a pipe holds (64 KiB), so that ipc-channel sends them through a
 /// channel of their own, whose receiving end travels as one more handle.
 pub fn many_bytes() -> Vec<u8> {

@@ -40,9 +40,10 @@ mod windows {
     use std::fs::File;
     use std::io::{self, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-    use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::path::PathBuf;
     use std::process::{Command, Stdio, exit};
+    use std::sync::Mutex;
     use std::time::Duration;
     use std::{mem, ptr, thread};
 
@@ -52,9 +53,10 @@ mod windows {
         lockdown_for_this_system,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetHandleInformation, GetLastError, INVALID_HANDLE_VALUE, SetLastError,
-        WAIT_FAILED,
+        CloseHandle, ERROR_NO_TOKEN, GetHandleInformation, GetLastError, INVALID_HANDLE_VALUE,
+        SetLastError, WAIT_FAILED,
     };
+    use windows_sys::Win32::Security::{RevertToSelf, TOKEN_IMPERSONATE, TOKEN_QUERY};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     };
@@ -71,12 +73,15 @@ mod windows {
         RegCreateKeyExW, RegDeleteKeyW, RegOpenKeyExW,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_DUP_HANDLE,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, WaitForSingleObject,
+        CreateEventW, EVENT_MODIFY_STATE, GetCurrentThread, OpenEventW, OpenProcess,
+        OpenThreadToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        PROCESS_VM_READ, SetThreadToken, WaitForSingleObject,
     };
 
     use crate::windows_lockdown_probe::{
-        Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, Probe, Report, Targets,
+        A_TOKEN, Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, NO_TOKEN, Probe,
+        Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO,
+        THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets,
         WAITING, many_bytes,
     };
 
@@ -274,10 +279,26 @@ mod windows {
     /// findings, and pass handles both ways.
     fn started_by_the_launcher(token: String) {
         let lockdown = the_lockdown();
-        let bootstrap = match enter_with::<Probe>(token, Some(&lockdown as &dyn Lockdown)) {
+        // Issue #271: told so by the probe, this child does step 2 of the start without the
+        // starting token on its thread.
+        let without_the_token = std::env::var_os(STEP_TWO_WITHOUT_THE_STARTING_TOKEN)
+            .map(|_| StepTwoWithoutTheStartingToken::new(&lockdown));
+        let entered = match &without_the_token {
+            Some(without_the_token) => {
+                enter_with::<Probe>(token, Some(without_the_token as &dyn Lockdown))
+            },
+            None => enter_with::<Probe>(token, Some(&lockdown as &dyn Lockdown)),
+        };
+        let mut found = without_the_token
+            .map(StepTwoWithoutTheStartingToken::said)
+            .unwrap_or_default();
+        let bootstrap = match entered {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
                 eprintln!("could not enter: {error}");
+                for (name, outcome) in found {
+                    eprintln!("  {name}: {outcome}");
+                }
                 exit(1);
             },
         };
@@ -288,7 +309,6 @@ mod windows {
             }
         };
 
-        let mut found = Vec::new();
         findings(&probe.targets, &mut |name, outcome| {
             found.push((name, outcome))
         });
@@ -340,6 +360,154 @@ mod windows {
                 }));
             },
         }
+    }
+
+    /// Issue #271: step 2 of the start without the starting token.
+    ///
+    /// A child under the `lockdown` token starts with a second token on its first thread, which
+    /// has the access of the first process, and gives it up in `enter`, which is step 3. So it
+    /// does step 2 (it takes its handles, says that it is there, and hears that it is to begin)
+    /// under the starting token, and that the step works there says nothing about what the
+    /// step needs. Told so by the probe, this child takes the starting token off its thread
+    /// before step 2 and keeps a handle of it. This is the lockdown that it enters through, and
+    /// its `enter` runs when step 2 is done: it says whether the thread had a token of its own
+    /// then, puts the starting token back, closes the handle, and goes on as the lockdown
+    /// itself does, which needs the starting token to ask Windows about the process and then
+    /// gives it up for good.
+    struct StepTwoWithoutTheStartingToken<'a> {
+        lockdown: &'a WindowsLockdown,
+        /// The starting token, from when it is taken off until it is put back.
+        kept: Mutex<Option<OwnedHandle>>,
+        /// What there is to say about the token, for the report.
+        said: Mutex<Vec<(String, String)>>,
+    }
+
+    impl<'a> StepTwoWithoutTheStartingToken<'a> {
+        /// Take the starting token off this thread, which has to be the first.
+        fn new(lockdown: &'a WindowsLockdown) -> StepTwoWithoutTheStartingToken<'a> {
+            let mut said = vec![(
+                THE_TOKEN_AT_THE_BEGINNING.to_owned(),
+                the_threads_own_token(),
+            )];
+            let taken_off = take_the_token_off_this_thread();
+            let kept = match taken_off {
+                Ok(token) => {
+                    said.push((THE_TOKEN_IS_TAKEN_OFF.to_owned(), "works".to_owned()));
+                    Some(token)
+                },
+                Err(error) => {
+                    said.push((THE_TOKEN_IS_TAKEN_OFF.to_owned(), outcome::<()>(Err(error))));
+                    None
+                },
+            };
+            StepTwoWithoutTheStartingToken {
+                lockdown,
+                kept: Mutex::new(kept),
+                said: Mutex::new(said),
+            }
+        }
+
+        fn say(&self, name: &str, outcome: String) {
+            self.said
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push((name.to_owned(), outcome));
+        }
+
+        /// What was said about the token.
+        fn said(self) -> Vec<(String, String)> {
+            self.said
+                .into_inner()
+                .unwrap_or_else(|error| error.into_inner())
+        }
+    }
+
+    impl Lockdown for StepTwoWithoutTheStartingToken<'_> {
+        fn enter(&self, kind: ChildKind) -> io::Result<()> {
+            // Step 2 is done: this process has taken its handles, has said that it is there,
+            // and has heard that it is to begin.
+            self.say(THE_TOKEN_AT_STEP_TWO, the_threads_own_token());
+            let kept = self
+                .kept
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(token) = kept {
+                let put_back = put_the_token_on_this_thread(&token);
+                // The thread holds the token now, or it does not; either way this process is
+                // to keep no handle of it.
+                drop(token);
+                let failed = put_back.as_ref().err().map(ToString::to_string);
+                self.say(THE_TOKEN_IS_PUT_BACK, outcome(put_back));
+                if let Some(error) = failed {
+                    return Err(io::Error::other(format!(
+                        "step 2 was done without the starting token, which could not be put \
+                         back for the lockdown ({error})"
+                    )));
+                }
+            }
+            self.lockdown.enter(kind)
+        }
+    }
+
+    /// Whether this thread has a token of its own, in words: [`A_TOKEN`], [`NO_TOKEN`], or that
+    /// it has one that cannot be opened, with Windows' error code. A thread without one acts
+    /// under the token of its process.
+    fn the_threads_own_token() -> String {
+        // SAFETY: plain calls on this thread; `token` is where a handle is written, and it is
+        // closed at once.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut code = 0;
+            // Asked first as the thread itself, then as the process: under the `lockdown` token
+            // the process may open nothing, and the thread may.
+            for as_the_process in [0, 1] {
+                let mut token = ptr::null_mut();
+                if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, as_the_process, &mut token) != 0
+                {
+                    CloseHandle(token);
+                    return A_TOKEN.to_owned();
+                }
+                code = GetLastError();
+                if code == ERROR_NO_TOKEN {
+                    return NO_TOKEN.to_owned();
+                }
+            }
+            format!("has one, which cannot be opened (error {code})")
+        }
+    }
+
+    /// Take the token of this thread's own off it, and keep a handle of it with which it can be
+    /// put back. From here the thread acts under the token of the process.
+    fn take_the_token_off_this_thread() -> io::Result<OwnedHandle> {
+        // SAFETY: plain calls on this thread; `token` is where a handle is written.
+        #[allow(unsafe_code)]
+        unsafe {
+            let access = TOKEN_QUERY | TOKEN_IMPERSONATE;
+            let mut token = ptr::null_mut();
+            if OpenThreadToken(GetCurrentThread(), access, 0, &mut token) == 0 &&
+                OpenThreadToken(GetCurrentThread(), access, 1, &mut token) == 0
+            {
+                return last_error();
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            if RevertToSelf() == 0 {
+                return last_error();
+            }
+            Ok(token)
+        }
+    }
+
+    /// Put a token that was taken off this thread back on it.
+    fn put_the_token_on_this_thread(token: &OwnedHandle) -> io::Result<()> {
+        // SAFETY: a plain call; without a thread named, the token is given to this thread.
+        #[allow(unsafe_code)]
+        unsafe {
+            if SetThreadToken(ptr::null(), token.as_raw_handle()) == 0 {
+                return last_error();
+            }
+        }
+        Ok(())
     }
 
     /// The outcome of something that was tried, in words. Windows' error code is given as
