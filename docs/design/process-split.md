@@ -207,7 +207,7 @@ passed completely with several processes and not with one process: 0
 
 One pair of runs cannot tell a test that fails now and then from one that the mode breaks. Here the 14 crashes come with 12 panics at one line of a process that only this mode starts, which leaves little doubt for them. The whole suite, 63,968 tests, takes about three hours per run ([the baseline of the Boa swap](boa-swap/baseline/README.md)) and was not run in several processes; that is proposed issue 2.
 
-`./mach test-wpt` has an option `--multiprocess`. It was not used: it adds `-M` only if no arguments for the binary were set before (`python/wpt/run.py:112-113`), and whether that holds was not checked. The runs above passed `--binary-arg=--multiprocess`, and one minute into the second run 18 processes started with `--content-process` were counted.
+`./mach test-wpt` has an option `--multiprocess`. It was not used, and it turned out in issue #86 that it does nothing: the line at `python/wpt/run.py:112-113` that should add `-M` never does, because the runner has already set the arguments for the binary to an empty list. The runs above passed `--binary-arg=--multiprocess`, and one minute into the second run 18 processes started with `--content-process` were counted. [The record of #86](process-split/wpt-multiprocess/README.md) has the count with and without the option.
 
 ### 2.6 Windows
 
