@@ -88,7 +88,7 @@ Names such as `example.org`, `films.example`, `bank.example` and `code.example` 
 
 ## 3. Every case
 
-The UX direction names four cases in its section 5.14. Taken apart, and with what the other specifications handed over, there are twenty-six. The table was printed by a small model of the rules, which is in [broken-site/model](broken-site/model/README.md) with its output; so were the other tables and drawings that say so below.
+The UX direction names four cases in its section 5.14. Taken apart, and with what the other specifications handed over, there are twenty-six. The table was printed by a small model of the rules, which was in `broken-site/model` with its output and is deleted (follow-up 20); so were the other tables and drawings that say so below. They are unit tests since issue #291 ([NT1](#15-tests)).
 
 | # | What happens | What the person sees | Its first words | Section |
 | --- | --- | --- | --- | --- |
@@ -1356,7 +1356,7 @@ One hundred and forty-eight strings. A word in braces is filled in when the sent
 
 ## 15. Tests
 
-None of these can be run today. Until they can, the model stands in for the first. A second script in the model's folder breaks the model on purpose, once for each of 415 faults, and says how each was noticed. 376 are noticed by a check of the examples, and 12 because the broken model stops with an error. 27 are noticed only because the output is no longer the recorded one, which notices any change at all and so proves less: they change a word or a cell of a table that the examples print and do not check. None passes. That number was reached in three rounds, and the first two say more about the checks than the last. The first draft had 90 faults, all noticed. A second reader then broke the model in 188 further ways, of which 168 passed; the examples were written again. The same reader then tried 70 more, of which 44 passed; the checks for those were added, and five things that the reader's faults showed to be wrong in the model itself were put right. Nobody has tried a fourth time, so "none passes" means none of the faults that were thought of. [The model's README](broken-site/model/README.md) says what the examples check.
+None of these could be run when this document was written, and the model stood in for the first (it is deleted since issue #291, and what follows about it is what it was). A second script in the model's folder broke the model on purpose, once for each of 415 faults, and said how each was noticed. 376 are noticed by a check of the examples, and 12 because the broken model stops with an error. 27 are noticed only because the output is no longer the recorded one, which notices any change at all and so proves less: they change a word or a cell of a table that the examples print and do not check. None passes. That number was reached in three rounds, and the first two say more about the checks than the last. The first draft had 90 faults, all noticed. A second reader then broke the model in 188 further ways, of which 168 passed; the examples were written again. The same reader then tried 70 more, of which 44 passed; the checks for those were added, and five things that the reader's faults showed to be wrong in the model itself were put right. Nobody has tried a fourth time, so "none passes" means none of the faults that were thought of.
 
 **NT1. The tables of this document as unit tests.** The rows of sections 4.3, 5.2, 5.3, 6.2, 7.2, 7.3, 9.4, 9.5 and 12.3, against the browser's own functions: which line, which page, which warning, what happens to a navigation, the text of a report, a shortened address. Every string of section 14 is in the text module under its name.
 
@@ -1457,7 +1457,7 @@ None has been filed.
 17. **For the roadmap:** "Sites that block it are contacted and listed publicly" can name the file once it exists.
 18. **The specification of downloads,** which has no issue: what becomes of a PDF file that the tab was sent to, beside the line of section 4.2.
 19. **For the legal counsel:** the six questions of section 18.
-20. **Delete the model** in `docs/design/ux/broken-site/model/` when the unit tests of NT1 exist.
+20. **Delete the model** in `docs/design/ux/broken-site/model/` when the unit tests of NT1 exist. *Done by issue #291: the unit tests of `preck/shell/src/broken/` and `preck/shell/src/strings/broken/tests.rs` hold the tables of sections 4.2, 4.3, 5.2 to 5.4, 6.2, 7.2, 7.3, 9.4, 9.5 and 12.3, and the 148 strings of section 14, and the model is deleted. The tables of the report page and of what a screen reader is given (sections 9.3 and 13) are in the window's own tests as far as the window has them: the report page itself is the next pull request of that issue.*
 
 ## 20. Assumptions and limits
 

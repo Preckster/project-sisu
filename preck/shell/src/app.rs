@@ -37,26 +37,28 @@ use tempfile::TempDir;
 use url::Url;
 
 use crate::access::{self, Layout, Part};
-use crate::address::parse_address;
+use crate::address::{AddressError, parse_address};
 use crate::bridge::{self, FromPlatform};
+use crate::broken::line;
 use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
+use crate::notice::{self, LinePressed, Pressed as NoticePressed};
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
 use crate::site::site_key;
-use crate::site_state::{Pressed, SiteState};
+use crate::site_state::{Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, Tabs};
 use crate::watch::watched;
-use crate::{appearance, look, site_view, start_view, strings};
+use crate::{appearance, look, notice_view, site_view, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -374,6 +376,10 @@ enum Message {
     Proceed,
     /// A pinned site of the new tab page was opened.
     OpenSite(usize),
+    /// A button of a page of ours (a failed load, a warning) was pressed, by its number.
+    NoticePressed(usize),
+    /// A button of the line under the toolbar was pressed, by its number.
+    LinePressed(usize),
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
@@ -422,6 +428,12 @@ struct App {
     /// The site button and its panel: what was blocked on the page, and the choices of the
     /// person (`site_state.rs`).
     site: SiteState,
+    /// What the window says when a site does not work: the line under the toolbar, what was
+    /// closed and agreed to, whether "Details" is open (`notice.rs`).
+    notice: notice::State,
+    /// The page of ours that was last shown, as its address and the number of loads then, so
+    /// that the keyboard goes to its first button when a page appears (rule NK2).
+    notice_shown: Option<(String, u64)>,
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
@@ -528,6 +540,8 @@ impl App {
             page_size: None,
             access: Access::default(),
             site,
+            notice: notice::State::default(),
+            notice_shown: None,
             blocker_failed,
             shape: None,
             panel_closed_by_page: false,
@@ -638,6 +652,19 @@ impl App {
             },
             Err(error) => {
                 eprintln!("preck-shell: {typed:?}: {error}");
+                if let AddressError::CannotOpen(_) = error {
+                    // NM8: an address of a kind that the browser cannot open, given to a tab
+                    // that had no page. The tab shows the new tab page, and the line says so.
+                    let opened = start_page::open(StartPage::NewTab);
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Start(StartPage::NewTab);
+                    tab.address = opened.address;
+                    self.notice.sent_to(typed);
+                    if let Some(path) = self.options.screenshot.clone() {
+                        self.script = Some(Script::screenshot_only(path));
+                    }
+                    return blank;
+                }
                 let tab = self.tabs.active_mut();
                 tab.address = typed;
                 tab.notice = Some(error.to_string());
@@ -650,7 +677,38 @@ impl App {
         let tab = self.tabs.active();
         match tab.content {
             Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
-            Content::Web => strings::window_title(tab.page.title.as_deref()),
+            // A page of ours gives the tab its heading as its title (NA5).
+            Content::Web => match self.ours() {
+                Some(screen) => strings::window_title(Some(&screen.heading)),
+                None => strings::window_title(tab.page.title.as_deref()),
+            },
+        }
+    }
+
+    /// The page of ours that stands in the place of the engine's page for a failed load, if the
+    /// tab shows one: the engine's own page for it stays behind, hidden, as its blank page does
+    /// behind the new tab page.
+    fn ours(&self) -> Option<notice::Screen> {
+        let tab = self.tabs.active();
+        if tab.content == Content::Web {
+            self.notice.screen(&tab.page)
+        } else {
+            None
+        }
+    }
+
+    /// The host of the page on screen, for the line under the toolbar: the lines that were closed
+    /// are remembered by it. A page of the window's own has none.
+    fn line_host(&self) -> String {
+        let tab = self.tabs.active();
+        match tab.content {
+            Content::Start(_) => String::new(),
+            Content::Web => tab
+                .page
+                .url
+                .as_deref()
+                .and_then(line::host_of)
+                .unwrap_or_default(),
         }
     }
 
@@ -694,13 +752,19 @@ impl App {
     /// this, and so is its accessibility tree, so that the two cannot disagree about it.
     fn access_state(&self) -> access::State {
         let tab = self.tabs.active();
+        let ours = self.ours();
+        let mut tabs: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.label(strings::NO_TITLE))
+            .collect();
+        if let (Some(screen), Some(label)) = (&ours, tabs.get_mut(self.tabs.active_index())) {
+            // The heading of a page of ours is the tab's title (NA5).
+            label.clone_from(&screen.heading);
+        }
         let mut state = access::State {
             title: self.title(),
-            tabs: self
-                .tabs
-                .iter()
-                .map(|tab| tab.label(strings::NO_TITLE))
-                .collect(),
+            tabs,
             active_tab: self.tabs.active_index(),
             can_go_back: tab.page.can_go_back,
             can_go_forward: tab.page.can_go_forward,
@@ -710,13 +774,18 @@ impl App {
             site: self.site.button(&self.page_address()),
             panel: self.site.panel(&self.page_address()),
             status: self.status_text(),
-            page_stops: self.page_stops().len(),
+            line: self.notice.row(&self.line_host()),
+            page_stops: match &ours {
+                Some(screen) => screen.buttons.len(),
+                None => self.page_stops().len(),
+            },
             focus: Focus::default(),
             page_tree: self.access.page_tree.map(|id| access::PageTree {
                 id,
                 sent: self.access.page_sent,
-                shown: tab.content == Content::Web,
+                shown: tab.content == Content::Web && ours.is_none(),
             }),
+            ours,
         };
         // The control that has the keyboard, or the one that took its place if it has gone.
         state.focus = self.focus.settled(&state);
@@ -762,6 +831,7 @@ impl App {
             Some(Command::GoToAddress) => match self.access_state().focus {
                 Focus::Button(command) => self.press(command),
                 Focus::Stop(index) => self.activate(index),
+                Focus::Line(index) => self.line_press(index),
                 Focus::Site => self.toggle_site_panel(),
                 Focus::Panel(control) => self.panel_press(control),
                 _ => Task::none(),
@@ -789,11 +859,13 @@ impl App {
     /// answer comes back as [`Message::Surveyed`], and the tree is made again from it.
     fn survey(&mut self) -> Task<Message> {
         self.access.surveyed = Some(self.surveyable_state());
+        let mut wanted = surveyed_parts(
+            self.tabs.len(),
+            self.site.panel(&self.page_address()).as_ref(),
+        );
+        wanted.extend(notice_view::wanted(&self.surveyable_state()));
         widget::operate(Survey {
-            wanted: surveyed_parts(
-                self.tabs.len(),
-                self.site.panel(&self.page_address()).as_ref(),
-            ),
+            wanted,
             found: Surveyed::default(),
         })
         .map(Message::Surveyed)
@@ -971,6 +1043,39 @@ impl App {
                     _ => Task::none(),
                 }
             },
+            AccessAction::Click if access::line_button_of(request.target_node).is_some() => {
+                let Some(index) = access::line_button_of(request.target_node) else {
+                    return Task::none();
+                };
+                eprintln!("preck-shell: an assistive tool pressed button {index} of the line");
+                self.line_press(index)
+            },
+            // The buttons of a page of ours: "Details" and "More" keep a state, so that
+            // UI Automation gives them Expand and Collapse as well as Invoke.
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if access::ours_button_of(request.target_node).is_some() =>
+            {
+                let Some(index) = access::ours_button_of(request.target_node) else {
+                    return Task::none();
+                };
+                let Some(screen) = self.ours() else {
+                    return Task::none();
+                };
+                let toggle = screen
+                    .buttons
+                    .get(index)
+                    .is_some_and(notice::Action::is_toggle);
+                match request.action {
+                    AccessAction::Click => {},
+                    // A request that the page be in the state it is in already does nothing.
+                    _ if !toggle || (request.action == AccessAction::Expand) == screen.open => {
+                        return Task::none();
+                    },
+                    _ => {},
+                }
+                eprintln!("preck-shell: an assistive tool pressed button {index} of the page");
+                self.notice_press(index)
+            },
             AccessAction::Click => match access::command_of(request.target_node) {
                 Some(command) if self.access_state().enabled(command) => {
                     eprintln!(
@@ -1087,6 +1192,8 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        // The connection of a page of ours is the one of a page that could not be loaded.
+        self.site.set_failed(self.ours().is_some());
         self.refresh_shape();
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
@@ -1143,7 +1250,7 @@ impl App {
                 self.panel_closed_by_page = false;
                 // A click takes the keyboard from a stop of the window's own page, as it does
                 // from a button.
-                if matches!(self.focus, Focus::Stop(_)) {
+                if matches!(self.focus, Focus::Stop(_)) && self.ours().is_none() {
                     self.focus = Focus::Page;
                 }
                 operation::is_focused(ADDRESS_ID).map(Message::AddressFocused)
@@ -1168,6 +1275,17 @@ impl App {
             },
             Message::Proceed => self.proceed(),
             Message::OpenSite(index) => self.open_site(index),
+            Message::NoticePressed(index) => {
+                // A click on a button of a page of ours puts the keyboard on it and presses it.
+                self.site.close_panel();
+                let moved = self.set_focus(Focus::Stop(index));
+                Task::batch([moved, self.notice_press(index)])
+            },
+            Message::LinePressed(index) => {
+                self.site.close_panel();
+                let moved = self.set_focus(Focus::Line(index));
+                Task::batch([moved, self.line_press(index)])
+            },
             Message::Page(event) => {
                 let resized = matches!(event, PageEvent::Resized(_));
                 let task = self.page_event(event);
@@ -1367,7 +1485,13 @@ impl App {
             _ => None,
         };
         let content: Element<'_, Message> = match tab.content {
-            Content::Web => PageView::new(self.frame.as_ref(), Message::Page).into(),
+            // A page of ours stands in the place of the engine's page for a load that failed. The
+            // engine's own page is not in the window's tree of widgets at all, so no pointer
+            // reaches it: its button "Allow certificate temporarily" cannot be pressed.
+            Content::Web => match &state.ours {
+                Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
+                None => PageView::new(self.frame.as_ref(), Message::Page).into(),
+            },
             Content::Start(StartPage::NewTab) => {
                 start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
             },
@@ -1414,7 +1538,22 @@ impl App {
         .width(Fill)
         .height(Fill);
 
-        column![tab_row, toolbar, page]
+        let mut layout = column![tab_row, toolbar];
+        // The line has a row of its own between the toolbar and the page, so it covers nothing
+        // (NM3). The keyboard is on one of its buttons only if it was put there.
+        if let Some(shown) = &state.line {
+            layout = layout.push(notice_view::line(
+                paint,
+                shown,
+                match focus {
+                    Focus::Line(index) => Some(index),
+                    _ => None,
+                },
+                Message::LinePressed,
+            ));
+        }
+        layout
+            .push(page)
             .spacing(look::GAP)
             .padding(look::GAP)
             .width(Fill)
@@ -1430,7 +1569,19 @@ impl App {
         engine.spin();
         // What the blocker stopped, and the documents that began, for the site button's count.
         for seen in engine.take_seen() {
+            // A new document ends what the engine said of the last one, for the line (NM5): on a
+            // page of the web. The engine's blank page, which starts a document under the new
+            // tab page, is not what an address given at the start was sent from.
+            if matches!(seen, Seen::NewDocument) {
+                let on_start_page = self.tabs.active().content != Content::Web;
+                self.notice.document_started(on_start_page);
+            }
             self.site.see(seen);
+        }
+        // The addresses that a page sent the tab to and that the browser cannot open (NM8): the
+        // tab stayed where it was, and the line says so.
+        for address in engine.take_refused() {
+            self.notice.sent_to(address);
         }
         if self
             .blocker_failed
@@ -1517,14 +1668,38 @@ impl App {
                 CHECK_TIMEOUT.as_secs()
             ))));
         }
+        let moved = self.focus_new_notice();
         let focus = self.access_state().focus;
         let Some(script) = self.script.as_mut() else {
-            return Task::none();
+            return moved;
         };
         script.see_field(&self.tabs.active().address, self.access.caret);
         match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
-            Some(action) => self.perform(action),
-            None => Task::none(),
+            Some(action) => Task::batch([moved, self.perform(action)]),
+            None => moved,
+        }
+    }
+
+    /// When a page of ours has appeared, the keyboard goes to its first button (rule NK2): "Try
+    /// again" on a page for a load that failed, "Go back" on a warning, and the page itself on the
+    /// one page that has no button. A page is new when its address or the number of loads that
+    /// have finished is not what it was, so that a page that fails again after "Try again" is new.
+    fn focus_new_notice(&mut self) -> Task<Message> {
+        let screen = self.ours();
+        let key = screen.as_ref().map(|_| {
+            let page = &self.tabs.active().page;
+            (page.url.clone().unwrap_or_default(), page.loads)
+        });
+        if key == self.notice_shown {
+            return Task::none();
+        }
+        self.notice_shown.clone_from(&key);
+        match (key, screen) {
+            (Some(_), Some(screen)) => self.set_focus(match screen.first_stop() {
+                Some(index) => Focus::Stop(index),
+                None => Focus::Page,
+            }),
+            _ => Task::none(),
         }
     }
 
@@ -1693,6 +1868,7 @@ impl App {
             Command::PressFocused => match self.access_state().focus {
                 Focus::Button(button) => return self.press(button),
                 Focus::Stop(index) => return self.activate(index),
+                Focus::Line(index) => return self.line_press(index),
                 Focus::Site => return self.toggle_site_panel(),
                 Focus::Panel(control) => return self.panel_press(control),
                 _ => {},
@@ -1713,6 +1889,13 @@ impl App {
                         Some(control) => self.set_focus(Focus::Panel(control)),
                         None => self.set_focus(Focus::Site),
                     };
+                }
+                // In the line, Escape closes it and puts the keyboard in the page (NK5). On a
+                // page of ours it does nothing, as on any page that is not loading.
+                if matches!(self.access_state().focus, Focus::Line(_)) &&
+                    self.notice.close_line(&self.line_host())
+                {
+                    return self.set_focus(Focus::Page);
                 }
                 let tab = self.tabs.active_mut();
                 if tab.address_edited || tab.notice.is_some() {
@@ -1784,6 +1967,10 @@ impl App {
         let tab = self.tabs.active_mut();
         match parse_address(&tab.address) {
             Ok(url) => {
+                // A name typed with no scheme is tried with encryption first, and is asked about
+                // when nobody answers (NH2); one that the person agreed to open without
+                // encryption is loaded with `http:` straight away (NH4).
+                let url = self.notice.typed(&tab.address, url);
                 tab.notice = None;
                 tab.address = url.to_string();
                 tab.address_edited = false;
@@ -1806,6 +1993,9 @@ impl App {
 
     /// Presses the stop of the window's own page with this number (Space or Enter on it).
     fn activate(&mut self, index: usize) -> Task<Message> {
+        if self.ours().is_some() {
+            return self.notice_press(index);
+        }
         match self.page_stops().get(index) {
             Some(Stop::Site(site)) => self.open_site(*site),
             Some(Stop::Choice(choice)) => {
@@ -1829,6 +2019,67 @@ impl App {
         tab.notice = notice;
         self.choices = Choices::default();
         self.set_focus(Focus::Address)
+    }
+
+    /// Presses a button of the page of ours that stands in the place of the engine's page (a
+    /// press with the keyboard, the mouse or an assistive tool).
+    fn notice_press(&mut self, index: usize) -> Task<Message> {
+        let Some(screen) = self.ours() else {
+            return Task::none();
+        };
+        let address = self.tabs.active().page.url.clone().unwrap_or_default();
+        match self.notice.press(&screen, index, &address) {
+            // "Details" and "More" open in place, and the keyboard stays on the button (NK3).
+            NoticePressed::Nothing => Task::none(),
+            // The page is asked for again, as Reload asks. The keyboard goes to the page, which
+            // is where it is when a page is loading; a page of ours that comes back again takes
+            // it to its first button.
+            NoticePressed::TryAgain => {
+                if let Some(engine) = &self.engine {
+                    engine.reload();
+                }
+                self.set_focus(Focus::Page)
+            },
+            NoticePressed::GoBack => {
+                if self.tabs.active().page.can_go_back {
+                    if let Some(engine) = &self.engine {
+                        engine.go_back();
+                    }
+                    return self.set_focus(Focus::Page);
+                }
+                // A tab with no earlier page shows the page that a new tab starts with. The engine
+                // stays on the address that failed, behind it, as it stays on its blank page.
+                let opened = start_page::open(StartPage::NewTab);
+                let tab = self.tabs.active_mut();
+                tab.content = Content::Start(StartPage::NewTab);
+                tab.address = opened.address;
+                tab.address_edited = false;
+                tab.notice = None;
+                self.set_focus(Focus::Address)
+            },
+            NoticePressed::Load(url) => {
+                let tab = self.tabs.active_mut();
+                tab.address = url.to_string();
+                tab.address_edited = false;
+                tab.notice = None;
+                if let Some(engine) = &self.engine {
+                    engine.load(url);
+                }
+                self.set_focus(Focus::Page)
+            },
+        }
+    }
+
+    /// Presses a button of the line under the toolbar.
+    fn line_press(&mut self, index: usize) -> Task<Message> {
+        match self.notice.press_line(&self.line_host(), index) {
+            LinePressed::Nothing => Task::none(),
+            // The address goes on the clipboard, and the line says "Copied." (NM9). The keyboard
+            // stays on the button.
+            LinePressed::Copy(address) => iced::clipboard::write(address),
+            // A button that is gone cannot keep the keyboard: it goes to the page (NK5).
+            LinePressed::Closed => self.set_focus(Focus::Page),
+        }
     }
 
     /// Opens a pinned site of the new tab page, as if its address had been typed.
@@ -1971,6 +2222,7 @@ fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Heading |
         Focus::Panel(_) |
         Focus::Stop(_) |
+        Focus::Line(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
     }
 }
