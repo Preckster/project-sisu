@@ -249,19 +249,21 @@ ok    fetch.html
 ok    hello.html
 ok    layout.html
 ok    text.html
+ok    upload.html
 ok    a page that cannot be loaded is reported as an error
 ok    multi-process: the page runs in a content process, and none is left behind
 ok    multi-process: killing the engine leaves no content process behind
 ok    isolation: a second run shares no cookies, storage or cache
-smoke: 8 passed, 0 failed
+smoke: 9 passed, 0 failed
 $ target/debug/preck-headless smoke --single-process
 ok    fetch.html
 ok    hello.html
 ok    layout.html
 ok    text.html
+ok    upload.html
 ok    a page that cannot be loaded is reported as an error
 ok    isolation: a second run shares no cookies, storage or cache
-smoke: 6 passed, 0 failed
+smoke: 7 passed, 0 failed
 ```
 
 The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look. With `--single-process` the check does not run.
@@ -293,7 +295,7 @@ FAIL  fetch.html
         the screenshot has one colour only: the page did not render
 ```
 
-The failures of this run, grouped by the issue that will fix them, are the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94). The check does not run in the automated checks: it fails until those issues are done.
+The failures of that run, when it was first made, were the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94); issues #93 and #94 did it, and the run now passes with no refusal ([design/process-other-files.md](design/process-other-files.md)). It is a step of the Linux job. With `--sandbox` on Linux the smoke test ends with one more check, "lockdown: no content process was refused a file, a program or a socket", which fails and prints the first refusals if the log of any of its runs holds one, so a content process that starts to reach for a file, a program or a socket again turns the job red. `docs/design/process-split/probe/refusals.py` sorts the refusals of a run by kind (`target/debug/preck-headless smoke --sandbox 2> smoke.err; python3 docs/design/process-split/probe/refusals.py smoke.err`). With the lockdown on, a content process has no media library and does not run the debugging aids that write files (`--unminify-js`, `--unminify-css`, `--local-script-source`): servoshell says so on standard error.
 
 **On Windows `--sandbox` is the pieces of the Windows lockdown that today's engine runs under** (issue #270, [design/process-lockdown-windows.md](design/process-lockdown-windows.md#510-what---sandbox-is-since-270)): each content process runs under a token at low integrity, in a job of its own that holds one process at most and has the job's limits on the window system, and under mitigation policies (the general ones, the system's fonts only, no child processes, strict handle checks); and servoshell labels itself so that a process of a lower level cannot open it with any right, the right to copy handles into and out of it among them. Until #270 it was the test token of issue #91 ([decisions/0004-windows-transport.md](decisions/0004-windows-transport.md)), which gave a content process the same level and nothing more. It still refuses much less than the Linux lockdown, and it is not a security boundary either: a content process under it can read the user's files and registry and open the user's other programs, and it is not the lockdown that the design proposes, whose token today's engine cannot run under. Every channel and every piece of shared memory reaches a content process through servoshell, so here the pages are expected to pass, and `smoke --sandbox` is a step of the Windows check, once as the runner's administrator and once as a user who is no administrator. That run has one check more: it asks Windows from outside for the integrity level of servoshell and of each content process, and for the mitigation policies of each content process, prints them, and fails unless the content processes are at low integrity and below servoshell, and Windows reports as on every policy that one of the pieces turns on. What `preck-headless` expects is its own copy of the list of pieces (`WINDOWS_PIECES_TURNED_ON` in `preck/headless/src/shell.rs`), so a piece that is taken out of the engine's list fails here. The job cannot be asked about from outside; the probe of `preck-process` reads it.
 

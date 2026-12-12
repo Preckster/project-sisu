@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A form with a file</title>
+<h1>Uploading a form with a file</h1>
+<p id="out">Waiting for the upload</p>
+<form action="/upload" method="post" enctype="multipart/form-data">
+  <input type="text" name="title" value="Käse">
+  <input type="file" name="attachment">
+</form>
+<script>
+  // A form with a text field and a file, made in script because no file can be picked in a page
+  // that nobody drives. Two things happen to it. First the page reads its own multipart body back,
+  // which is where a content process used to write the file to a temporary directory. Then the
+  // body is sent to the test server, which answers with what it received, so that the page can see
+  // that the file arrived whole. Both must work when a content process may not open a file.
+  var content = "Hello from a file\nsecond line, with Grüße";
+  var form = new FormData();
+  form.append("title", "Käse");
+  form.append("attachment", new File([content], "hello.txt", { type: "text/plain" }));
+  var steps = [];
+
+  new Response(form).formData()
+    .then(function (back) {
+      var file = back.get("attachment");
+      steps.push("read back: title " + back.get("title") + ", file " + file.name + " (" + file.size + " bytes, " + file.type + ")");
+      return file.text();
+    })
+    .then(function (text) {
+      steps.push(text === content ? "content read back: same" : "content read back: DIFFERENT");
+      return fetch("/upload", { method: "POST", body: form });
+    })
+    .then(function (response) { return response.text(); })
+    .then(function (received) {
+      var named = received.indexOf('filename="hello.txt"') >= 0;
+      var whole = received.indexOf(content) >= 0;
+      steps.push("server received: file name " + (named ? "yes" : "NO") + ", content " + (whole ? "whole" : "NOT whole"));
+      document.getElementById("out").textContent = "Upload works: " + steps.join("; ");
+      document.title = "done";
+    })
+    .catch(function (error) {
+      document.getElementById("out").textContent = "Upload failed: " + error + " after " + steps.join("; ");
+    });
+</script>

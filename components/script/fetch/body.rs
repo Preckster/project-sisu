@@ -4,7 +4,7 @@
 
 use std::io::Cursor;
 use std::rc::Rc;
-use std::{fs, ptr, str};
+use std::{ptr, str};
 
 use encoding_rs::{Encoding, UTF_8};
 use http::HeaderMap;
@@ -975,11 +975,6 @@ fn append_multipart_nodes(
             Node::Part(part) => {
                 append_form_data_entry_from_part(cx, root, formdata, &part.headers, part.body)?;
             },
-            Node::File(file_part) => {
-                let body = fs::read(&file_part.path)
-                    .map_err(|_| Error::Type(c"file part could not be read".to_owned()))?;
-                append_form_data_entry_from_part(cx, root, formdata, &file_part.headers, body)?;
-            },
             Node::Multipart((_, inner)) => {
                 append_multipart_nodes(cx, root, formdata, inner)?;
             },
@@ -1028,7 +1023,7 @@ fn run_form_data_algorithm(
 
         let mut cursor = Cursor::new(bytes);
         // If that fails for some reason, then throw a TypeError.
-        let nodes = read_multipart_body(&mut cursor, &headers, false)
+        let nodes = read_multipart_body(&mut cursor, &headers)
             .map_err(|_| Error::Type(c"Inappropriate MIME-type for Body".to_owned()))?;
         // The above is a rough approximation of what is needed for `multipart/form-data`,
         // a more detailed parsing specification is to be written. Volunteers welcome.

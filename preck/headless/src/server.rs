@@ -9,7 +9,9 @@
 //! It serves the files of a directory over HTTP, so that test pages can use cookies, storage and
 //! `fetch`, which `file:` pages cannot. It also serves two built-in resources that the isolation
 //! test needs, and keeps a log of the requests it gets, tagged with the number of the run that
-//! made them. A request with `?delay=300` in its address is answered 300 ms late.
+//! made them. A request with `?delay=300` in its address is answered 300 ms late. A `POST` to
+//! `/upload` is answered with the body it sent (up to 1 MiB), so that a page can show that a form
+//! with a file arrived whole.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -27,6 +29,16 @@ const CACHED_SCRIPT: &str = include_str!("../tests/isolation/cached.js");
 /// The validator of the built-in cached script. A client that kept the script from an earlier run
 /// would send it back in `If-None-Match`.
 const CACHED_SCRIPT_ETAG: &str = "\"preck-cached-1\"";
+
+/// The `Last-Modified` of every file that the server serves. Real servers send one, and a content
+/// process turns it into the time zone of the machine to answer `document.lastModified`, which
+/// reads the time zone files; so the smoke test under the lockdown sees whether it may.
+const FILE_LAST_MODIFIED: &str = "Sat, 12 Dec 2026 04:00:00 GMT";
+
+/// The only address that takes a `POST`: the server answers with the body that was sent.
+const UPLOAD_PATH: &str = "/upload";
+/// The most bytes of an upload that the server reads and sends back.
+const LARGEST_UPLOAD: usize = 1024 * 1024;
 
 /// One request the server got.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +157,7 @@ fn handle(
     let pause = answer_delay(target);
     let mut if_none_match = None;
     let mut conditional = false;
+    let mut content_length = 0usize;
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -155,6 +168,7 @@ fn handle(
                 if_none_match = Some(value.trim().to_owned());
             },
             "if-modified-since" => conditional = true,
+            "content-length" => content_length = value.trim().parse().unwrap_or(0),
             _ => {},
         }
     }
@@ -166,6 +180,31 @@ fn handle(
         });
     }
 
+    if method == "POST" && path == UPLOAD_PATH {
+        // What came after the headers in the first read, and then the rest up to the length that
+        // the request announced.
+        let header_end = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map_or(raw.len(), |position| position + 4);
+        let wanted = content_length.min(LARGEST_UPLOAD);
+        let mut body = raw[header_end..].to_vec();
+        while body.len() < wanted {
+            let read = stream.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&buffer[..read]);
+        }
+        body.truncate(wanted);
+        return respond(
+            &mut stream,
+            200,
+            "text/plain; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            &body,
+        );
+    }
     if method != "GET" && method != "HEAD" {
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
@@ -206,7 +245,10 @@ fn handle(
                     &mut stream,
                     200,
                     content_type(&file),
-                    &[("Cache-Control", "no-store")],
+                    &[
+                        ("Cache-Control", "no-store"),
+                        ("Last-Modified", FILE_LAST_MODIFIED),
+                    ],
                     &body,
                 ),
                 Err(_) => respond(&mut stream, 404, "text/plain", &[], b"not found"),
@@ -313,6 +355,34 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].run, 7);
         assert_eq!(hits[0].path, "/a.txt");
+    }
+
+    #[test]
+    fn an_upload_is_answered_with_what_was_sent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+        // Larger than the 2048 bytes that the server reads first, so the rest has to be read.
+        let body = "x".repeat(5000);
+        let answer = http::request(
+            &address,
+            "POST",
+            "/upload",
+            Some(body.as_bytes()),
+            Duration::from_secs(5),
+        )
+        .expect("request");
+        assert_eq!((answer.status, answer.body), (200, body.into_bytes()));
+        // Any other address still refuses a POST.
+        let refused = http::request(
+            &address,
+            "POST",
+            "/data.json",
+            Some(b"{}"),
+            Duration::from_secs(5),
+        )
+        .expect("request");
+        assert_eq!(refused.status, 405);
     }
 
     #[test]
