@@ -26,6 +26,12 @@
 //! `cargo build -p preck-dom-check --lib`, unifies the features of the dependencies differently
 //! and so builds them again: on SpiderMonkey that took ten minutes in CI. Run with
 //! `-- --nocapture` to see what `rustc` said.
+//!
+//! None of this is about the collector, so none of it is run under the feature `gc-stress`
+//! (issue 15), whose command has other features than `OUTER` and would make Cargo build the
+//! crates again for each test.
+
+#![cfg(not(feature = "gc-stress"))]
 
 use std::collections::HashMap;
 use std::fs;

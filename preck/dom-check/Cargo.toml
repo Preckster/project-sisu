@@ -24,6 +24,9 @@ path = "src/lib.rs"
 default = ["spidermonkey"]
 spidermonkey = ["preck-js/spidermonkey"]
 boa = ["preck-js/boa", "dep:boa_engine"]
+# Hands the feature of `preck-js` on: every test thread starts in the mode that collects at every
+# allocation (issue 15). Does nothing without `boa`.
+gc-stress = ["preck-js/gc-stress"]
 
 [dependencies]
 boa_engine = { workspace = true, optional = true }

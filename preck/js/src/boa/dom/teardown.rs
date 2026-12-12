@@ -244,6 +244,9 @@ pub mod testing {
                 "a new thread has no DOM object, in a build that counts them: test a debug build, or add --features dom-live-count"
             );
             set_test_mode(true);
+            // With the feature `gc-stress` the thread starts in the mode that collects at every
+            // allocation (`stress.rs`); without it this does nothing.
+            super::super::stress::start_thread();
             test();
             // SAFETY: `test` has returned, so what it made is dropped, as the contract of this
             // function says; nothing else on this new thread holds a handle.
