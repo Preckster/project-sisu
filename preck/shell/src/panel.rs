@@ -35,6 +35,8 @@ pub enum Control {
     Reload,
     /// Step 1 of "Site not working?".
     StepOne,
+    /// Step 2 of "Site not working?": opens the report page.
+    StepTwo,
     /// "Back", from the list to the panel.
     Back,
     /// "Copy list".
@@ -53,6 +55,7 @@ impl Control {
             Control::Show => "panel-show".to_owned(),
             Control::Reload => "panel-reload".to_owned(),
             Control::StepOne => "panel-step-one".to_owned(),
+            Control::StepTwo => "panel-step-two".to_owned(),
             Control::Back => "panel-back".to_owned(),
             Control::CopyList => "panel-copy-list".to_owned(),
             Control::UpdateList => "panel-update-list".to_owned(),
@@ -265,6 +268,16 @@ impl Panel {
                 rows.push(Row::Text(strings::STEP_ONE_NOT_ON.to_owned()))
             },
         }
+        // Step 2 is a button whether or not step 1 was taken (section 5.6 of the site button's
+        // specification): it opens the report, which sends nothing (NR1).
+        rows.push(Row::Button {
+            control: Control::StepTwo,
+            beside: Some(strings::STEP_TWO_BESIDE.to_owned()),
+            label: strings::STEP_TWO_BUTTON.to_owned(),
+            name: strings::STEP_TWO_BUTTON.to_owned(),
+            description: None,
+            expanded: None,
+        });
         Section {
             name: strings::SECTION_NOT_WORKING.to_owned(),
             description: None,
@@ -470,7 +483,12 @@ mod tests {
         );
         assert_eq!(
             panel.controls(),
-            [Control::Switch, Control::Show, Control::StepOne]
+            [
+                Control::Switch,
+                Control::Show,
+                Control::StepOne,
+                Control::StepTwo
+            ]
         );
         let connection = &panel.sections[0];
         assert_eq!(
@@ -574,7 +592,8 @@ mod tests {
         assert!(!on);
         // Rule SP5: the label does not change with the state.
         assert_eq!(*label, "Block ads and trackers on this site");
-        assert_eq!(panel.controls(), [Control::Switch]);
+        // "Tell us about it" is the only other control (step 2, rule SP11).
+        assert_eq!(panel.controls(), [Control::Switch, Control::StepTwo]);
         let words = texts(&panel);
         assert!(words.contains(&"Nothing is blocked on this site.".to_owned()));
         assert!(words.contains(&"1. Blocking is already off for this site.".to_owned()));
@@ -598,7 +617,7 @@ mod tests {
                 Some(blocking),
                 0,
             ));
-            assert!(panel.controls().is_empty(), "{blocking:?}");
+            assert_eq!(panel.controls(), [Control::StepTwo], "{blocking:?}");
             let words = texts(&panel);
             assert!(words.contains(&line.to_owned()), "{blocking:?}");
             assert!(words.contains(&"1. Blocking is not on.".to_owned()));

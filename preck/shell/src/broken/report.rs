@@ -22,7 +22,7 @@ use crate::strings::broken as words;
 /// Whether the report page exists. It is the second pull request of issue #291, so until it does
 /// the window offers no "Report this site" button, and no sentence that introduces one: a
 /// button that opened nothing would be a promise that is not kept (NV3).
-pub const REPORT_PAGE_EXISTS: bool = false;
+pub const REPORT_PAGE_EXISTS: bool = true;
 
 /// The host of the public form, the list and the private form. They are on one host, with
 /// encryption, and are constants of the build: not settings, and a page cannot change them (NW2).

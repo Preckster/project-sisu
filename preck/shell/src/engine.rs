@@ -158,14 +158,19 @@ impl WebViewDelegate for Delegate {
     }
 
     /// A page of the tab sends it to an address. One that the browser cannot open (NM8: `mailto:`,
-    /// `ftp:` and the like) is refused, so that the tab stays where it is, and the window is told
-    /// (`Engine::take_refused`); every other is let go.
+    /// `ftp:` and the like) is refused, so that the tab stays where it is; every other is let go.
+    /// The window is told (`Engine::take_refused`) only if it was the tab's own page that asked: a
+    /// part of a page, a frame, that asks for such an address is the page's matter and shows
+    /// nothing (NM8).
     fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
         let address = request.url.as_str().to_owned();
+        let top_level = request.is_top_level;
         if crate::broken::line::cannot_open(&address).is_some() {
             request.deny();
-            self.0.refused.borrow_mut().push(address);
-            self.0.changed();
+            if top_level {
+                self.0.refused.borrow_mut().push(address);
+                self.0.changed();
+            }
         } else {
             request.allow();
         }

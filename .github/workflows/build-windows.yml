@@ -363,6 +363,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell http://127.0.0.1:25/ --screenshot failed' }
           target\debug\preck-shell.exe ftp://files.example/a.zip --screenshot "$env:RUNNER_TEMP\preck-shell-check-line.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell ftp://files.example/a.zip --screenshot failed' }
+          # The report page, a page of the window's own (issue #291).
+          target\debug\preck-shell.exe about:report --screenshot "$env:RUNNER_TEMP\preck-shell-check-report.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell about:report --screenshot failed' }
 
       - name: Keep the pictures of the self-check (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
@@ -515,12 +518,34 @@ jobs:
           Read-Window 'line' 'ftp://files.example/a.zip' @(
             'check-tree', 'preck\shell\uia-expected-tree-line.txt',
             'expect', 'StatusBar', 'Message',
-            'expect', 'Text', 'This browser cannot open `ftp` addresses.',
+            'expect', 'Text', 'This browser cannot open ftp addresses.',
             'expect', 'Button', 'Copy the address',
             'expect', 'Button', 'Close this message',
             'expect-focused', 'Edit', 'Address',
             'invoke', 'Copy the address', 'sleep', '1500',
             'expect', 'Text', 'Copied.',
+            'dump'
+          )
+
+          # The window opened on the address of the report page (issue #291, section 9 of
+          # docs/design/ux/broken-site.md): a page of the window's own that asks the engine for
+          # nothing, a Document named by its heading, with the choices of "What goes wrong?" as
+          # radio buttons in a group, the description as a field, the report as a second field that
+          # is read and not written, and three buttons. The keyboard is on the first stop, the
+          # group (rule NK2). The choice is made, the description written and the report copied
+          # through UI Automation, as a screen reader's user does it; copying makes the page say
+          # "Copied. Nothing was sent.", and what the page sends is nothing (rule NR1).
+          Read-Window 'report' 'about:report' @(
+            'check-tree', 'preck\shell\uia-expected-tree-report.txt',
+            'expect', 'Document', 'Report a problem with this browser',
+            'expect', 'Group', 'What goes wrong?',
+            'expect', 'Edit', 'The report, in full',
+            'expect-focused', 'Group', 'What goes wrong?',
+            'select', 'Something else', 'sleep', '1000',
+            'set-value', 'Describe it, if you like', 'The outline in the settings is as thin as before.', 'sleep', '1000',
+            'expect-value', 'Describe it, if you like', 'The outline in the settings is as thin as before.',
+            'invoke', 'Copy the report', 'sleep', '1500',
+            'expect', 'Text', 'Copied. Nothing was sent.',
             'dump'
           )
 

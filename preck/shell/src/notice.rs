@@ -14,9 +14,9 @@
 //! It is plain data with no window and no engine in it (`notice_view.rs` draws it, `access.rs`
 //! describes it, `app.rs` carries out what a press asks), so its tests need neither.
 //!
-//! **What is left out, and why.** The report page does not exist yet (the second pull request of
-//! issue #291), so no "Report this site" button is offered anywhere, nor the sentence that
-//! introduces one ([`REPORT_PAGE_EXISTS`]). The engine offers the window no way to add an
+//! **What is left out, and why.** There is no public list of sites that are known not to work
+//! yet, so no page offers to open one. The report page opens in the same tab, as the window has
+//! one tab (see `report_page.rs`). The engine offers the window no way to add an
 //! exception for one host (section 16), so the certificate warning has no button that goes on
 //! ([`GO_ON_POSSIBLE`]). `connections.https_only` and the ten seconds of NH2 do not exist, so a
 //! page that asks is shown only for a name typed with no scheme, after a load that failed.
@@ -59,8 +59,8 @@ pub enum Action {
     /// "Open {host} anyway", on the certificate warning. Never offered while
     /// [`GO_ON_POSSIBLE`] is false; a press does nothing.
     OpenAnyway(String),
-    /// "Report this site". Never offered while [`REPORT_PAGE_EXISTS`] is false; a press does
-    /// nothing until the report page is built.
+    /// "Report this site", while the report page exists ([`REPORT_PAGE_EXISTS`]): a press opens it
+    /// in this tab, with the host of the page it is about.
     Report,
 }
 
@@ -313,6 +313,8 @@ pub enum Pressed {
     GoBack,
     /// Load this address.
     Load(Url),
+    /// Open the report page, about the site of the page of ours that is on screen (NR1).
+    Report,
 }
 
 /// What a press of a button of the line asks the window to do.
@@ -413,7 +415,8 @@ impl State {
                 self.document_started(false);
                 Pressed::Load(without_encryption(&url))
             },
-            Action::OpenAnyway(_) | Action::Report => Pressed::Nothing,
+            Action::Report => Pressed::Report,
+            Action::OpenAnyway(_) => Pressed::Nothing,
         }
     }
 
@@ -516,8 +519,11 @@ mod tests {
         );
         assert_eq!(screen.which, Which::Failure(Kind::Unknown));
         assert_eq!(screen.heading, "This page could not be loaded");
-        // "Report this site" is not offered while there is no report page (NP4 waits).
-        assert_eq!(words_of(&screen), ["Try again", "Details"]);
+        // "Report this site" stands after "Try again" (NP4) and before "Details".
+        assert_eq!(
+            words_of(&screen),
+            ["Try again", "Report this site", "Details"]
+        );
         assert_eq!(screen.sentences.len(), 2);
         assert!(screen.under.is_empty());
         assert_eq!(screen.first_stop(), Some(0));
@@ -592,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn no_page_offers_a_report_or_a_way_past_a_certificate() {
+    fn no_page_offers_a_way_past_a_certificate() {
         let memory = Memory::default();
         let mut screens = Vec::new();
         for reason in [
@@ -622,19 +628,14 @@ mod tests {
         assert!(screens.len() > 20);
         for screen in screens {
             for button in &screen.buttons {
-                assert!(
-                    !matches!(button, Action::Report | Action::OpenAnyway(_)),
-                    "{screen:?}"
-                );
-                assert!(!button.words().contains("Report this site"), "{screen:?}");
+                assert!(!matches!(button, Action::OpenAnyway(_)), "{screen:?}");
                 assert!(!button.words().contains("anyway"), "{screen:?}");
             }
             for sentence in screen.under.iter().chain(&screen.sentences) {
                 // The sentences of a page's own "what to try" name the report as the
-                // specification has them; what stands under "More" and under the buttons of a
-                // warning does not.
+                // specification has them. Under "More" the warning says when to report; no
+                // page says that a certificate may be accepted, because it cannot be.
                 if matches!(screen.which, Which::Certificate | Which::Ask) {
-                    assert!(!sentence.contains("report the site"), "{sentence}");
                     assert!(!sentence.contains("accepts this certificate"), "{sentence}");
                 }
             }
@@ -653,16 +654,23 @@ mod tests {
         );
         assert_eq!(closed.sentences.len(), 3);
         assert_eq!(closed.sentences[1], "Its certificate was refused.");
-        assert_eq!(words_of(&closed), ["Go back", "Try again", "More"]);
+        assert_eq!(
+            words_of(&closed),
+            ["Go back", "Try again", "More", "Report this site"]
+        );
         assert!(closed.under.is_empty());
         let open = screen_for(&failure, false, &Memory::default(), true);
-        assert_eq!(words_of(&open), ["Go back", "Try again", "More"]);
+        assert_eq!(
+            words_of(&open),
+            ["Go back", "Try again", "More", "Report this site"]
+        );
         assert!(open.open);
         assert_eq!(
             open.under,
             [
                 "What the browser's engine reported, in its own words:".to_owned(),
-                "invalid peer certificate: Expired".to_owned()
+                "invalid peer certificate: Expired".to_owned(),
+                "If expired.example opens without a warning in another browser on this computer, report the site.".to_owned()
             ]
         );
     }
@@ -692,7 +700,8 @@ mod tests {
             [
                 "Go back",
                 "Try again",
-                "Open http://nothing.example without encryption"
+                "Open http://nothing.example without encryption",
+                "Report this site"
             ]
         );
         assert_eq!(screen.sentences.len(), 4);
@@ -816,14 +825,19 @@ mod tests {
             state.press(&screen, 0, "https://example.org/"),
             Pressed::TryAgain
         );
-        // "Details" opens and closes in place: nothing is asked of the window.
+        // "Report this site" asks the window for the report page.
         assert_eq!(
             state.press(&screen, 1, "https://example.org/"),
+            Pressed::Report
+        );
+        // "Details" opens and closes in place: nothing is asked of the window.
+        assert_eq!(
+            state.press(&screen, 2, "https://example.org/"),
             Pressed::Nothing
         );
         assert!(state.screen(&page).expect("a page").open);
         assert_eq!(
-            state.press(&screen, 1, "https://example.org/"),
+            state.press(&screen, 2, "https://example.org/"),
             Pressed::Nothing
         );
         assert!(!state.screen(&page).expect("a page").open);
@@ -857,7 +871,7 @@ mod tests {
         let failure = error("https://example.org/", CONNECT);
         let page = page_at("https://example.org/", Some(failure));
         let screen = state.screen(&page).expect("a page");
-        state.press(&screen, 1, "https://example.org/");
+        state.press(&screen, 2, "https://example.org/");
         state.sent_to("mailto:ana@example.org".to_owned());
         assert!(state.row("example.org").is_some());
         state.document_started(false);
@@ -867,7 +881,8 @@ mod tests {
 
     #[test]
     fn the_stops_are_the_ones_of_section_12_2() {
-        // "A page for a load that failed" and the warnings, the buttons that exist today.
+        // "A page for a load that failed" and the warnings: the stops that exist, which are the
+        // table's but for the one that goes past a certificate.
         let failure = screen_for(
             &error("https://example.org/", "Decompression error"),
             false,
@@ -882,10 +897,7 @@ mod tests {
                 ..Facts::default()
             },
         ));
-        let expected: Vec<String> = keys::Screen::stops(&model, false)
-            .into_iter()
-            .filter(|stop| stop != "Report this site")
-            .collect();
+        let expected: Vec<String> = keys::Screen::stops(&model, false);
         assert_eq!(words_of(&failure), expected);
 
         let certificate = screen_for(
@@ -901,7 +913,7 @@ mod tests {
         let expected: Vec<String> = model
             .stops(true)
             .into_iter()
-            .filter(|stop| stop != "Report this site" && !stop.ends_with("anyway"))
+            .filter(|stop| !stop.ends_with("anyway"))
             .collect();
         assert_eq!(words_of(&certificate), expected);
 
@@ -914,11 +926,7 @@ mod tests {
         let model = Keys::Ask {
             host: "example.org".to_owned(),
         };
-        let expected: Vec<String> = model
-            .stops(false)
-            .into_iter()
-            .filter(|stop| stop != "Report this site")
-            .collect();
+        let expected: Vec<String> = model.stops(false);
         assert_eq!(words_of(&ask), expected);
     }
 
@@ -927,7 +935,7 @@ mod tests {
         let mut state = State::default();
         state.sent_to("mailto:ana@example.org".to_owned());
         let row = state.row("example.org").expect("a line");
-        assert_eq!(row.sentence, "This browser cannot open `mailto` addresses.");
+        assert_eq!(row.sentence, "This browser cannot open mailto addresses.");
         assert_eq!(row.buttons, [line::Button::Copy, line::Button::Close]);
         assert_eq!(row.status(), None);
         assert_eq!(
@@ -940,7 +948,7 @@ mod tests {
         state.sent_to("tel:112".to_owned());
         assert_eq!(state.press_line("example.org", 1), LinePressed::Closed);
         let row = state.row("example.org").expect("the next line");
-        assert_eq!(row.sentence, "This browser cannot open `tel` addresses.");
+        assert_eq!(row.sentence, "This browser cannot open tel addresses.");
         assert_eq!(row.status(), None);
         assert!(state.close_line("example.org"));
         assert!(state.row("example.org").is_none());
@@ -959,7 +967,7 @@ mod tests {
         // The engine's blank page starts a document under the new tab page: nothing is lost.
         state.document_started(true);
         let row = state.row("").expect("a line");
-        assert_eq!(row.sentence, "This browser cannot open `ftp` addresses.");
+        assert_eq!(row.sentence, "This browser cannot open ftp addresses.");
         assert_eq!(
             state.press_line("", 0),
             LinePressed::Copy("ftp://files.example/a.zip".to_owned())

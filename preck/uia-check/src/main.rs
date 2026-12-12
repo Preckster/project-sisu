@@ -42,6 +42,7 @@
 //!   element called NAME, as an element of the page is below the group `Page` (issue #119). The
 //!   same wait.
 //! - `invoke NAME`: press it (the Invoke pattern).
+//! - `select NAME`: choose it, a radio button of a group (the SelectionItem pattern; issue #291).
 //! - `expand NAME`, `collapse NAME`: open or close it (the ExpandCollapse pattern), for a
 //!   control that keeps a state of open or closed and so has no Invoke pattern, such as the site
 //!   button that opens its panel (issue #278).
@@ -887,6 +888,25 @@ mod client {
                     });
                     println!(
                         "uia-dump: invoke {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                // A choice of a group of radio buttons has no Invoke pattern: UI Automation gives
+                // it SelectionItem, which is what a screen reader's user presses it with.
+                "select" => {
+                    let name = need(&mut args, "a name")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                                UIA_SelectionItemPatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe { pattern.Select() })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: select {name:?}: {}",
                         if done.is_some() { "done" } else { "FAILED" }
                     );
                     passed &= done.is_some();
