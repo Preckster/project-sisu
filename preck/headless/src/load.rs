@@ -90,6 +90,13 @@ impl Run {
     pub fn engine_process(&self) -> Option<u32> {
         self.shell.engine_process()
     }
+
+    /// The content processes that have logged that the test lockdown is on; see
+    /// [`Shell::content_processes_locked_down`].
+    #[cfg(target_os = "linux")]
+    pub fn content_processes_locked_down(&self) -> Vec<u32> {
+        self.shell.content_processes_locked_down()
+    }
 }
 
 /// Loads `url` in a new, isolated engine process and returns the page's screenshot and text.

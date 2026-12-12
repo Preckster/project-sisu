@@ -216,6 +216,74 @@ mod linux {
             std::fs::File::open(&tries.path).map(|_| ()),
         ));
 
+        // The files that tell a program about the machine (issue #94) are opened for it, to read;
+        // files next to them, and any open that writes, are refused.
+        // SAFETY: `gettid` takes no arguments.
+        let thread = unsafe { libc::syscall(libc::SYS_gettid) };
+        for path in [
+            "/proc/stat".to_owned(),
+            "/proc/self/stat".to_owned(),
+            format!("/proc/self/task/{thread}/stat"),
+            "/proc/self/cgroup".to_owned(),
+            "/proc/self/mountinfo".to_owned(),
+            "/sys/devices/system/cpu/online".to_owned(),
+            "/sys/devices/system/cpu/possible".to_owned(),
+        ] {
+            let read = std::fs::read_to_string(&path).and_then(|text| {
+                if text.is_empty() {
+                    Err(std::io::Error::other("it read nothing"))
+                } else {
+                    Ok(())
+                }
+            });
+            report.push(result(&format!("machine information {path}"), read));
+        }
+        // The capacity of a core, which Servo's thread booster reads. Only some machines have the
+        // file (not x86), and where it is missing the error is "not found", not a refusal.
+        report.push(result(
+            "cpu capacity",
+            std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpu_capacity").map(|_| ()),
+        ));
+        // The time zone: where the machine has the files they read, and "not found" where it has
+        // not, but never a refusal.
+        for path in [
+            "/etc/localtime",
+            "/usr/share/zoneinfo",
+            "/usr/share/zoneinfo/UTC",
+            "/etc/zoneinfo",
+            "/proc/sys/vm/overcommit_memory",
+        ] {
+            report.push(result(
+                &format!("time zone or allocator {path}"),
+                std::fs::File::open(path).map(|_| ()),
+            ));
+        }
+        for path in [
+            "/proc/self/status",
+            "/proc/self/environ",
+            "/proc/1/stat",
+            "/proc/self/../self/stat",
+            "/proc/self/task/../stat",
+            "/sys/devices/system/cpu/cpu0/online",
+        ] {
+            report.push(result(
+                &format!("not machine information {path}"),
+                std::fs::File::open(path).map(|_| ()),
+            ));
+        }
+        report.push(result(
+            "write machine information",
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/proc/stat")
+                .map(|_| ()),
+        ));
+        // `open` after the allowed ones: still refused (the allowed opens did not change the rule).
+        report.push(result(
+            "open after machine information",
+            std::fs::File::open(&tries.path).map(|_| ()),
+        ));
+
         tries.reply.send(report).expect("the test is still there");
     }
 }

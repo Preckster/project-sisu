@@ -257,6 +257,92 @@ pub enum OutputOptions {
     Stdout(f64),
 }
 
+impl Opts {
+    /// The options that a content process is given (issue #94, gap G13 of
+    /// `docs/design/process-split.md`; the list is in `docs/design/process-other-files.md`).
+    ///
+    /// Only these are copied: `hard_fail`, `debug`, `multiprocess`, `force_ipc`,
+    /// `background_hang_monitor` and `sandbox`, which a content process reads, and the four options
+    /// of the debugging aids (`unminify_js`, `unminify_css`, `unminification_output_directory` and
+    /// `local_script_source_override`), which read and write files and start a program, and so are
+    /// **switched off in a content process that is locked down** (see
+    /// [`Opts::off_in_locked_down_content_processes`]). The paths that only the first process
+    /// uses (the directories of storage and cache, the certificate file, the hosts file, the
+    /// shaders, the program that serves as content process), the profilers' output, the
+    /// certificate switch and the options of the constellation's tests are not copied: the copy has
+    /// their defaults.
+    ///
+    /// Every field is named here, so that a field added to `Opts` does not compile until somebody
+    /// has said whether a content process gets it.
+    pub fn for_content_process(&self) -> Opts {
+        let Opts {
+            time_profiling: _,
+            time_profiler_trace_path: _,
+            hard_fail,
+            debug,
+            multiprocess,
+            force_ipc,
+            background_hang_monitor,
+            sandbox,
+            content_process_program: _,
+            random_pipeline_closure_probability: _,
+            random_pipeline_closure_seed: _,
+            shaders_path: _,
+            storage_directory: _,
+            cache_directory: _,
+            certificate_path: _,
+            host_file: _,
+            ignore_certificate_errors: _,
+            unminify_js,
+            unminify_css,
+            unminification_output_directory,
+            local_script_source_override,
+        } = self;
+        let debugging_aids = !*sandbox;
+        Opts {
+            hard_fail: *hard_fail,
+            debug: debug.clone(),
+            multiprocess: *multiprocess,
+            force_ipc: *force_ipc,
+            background_hang_monitor: *background_hang_monitor,
+            sandbox: *sandbox,
+            unminify_js: *unminify_js && debugging_aids,
+            unminify_css: *unminify_css && debugging_aids,
+            unminification_output_directory: unminification_output_directory
+                .clone()
+                .filter(|_| debugging_aids),
+            local_script_source_override: local_script_source_override
+                .clone()
+                .filter(|_| debugging_aids),
+            ..Opts::default()
+        }
+    }
+
+    /// The debugging aids that are set and that a content process under `--sandbox` will not
+    /// honour, by the name of their option: they write files, read a script from the disk and
+    /// start `js-beautify`, which a locked-down content process may not do. Empty if `--sandbox`
+    /// is not on. The first process says so once, in its log.
+    pub fn off_in_locked_down_content_processes(&self) -> Vec<&'static str> {
+        if !self.sandbox {
+            return Vec::new();
+        }
+        let mut off = Vec::new();
+        if self.unminify_js {
+            off.push("unminify_js");
+        }
+        if self.unminify_css {
+            off.push("unminify_css");
+        }
+        if self.unminification_output_directory.is_some() {
+            off.push("unminification_output_directory");
+        }
+        if self.local_script_source_override.is_some() {
+            off.push("local_script_source_override");
+        }
+        off
+    }
+}
+
 impl Default for Opts {
     fn default() -> Self {
         Self {
@@ -348,4 +434,105 @@ fn test_parsing_of_diagnostics_logging_options() {
         assert!(diagnostics.extend_from_string(option.help_option()).is_ok());
         assert!(diagnostics.is_enabled(option),);
     }
+}
+
+#[test]
+fn a_content_process_is_given_only_the_options_on_the_list() {
+    let mut opts = Opts {
+        time_profiling: Some(OutputOptions::FileName("/secret/profile.tsv".into())),
+        time_profiler_trace_path: Some("/secret/trace.html".into()),
+        hard_fail: false,
+        multiprocess: true,
+        force_ipc: true,
+        background_hang_monitor: true,
+        sandbox: false,
+        content_process_program: Some("/secret/servoshell".into()),
+        random_pipeline_closure_probability: Some(0.5),
+        random_pipeline_closure_seed: Some(7),
+        shaders_path: Some("/secret/shaders".into()),
+        storage_directory: Some("/secret/storage".into()),
+        cache_directory: Some("/secret/cache".into()),
+        certificate_path: Some("/secret/ca.pem".into()),
+        host_file: Some("/secret/hosts".into()),
+        ignore_certificate_errors: true,
+        unminify_js: true,
+        unminify_css: true,
+        unminification_output_directory: Some("/unminified".into()),
+        local_script_source_override: Some("/scripts".into()),
+        ..Opts::default()
+    };
+    opts.debug
+        .toggle_option(DiagnosticsLoggingOption::GcProfile, true);
+
+    let given = opts.for_content_process();
+    // What a content process reads is kept.
+    assert!(!given.hard_fail);
+    assert!(given.multiprocess && given.force_ipc && given.background_hang_monitor);
+    assert!(given.debug.is_enabled(DiagnosticsLoggingOption::GcProfile));
+    assert!(!given.sandbox);
+    // The debugging aids work in a content process that is not locked down, as before.
+    assert!(given.unminify_js && given.unminify_css);
+    assert_eq!(
+        given.unminification_output_directory,
+        Some(PathBuf::from("/unminified"))
+    );
+    assert_eq!(
+        given.local_script_source_override.as_deref(),
+        Some("/scripts")
+    );
+    // What only the first process reads is not sent: no path, and no switch of the network.
+    assert!(given.time_profiling.is_none() && given.time_profiler_trace_path.is_none());
+    assert!(given.content_process_program.is_none());
+    assert!(given.random_pipeline_closure_probability.is_none());
+    assert!(given.random_pipeline_closure_seed.is_none());
+    assert!(given.shaders_path.is_none());
+    assert!(given.storage_directory.is_none() && given.cache_directory.is_none());
+    assert!(given.certificate_path.is_none() && given.host_file.is_none());
+    assert!(!given.ignore_certificate_errors);
+    assert!(opts.off_in_locked_down_content_processes().is_empty());
+
+    // With the test lockdown on, the debugging aids that write files, read scripts from the disk
+    // and start a program are off, and the first process can say which.
+    opts.sandbox = true;
+    let locked_down = opts.for_content_process();
+    assert!(locked_down.sandbox);
+    assert!(!locked_down.unminify_js && !locked_down.unminify_css);
+    assert!(locked_down.unminification_output_directory.is_none());
+    assert!(locked_down.local_script_source_override.is_none());
+    assert_eq!(
+        opts.off_in_locked_down_content_processes(),
+        [
+            "unminify_js",
+            "unminify_css",
+            "unminification_output_directory",
+            "local_script_source_override"
+        ]
+    );
+    // Nothing is said about an aid that is not switched on.
+    opts.unminify_js = false;
+    opts.unminify_css = false;
+    opts.unminification_output_directory = None;
+    opts.local_script_source_override = None;
+    assert!(opts.off_in_locked_down_content_processes().is_empty());
+}
+
+/// The options of a content process, as a content process of a default servoshell gets them, have
+/// no path in them at all.
+#[test]
+fn the_options_of_a_content_process_hold_no_path() {
+    let opts = Opts {
+        storage_directory: Some("/home/person/storage".into()),
+        cache_directory: Some("/home/person/cache".into()),
+        certificate_path: Some("/home/person/ca.pem".into()),
+        host_file: Some("/home/person/hosts".into()),
+        shaders_path: Some("/home/person/shaders".into()),
+        content_process_program: Some("/opt/browser/servoshell".into()),
+        time_profiling: Some(OutputOptions::FileName("/home/person/p.tsv".into())),
+        ..Opts::default()
+    };
+    let text = serde_json::to_string(&opts.for_content_process()).unwrap();
+    assert!(
+        !text.contains("/home/person") && !text.contains("/opt/browser"),
+        "{text}"
+    );
 }

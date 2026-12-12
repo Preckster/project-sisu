@@ -235,6 +235,21 @@ fn the_child_says_that_it_is_locked_down() {
         "{}",
         run.log
     );
+    // The first line is what `preck-headless smoke --sandbox` looks for in the log of each
+    // content process (`lockdown_started_in`, preck/headless/src/shell.rs): a line of its own,
+    // `preck-lockdown: <kind> <process number>: open, socket and exec are ...`.
+    let started = run.log.lines().find_map(|line| {
+        let rest = line.strip_prefix("preck-lockdown: content process ")?;
+        let (number, rest) = rest.split_once(": ")?;
+        rest.starts_with("open, socket and exec are refused with EPERM and logged")
+            .then(|| number.parse::<u32>().ok())
+            .flatten()
+    });
+    assert!(
+        started.is_some_and(|number| number > 0),
+        "no start line with a process number:\n{}",
+        run.log
+    );
 }
 
 /// With `PRECK_LOCKDOWN_STACKS` set, each refusal is followed by the stack of the call, which is
@@ -313,4 +328,103 @@ fn new_machine_code_is_not_banned_when_the_engine_makes_it() {
         "map writable and executable: ok"
     );
     assert_eq!(run.line("make executable:"), "make executable: ok");
+}
+
+/// Issue #94: the few files that tell a program about the machine (the number of cores, the time
+/// the process started, the limit of its control group) are opened for it, to read, because the C
+/// library, the JavaScript engine and the Rust standard library read them and no change of
+/// Servo's can stop that. Files next to them, a path that climbs out of the list with `..`, and
+/// every open that writes are still refused and still logged, and nothing is killed.
+#[test]
+fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let run = run_child(directory.path(), "/etc/passwd", false);
+
+    let thread_files = run
+        .report
+        .iter()
+        .filter(|line| line.starts_with("machine information "))
+        .count();
+    assert_eq!(thread_files, 7, "{:?}", run.report);
+    for line in run
+        .report
+        .iter()
+        .filter(|line| line.starts_with("machine information "))
+    {
+        assert!(line.ends_with(": ok"), "{line}\nthe log:\n{}", run.log);
+    }
+    // The capacity of a core is read where the machine has it (not on x86) and is not found
+    // where it has not; either way it is not a refusal.
+    let capacity = run.line("cpu capacity:");
+    assert!(
+        capacity == "cpu capacity: ok" || capacity == "cpu capacity: error NotFound (os error 2)",
+        "{capacity}\nthe log:\n{}",
+        run.log
+    );
+    assert!(!run.log.contains("cpu_capacity"), "{}", run.log);
+    // The time zone files, and the allocator's look at the memory setting: opened where the machine
+    // has them, not found where it has not, never refused.
+    for line in run
+        .report
+        .iter()
+        .filter(|line| line.starts_with("time zone or allocator "))
+    {
+        assert!(
+            line.ends_with(": ok") || line.ends_with(": error NotFound (os error 2)"),
+            "{line}\nthe log:\n{}",
+            run.log
+        );
+    }
+    for path in ["/etc/localtime", "/usr/share/zoneinfo", "/etc/zoneinfo"] {
+        assert!(
+            !run.log.contains(&format!("openat(\"{path}")),
+            "{path} was refused:\n{}",
+            run.log
+        );
+    }
+    assert!(!run.log.contains("overcommit_memory"), "{}", run.log);
+    // The same file opens here, so a refusal below is the lockdown's and not the system's.
+    assert!(File::open("/proc/self/status").is_ok());
+    assert!(File::open("/proc/self/environ").is_ok());
+    for path in [
+        "/proc/self/status",
+        "/proc/self/environ",
+        "/proc/1/stat",
+        "/proc/self/../self/stat",
+        "/proc/self/task/../stat",
+        "/sys/devices/system/cpu/cpu0/online",
+    ] {
+        assert_eq!(
+            run.line(&format!("not machine information {path}:")),
+            format!("not machine information {path}: error PermissionDenied (os error 1)")
+        );
+        assert!(
+            run.log
+                .contains(&format!("openat(\"{path}\") was refused (EPERM)")),
+            "the log names {path}:\n{}",
+            run.log
+        );
+    }
+    // An open to write is refused, and logged, though the same file can be read.
+    assert_eq!(
+        run.line("write machine information:"),
+        "write machine information: error PermissionDenied (os error 1)"
+    );
+    assert!(
+        run.log
+            .contains("openat(\"/proc/stat\") was refused (EPERM)"),
+        "{}",
+        run.log
+    );
+    // The reads left no line: a read that is allowed is not a refusal.
+    assert!(
+        !run.log.contains("/sys/devices/system/cpu/online"),
+        "{}",
+        run.log
+    );
+    assert_eq!(
+        run.line("open after machine information:"),
+        "open after machine information: error PermissionDenied (os error 1)"
+    );
+    assert!(run.status.success(), "the child ended with {}", run.status);
 }
