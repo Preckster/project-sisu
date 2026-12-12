@@ -994,7 +994,7 @@ fn update_serviceworker(
 }
 
 impl ServiceWorkerManagerFactory for ServiceWorkerManager {
-    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin) {
+    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin) -> Option<JoinHandle<()>> {
         let (resource_chan, resource_port) = generic_channel::channel().unwrap();
 
         let SWManagerSenders {
@@ -1004,7 +1004,13 @@ impl ServiceWorkerManagerFactory for ServiceWorkerManager {
             receiver,
             system_font_service_sender,
             paint_api,
+            namespace_request_sender,
         } = sw_senders;
+
+        // Set up pipeline-namespace installing for every thread of this process. Without it, a
+        // manager in a process of its own cannot install the namespace of its thread, nor those
+        // of its service workers. Idempotent in single-process mode.
+        PipelineNamespace::set_installer_sender(namespace_request_sender);
 
         let from_constellation = receiver.route_preserving_errors();
         let resource_port = resource_port.route_preserving_errors();
@@ -1028,13 +1034,11 @@ impl ServiceWorkerManagerFactory for ServiceWorkerManager {
             )
             .handle_message()
         };
-        if thread::Builder::new()
+        thread::Builder::new()
             .name("SvcWorkerManager".to_owned())
             .spawn(swmanager_thread)
-            .is_err()
-        {
-            warn!("ServiceWorkerManager thread spawning failed");
-        }
+            .inspect_err(|_| warn!("ServiceWorkerManager thread spawning failed"))
+            .ok()
     }
 }
 

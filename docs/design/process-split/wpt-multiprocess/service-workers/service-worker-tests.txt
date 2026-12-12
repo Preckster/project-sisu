@@ -1,0 +1,31 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+test	single-1	single-2	before-multi-1	before-multi-2	namespace-only-multi-1	namespace-only-multi-2	final-multi-1	final-multi-2
+/webmessaging/message-channels/historical.any.serviceworker.html	ERROR (0/0)	ERROR (0/0)	ERROR (0/0)	ERROR (0/0)	ERROR (0/0)	ERROR (0/0)	ERROR (0/0)	ERROR (0/0)
+/workers/Worker-base64.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/Worker-constructor-proto.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/Worker-custom-event.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/Worker-replace-event-handler.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/Worker-replace-global-constructor.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/Worker-replace-self.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/WorkerNavigator-hardware-concurrency.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/WorkerNavigator.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/examples/general.any.serviceworker.html	OK (2/2)	OK (2/2)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (2/2)	OK (2/2)
+/workers/importscripts_mime.any.serviceworker.html	OK (24/24)	OK (24/24)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (24/24)	OK (24/24)
+/workers/interfaces/WorkerGlobalScope/location/returns-same-object.any.serviceworker.html	OK (1/1)	OK (1/1)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/1)	OK (1/1)
+/workers/interfaces/WorkerGlobalScope/self.any.serviceworker.html	OK (4/4)	OK (4/4)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (4/4)	OK (4/4)
+/workers/interfaces/WorkerUtils/importScripts/catch.sub.any.serviceworker.html	OK (6/6)	OK (6/6)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (6/6)	OK (6/6)
+/workers/semantics/multiple-workers/exposure.any.serviceworker.html	OK (1/2)	OK (1/2)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	TIMEOUT (0/0)	OK (1/2)	OK (1/2)
+
+15 tests named *.any.serviceworker.html
+single-2: 15 of 15 the same as single-1
+before-multi-1: 1 of 15 the same as single-1
+before-multi-2: 1 of 15 the same as single-1
+namespace-only-multi-1: 1 of 15 the same as single-1
+namespace-only-multi-2: 1 of 15 the same as single-1
+final-multi-1: 15 of 15 the same as single-1
+final-multi-2: 15 of 15 the same as single-1

@@ -2887,6 +2887,7 @@ where
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
                     system_font_service_sender: self.system_font_service.to_sender(),
+                    namespace_request_sender: self.namespace_ipc_sender.clone(),
                 };
 
                 #[cfg(feature = "multiprocess")]
