@@ -130,6 +130,7 @@ mod client {
             UIA_MenuControlTypeId => "Menu",
             UIA_MenuItemControlTypeId => "MenuItem",
             UIA_PaneControlTypeId => "Pane",
+            UIA_RadioButtonControlTypeId => "RadioButton",
             UIA_ScrollBarControlTypeId => "ScrollBar",
             UIA_StatusBarControlTypeId => "StatusBar",
             UIA_TabControlTypeId => "Tab",
