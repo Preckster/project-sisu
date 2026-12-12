@@ -2,24 +2,30 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// The test fonts are made into local font identifiers from their paths, which is different on
-// each platform (see `local_identifier` and `identifier_path` below); everything else here is the
-// same on all of them.
+// The tests are the same on every platform; only the way that the test fonts are made differs
+// (see `TestContext::make_template`). The test fonts are not installed, so they have no system
+// identifier. Where the backend reads a system font from a path (Linux, Android and FreeBSD),
+// the test fonts are system fonts named by their paths. Windows and macOS ask the operating
+// system for a system font by name, which cannot find a font that is not installed, so there
+// the test fonts are made from their bytes, as web fonts are.
 mod font_context {
     use std::collections::HashMap;
-    use std::ffi::OsStr;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI32, Ordering};
     use std::thread;
 
     use app_units::Au;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    use fonts::CSSFontFaceDescriptors;
     use fonts::{
-        FallbackFontSelectionOptions, FontContext, FontData, FontDataAndIndex, FontDescriptor,
-        FontFamilyDescriptor, FontIdentifier, FontSearchScope, FontTemplate,
-        FontTemplateDescriptor, FontTemplates, LocalFontIdentifier, SkrifaFont,
-        SystemFontServiceMessage, SystemFontServiceProxy, SystemFontServiceProxySender,
-        fallback_font_families,
+        FallbackFontSelectionOptions, FontContext, FontDescriptor, FontFamilyDescriptor,
+        FontIdentifier, FontSearchScope, FontTemplate, FontTemplates, SystemFontServiceMessage,
+        SystemFontServiceProxy, SystemFontServiceProxySender, fallback_font_families,
+    };
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    use fonts::{
+        FontData, FontDataAndIndex, FontTemplateDescriptor, LocalFontIdentifier, SkrifaFont,
     };
     use icu_locale_core::subtags::Language;
     use net_traits::ResourceThreads;
@@ -27,6 +33,7 @@ mod font_context {
     use parking_lot::Mutex;
     use servo_arc::Arc as ServoArc;
     use servo_base::generic_channel::{self, GenericReceiver};
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     use skrifa::font::Blob;
     use style::ArcSlice;
     use style::computed_values::font_optical_sizing::T as FontOpticalSizing;
@@ -52,7 +59,7 @@ mod font_context {
             let mock_resource_threads = ResourceThreads::new(core_sender);
             let mock_paint_api = CrossProcessPaintApi::dummy();
 
-            Self {
+            let test_context = Self {
                 context: FontContext::new(
                     system_font_service_proxy.clone(),
                     mock_paint_api,
@@ -60,7 +67,106 @@ mod font_context {
                 ),
                 system_font_service,
                 system_font_service_proxy,
-            }
+            };
+
+            test_context.add_family("CSSTest ASCII", "csstest-ascii");
+            test_context.add_family("CSSTest Basic", "csstest-basic-regular");
+            // The font that the platform asks for first when no family has the glyph.
+            test_context.add_family(
+                fallback_font_families(FallbackFontSelectionOptions::default())[0],
+                "csstest-basic-regular",
+            );
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+            test_context.add_moved_family();
+
+            test_context
+        }
+
+        /// Add a family of one face, the test font of the file `name`, to the mock font service.
+        fn add_family(&self, family: &str, name: &str) {
+            let mut templates = FontTemplates::default();
+            templates.add_template(self.make_template(name));
+            self.system_font_service
+                .families
+                .lock()
+                .insert(family.to_owned(), templates);
+        }
+
+        /// The name of the file of a test font, which is how the tests tell the fonts apart.
+        fn face_name(&self, identifier: &FontIdentifier) -> String {
+            self.system_font_service
+                .face_names
+                .lock()
+                .get(identifier)
+                .cloned()
+                .expect("Could not extract font face name.")
+        }
+
+        /// A test font that is a system font named by the path of its file.
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        fn make_template(&self, name: &str) -> FontTemplate {
+            let path = support_path(&format!("{name}.ttf"));
+            self.make_template_at(name, path.clone(), &path)
+        }
+
+        /// A test font that is a system font named by `path`, and described by the file at `file`.
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        fn make_template_at(
+            &self,
+            name: &str,
+            path: PathBuf,
+            file: &std::path::Path,
+        ) -> FontTemplate {
+            let local_font_identifier = LocalFontIdentifier {
+                path: path.to_str().expect("Could not load test font").into(),
+                face_index: 0,
+                named_instance_index: 0,
+            };
+
+            let bytes = std::fs::read(file).unwrap();
+            let skrifa_font = SkrifaFont::new(Blob::Shared(Arc::new(bytes)), 0).unwrap();
+            let descriptor = FontTemplateDescriptor::from_skrifa_font(&skrifa_font);
+
+            let identifier = FontIdentifier::Local(local_font_identifier);
+            self.system_font_service
+                .face_names
+                .lock()
+                .insert(identifier.clone(), name.to_owned());
+            FontTemplate::new(identifier, descriptor, None)
+        }
+
+        /// A family of a font whose path does not exist, for the test that a system font is
+        /// made from the bytes of the font service.
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        fn add_moved_family(&self) {
+            let mut templates = FontTemplates::default();
+            templates.add_template(self.make_template_at(
+                "csstest-basic-regular",
+                PathBuf::from(MOVED_DIRECTORY).join("csstest-basic-regular.ttf"),
+                &support_path("csstest-basic-regular.ttf"),
+            ));
+            self.system_font_service
+                .families
+                .lock()
+                .insert("CSSTest Moved".to_owned(), templates);
+        }
+
+        /// A test font made from the bytes of its file. The identifier is that of a font made
+        /// from an array buffer, and this context holds the bytes. The sanitiser that a web font
+        /// goes through is left out: it rejects the hand-made test fonts, which the platforms
+        /// read without trouble.
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+        fn make_template(&self, name: &str) -> FontTemplate {
+            let bytes = std::fs::read(support_path(&format!("{name}.ttf"))).unwrap();
+            let (_, template) = self
+                .context
+                .construct_web_font_from_sanitised_data(bytes, CSSFontFaceDescriptors::new(name))
+                .expect("Could not load test font");
+            self.system_font_service
+                .face_names
+                .lock()
+                .insert(template.identifier().clone(), name.to_owned());
+            template
         }
     }
 
@@ -70,82 +176,23 @@ mod font_context {
         }
     }
 
-    /// The identifier of a local font that the test makes from the path of a file. The test
-    /// fonts are not installed, so there is no system identifier for them. Linux and the other
-    /// platforms of Fontconfig name a font by its path and index, macOS by its PostScript name
-    /// and path, and Windows by a descriptor (family, weight, stretch and style), which has
-    /// no path: the descriptor of a test font takes the path for its family name, so that
-    /// each test font has an identifier of its own and `identifier_path` can give it back.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-    fn local_identifier(path: &std::path::Path) -> LocalFontIdentifier {
-        LocalFontIdentifier {
-            path: path.to_str().expect("Could not load test font").into(),
-            face_index: 0,
-            named_instance_index: 0,
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn local_identifier(path: &std::path::Path) -> LocalFontIdentifier {
-        LocalFontIdentifier {
-            postscript_name: path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .expect("Could not load test font")
-                .into(),
-            path: path.to_str().expect("Could not load test font").into(),
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn local_identifier(path: &std::path::Path) -> LocalFontIdentifier {
-        LocalFontIdentifier {
-            font_descriptor: Arc::new(dwrote::FontDescriptor {
-                family_name: path.to_str().expect("Could not load test font").to_owned(),
-                weight: dwrote::FontWeight::Regular,
-                stretch: dwrote::FontStretch::Normal,
-                style: dwrote::FontStyle::Normal,
-            }),
-        }
-    }
-
-    /// The path that [`local_identifier`] was made from.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "macos"
-    ))]
-    fn identifier_path(identifier: &LocalFontIdentifier) -> PathBuf {
-        PathBuf::from(&*identifier.path)
-    }
-
-    #[cfg(target_os = "windows")]
-    fn identifier_path(identifier: &LocalFontIdentifier) -> PathBuf {
-        PathBuf::from(&identifier.font_descriptor.family_name)
-    }
-
-    fn font_face_name(identifier: &FontIdentifier) -> String {
-        let FontIdentifier::Local(local_identifier) = identifier else {
-            unreachable!("Should never create a web font for this test.");
-        };
-        identifier_path(local_identifier)
-            .file_name()
-            .and_then(OsStr::to_str)
-            .map(|string| string.replace(".ttf", ""))
-            .expect("Could not extract font face name.")
-    }
-
     struct MockSystemFontService {
         families: Mutex<HashMap<String, FontTemplates>>,
+        /// The name of the file of each test font.
+        face_names: Mutex<HashMap<FontIdentifier, String>>,
         find_font_count: AtomicI32,
         /// How many times the bytes of a font were asked for.
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "android", target_os = "freebsd")),
+            allow(dead_code)
+        )]
         font_data_count: AtomicI32,
     }
 
     /// The directory a test font's path names, if the font has been "moved": the path of a
     /// font in `MOVED_DIRECTORY` does not exist, and the mock service, which is the only one
     /// that may read files, serves the bytes of the font of that name from `tests/support`.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     const MOVED_DIRECTORY: &str = "/nonexistent-preck-test-fonts";
 
     fn support_path(name: &str) -> PathBuf {
@@ -187,6 +234,9 @@ mod font_context {
                             continue;
                         };
 
+                        // A family that the service does not hold has no templates. The
+                        // fallback families that a platform asks for differ by platform, by
+                        // character and by presentation, and the service holds one of them.
                         let _ = result_sender.send(
                             self.families
                                 .lock()
@@ -194,7 +244,7 @@ mod font_context {
                                 .map(|family| {
                                     family.find_for_descriptor(descriptor_to_match.as_ref())
                                 })
-                                .unwrap()
+                                .unwrap_or_default()
                                 .into_iter()
                                 .map(|template| template.borrow().clone())
                                 .collect(),
@@ -206,15 +256,33 @@ mod font_context {
                     },
                     SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
                         self.font_data_count.fetch_add(1, Ordering::Relaxed);
-                        let path = identifier_path(&identifier);
-                        let path = match path.strip_prefix(MOVED_DIRECTORY) {
-                            Ok(name) => support_path(name.to_str().unwrap()),
-                            Err(_) => path,
+                        // Only the backends that make a system font from its bytes ask for
+                        // them (`PlatformFont::LOCAL_FONTS_FROM_DATA`).
+                        #[cfg(any(
+                            target_os = "linux",
+                            target_os = "android",
+                            target_os = "freebsd"
+                        ))]
+                        let data = {
+                            let path = PathBuf::from(&*identifier.path);
+                            let path = match path.strip_prefix(MOVED_DIRECTORY) {
+                                Ok(name) => support_path(name.to_str().unwrap()),
+                                Err(_) => path,
+                            };
+                            std::fs::read(path).ok().map(|bytes| FontDataAndIndex {
+                                data: FontData::from_vec(bytes),
+                                index: identifier.index(),
+                            })
                         };
-                        let data = std::fs::read(path).ok().map(|bytes| FontDataAndIndex {
-                            data: FontData::from_vec(bytes),
-                            index: identifier.index(),
-                        });
+                        #[cfg(not(any(
+                            target_os = "linux",
+                            target_os = "android",
+                            target_os = "freebsd"
+                        )))]
+                        let data = {
+                            let _ = identifier;
+                            None
+                        };
                         let _ = result_sender.send(data);
                     },
                     SystemFontServiceMessage::GetFontKey(_, result_sender) => {
@@ -232,60 +300,12 @@ mod font_context {
         }
 
         fn new() -> Self {
-            let proxy = Self {
+            Self {
                 families: Default::default(),
+                face_names: Default::default(),
                 find_font_count: AtomicI32::new(0),
                 font_data_count: AtomicI32::new(0),
-            };
-
-            let mut csstest_ascii = FontTemplates::default();
-            proxy.add_face(&mut csstest_ascii, "csstest-ascii");
-
-            let mut csstest_moved = FontTemplates::default();
-            proxy.add_face_at(
-                &mut csstest_moved,
-                PathBuf::from(MOVED_DIRECTORY).join("csstest-basic-regular.ttf"),
-                &support_path("csstest-basic-regular.ttf"),
-            );
-
-            let mut csstest_basic = FontTemplates::default();
-            proxy.add_face(&mut csstest_basic, "csstest-basic-regular");
-
-            let mut fallback = FontTemplates::default();
-            proxy.add_face(&mut fallback, "csstest-basic-regular");
-
-            {
-                let mut families = proxy.families.lock();
-                families.insert("CSSTest ASCII".to_owned(), csstest_ascii);
-                families.insert("CSSTest Moved".to_owned(), csstest_moved);
-                families.insert("CSSTest Basic".to_owned(), csstest_basic);
-                families.insert(
-                    fallback_font_families(FallbackFontSelectionOptions::default())[0].to_owned(),
-                    fallback,
-                );
             }
-
-            proxy
-        }
-
-        fn add_face(&self, family: &mut FontTemplates, name: &str) {
-            let path = support_path(&format!("{name}.ttf"));
-            self.add_face_at(family, path.clone(), &path);
-        }
-
-        /// Add a face that is named by `path` and described by the file at `file`.
-        fn add_face_at(&self, family: &mut FontTemplates, path: PathBuf, file: &PathBuf) {
-            let local_font_identifier = local_identifier(&path);
-
-            let bytes = std::fs::read(file).unwrap();
-            let skrifa_font = SkrifaFont::new(Blob::Shared(Arc::new(bytes)), 0).unwrap();
-            let descriptor = FontTemplateDescriptor::from_skrifa_font(&skrifa_font);
-
-            family.add_template(FontTemplate::new(
-                FontIdentifier::Local(local_font_identifier),
-                descriptor,
-                None,
-            ));
         }
     }
 
@@ -350,7 +370,7 @@ mod font_context {
         let font = group
             .find_by_codepoint(&mut context.context, 'a', None, Language::UNKNOWN)
             .unwrap();
-        assert_eq!(&font_face_name(&font.identifier()), "csstest-ascii");
+        assert_eq!(&context.face_name(&font.identifier()), "csstest-ascii");
         assert_eq!(
             context
                 .system_font_service
@@ -363,7 +383,7 @@ mod font_context {
         let font = group
             .find_by_codepoint(&mut context.context, 'a', None, Language::UNKNOWN)
             .unwrap();
-        assert_eq!(&font_face_name(&font.identifier()), "csstest-ascii");
+        assert_eq!(&context.face_name(&font.identifier()), "csstest-ascii");
         assert_eq!(
             context
                 .system_font_service
@@ -376,7 +396,10 @@ mod font_context {
         let font = group
             .find_by_codepoint(&mut context.context, 'á', None, Language::UNKNOWN)
             .unwrap();
-        assert_eq!(&font_face_name(&font.identifier()), "csstest-basic-regular");
+        assert_eq!(
+            &context.face_name(&font.identifier()),
+            "csstest-basic-regular"
+        );
         assert_eq!(
             context
                 .system_font_service
@@ -400,7 +423,7 @@ mod font_context {
             .find_by_codepoint(&mut context.context, 'a', None, Language::UNKNOWN)
             .unwrap();
         assert_eq!(
-            &font_face_name(&font.identifier()),
+            &context.face_name(&font.identifier()),
             "csstest-ascii",
             "a family in the group should be used if there is a matching glyph"
         );
@@ -409,7 +432,7 @@ mod font_context {
             .find_by_codepoint(&mut context.context, 'á', None, Language::UNKNOWN)
             .unwrap();
         assert_eq!(
-            &font_face_name(&font.identifier()),
+            &context.face_name(&font.identifier()),
             "csstest-basic-regular",
             "a fallback font should be used if there is no matching glyph in the group"
         );
@@ -483,6 +506,11 @@ mod font_context {
     /// A process that may not open files makes its system fonts from the bytes that the
     /// system font service sends. The font here is named by a path that does not exist, so
     /// opening the file would fail, and the font service is asked for the bytes once.
+    ///
+    /// Not run on Windows and macOS: their backends ask the operating system for a system font
+    /// by name and never make one from bytes (`PlatformFont::LOCAL_FONTS_FROM_DATA` is false),
+    /// so there is no such path to test there.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     #[test]
     fn test_system_font_is_made_from_the_bytes_the_service_sends() {
         let context = TestContext::new();
@@ -513,7 +541,7 @@ mod font_context {
             unreachable!("The test font is a system font.");
         };
         assert!(
-            !identifier_path(&local_identifier).exists(),
+            !std::path::Path::new(&*local_identifier.path).exists(),
             "the file of the test font must not exist, or the test shows nothing"
         );
 
