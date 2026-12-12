@@ -7992,7 +7992,11 @@ class CGInitStatics(CGThing):
 class CGDescriptor(CGThing):
     def __init__(self, descriptor: Descriptor, config: Configuration, soleDescriptor: bool) -> None:
         CGThing.__init__(self)
+        # What is written for a descriptor depends on the engine (backend.py).
+        self.cgRoot = config.backend.descriptor_root(self, descriptor, config, soleDescriptor)
 
+    def spidermonkey_root(self, descriptor: Descriptor, config: Configuration, soleDescriptor: bool) -> CGThing:
+        """The tree that `SpiderMonkeyBackend` writes for a descriptor; the body is what `__init__` was."""
         assert not descriptor.concrete or not descriptor.interface.isCallback()
 
         reexports = []
@@ -8212,7 +8216,7 @@ class CGDescriptor(CGThing):
             enums=[],
             typedefs=[],
             imports=[
-                "crate::import::module::*",
+                f"{config.backend.import_module}::*",
             ],
             config=config,
         )
@@ -8224,7 +8228,7 @@ class CGDescriptor(CGThing):
             namespace = toBindingNamespace(descriptor.name)
             cgRoot = CGList([CGGeneric(f"pub use self::{namespace}::{{{reexports}}};"), cgRoot], "\n")
 
-        self.cgRoot = cgRoot
+        return cgRoot
 
     def define(self) -> str:
         return self.cgRoot.define()
@@ -8909,6 +8913,8 @@ pub(crate) fn GetConstructorObject(
                     CGGeneric(f"pub(crate) type {ifaceName} = {originalBinding}::{ifaceName}<crate::DomTypeHolder>;")
                 ]
 
+        cgthings += config.backend.concrete_root_things(config, webIDLFile, descriptors, generic)
+
         # And make sure we have the right number of newlines at the end
         curr = CGWrapper(CGList(cgthings, "\n\n"), post="\n\n")
 
@@ -9003,6 +9009,8 @@ class CGBindingRoot(CGThing):
             CGList([CGCallbackInterface(x), CGCallbackFunctionImpl(assert_type(x.interface, IDLInterface))], "\n")
             for x in callbackDescriptors
         )
+
+        cgthings.extend(config.backend.binding_root_things(config, webIDLFile, descriptors))
 
         # And make sure we have the right number of newlines at the end
         curr = CGWrapper(CGList(cgthings, "\n\n"), post="\n\n")
@@ -10084,13 +10092,7 @@ class GlobalGenRoots:
     @staticmethod
     def RegisterBindings(config: Configuration) -> CGThing:
         # TODO - Generate the methods we want
-        code = CGList(
-            [
-                CGRegisterProxyHandlers(config),
-                CGInitAllStatics(config),
-            ],
-            "\n",
-        )
+        code = CGList(config.backend.registration_things(config), "\n")
 
         return CGImports(
             code,
