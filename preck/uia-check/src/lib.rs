@@ -593,4 +593,88 @@ Window "Preck"
         actual.children[1].children[2].value = Some("anything".to_owned());
         assert!(compare(&expected, &actual).is_empty());
     }
+
+    /// The expected tree for the window opened on a port that browsers do not connect to
+    /// (a page of the window's own, issue #291).
+    const FAILED: &str = include_str!("../../shell/uia-expected-tree-failed.txt");
+    /// The expected tree for the window opened on an address of a kind it cannot open: the new
+    /// tab page and the line under the toolbar (issue #291).
+    const LINE: &str = include_str!("../../shell/uia-expected-tree-line.txt");
+
+    #[test]
+    fn the_expected_tree_for_a_page_of_the_windows_own_is_read() {
+        let tree = parse(FAILED).expect("the file parses");
+        assert_eq!(
+            tree.label(),
+            "Window \"This address cannot be opened - Preck\""
+        );
+        let kinds: Vec<_> = tree.children.iter().map(Control::label).collect();
+        assert_eq!(
+            kinds,
+            [
+                "Tab \"Tabs\"",
+                "ToolBar \"Navigation\"",
+                "Group \"Page\"",
+                "Document \"This address cannot be opened\"",
+                "StatusBar \"Status\""
+            ]
+        );
+        // The heading names the tab as well (rule NA5), and the address that failed stays in
+        // the field.
+        assert_eq!(
+            tree.children[0].children[0].label(),
+            "TabItem \"This address cannot be opened\""
+        );
+        assert_eq!(
+            tree.children[1].children[4].value.as_deref(),
+            Some("http://127.0.0.1:25/")
+        );
+        // The page holds its sentences as text and its one button.
+        let page: Vec<_> = tree.children[3]
+            .children
+            .iter()
+            .map(|control| control.kind.as_str())
+            .collect();
+        assert_eq!(page, ["Text", "Text", "Button"]);
+    }
+
+    #[test]
+    fn the_expected_tree_for_the_line_is_read() {
+        let tree = parse(LINE).expect("the file parses");
+        assert_eq!(tree.label(), "Window \"New tab - Preck\"");
+        // The line stands between the toolbar and the page.
+        let kinds: Vec<_> = tree.children.iter().map(Control::label).collect();
+        assert_eq!(
+            kinds,
+            [
+                "Tab \"Tabs\"",
+                "ToolBar \"Navigation\"",
+                "StatusBar \"Message\"",
+                "Group \"Page\"",
+                "StatusBar \"Status\""
+            ]
+        );
+        let line: Vec<_> = tree.children[2]
+            .children
+            .iter()
+            .map(Control::label)
+            .collect();
+        assert_eq!(
+            line,
+            [
+                "Text \"This browser cannot open `ftp` addresses.\"",
+                "Button \"Copy the address\"",
+                "Button \"Close this message\""
+            ]
+        );
+    }
+
+    #[test]
+    fn the_plain_window_does_not_have_the_new_parts() {
+        // The window as it opens on about:blank has neither a line nor a page of its own: the
+        // file of issue #120 stays as it was.
+        let plain = parse(include_str!("../../shell/uia-expected-tree.txt")).expect("parses");
+        let all = format!("{plain:?}");
+        assert!(!all.contains("Message") && !all.contains("Document"));
+    }
 }

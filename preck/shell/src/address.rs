@@ -15,6 +15,7 @@ use std::path::Path;
 
 use url::{Host, Url};
 
+use crate::broken::line;
 use crate::strings;
 
 /// Why a typed address could not be used.
@@ -24,6 +25,10 @@ pub enum AddressError {
     Empty,
     /// The text is not an address this window can load.
     NotAnAddress,
+    /// The address is of a kind that the browser cannot open (`ftp`, `mailto`, and the others of
+    /// rule S5 of the address field and NM8 of the broken-site specification): the kind, in small
+    /// letters. The window says so with the sentence of the line under the toolbar.
+    CannotOpen(String),
 }
 
 impl fmt::Display for AddressError {
@@ -31,6 +36,7 @@ impl fmt::Display for AddressError {
         match self {
             AddressError::Empty => f.write_str(strings::NOTHING_TYPED),
             AddressError::NotAnAddress => f.write_str(strings::NOT_AN_ADDRESS),
+            AddressError::CannotOpen(kind) => f.write_str(&line::scheme_sentence(kind)),
         }
     }
 }
@@ -57,6 +63,11 @@ pub fn parse_address(typed: &str) -> Result<Url, AddressError> {
     let typed = typed.trim();
     if typed.is_empty() {
         return Err(AddressError::Empty);
+    }
+    // A kind of address that the browser cannot open has its own sentence, whatever else is
+    // wrong with the text (NM8).
+    if let Some(kind) = line::cannot_open(typed) {
+        return Err(AddressError::CannotOpen(kind));
     }
     if typed.chars().any(char::is_whitespace) {
         return Err(AddressError::NotAnAddress);
@@ -168,7 +179,6 @@ mod tests {
             "hello world",
             "hello",
             "javascript:alert(1)",
-            "ftp://example.org/",
             "example.o_rg",
         ] {
             assert_eq!(
@@ -177,5 +187,34 @@ mod tests {
                 "{typed:?} should be refused"
             );
         }
+    }
+
+    #[test]
+    fn a_kind_of_address_that_the_browser_cannot_open_has_its_own_sentence() {
+        for (typed, kind) in [
+            ("ftp://example.org/", "ftp"),
+            ("ftp://files.example/a.zip", "ftp"),
+            ("mailto:ana@example.org", "mailto"),
+            ("TEL:112", "tel"),
+            ("magnet:?xt=urn:btih:abc", "magnet"),
+            ("steam://run/440", "steam"),
+            ("view-source:https://example.org/", "view-source"),
+        ] {
+            let error = parse_address(typed).expect_err(typed);
+            assert_eq!(error, AddressError::CannotOpen(kind.to_owned()), "{typed}");
+            assert_eq!(
+                error.to_string(),
+                format!("This browser cannot open `{kind}` addresses.")
+            );
+        }
+        // The other refusals keep their own words.
+        assert_eq!(
+            AddressError::NotAnAddress.to_string(),
+            strings::NOT_AN_ADDRESS
+        );
+        assert_eq!(AddressError::Empty.to_string(), strings::NOTHING_TYPED);
+        // An address with a port is not a kind of address.
+        assert!(parse_address("localhost:8080").is_ok());
+        assert!(parse_address("example.org:8443/x").is_ok());
     }
 }

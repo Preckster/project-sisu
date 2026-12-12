@@ -26,6 +26,9 @@
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
+//! * [`notice`] is what the window says when a site does not work: the page for a load that
+//!   failed, the two warnings and the line under the toolbar, as data and rules.
+//! * [`notice_view`] draws them (built with the window).
 //! * [`page`] is what the window knows about the page.
 //! * [`panel`] is what the panel of the site button holds, as data.
 //! * [`shapes`] draws the four shapes of the site button.
@@ -62,6 +65,7 @@ pub mod field;
 pub mod focus;
 pub mod licences;
 pub mod look;
+pub mod notice;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
@@ -81,6 +85,8 @@ pub mod app;
 pub mod bridge;
 #[cfg(feature = "window")]
 pub mod engine;
+#[cfg(feature = "window")]
+pub mod notice_view;
 #[cfg(feature = "window")]
 pub mod page_view;
 #[cfg(feature = "window")]

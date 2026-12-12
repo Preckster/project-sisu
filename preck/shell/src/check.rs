@@ -290,6 +290,7 @@ fn describe(focus: Focus) -> String {
         Focus::Panel(_) => "a control of the site panel".to_owned(),
         Focus::Page => "the page".to_owned(),
         Focus::Stop(_) => "a stop of the window's own page".to_owned(),
+        Focus::Line(_) => "a button of the line under the toolbar".to_owned(),
     }
 }
 
@@ -577,7 +578,15 @@ impl Script {
 
         match self.stage {
             Stage::FirstLoad => {
-                let ready = page.loaded && page.loads > 0 && url.is_some();
+                // The engine's own page for a load that failed is replaced by the window's once
+                // the window has read it, a moment after the load completes (`notice.rs`): the
+                // picture of such a page waits for that.
+                let unread = page.failure.is_none() &&
+                    matches!(
+                        page.title.as_deref(),
+                        Some("Error loading page" | "Certificate error")
+                    );
+                let ready = page.loaded && page.loads > 0 && url.is_some() && !unread;
                 let on_page_one = self.pages.is_none() || at(0);
                 if !(ready && on_page_one) {
                     return None;
@@ -1786,6 +1795,24 @@ mod tests {
         assert_eq!(ask(&mut script, &any, 0, 99), None);
         assert_eq!(
             ask(&mut script, &any, 1, 99),
+            Some(Action::Screenshot(PathBuf::from("a.png")))
+        );
+    }
+
+    #[test]
+    fn the_screenshot_waits_for_the_window_to_read_the_engines_page_for_a_failed_load() {
+        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
+        let mut failed = page("http://127.0.0.1:25/", "Error loading page", true, 1, 3);
+        assert_eq!(ask(&mut script, &failed, 1, 4), None);
+        assert_eq!(ask(&mut script, &failed, 1, 99), None);
+        failed.failure = Some(crate::page::LoadFailure {
+            kind: crate::page::LoadFailureKind::Error,
+            reason: "Request attempted on bad port".to_owned(),
+            address: "http://127.0.0.1:25/".to_owned(),
+        });
+        assert_eq!(ask(&mut script, &failed, 1, 100), None);
+        assert_eq!(
+            ask(&mut script, &failed, 1, 110),
             Some(Action::Screenshot(PathBuf::from("a.png")))
         );
     }

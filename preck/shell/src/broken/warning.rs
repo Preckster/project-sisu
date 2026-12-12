@@ -92,9 +92,7 @@ impl Button {
             Button::More => words::CERT_MORE.to_owned(),
             Button::Report => words::FAIL_REPORT.to_owned(),
             Button::GoOn(host) => words::fill(words::CERT_GO, &[("host", host)]),
-            Button::GoOnWithoutEncryption(host) => {
-                words::fill(words::HTTP_GO, &[("host", host)])
-            },
+            Button::GoOnWithoutEncryption(host) => words::fill(words::HTTP_GO, &[("host", host)]),
         }
     }
 }
@@ -149,9 +147,7 @@ fn reason_sentence(input: &CertificateInput) -> String {
             words::CERT_DATES,
             &[("from", from), ("until", until), ("today", &input.today)],
         ),
-        Reason::Name { names } => {
-            words::fill(words::CERT_NAME, &[("names", &names.join(", "))])
-        },
+        Reason::Name { names } => words::fill(words::CERT_NAME, &[("names", &names.join(", "))]),
         Reason::SelfIssued => words::CERT_SELF.to_owned(),
         Reason::Issuer { issuer } => words::fill(words::CERT_ISSUER, &[("issuer", issuer)]),
         Reason::Other => words::CERT_OTHER.to_owned(),
@@ -204,10 +200,7 @@ pub fn certificate_warning(input: &CertificateInput) -> Warning {
             )));
             items.push(Item::Button(Button::GoOn(host.to_owned())));
         } else {
-            items.push(Item::Line(words::fill(
-                words::CERT_HSTS,
-                &[("host", host)],
-            )));
+            items.push(Item::Line(words::fill(words::CERT_HSTS, &[("host", host)])));
         }
     }
     for item in &items {
@@ -245,9 +238,9 @@ pub fn host_class(host: &str) -> HostClass {
     }
     let parts: Vec<&str> = name.split('.').collect();
     if parts.len() == 4 &&
-        parts
-            .iter()
-            .all(|part| (1..=3).contains(&part.len()) && part.chars().all(|c| c.is_ascii_digit()))
+        parts.iter().all(|part| {
+            (1..=3).contains(&part.len()) && part.chars().all(|c| c.is_ascii_digit())
+        })
     {
         let number = |part: &str| part.parse::<u16>().unwrap_or(u16::MAX);
         let (a, b) = (number(parts[0]), number(parts[1]));
@@ -495,7 +488,8 @@ mod tests {
         let corporate = || Reason::Issuer {
             issuer: "Corporate Filter CA".to_owned(),
         };
-        let table: [(&str, Reason, bool, WindowKind, String, Option<&str>); 7] = [
+        type Row<'a> = (&'a str, Reason, bool, WindowKind, String, Option<&'a str>);
+        let table: [Row; 7] = [
             (
                 "example.org",
                 dates(),
@@ -594,12 +588,8 @@ mod tests {
     /// The whole of the second drawing of section 6.3, which is the warning with "More" open.
     #[test]
     fn the_warning_with_more_open_holds_what_section_6_3_draws() {
-        let warning = certificate_warning(&input(
-            "example.org",
-            dates(),
-            false,
-            WindowKind::Ordinary,
-        ));
+        let warning =
+            certificate_warning(&input("example.org", dates(), false, WindowKind::Ordinary));
         assert_eq!(
             warning.items,
             [
@@ -676,7 +666,8 @@ mod tests {
                                     // "More", never there when closed, and never there for a site
                                     // of NC4, in the list of buttons or among the items (NC3,
                                     // NC4).
-                                    let goes_on = |button: &Button| matches!(button, Button::GoOn(_));
+                                    let goes_on =
+                                        |button: &Button| matches!(button, Button::GoOn(_));
                                     let there = warning.buttons.iter().any(goes_on);
                                     assert_eq!(there, open && !always);
                                     if there {
@@ -704,10 +695,14 @@ mod tests {
                                     // not say that the site is dangerous (NC1).
                                     assert!(!warning.heading.to_lowercase().contains("danger"));
                                     // The engine's words are under "More" and nowhere else.
-                                    let in_items = warning.items.iter().any(|item| matches!(
-                                        item, Item::Line(line) if line.contains("Expired")));
+                                    let in_items = warning.items.iter().any(|item| {
+                                        matches!(
+                                        item, Item::Line(line) if line.contains("Expired"))
+                                    });
                                     assert_eq!(in_items, open && said.is_some());
-                                    assert!(warning.lines.iter().all(|line| !line.contains("Expired")));
+                                    assert!(
+                                        warning.lines.iter().all(|line| !line.contains("Expired"))
+                                    );
                                 }
                             }
                         }
@@ -752,22 +747,63 @@ mod tests {
     fn the_hosts_that_are_never_asked_about() {
         use HostClass::{LocalNetwork as N, Public as P, ThisComputer as C};
         let table = [
-            ("localhost", C), ("LOCALHOST", C), ("localhost.", C), ("app.localhost", C),
-            ("127.0.0.1", C), ("127.255.255.254", C), ("[::1]", C),
-            ("10.0.0.5", N), ("10.255.255.255", N), ("172.16.0.1", N), ("172.31.255.255", N),
-            ("192.168.0.1", N), ("192.168.255.255", N), ("169.254.10.2", N),
-            ("[fc00::1]", N), ("[FD00::1]", N), ("[fe80::1]", N), ("[febf::1]", N),
-            ("printer", N), ("Printer", N), ("nas.local", N), ("nas.local.", N),
-            ("router.home.arpa", N), ("build.internal", N), ("site.test", N),
-            ("9.255.255.255", P), ("11.0.0.1", P), ("126.0.0.1", P), ("128.0.0.1", P),
-            ("172.15.255.255", P), ("172.32.0.1", P), ("192.167.1.1", P), ("192.169.1.1", P),
-            ("169.253.1.1", P), ("169.255.1.1", P), ("203.0.113.7", P), ("[2001:db8::1]", P),
-            ("[fec0::1]", P), ("[fb00::1]", P), ("[fd::1]", P), ("example.org", P),
-            ("localhost.example.org", P), ("local.example", P), ("site.contest", P),
-            ("home.arpa.example", P), ("example.dev", P), ("ns.example.arpa", P),
-            ("a.localhost.example.org", P), ("www.test.example.org", P),
-            ("10.1.2.3.example.org", P), ("0.0.0.0", P), ("100.64.0.1", P), ("170.254.1.1", P),
-            ("173.16.0.1", P), ("193.168.1.1", P), ("198.168.1.1", P), ("[fe7f::1]", P),
+            ("localhost", C),
+            ("LOCALHOST", C),
+            ("localhost.", C),
+            ("app.localhost", C),
+            ("127.0.0.1", C),
+            ("127.255.255.254", C),
+            ("[::1]", C),
+            ("10.0.0.5", N),
+            ("10.255.255.255", N),
+            ("172.16.0.1", N),
+            ("172.31.255.255", N),
+            ("192.168.0.1", N),
+            ("192.168.255.255", N),
+            ("169.254.10.2", N),
+            ("[fc00::1]", N),
+            ("[FD00::1]", N),
+            ("[fe80::1]", N),
+            ("[febf::1]", N),
+            ("printer", N),
+            ("Printer", N),
+            ("nas.local", N),
+            ("nas.local.", N),
+            ("router.home.arpa", N),
+            ("build.internal", N),
+            ("site.test", N),
+            ("9.255.255.255", P),
+            ("11.0.0.1", P),
+            ("126.0.0.1", P),
+            ("128.0.0.1", P),
+            ("172.15.255.255", P),
+            ("172.32.0.1", P),
+            ("192.167.1.1", P),
+            ("192.169.1.1", P),
+            ("169.253.1.1", P),
+            ("169.255.1.1", P),
+            ("203.0.113.7", P),
+            ("[2001:db8::1]", P),
+            ("[fec0::1]", P),
+            ("[fb00::1]", P),
+            ("[fd::1]", P),
+            ("example.org", P),
+            ("localhost.example.org", P),
+            ("local.example", P),
+            ("site.contest", P),
+            ("home.arpa.example", P),
+            ("example.dev", P),
+            ("ns.example.arpa", P),
+            ("a.localhost.example.org", P),
+            ("www.test.example.org", P),
+            ("10.1.2.3.example.org", P),
+            ("0.0.0.0", P),
+            ("100.64.0.1", P),
+            ("170.254.1.1", P),
+            ("173.16.0.1", P),
+            ("193.168.1.1", P),
+            ("198.168.1.1", P),
+            ("[fe7f::1]", P),
             ("[fd0::1]", P),
         ];
         assert_eq!(table.len(), 58);
@@ -845,7 +881,14 @@ mod tests {
     /// local network. Those arrive as `http:` addresses.
     #[test]
     fn a_numeric_address_or_a_local_host_is_never_a_bare_name() {
-        for host in ["localhost", "192.168.1.1", "203.0.113.7", "printer", "[::1]", "nas.local"] {
+        for host in [
+            "localhost",
+            "192.168.1.1",
+            "203.0.113.7",
+            "printer",
+            "[::1]",
+            "nas.local",
+        ] {
             for https_only in [false, true] {
                 let navigation = Navigation {
                     asked: Asked::Bare,
@@ -866,11 +909,28 @@ mod tests {
     #[test]
     fn every_navigation_ends_as_the_rules_say() {
         let hosts = [
-            "example.org", "www.example.org", "example.net", "localhost", "127.0.0.1",
-            "10.0.0.5", "192.168.1.1", "printer", "nas.local", "203.0.113.7", "bank.example",
-            "[2001:db8::1]", "[fe80::1]", "172.31.0.1", "172.32.0.1",
+            "example.org",
+            "www.example.org",
+            "example.net",
+            "localhost",
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.1",
+            "printer",
+            "nas.local",
+            "203.0.113.7",
+            "bank.example",
+            "[2001:db8::1]",
+            "[fe80::1]",
+            "172.31.0.1",
+            "172.32.0.1",
         ];
-        let sets: [&[&str]; 4] = [&[], &["example.org"], &["example.net", "www.example.org"], &["bank.example", "203.0.113.7", "printer"]];
+        let sets: [&[&str]; 4] = [
+            &[],
+            &["example.org"],
+            &["example.net", "www.example.org"],
+            &["bank.example", "203.0.113.7", "printer"],
+        ];
         let mut worked = 0;
         for asked in [Asked::Bare, Asked::Https, Asked::Http] {
             for host in hosts {
@@ -884,7 +944,10 @@ mod tests {
                                         host: host.to_owned(),
                                         https_only,
                                         met,
-                                        agreed: agreed.iter().map(|host| (*host).to_owned()).collect(),
+                                        agreed: agreed
+                                            .iter()
+                                            .map(|host| (*host).to_owned())
+                                            .collect(),
                                         always_encrypted: always,
                                         window,
                                     };
@@ -894,7 +957,8 @@ mod tests {
                                         assert!(
                                             host_class(host) != HostClass::Public ||
                                                 host.starts_with('[') ||
-                                                host.chars().all(|c| c.is_ascii_digit() || c == '.')
+                                                host.chars()
+                                                    .all(|c| c.is_ascii_digit() || c == '.')
                                         );
                                         continue;
                                     };
@@ -906,20 +970,33 @@ mod tests {
                                     // Whether the browser opens it without asking and without a try.
                                     let plain_at_once = !must_encrypt &&
                                         (agreed_here ||
-                                            (asked == Asked::Http && (!https_only || !public)));
+                                            (asked == Asked::Http &&
+                                                (!https_only || !public)));
                                     let expected = if plain_at_once {
                                         (Ends::LoadedWithoutEncryption, false)
                                     } else {
                                         let result = match (met, asked, must_encrypt) {
                                             (Met::Answer, _, _) => Ends::LoadedWithEncryption,
                                             (Met::BadCertificate, Asked::Bare, _) |
-                                            (Met::BadCertificate, Asked::Https, _) => Ends::CertificateWarning,
-                                            (Met::BadCertificate, Asked::Http, true) => Ends::CertificateWarning,
+                                            (Met::BadCertificate, Asked::Https, _) => {
+                                                Ends::CertificateWarning
+                                            },
+                                            (Met::BadCertificate, Asked::Http, true) => {
+                                                Ends::CertificateWarning
+                                            },
                                             (Met::NoAnswer, _, true) => Ends::CouldNotBeLoaded,
-                                            (Met::BadCertificate, Asked::Http, false) => Ends::Ask(Why::Setting),
-                                            (Met::NoAnswer, Asked::Bare, false) => Ends::Ask(Why::Typed),
-                                            (Met::NoAnswer, Asked::Http, false) => Ends::Ask(Why::Setting),
-                                            (Met::NoAnswer, Asked::Https, false) => Ends::CouldNotBeLoaded,
+                                            (Met::BadCertificate, Asked::Http, false) => {
+                                                Ends::Ask(Why::Setting)
+                                            },
+                                            (Met::NoAnswer, Asked::Bare, false) => {
+                                                Ends::Ask(Why::Typed)
+                                            },
+                                            (Met::NoAnswer, Asked::Http, false) => {
+                                                Ends::Ask(Why::Setting)
+                                            },
+                                            (Met::NoAnswer, Asked::Https, false) => {
+                                                Ends::CouldNotBeLoaded
+                                            },
                                         };
                                         (result, true)
                                     };
@@ -932,7 +1009,10 @@ mod tests {
                                     // always to be reached with encryption, and nothing reaches it
                                     // without encryption.
                                     if always {
-                                        assert!(!matches!(decision.result, Ends::Ask(_)), "{navigation:?}");
+                                        assert!(
+                                            !matches!(decision.result, Ends::Ask(_)),
+                                            "{navigation:?}"
+                                        );
                                         assert_ne!(decision.result, Ends::LoadedWithoutEncryption);
                                         assert!(decision.tried);
                                     }
@@ -961,8 +1041,16 @@ mod tests {
     /// The two drawings of section 7.4.
     #[test]
     fn the_page_that_asks_holds_what_section_7_4_draws() {
-        let typed = ask_page("example.org", Why::Typed, Met::NoAnswer, WindowKind::Ordinary);
-        assert_eq!(typed.heading, "example.org could not be reached with encryption");
+        let typed = ask_page(
+            "example.org",
+            Why::Typed,
+            Met::NoAnswer,
+            WindowKind::Ordinary,
+        );
+        assert_eq!(
+            typed.heading,
+            "example.org could not be reached with encryption"
+        );
         assert_eq!(
             typed.lines,
             [

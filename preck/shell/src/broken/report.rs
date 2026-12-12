@@ -19,6 +19,11 @@ use url::Url;
 use super::memory::WindowKind;
 use crate::strings::broken as words;
 
+/// Whether the report page exists. It is the second pull request of issue #291, so until it does
+/// the window offers no "Report this site" button, and no sentence that introduces one: a
+/// button that opened nothing would be a promise that is not kept (NV3).
+pub const REPORT_PAGE_EXISTS: bool = false;
+
 /// The host of the public form, the list and the private form. They are on one host, with
 /// encryption, and are constants of the build: not settings, and a page cannot change them (NW2).
 pub const FORM_HOST: &str = "github.com";
@@ -361,9 +366,7 @@ fn address_end(text: &str, start: usize) -> Option<usize> {
     for scheme in ["data:", "blob:"] {
         if lower.starts_with(scheme) {
             let after = &rest[scheme.len()..];
-            let length = after
-                .find(char::is_whitespace)
-                .unwrap_or(after.len());
+            let length = after.find(char::is_whitespace).unwrap_or(after.len());
             if length > 0 {
                 return Some(start + scheme.len() + length);
             }
@@ -532,7 +535,10 @@ pub fn build(facts: &Facts, choices: &Choices) -> String {
         let count = if facts.blocked.len() == 1 {
             words::RW_REQUESTS_ONE.to_owned()
         } else {
-            words::fill(words::RW_REQUESTS, &[("n", &facts.blocked.len().to_string())])
+            words::fill(
+                words::RW_REQUESTS,
+                &[("n", &facts.blocked.len().to_string())],
+            )
         };
         lines.push(words::fill(words::RT_BLOCKED, &[("count", &count)]));
         for address in different.iter().take(BLOCKED_LIMIT) {
@@ -595,7 +601,10 @@ mod tests {
     /// The first report of section 9.4: nothing chosen and nothing ticked, so six lines.
     #[test]
     fn a_report_with_nothing_chosen_has_six_lines() {
-        let facts = privacy_first(site("www.example.org", "https://www.example.org/guide/start"));
+        let facts = privacy_first(site(
+            "www.example.org",
+            "https://www.example.org/guide/start",
+        ));
         let report = build(&facts, &Choices::default());
         assert_eq!(
             report,
@@ -765,21 +774,57 @@ mod tests {
     #[test]
     fn addresses_are_shortened_as_section_9_5_shows() {
         let table = [
-            ("https://www.example.org/guide/start", "https://www.example.org/guide/start"),
-            ("https://www.example.org/search?q=my+illness", "https://www.example.org/search"),
-            ("https://www.example.org/account#orders", "https://www.example.org/account"),
-            ("https://ana:pw@www.example.org/", "https://www.example.org/"),
-            ("https://www.example.org/reset/8f3a9c?token=abc", "https://www.example.org/reset/8f3a9c"),
-            ("http://ana:pw@192.168.1.1:8080/admin?page=2#top", "http://192.168.1.1:8080/admin"),
-            ("wss://ana:pw@live.tracker.example/socket?id=77#x", "wss://live.tracker.example/socket"),
-            ("ftp://ana:pw@files.example/a.zip?x=1", "ftp://files.example/a.zip"),
-            ("file:///home/ana/page.html?x=1#y", "file:///home/ana/page.html"),
+            (
+                "https://www.example.org/guide/start",
+                "https://www.example.org/guide/start",
+            ),
+            (
+                "https://www.example.org/search?q=my+illness",
+                "https://www.example.org/search",
+            ),
+            (
+                "https://www.example.org/account#orders",
+                "https://www.example.org/account",
+            ),
+            (
+                "https://ana:pw@www.example.org/",
+                "https://www.example.org/",
+            ),
+            (
+                "https://www.example.org/reset/8f3a9c?token=abc",
+                "https://www.example.org/reset/8f3a9c",
+            ),
+            (
+                "http://ana:pw@192.168.1.1:8080/admin?page=2#top",
+                "http://192.168.1.1:8080/admin",
+            ),
+            (
+                "wss://ana:pw@live.tracker.example/socket?id=77#x",
+                "wss://live.tracker.example/socket",
+            ),
+            (
+                "ftp://ana:pw@files.example/a.zip?x=1",
+                "ftp://files.example/a.zip",
+            ),
+            (
+                "file:///home/ana/page.html?x=1#y",
+                "file:///home/ana/page.html",
+            ),
             ("data:text/html,<p>hello</p>", "data:…"),
             ("blob:https://www.example.org/1f0c", "blob:…"),
             ("not an address", "(an address that could not be read)"),
-            ("https://www.example.org/?session=abc", "https://www.example.org/"),
-            ("https://www.example.org:8443/a/?b=1#c", "https://www.example.org:8443/a/"),
-            ("ws://ana:pw@live.tracker.example/socket", "ws://live.tracker.example/socket"),
+            (
+                "https://www.example.org/?session=abc",
+                "https://www.example.org/",
+            ),
+            (
+                "https://www.example.org:8443/a/?b=1#c",
+                "https://www.example.org:8443/a/",
+            ),
+            (
+                "ws://ana:pw@live.tracker.example/socket",
+                "ws://live.tracker.example/socket",
+            ),
         ];
         for (address, short) in table {
             assert_eq!(shorten(address), short, "{address}");
@@ -790,7 +835,9 @@ mod tests {
     fn an_address_in_the_engines_words_is_shortened_and_the_rest_is_as_it_was_said() {
         assert_eq!(engine_words("Decompression error"), "Decompression error");
         assert_eq!(
-            engine_words("error sending request for url https://ana:pw@a.example/x?token=1#top (connect)"),
+            engine_words(
+                "error sending request for url https://ana:pw@a.example/x?token=1#top (connect)"
+            ),
             "error sending request for url https://a.example/x (connect)"
         );
         assert_eq!(
@@ -807,11 +854,17 @@ mod tests {
     #[test]
     fn what_is_written_becomes_one_line() {
         assert_eq!(tidy("a\nb\r\nc\td"), "a b c d");
-        assert_eq!(tidy("a\u{2028}b\u{2029}c\u{0}d\u{7f}e\u{85}f"), "a b c d e f");
+        assert_eq!(
+            tidy("a\u{2028}b\u{2029}c\u{0}d\u{7f}e\u{85}f"),
+            "a b c d e f"
+        );
         assert_eq!(tidy("a    b"), "a b");
         assert_eq!(tidy("  a  "), "a");
         // Characters that cannot be seen, and the ones that turn the direction of the text.
-        assert_eq!(tidy("a\u{200b}b\u{202e}c\u{200f}d\u{feff}e\u{00ad}f\u{2066}g"), "abcdefg");
+        assert_eq!(
+            tidy("a\u{200b}b\u{202e}c\u{200f}d\u{feff}e\u{00ad}f\u{2066}g"),
+            "abcdefg"
+        );
         // The two joiners stay, and so do a letter with its accent and a picture.
         assert_eq!(tidy("a\u{200d}b\u{200c}c"), "a\u{200d}b\u{200c}c");
         assert_eq!(tidy("e\u{301} 😀"), "e\u{301} 😀");
@@ -823,9 +876,10 @@ mod tests {
         };
         let report = build(&facts, &choices);
         assert_eq!(report.lines().count(), 7);
-        assert!(report.contains(
-            "Description: x Protection: nothing at all Blocking on this site: off\n"
-        ));
+        assert!(
+            report
+                .contains("Description: x Protection: nothing at all Blocking on this site: off\n")
+        );
     }
 
     #[test]
@@ -838,7 +892,9 @@ mod tests {
         assert_eq!(tidy(&spaced), "a".repeat(999));
 
         let mut facts = site("example.org", "https://example.org/");
-        facts.blocked = (0..250).map(|n| format!("https://t.example/{n}?x=1")).collect();
+        facts.blocked = (0..250)
+            .map(|n| format!("https://t.example/{n}?x=1"))
+            .collect();
         let choices = Choices {
             ticks: vec![Tick::Blocked],
             ..Choices::default()
@@ -846,7 +902,10 @@ mod tests {
         let report = build(&facts, &choices);
         assert!(report.contains("Blocked on this page: 250 requests\n"));
         assert_eq!(
-            report.lines().filter(|line| line.starts_with("  https://t.example/")).count(),
+            report
+                .lines()
+                .filter(|line| line.starts_with("  https://t.example/"))
+                .count(),
             200
         );
         assert!(report.ends_with("  and 50 more that are not listed"));
@@ -857,9 +916,13 @@ mod tests {
 
     #[test]
     fn nothing_after_a_question_mark_or_a_hash_and_no_user_name_is_ever_in_a_report() {
-        let mut facts = site("example.org", "https://u:secret@example.org/a?key=SECRET1#SECRET2");
+        let mut facts = site(
+            "example.org",
+            "https://u:secret@example.org/a?key=SECRET1#SECRET2",
+        );
         facts.blocked = vec!["https://t.example/p?visitor=SECRET3#SECRET4".to_owned()];
-        facts.engine_said = Some("failed: https://u:secret@x.example/q?k=SECRET5#SECRET6".to_owned());
+        facts.engine_said =
+            Some("failed: https://u:secret@x.example/q?k=SECRET5#SECRET6".to_owned());
         facts.shown = None;
         let choices = Choices {
             ticks: Tick::ALL.to_vec(),
@@ -891,7 +954,10 @@ mod tests {
             assert_eq!(url.query(), None, "{address}");
             assert_eq!(url.fragment(), None, "{address}");
         }
-        assert_eq!(form_address("A site does not work\nSite: example.org"), FORM);
+        assert_eq!(
+            form_address("A site does not work\nSite: example.org"),
+            FORM
+        );
         assert_eq!(form_address(""), FORM);
     }
 

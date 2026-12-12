@@ -1,0 +1,31 @@
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
+# window as it opens on `ftp://files.example/a.zip`: an address of a kind that the browser cannot
+# open (rule NM8 of docs/design/ux/broken-site.md). The tab had no page, so the window shows the
+# new tab page, named "New tab - Preck", and the line under the toolbar says so: a status named
+# "Message" that holds its sentence and its two buttons, between the toolbar and the page. The
+# keyboard is in the address field, not in the line (rule NK6); the step checks that with
+# `expect-focused`. Nothing is loaded: the engine's blank page is behind the new tab page.
+#
+# The step "Read the window through UI Automation" of `Windows build and test` compares this file
+# with the running preck-shell.exe in the same way as with uia-expected-tree.txt (see there for
+# the form of a line), and fails, naming the control, if one differs (docs/checks.md, "The
+# window's tree on Windows").
+#
+# Change this file in the same pull request as a change to the words of the line
+# (preck/shell/src/strings/broken.rs) or to how the window describes it
+# (preck/shell/src/access.rs).
+Window "New tab - Preck"
+  Tab "Tabs"
+    TabItem "New tab"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address"
+  StatusBar "Message"
+    Text "This browser cannot open `ftp` addresses."
+    Button "Copy the address"
+    Button "Close this message"
+  Group "Page"
+  StatusBar "Status"

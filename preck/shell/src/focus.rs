@@ -49,6 +49,10 @@ pub enum Focus {
     /// have no engine page behind them to take the keyboard, so their stops stand where the
     /// page stands in the order.
     Stop(usize),
+    /// A button of the line under the toolbar (`notice.rs`), by its place in the line: between
+    /// the address field and the page in the order of Tab (rule NK6 of
+    /// `docs/design/ux/broken-site.md`). The line never takes the keyboard when it appears.
+    Line(usize),
 }
 
 impl Focus {
@@ -72,6 +76,7 @@ impl Focus {
                     .map(Focus::Button),
             )
             .chain([Focus::Site, Focus::Address])
+            .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
             } else {
@@ -96,6 +101,9 @@ impl Focus {
                 .copied()
                 .unwrap_or(Focus::Address),
             Focus::Button(_) | Focus::Site | Focus::Address | Focus::Stop(_) => Focus::Address,
+            // The line has gone (it was closed, or the tab shows another document): the keyboard
+            // is in the page (rule NK5), where a button that is gone cannot keep it.
+            Focus::Line(_) => Focus::Page,
             // The panel has changed under the keyboard: it goes back to the heading, and if the
             // panel has gone, to the site button (rule SK3).
             Focus::Heading | Focus::Panel(_) if state.panel.is_some() => Focus::Heading,
@@ -175,10 +183,18 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
     match command {
         Command::NextControl => Some(here.next(state)),
         Command::PreviousControl => Some(here.previous(state)),
-        Command::SwitchPane => Some(match here.switched() {
-            // On one of the window's own pages the keyboard goes to its first stop.
-            Focus::Page if state.page_stops > 0 => Focus::Stop(0),
-            there => there,
+        Command::SwitchPane => Some(match here {
+            // With a line shown, F6 goes toolbar, line, page (rule NK6).
+            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address
+                if state.line.is_some() =>
+            {
+                Focus::Line(0)
+            },
+            _ => match here.switched() {
+                // On one of the window's own pages the keyboard goes to its first stop.
+                Focus::Page if state.page_stops > 0 => Focus::Stop(0),
+                there => there,
+            },
         }),
         Command::FocusAddress => Some(Focus::Address),
         Command::Back |
@@ -573,5 +589,147 @@ mod tests {
             Focus::order(&state),
             [Focus::Tab(0), Focus::Site, Focus::Address, Focus::Page]
         );
+    }
+
+    /// The line for a kind of address, which has two buttons, or the plain line, which has one.
+    fn with_line(buttons: &[crate::broken::line::Button]) -> State {
+        State {
+            line: Some(crate::notice::Row {
+                sentence: "This browser cannot open `ftp` addresses.".to_owned(),
+                buttons: buttons.to_vec(),
+                copied: false,
+            }),
+            ..state()
+        }
+    }
+
+    const BOTH: [crate::broken::line::Button; 2] = [
+        crate::broken::line::Button::Copy,
+        crate::broken::line::Button::Close,
+    ];
+
+    #[test]
+    fn the_buttons_of_the_line_stand_after_the_address_field_and_before_the_page() {
+        // Rule NK6: after the last control of the toolbar and before the page.
+        let state = with_line(&BOTH);
+        assert_eq!(
+            Focus::order(&state),
+            [
+                Focus::Tab(0),
+                Focus::Button(Command::Back),
+                Focus::Button(Command::Forward),
+                Focus::Button(Command::Reload),
+                Focus::Site,
+                Focus::Address,
+                Focus::Line(0),
+                Focus::Line(1),
+                Focus::Page,
+            ]
+        );
+        // Runs 1 and 2 of section 12.3: from the address field, Tab, Tab is the second button
+        // of the line and then the page.
+        let mut state = state;
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Line(0));
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Line(1));
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+        // Run 33: Shift+Tab goes back the same way.
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Line(1));
+        key(&mut state, press(true, Key::Tab));
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Address);
+    }
+
+    #[test]
+    fn the_line_with_one_button_has_one_stop() {
+        let state = with_line(&[crate::broken::line::Button::Close]);
+        assert!(Focus::order(&state).contains(&Focus::Line(0)));
+        assert!(!Focus::order(&state).contains(&Focus::Line(1)));
+    }
+
+    #[test]
+    fn the_line_does_not_take_the_keyboard_when_it_appears() {
+        // The keyboard is where it was, whatever the line does (rule NK6).
+        for here in [Focus::Page, Focus::Address, Focus::Button(Command::Reload)] {
+            let mut state = with_line(&BOTH);
+            state.focus = here;
+            assert_eq!(state.focus.settled(&state), here);
+        }
+    }
+
+    #[test]
+    fn f6_goes_from_the_toolbar_to_the_line_and_from_the_line_to_the_page() {
+        let mut state = with_line(&BOTH);
+        state.focus = Focus::Button(Command::Reload);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Line(0));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Line(0));
+        // From the second button of the line it goes to the page too.
+        state.focus = Focus::Line(1);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn f6_is_as_it_was_where_no_line_is_shown() {
+        let mut state = state();
+        for here in Focus::order(&state) {
+            if here.is_interface() {
+                state.focus = here;
+                key(&mut state, press(false, Key::F6));
+                assert_eq!(state.focus, Focus::Page, "from {here:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_closed_gives_the_keyboard_to_the_page() {
+        // Rule NK5: a button that is gone cannot keep it.
+        let mut state = with_line(&BOTH);
+        state.focus = Focus::Line(1);
+        state.line = None;
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+        // The line has one button now: the second is gone.
+        let mut state = with_line(&[crate::broken::line::Button::Close]);
+        state.focus = Focus::Line(1);
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+    }
+
+    #[test]
+    fn the_line_comes_before_the_stops_of_a_page_of_the_window() {
+        let mut state = State {
+            page_stops: 2,
+            ..with_line(&BOTH)
+        };
+        let order = Focus::order(&state);
+        let after_address = order
+            .iter()
+            .position(|focus| *focus == Focus::Address)
+            .expect("the address field");
+        assert_eq!(
+            order[after_address + 1..],
+            [
+                Focus::Line(0),
+                Focus::Line(1),
+                Focus::Stop(0),
+                Focus::Stop(1)
+            ]
+        );
+        state.focus = Focus::Line(1);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Stop(0));
+        // F6 from the line goes to the first stop of the page.
+        state.focus = Focus::Line(0);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Stop(0));
     }
 }

@@ -43,6 +43,9 @@ pub const NO_TITLE: &str = "New tab";
 pub const LOADING: &str = "Loading...";
 pub const PAGE: &str = "Page";
 pub const STATUS: &str = "Status";
+/// The name of the line under the toolbar, which is a status of its own: the other is the panel
+/// over the page's corner.
+pub const LINE_REGION: &str = "Message";
 pub const TAB: &str = "Tab";
 /// The names of the groups the controls are in, for whatever reads the interface to a person.
 pub const TABS: &str = "Tabs";

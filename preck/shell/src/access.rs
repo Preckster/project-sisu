@@ -51,6 +51,7 @@ use accesskit::{
 use crate::commands::Command;
 use crate::field::{self, Caret};
 use crate::focus::Focus;
+use crate::notice::{Row as LineRow, Screen};
 use crate::panel::{Control, Panel, Row, View};
 use crate::site_button::Button;
 use crate::strings::{self, Control as Kind};
@@ -78,6 +79,21 @@ pub const PAGE_HOLDER: NodeId = NodeId(31);
 pub const PAGE_GRAFT: NodeId = NodeId(32);
 pub const STATUS: NodeId = NodeId(40);
 pub const STATUS_TEXT: NodeId = NodeId(41);
+/// The line under the toolbar (`notice.rs`): a status that holds its sentence, its buttons and,
+/// after "Copy the address" was pressed, "Copied." (rule NA3 of `docs/design/ux/broken-site.md`).
+pub const LINE: NodeId = NodeId(60);
+pub const LINE_TEXT: NodeId = NodeId(61);
+pub const LINE_COPIED: NodeId = NodeId(62);
+/// The page of ours for a failed load, a certificate warning or the page that asks: a document
+/// named by its heading (rules NA2 and NA5).
+pub const OURS: NodeId = NodeId(70);
+/// The buttons of the line, `LINE_BUTTON + the number of the button`.
+const LINE_BUTTON: u64 = 100_000;
+/// The buttons of the page of ours, `OURS_BUTTON + the number of the button`.
+const OURS_BUTTON: u64 = 200_000;
+/// The sentences of the page of ours and what stands under its buttons, in the order they are
+/// drawn: `OURS_TEXT + the number of the text`.
+const OURS_TEXT: u64 = 300_000;
 /// The panel of the site button, and the heading in it that has the keyboard when it opens (rules
 /// SA4 and SK1).
 pub const PANEL: NodeId = NodeId(50);
@@ -108,9 +124,36 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Site => SITE_BUTTON,
         Focus::Address => ADDRESS,
         Focus::Page | Focus::Stop(_) => PAGE,
+        Focus::Line(index) => line_button_node(index),
         Focus::Heading => PANEL_HEADING,
         Focus::Panel(control) => control_node(control),
     }
+}
+
+/// The node of the button of the line with this number.
+pub fn line_button_node(index: usize) -> NodeId {
+    NodeId(LINE_BUTTON + index as u64)
+}
+
+/// The node of the button of the page of ours with this number.
+pub fn ours_button_node(index: usize) -> NodeId {
+    NodeId(OURS_BUTTON + index as u64)
+}
+
+/// The number of the button of the line that a node stands for, if it is one.
+pub fn line_button_of(node: NodeId) -> Option<usize> {
+    let index = node.0.checked_sub(LINE_BUTTON)?;
+    (index < OURS_BUTTON - LINE_BUTTON)
+        .then(|| usize::try_from(index).ok())
+        .flatten()
+}
+
+/// The number of the button of the page of ours that a node stands for, if it is one.
+pub fn ours_button_of(node: NodeId) -> Option<usize> {
+    let index = node.0.checked_sub(OURS_BUTTON)?;
+    (index < OURS_TEXT - OURS_BUTTON)
+        .then(|| usize::try_from(index).ok())
+        .flatten()
 }
 
 /// The node of a control of the panel.
@@ -163,6 +206,12 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if let Some(control) = control_of(node) {
         return Some(Focus::Panel(control));
+    }
+    if let Some(index) = line_button_of(node) {
+        return Some(Focus::Line(index));
+    }
+    if let Some(index) = ours_button_of(node) {
+        return Some(Focus::Stop(index));
     }
     if let Some(command) = command_of(node) {
         return Some(Focus::Button(command));
@@ -223,6 +272,12 @@ pub enum Part {
     Panel,
     PanelHeading,
     PanelControl(Control),
+    /// The line under the toolbar, and its button with this number.
+    Line,
+    LineButton(usize),
+    /// The page of ours for a failed load, and its button with this number.
+    Ours,
+    OursButton(usize),
 }
 
 /// Where the parts are, in Iced's logical pixels from the top left of the window's content.
@@ -280,6 +335,11 @@ pub struct State {
     pub panel: Option<Panel>,
     /// What the panel over the page says, if it is shown.
     pub status: Option<String>,
+    /// The line under the toolbar, if one is shown (`notice.rs`).
+    pub line: Option<LineRow>,
+    /// The page of ours that stands in the place of the engine's page for a load that failed, if
+    /// one is shown (`notice.rs`). Its buttons are the stops of the page.
+    pub ours: Option<Screen>,
     /// How many stops the page has when it is one of the window's own pages (`start_page.rs`):
     /// the keyboard goes through them where it goes through the page. None on a page of the web.
     pub page_stops: usize,
@@ -342,7 +402,17 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if layout.scale != 1.0 {
         window.set_transform(Affine::scale(layout.scale));
     }
-    let mut window_children = vec![TAB_LIST, TOOLBAR, PAGE, STATUS];
+    let mut window_children = vec![TAB_LIST, TOOLBAR];
+    // The line stands between the toolbar and the page, and the page of ours is the page's
+    // neighbour, where the engine's page is hidden (rule NA2 of the broken-site specification).
+    if state.line.is_some() {
+        window_children.push(LINE);
+    }
+    window_children.push(PAGE);
+    if state.ours.is_some() {
+        window_children.push(OURS);
+    }
+    window_children.push(STATUS);
     if state.panel.is_some() {
         window_children.push(PANEL);
     }
@@ -499,6 +569,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if let Some(panel) = &state.panel {
         panel_nodes(panel, layout, &mut nodes);
     }
+    notice_nodes(state, layout, &mut nodes);
 
     TreeUpdate {
         nodes,
@@ -643,11 +714,106 @@ fn panel_nodes(panel: &Panel, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) 
     nodes.push((PANEL, dialog));
 }
 
+/// The nodes of the line under the toolbar and of the page of ours, when the window shows them
+/// (rules NA1 to NA3 and NA5 of `docs/design/ux/broken-site.md`).
+///
+/// The line is a status, a polite live region: a screen reader says its sentence when it
+/// appears, and the keyboard does not move. Its buttons are named by their words, and "Close" by
+/// the longer name that says what it closes. The page of ours is a document named by its
+/// heading, whose description is its sentences; its sentences are also text inside it, so that
+/// a person who reads the page rather than tabbing through it finds them, and its buttons are
+/// buttons. "Details" and "More" say whether they are open.
+fn notice_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    if let Some(row) = &state.line {
+        let mut line = Node::new(Role::Status);
+        line.set_label(strings::LINE_REGION);
+        line.set_live(Live::Polite);
+        set_bounds(&mut line, layout, Part::Line);
+        let mut children = vec![LINE_TEXT];
+        let mut text = Node::new(Role::Label);
+        text.set_value(row.sentence.clone());
+        set_bounds(&mut text, layout, Part::Line);
+        nodes.push((LINE_TEXT, text));
+        for (index, button) in row.buttons.iter().enumerate() {
+            let id = line_button_node(index);
+            let mut node = Node::new(Role::Button);
+            node.set_label(button.name());
+            node.add_action(Action::Click);
+            node.add_action(Action::Focus);
+            set_bounds(&mut node, layout, Part::LineButton(index));
+            nodes.push((id, node));
+            children.push(id);
+        }
+        if let Some(copied) = row.status() {
+            let mut node = Node::new(Role::Label);
+            node.set_value(copied);
+            set_bounds(&mut node, layout, Part::Line);
+            nodes.push((LINE_COPIED, node));
+            children.push(LINE_COPIED);
+        }
+        line.set_children(children);
+        nodes.push((LINE, line));
+    }
+
+    if let Some(screen) = &state.ours {
+        let mut document = Node::new(Role::Document);
+        document.set_label(screen.heading.clone());
+        document.set_description(screen.description());
+        set_bounds(&mut document, layout, Part::Ours);
+        let mut children = Vec::new();
+        let mut text_id = OURS_TEXT;
+        let mut text = |nodes: &mut Vec<(NodeId, Node)>, words: &str| -> NodeId {
+            let id = NodeId(text_id);
+            text_id += 1;
+            let mut node = Node::new(Role::Label);
+            node.set_value(words);
+            set_bounds(&mut node, layout, Part::Ours);
+            nodes.push((id, node));
+            id
+        };
+        for sentence in &screen.sentences {
+            children.push(text(nodes, sentence));
+        }
+        for (index, action) in screen.buttons.iter().enumerate() {
+            let id = ours_button_node(index);
+            let mut node = Node::new(Role::Button);
+            node.set_label(action.words());
+            node.add_action(Action::Click);
+            node.add_action(Action::Focus);
+            if action.is_toggle() {
+                node.set_expanded(screen.open);
+                node.add_action(Action::Expand);
+                node.add_action(Action::Collapse);
+                if let Some(description) = screen.toggle_description() {
+                    node.set_description(description);
+                }
+            }
+            set_bounds(&mut node, layout, Part::OursButton(index));
+            nodes.push((id, node));
+            children.push(id);
+        }
+        for words in &screen.under {
+            children.push(text(nodes, words));
+        }
+        document.set_children(children);
+        nodes.push((OURS, document));
+    }
+}
+
 /// The node that has the keyboard in the window's tree: the control's own, or, when the page has
 /// it and the page's tree is there to hold it, the node the page's tree hangs from, so that a
 /// reader finds the keyboard on the element of the page that has it.
 fn keyboard_node(state: &State) -> NodeId {
     let focus = state.focus.settled(state);
+    // A stop of the page of ours is one of its buttons.
+    if let Focus::Stop(index) = focus &&
+        state
+            .ours
+            .as_ref()
+            .is_some_and(|screen| index < screen.buttons.len())
+    {
+        return ours_button_node(index);
+    }
     match state.page_tree {
         Some(tree) if focus == Focus::Page && tree.shown && tree.sent => PAGE_GRAFT,
         _ => node_of(focus),
@@ -794,6 +960,10 @@ mod tests {
     use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 
     use super::*;
+    use crate::broken::line;
+    use crate::broken::memory::Memory;
+    use crate::notice;
+    use crate::page::LoadFailure;
     use crate::panel::Facts;
     use crate::site::Connection;
     use crate::site_button::Blocking;
@@ -820,6 +990,8 @@ mod tests {
             site: crate::site_button::button(Connection::NotEncrypted, Some(Blocking::On), 3),
             panel: None,
             status: Some("Loading...".to_owned()),
+            line: None,
+            ours: None,
             page_stops: 0,
             focus: Focus::Page,
             page_tree: None,
@@ -1800,5 +1972,521 @@ mod tests {
         }
         state.address = "x".to_owned();
         tree.update_and_process_changes(build(&state, &layout()), &mut NoChanges);
+    }
+
+    // The line under the toolbar and the pages of ours (issue #291).
+
+    fn failure(kind: crate::page::LoadFailureKind, address: &str, reason: &str) -> LoadFailure {
+        LoadFailure {
+            kind,
+            reason: reason.to_owned(),
+            address: address.to_owned(),
+        }
+    }
+
+    fn row(buttons: &[line::Button], copied: bool) -> LineRow {
+        LineRow {
+            sentence: "This browser cannot open `ftp` addresses.".to_owned(),
+            buttons: buttons.to_vec(),
+            copied,
+        }
+    }
+
+    fn page_of_ours(failure: &LoadFailure, bare: bool, open: bool) -> State {
+        let screen = notice::screen_for(failure, bare, &Memory::default(), open);
+        State {
+            title: format!("{} - Preck", screen.heading),
+            tabs: vec![screen.heading.clone()],
+            page_stops: screen.buttons.len(),
+            focus: if screen.buttons.is_empty() {
+                Focus::Page
+            } else {
+                Focus::Stop(0)
+            },
+            ours: Some(screen),
+            status: None,
+            page_tree: page_tree(true, false),
+            ..state()
+        }
+    }
+
+    const CONNECT: &str = "client error (Connect)";
+
+    /// A node below another, as (role, name, value, description).
+    type Child = (Role, Option<String>, Option<String>, Option<String>);
+
+    /// The nodes below a node.
+    fn children_of(tree: &Tree, id: NodeId) -> Vec<Child> {
+        let tree_state = tree.state();
+        let node = tree_state
+            .node_by_tree_local_id(id, TreeId::ROOT)
+            .expect("a node");
+        node.children()
+            .map(|child| {
+                let name = if child.label_comes_from_value() {
+                    child.value()
+                } else {
+                    child.label()
+                };
+                (child.role(), name, child.value(), child.description())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_line_is_a_status_between_the_toolbar_and_the_page() {
+        let mut state = state();
+        state.line = Some(row(&[line::Button::Copy, line::Button::Close], false));
+        let tree = read(&state, &layout());
+        let roles: Vec<Role> = tree
+            .state()
+            .root()
+            .children()
+            .map(|child| child.role())
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                Role::TabList,
+                Role::Toolbar,
+                Role::Status,
+                Role::Group,
+                Role::Status
+            ]
+        );
+        let update = build(&state, &layout());
+        let line_node = node_named(&update, Role::Status, "Message");
+        assert_eq!(line_node.live(), Some(Live::Polite));
+        // The sentence as text, then the buttons; "Close" is named for what it closes.
+        let found = children_of(&tree, LINE);
+        assert_eq!(
+            found
+                .iter()
+                .map(|(role, name, ..)| (*role, name.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    Role::Label,
+                    Some("This browser cannot open `ftp` addresses.")
+                ),
+                (Role::Button, Some("Copy the address")),
+                (Role::Button, Some("Close this message")),
+            ]
+        );
+        let tree_state = tree.state();
+        for index in 0..2 {
+            let button = tree_state
+                .node_by_tree_local_id(line_button_node(index), TreeId::ROOT)
+                .expect("a button of the line");
+            assert!(button.data().supports_action(Action::Click));
+            assert!(button.data().supports_action(Action::Focus));
+        }
+    }
+
+    #[test]
+    fn the_line_says_copied_after_the_address_was_copied() {
+        let mut state = state();
+        state.line = Some(row(&[line::Button::Copy, line::Button::Close], true));
+        let tree = read(&state, &layout());
+        let found = children_of(&tree, LINE);
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[3].0, Role::Label);
+        assert_eq!(found[3].1.as_deref(), Some("Copied."));
+        // The plain line has no "Copy the address".
+        state.line = Some(row(&[line::Button::Close], false));
+        let found = children_of(&read(&state, &layout()), LINE);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1].1.as_deref(), Some("Close this message"));
+    }
+
+    #[test]
+    fn the_line_does_not_take_the_keyboard_and_its_buttons_can_have_it() {
+        let mut state = state();
+        state.line = Some(row(&[line::Button::Copy, line::Button::Close], false));
+        // The keyboard is still on the page when the line appears.
+        assert_eq!(focused(&state).0, PAGE);
+        state.focus = Focus::Line(1);
+        let (node, name) = focused(&state);
+        assert_eq!(node, line_button_node(1));
+        assert_eq!(name.as_deref(), Some("Close this message"));
+        assert_eq!(focus_of(node, 1), Some(Focus::Line(1)));
+        assert_eq!(focus_of(line_button_node(0), 1), Some(Focus::Line(0)));
+    }
+
+    #[test]
+    fn a_page_for_a_failed_load_is_a_document_named_by_its_heading() {
+        let state = page_of_ours(
+            &failure(
+                crate::page::LoadFailureKind::Error,
+                "https://example.org/",
+                CONNECT,
+            ),
+            false,
+            false,
+        );
+        let screen = state.ours.clone().expect("a page");
+        let tree = read(&state, &layout());
+        let roles: Vec<Role> = tree
+            .state()
+            .root()
+            .children()
+            .map(|child| child.role())
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                Role::TabList,
+                Role::Toolbar,
+                Role::Group,
+                Role::Document,
+                Role::Status
+            ]
+        );
+        let tree_state = tree.state();
+        let document = tree_state
+            .node_by_tree_local_id(OURS, TreeId::ROOT)
+            .expect("the document");
+        assert_eq!(
+            document.label().as_deref(),
+            Some("This page could not be loaded")
+        );
+        // The sentences are its description (NA2), and also text inside it.
+        assert_eq!(
+            document.description().as_deref(),
+            Some(screen.description().as_str())
+        );
+        let found = children_of(&tree, OURS);
+        assert_eq!(
+            found.iter().map(|(role, ..)| *role).collect::<Vec<_>>(),
+            [Role::Label, Role::Label, Role::Button, Role::Button]
+        );
+        assert_eq!(found[0].1.as_deref(), Some(screen.sentences[0].as_str()));
+        assert_eq!(found[2].1.as_deref(), Some("Try again"));
+        assert_eq!(found[3].1.as_deref(), Some("Details"));
+        // "Details" says that it is closed, and the engine's words are not in the tree.
+        let details = tree_state
+            .node_by_tree_local_id(ours_button_node(1), TreeId::ROOT)
+            .expect("Details");
+        assert_eq!(details.data().is_expanded(), Some(false));
+        assert!(
+            !outline(&build(&state, &layout())).contains(CONNECT),
+            "the engine's words are behind Details"
+        );
+        // The keyboard is on the first button (NK2), and the heading is the tab's name (NA5).
+        let (node, name) = focused(&state);
+        assert_eq!(node, ours_button_node(0));
+        assert_eq!(name.as_deref(), Some("Try again"));
+        assert_eq!(
+            tree_state
+                .node_by_tree_local_id(NodeId(TAB_FIRST), TreeId::ROOT)
+                .expect("the tab")
+                .label()
+                .as_deref(),
+            Some("This page could not be loaded")
+        );
+    }
+
+    #[test]
+    fn details_opened_puts_the_engines_words_in_the_page_as_text() {
+        let state = page_of_ours(
+            &failure(
+                crate::page::LoadFailureKind::Error,
+                "https://example.org/",
+                CONNECT,
+            ),
+            false,
+            true,
+        );
+        let tree = read(&state, &layout());
+        let found = children_of(&tree, OURS);
+        let texts: Vec<&str> = found
+            .iter()
+            .filter(|(role, ..)| *role == Role::Label)
+            .filter_map(|(_, name, ..)| name.as_deref())
+            .collect();
+        assert_eq!(texts.len(), 4);
+        assert_eq!(
+            texts[2],
+            "What the browser's engine reported, in its own words:"
+        );
+        assert_eq!(texts[3], CONNECT);
+        let tree_state = tree.state();
+        let details = tree_state
+            .node_by_tree_local_id(ours_button_node(1), TreeId::ROOT)
+            .expect("Details");
+        assert_eq!(details.data().is_expanded(), Some(true));
+        assert!(details.data().supports_action(Action::Expand));
+        assert!(details.description().is_some());
+    }
+
+    #[test]
+    fn the_page_for_a_port_with_no_button_has_the_keyboard_itself() {
+        let mut state = page_of_ours(
+            &failure(
+                crate::page::LoadFailureKind::Error,
+                "http://127.0.0.1:25/",
+                "Request attempted on bad port",
+            ),
+            false,
+            false,
+        );
+        let document = |state: &State| {
+            let tree = read(state, &layout());
+            let tree_state = tree.state();
+            tree_state
+                .node_by_tree_local_id(OURS, TreeId::ROOT)
+                .expect("the document")
+                .label()
+        };
+        assert_eq!(
+            document(&state).as_deref(),
+            Some("This address cannot be opened")
+        );
+        // With the engine's words (as the engine gives them) "Details" is the one button.
+        assert_eq!(state.ours.as_ref().expect("a page").buttons.len(), 1);
+        // With no button at all, the page is where the keyboard is (NK2).
+        if let Some(screen) = state.ours.as_mut() {
+            screen.buttons.clear();
+        }
+        state.page_stops = 0;
+        state.focus = Focus::Page;
+        assert_eq!(focused(&state).0, PAGE);
+    }
+
+    #[test]
+    fn the_certificate_warning_closed_and_open() {
+        let failure = failure(
+            crate::page::LoadFailureKind::Certificate,
+            "https://expired.example/",
+            "invalid peer certificate: Expired",
+        );
+        let closed = page_of_ours(&failure, false, false);
+        let tree = read(&closed, &layout());
+        let found = children_of(&tree, OURS);
+        let names: Vec<&str> = found
+            .iter()
+            .filter_map(|(_, name, ..)| name.as_deref())
+            .collect();
+        assert_eq!(
+            names[3..],
+            ["Go back", "Try again", "More"],
+            "three sentences, then the buttons"
+        );
+        let tree_state = tree.state();
+        let document = tree_state
+            .node_by_tree_local_id(OURS, TreeId::ROOT)
+            .expect("the document");
+        assert_eq!(
+            document.label().as_deref(),
+            Some("This browser could not check that this is really expired.example")
+        );
+        assert!(
+            document
+                .description()
+                .is_some_and(|text| text.ends_with("Nothing of yours has been sent to it."))
+        );
+        // The keyboard is on "Go back" (NC2).
+        assert_eq!(focused(&closed).1.as_deref(), Some("Go back"));
+        let more = tree_state
+            .node_by_tree_local_id(ours_button_node(2), TreeId::ROOT)
+            .expect("More");
+        assert_eq!(more.data().is_expanded(), Some(false));
+
+        let open = page_of_ours(&failure, false, true);
+        let tree = read(&open, &layout());
+        let tree_state = tree.state();
+        let more = tree_state
+            .node_by_tree_local_id(ours_button_node(2), TreeId::ROOT)
+            .expect("More");
+        assert_eq!(more.data().is_expanded(), Some(true));
+        let found = children_of(&tree, OURS);
+        let texts: Vec<&str> = found
+            .iter()
+            .filter(|(role, ..)| *role == Role::Label)
+            .filter_map(|(_, name, ..)| name.as_deref())
+            .collect();
+        assert_eq!(
+            texts[3..],
+            [
+                "What the browser's engine reported, in its own words:",
+                "invalid peer certificate: Expired"
+            ]
+        );
+        // There is no button that goes on, and no report.
+        let outline = outline(&build(&open, &layout()));
+        assert!(!outline.contains("anyway"), "{outline}");
+        assert!(!outline.contains("Report this site"), "{outline}");
+        assert!(!outline.contains("Allow certificate"), "{outline}");
+    }
+
+    #[test]
+    fn the_page_that_asks_is_a_document_with_three_buttons() {
+        let state = page_of_ours(
+            &failure(
+                crate::page::LoadFailureKind::Error,
+                "https://nothing.example/",
+                CONNECT,
+            ),
+            true,
+            false,
+        );
+        let tree = read(&state, &layout());
+        let tree_state = tree.state();
+        let document = tree_state
+            .node_by_tree_local_id(OURS, TreeId::ROOT)
+            .expect("the document");
+        assert_eq!(
+            document.label().as_deref(),
+            Some("nothing.example could not be reached with encryption")
+        );
+        let found = children_of(&tree, OURS);
+        let buttons: Vec<&str> = found
+            .iter()
+            .filter(|(role, ..)| *role == Role::Button)
+            .filter_map(|(_, name, ..)| name.as_deref())
+            .collect();
+        assert_eq!(
+            buttons,
+            [
+                "Go back",
+                "Try again",
+                "Open http://nothing.example without encryption"
+            ]
+        );
+        assert_eq!(focused(&state).1.as_deref(), Some("Go back"));
+    }
+
+    #[test]
+    fn every_control_of_these_pages_has_a_name_and_a_type() {
+        let error = |address: &str, reason: &str| {
+            failure(crate::page::LoadFailureKind::Error, address, reason)
+        };
+        let cert = failure(
+            crate::page::LoadFailureKind::Certificate,
+            "https://expired.example/",
+            "invalid peer certificate: Expired",
+        );
+        let mut states = vec![
+            page_of_ours(&error("https://example.org/", CONNECT), false, false),
+            page_of_ours(&error("https://example.org/", CONNECT), false, true),
+            page_of_ours(&error("https://nothing.example/", CONNECT), true, false),
+            page_of_ours(
+                &error("http://127.0.0.1:25/", "Request attempted on bad port"),
+                false,
+                true,
+            ),
+            page_of_ours(
+                &error("https://example.org/", "Too many redirects"),
+                false,
+                true,
+            ),
+            page_of_ours(&cert, false, false),
+            page_of_ours(&cert, false, true),
+        ];
+        for buttons in [
+            vec![line::Button::Close],
+            vec![line::Button::Copy, line::Button::Close],
+        ] {
+            let mut with_line = state();
+            with_line.line = Some(row(&buttons, true));
+            states.push(with_line);
+        }
+        for state in states {
+            let update = build(&state, &layout());
+            let tree = Tree::new(update.clone(), true);
+            fn check(node: NodeRef, outline: &str) {
+                assert_ne!(node.role(), Role::Unknown, "{outline}");
+                let named = matches!(
+                    node.role(),
+                    Role::Button | Role::Document | Role::Status | Role::Group
+                );
+                if named {
+                    assert!(
+                        !node.label().unwrap_or_default().is_empty(),
+                        "a {:?} has no name\n{outline}",
+                        node.role()
+                    );
+                }
+                // A button that cannot be pressed (Forward, with nowhere to go) is disabled, and
+                // has neither action.
+                if node.role() == Role::Button && !node.is_disabled() {
+                    assert!(node.data().supports_action(Action::Click), "{outline}");
+                    assert!(node.data().supports_action(Action::Focus), "{outline}");
+                }
+                if node.role() == Role::Label {
+                    assert!(
+                        !node.value().unwrap_or_default().is_empty(),
+                        "a text with no words\n{outline}"
+                    );
+                }
+                for child in node.children() {
+                    check(child, outline);
+                }
+            }
+            check(tree.state().root(), &outline(&update));
+            // Every button of the page can be given the keyboard from outside, and the stops
+            // are exactly the buttons.
+            for focus in Focus::order(&state) {
+                let node = keyboard_node(&State {
+                    focus,
+                    ..state.clone()
+                });
+                assert!(
+                    tree.state()
+                        .node_by_tree_local_id(node, TreeId::ROOT)
+                        .is_some(),
+                    "{focus:?}"
+                );
+                if let Focus::Stop(_) | Focus::Line(_) = focus {
+                    assert_eq!(focus_of(node, 1), Some(focus));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_engines_page_behind_a_page_of_ours_is_not_offered() {
+        let state = page_of_ours(
+            &failure(
+                crate::page::LoadFailureKind::Certificate,
+                "https://expired.example/",
+                "invalid peer certificate: Expired",
+            ),
+            false,
+            true,
+        );
+        // The graft holder is hidden: no tool is shown the engine's own page with its button
+        // "Allow certificate temporarily".
+        let tree = read(&state, &layout());
+        let holder = tree
+            .state()
+            .node_by_tree_local_id(PAGE_HOLDER, TreeId::ROOT)
+            .expect("the holder");
+        assert!(holder.is_hidden());
+    }
+
+    #[test]
+    fn no_node_of_the_new_parts_collides_with_another() {
+        let mut state = page_of_ours(
+            &failure(
+                crate::page::LoadFailureKind::Certificate,
+                "https://expired.example/",
+                "invalid peer certificate: Expired",
+            ),
+            false,
+            true,
+        );
+        state.line = Some(row(&[line::Button::Copy, line::Button::Close], true));
+        open_panel(&mut state, View::Main, 3);
+        let update = build(&state, &layout());
+        let mut ids: Vec<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+        let count = ids.len();
+        ids.sort_by_key(|id| id.0);
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{}", outline(&update));
+        // A node of the page's own tree is not mistaken for one of the window's controls.
+        assert_eq!(line_button_of(NodeId(OURS_BUTTON)), None);
+        assert_eq!(ours_button_of(NodeId(LINE_BUTTON)), None);
+        assert_eq!(ours_button_of(NodeId(OURS_TEXT)), None);
     }
 }

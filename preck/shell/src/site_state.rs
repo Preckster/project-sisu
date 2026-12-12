@@ -72,6 +72,9 @@ pub struct SiteState {
     /// The page on screen is the answer to a form that was sent. The engine does not say so yet
     /// (section 12 of the specification), so it is never true for now.
     form: bool,
+    /// The page on screen is one of the window's own pages for a load that failed (`notice.rs`),
+    /// so the connection is [`Connection::Failed`] whatever the address is (rule NP8).
+    failed: bool,
 }
 
 impl SiteState {
@@ -96,7 +99,13 @@ impl SiteState {
             panel: None,
             stale: false,
             form: false,
+            failed: false,
         }
+    }
+
+    /// Says whether the page on screen is one of the window's own pages for a load that failed.
+    pub fn set_failed(&mut self, failed: bool) {
+        self.failed = failed;
     }
 
     /// The part of the choices that the engine's thread reads for every request.
@@ -137,14 +146,14 @@ impl SiteState {
 
     /// The kind of connection of the page at `address`. The engine does not report what it knows
     /// of the encryption yet (section 12), so an `https:` page is [`Tls::Checked`].
-    pub fn connection(address: &str) -> Connection {
-        Connection::of(address, Tls::Checked, false)
+    pub fn connection(&self, address: &str) -> Connection {
+        Connection::of(address, Tls::Checked, self.failed)
     }
 
     /// Whether blocking is on for the page at `address`: `None` for a page that is not from a
     /// site, which has no switch (rule SB5).
     pub fn blocking(&self, address: &str) -> Option<Blocking> {
-        if !SiteState::connection(address).is_from_a_site() {
+        if !self.connection(address).is_from_a_site() {
             return None;
         }
         let site = site_key(address)?;
@@ -158,7 +167,7 @@ impl SiteState {
     /// What the button shows and says for the page at `address` (section 3).
     pub fn button(&self, address: &str) -> Button {
         site_button::button(
-            SiteState::connection(address),
+            self.connection(address),
             self.blocking(address),
             self.counter.count(),
         )
@@ -197,7 +206,7 @@ impl SiteState {
         let waiting = self.waiting(address);
         Some(Panel::new(&Facts {
             address,
-            connection: SiteState::connection(address),
+            connection: self.connection(address),
             blocking: self.blocking(address),
             count: self.counter.count(),
             waiting,
