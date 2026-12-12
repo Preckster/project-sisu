@@ -52,6 +52,7 @@ use crate::commands::Command;
 use crate::field::{self, Caret};
 use crate::focus::Focus;
 use crate::panel::{Control, Panel, Row, View};
+use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
 use crate::strings::{self, Control as Kind};
 
@@ -90,6 +91,9 @@ const PANEL_SITE: u64 = 3100;
 /// The other nodes of the panel (its text, its groups, the addresses of the list) are numbered
 /// from this one, in the order they are drawn.
 const PANEL_OTHER: u64 = 5000;
+/// The items of the settings page are the nodes from this one on: `SETTINGS_FIRST + the place of
+/// the item in the list that `settings/describe.rs` makes`.
+pub const SETTINGS_FIRST: u64 = 20_000;
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
 pub const TAB_FIRST: u64 = 100;
 /// The text of the address field is in nodes of its own, from this one on: one for every
@@ -194,7 +198,8 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::SwitchPane |
         Command::PressFocused |
         Command::ShowSiteInformation |
-        Command::ToggleBlocking => None,
+        Command::ToggleBlocking |
+        Command::OpenSettings => None,
     }
 }
 
@@ -256,6 +261,27 @@ pub struct PageTree {
     pub shown: bool,
 }
 
+/// The settings page, when a tab shows it: the list of what it holds, and the item that has the
+/// keyboard (`settings/describe.rs`). The tree of the page is made from this list, as the page
+/// is drawn from it (rules ED1 to ED6 of the specification).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsTree {
+    pub items: Vec<SettingsItem>,
+    pub keyboard: Option<usize>,
+}
+
+/// The node of an item of the settings page.
+pub fn settings_node(index: usize) -> NodeId {
+    NodeId(SETTINGS_FIRST + index as u64)
+}
+
+/// The item of the settings page that a node stands for, if it is one.
+pub fn settings_item_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(SETTINGS_FIRST)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -289,6 +315,8 @@ pub struct State {
     /// The page's own tree, once an assistive tool has asked for it. `None` for as long as none
     /// has: the engine builds nothing for nobody.
     pub page_tree: Option<PageTree>,
+    /// The settings page, while a tab shows it.
+    pub settings: Option<SettingsTree>,
 }
 
 impl State {
@@ -306,7 +334,8 @@ impl State {
             Command::SwitchPane |
             Command::PressFocused |
             Command::ShowSiteInformation |
-            Command::ToggleBlocking => false,
+            Command::ToggleBlocking |
+            Command::OpenSettings => false,
         }
     }
 }
@@ -461,10 +490,20 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     page.set_label(strings::PAGE);
     set_bounds(&mut page, layout, Part::Page);
     page.add_action(Action::Focus);
+    let mut page_children = Vec::new();
     if state.page_tree.is_some() {
-        page.set_children(vec![PAGE_HOLDER]);
+        page_children.push(PAGE_HOLDER);
+    }
+    if state.settings.is_some() {
+        page_children.push(settings_node(0));
+    }
+    if !page_children.is_empty() {
+        page.set_children(page_children);
     }
     nodes.push((PAGE, page));
+    if let Some(settings) = &state.settings {
+        settings_nodes(settings, &mut nodes);
+    }
     if let Some(tree) = state.page_tree {
         let mut holder = Node::new(Role::GenericContainer);
         if !tree.shown {
@@ -513,6 +552,122 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         // When the page has it and the page's tree has been sent, it is on the graft, which
         // is how a reader finds it on the node of the page that has it.
         focus: keyboard_node(state),
+    }
+}
+
+/// The nodes of the settings page: one for each item of the list, in the order it is read, put
+/// inside the item above that stands one step less far in. The names and the types are those of
+/// section 13 of its specification: a document named "Settings"; a text field named "Search
+/// settings"; a list named "Categories" whose entries say their place and whether they are the
+/// one shown; a switch whose name never says on or off; a group of two modes of which one is
+/// chosen; a list that opens; and a dialog for a question (rules ED1 to ED6).
+fn settings_nodes(settings: &SettingsTree, nodes: &mut Vec<(NodeId, Node)>) {
+    let items = &settings.items;
+    let mut children: Vec<Vec<NodeId>> = vec![Vec::new(); items.len()];
+    let mut open: Vec<(u8, usize)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        while open.last().is_some_and(|(depth, _)| *depth >= item.depth) {
+            open.pop();
+        }
+        if let Some((_, parent)) = open.last() {
+            children[*parent].push(settings_node(index));
+        }
+        open.push((item.depth, index));
+    }
+    for (index, item) in items.iter().enumerate() {
+        let mut node = settings_item_node(item);
+        if !item.description.is_empty() {
+            node.set_description(item.description.join(" "));
+        }
+        if !children[index].is_empty() {
+            node.set_children(children[index].clone());
+        }
+        if let Some((place, of)) = item.place {
+            node.set_position_in_set(place);
+            node.set_size_of_set(of);
+        }
+        if item.stop.is_some() {
+            node.add_action(Action::Focus);
+            if !matches!(item.kind, SettingsKind::Search | SettingsKind::Field) {
+                node.add_action(Action::Click);
+            }
+        }
+        nodes.push((settings_node(index), node));
+    }
+}
+
+fn settings_item_node(item: &SettingsItem) -> Node {
+    let named = |role: Role| {
+        let mut node = Node::new(role);
+        node.set_label(item.name.clone());
+        node
+    };
+    match item.kind {
+        SettingsKind::Document => named(Role::Document),
+        SettingsKind::Heading(level) => {
+            let mut node = named(Role::Heading);
+            node.set_level(usize::from(level));
+            node
+        },
+        SettingsKind::Text => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name.clone());
+            node
+        },
+        SettingsKind::Status => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name.clone());
+            node.set_live(Live::Polite);
+            node
+        },
+        SettingsKind::Search => {
+            let mut node = named(Role::SearchInput);
+            node.set_value(item.value.clone());
+            node
+        },
+        SettingsKind::Field => {
+            let mut node = named(Role::TextInput);
+            node.set_value(item.value.clone());
+            node
+        },
+        SettingsKind::Button => named(Role::Button),
+        SettingsKind::Categories => named(Role::List),
+        SettingsKind::Category { selected } => {
+            let mut node = named(Role::ListItem);
+            node.set_selected(selected);
+            node
+        },
+        SettingsKind::Switch { on } => {
+            let mut node = named(Role::Switch);
+            node.set_toggled(Toggled::from(on));
+            node
+        },
+        SettingsKind::Choice { open } => {
+            let mut node = named(Role::ComboBox);
+            node.set_value(item.value.clone());
+            node.set_expanded(open);
+            node
+        },
+        SettingsKind::Option { current, .. } => {
+            let mut node = named(Role::ListBoxOption);
+            node.set_selected(current);
+            node
+        },
+        SettingsKind::ModeGroup => named(Role::RadioGroup),
+        SettingsKind::Mode { chosen, .. } => {
+            let mut node = named(Role::RadioButton);
+            node.set_toggled(Toggled::from(chosen));
+            node
+        },
+        SettingsKind::List => named(Role::List),
+        SettingsKind::Row => named(Role::ListItem),
+        SettingsKind::CheckBox { ticked } => {
+            let mut node = named(Role::CheckBox);
+            node.set_toggled(Toggled::from(ticked));
+            node
+        },
+        SettingsKind::Dialog => named(Role::Dialog),
+        SettingsKind::Group => named(Role::Group),
     }
 }
 
@@ -648,6 +803,13 @@ fn panel_nodes(panel: &Panel, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) 
 /// reader finds the keyboard on the element of the page that has it.
 fn keyboard_node(state: &State) -> NodeId {
     let focus = state.focus.settled(state);
+    // On the settings page the keyboard is on the item that has it, which a reader finds by name.
+    if focus == Focus::Page &&
+        let Some(settings) = &state.settings &&
+        let Some(index) = settings.keyboard
+    {
+        return settings_node(index);
+    }
     match state.page_tree {
         Some(tree) if focus == Focus::Page && tree.shown && tree.sent => PAGE_GRAFT,
         _ => node_of(focus),
@@ -823,6 +985,7 @@ mod tests {
             page_stops: 0,
             focus: Focus::Page,
             page_tree: None,
+            settings: None,
         }
     }
 
@@ -953,7 +1116,8 @@ mod tests {
                 Command::SwitchPane,
                 Command::PressFocused,
                 Command::ShowSiteInformation,
-                Command::ToggleBlocking
+                Command::ToggleBlocking,
+                Command::OpenSettings
             ]
         );
         for command in Command::ALL {
@@ -1800,5 +1964,142 @@ mod tests {
         }
         state.address = "x".to_owned();
         tree.update_and_process_changes(build(&state, &layout()), &mut NoChanges);
+    }
+
+    // ---------- the page of settings (issue #285) ----------
+
+    /// What UI Automation calls the type of a role (`accesskit_windows`, `control_type`), for the
+    /// roles that the window and the page of settings use.
+    fn uia_type(role: Role) -> &'static str {
+        match role {
+            Role::Window => "Window",
+            Role::TabList => "Tab",
+            Role::Tab => "TabItem",
+            Role::Toolbar => "ToolBar",
+            Role::Button | Role::Switch => "Button",
+            Role::TextInput | Role::SearchInput => "Edit",
+            Role::Group | Role::RadioGroup | Role::GenericContainer => "Group",
+            Role::Status => "StatusBar",
+            Role::Document => "Document",
+            Role::Label | Role::Heading => "Text",
+            Role::List => "List",
+            Role::ListItem | Role::ListBoxOption => "ListItem",
+            Role::ComboBox => "ComboBox",
+            Role::RadioButton => "RadioButton",
+            Role::CheckBox => "CheckBox",
+            Role::Dialog => "Window",
+            other => panic!("no UI Automation type for {other:?} in this test"),
+        }
+    }
+
+    /// The tree as `preck/shell/uia-expected-settings-tree.txt` writes it: the type that UI
+    /// Automation gives each node, its name (for a label, its text), and for the address field its
+    /// value, two spaces of indentation for each step in.
+    fn uia_lines(update: &TreeUpdate) -> String {
+        let nodes: HashMap<NodeId, &Node> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        fn walk(nodes: &HashMap<NodeId, &Node>, id: NodeId, depth: usize, out: &mut String) {
+            let Some(node) = nodes.get(&id) else {
+                return;
+            };
+            // The runs of text of the address field are the field's own text, and UI Automation
+            // gives the field no children for them.
+            if node.is_hidden() || node.role() == Role::TextRun {
+                return;
+            }
+            let name = if node.role() == Role::Label {
+                node.value().unwrap_or_default()
+            } else {
+                node.label().unwrap_or_default()
+            };
+            out.push_str(&"  ".repeat(depth));
+            out.push_str(&format!("{} {name:?}", uia_type(node.role())));
+            if node.role() == Role::TextInput {
+                out.push_str(&format!(" value={:?}", node.value().unwrap_or_default()));
+            }
+            out.push('\n');
+            for child in node.children() {
+                walk(nodes, *child, depth + 1, out);
+            }
+        }
+        let mut out = String::new();
+        if let Some(info) = &update.tree {
+            walk(&nodes, info.root, 0, &mut out);
+        }
+        out
+    }
+
+    /// The window as the Windows run starts it: `preck-shell.exe --profile FOLDER about:settings`,
+    /// with no lists, and so with the line that says that nothing is blocked.
+    fn settings_state() -> State {
+        use crate::settings::describe::{describe, has_keyboard};
+        use crate::settings::keys::Keymap;
+        use crate::settings::page::{Facts, OpenAt, Page};
+        use crate::settings::profile::Profile;
+        use crate::settings::window;
+        let context = window::context();
+        let facts = Facts {
+            version: "0.1.0".to_owned(),
+            notices: vec![strings::settings::BLOCKER_NOT_STARTED.to_owned()],
+            ..Facts::default()
+        };
+        let _ = Keymap::model();
+        let page = Page::open(
+            context.clone(),
+            window::keymap(),
+            Profile::new(&context),
+            facts,
+            OpenAt::Menu,
+        );
+        let items = describe(&page);
+        let keyboard = items.iter().position(|item| has_keyboard(&page, item));
+        State {
+            title: "Settings - Preck".to_owned(),
+            tabs: vec!["Settings".to_owned()],
+            active_tab: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            can_reload: false,
+            address: "about:settings".to_owned(),
+            caret: None,
+            site: crate::site_button::button(Connection::NotEncrypted, None, 0),
+            panel: None,
+            status: None,
+            page_stops: 0,
+            focus: Focus::Page,
+            page_tree: None,
+            settings: Some(SettingsTree { items, keyboard }),
+        }
+    }
+
+    #[test]
+    fn the_page_of_settings_is_a_document_in_the_page_group_with_its_categories_and_controls() {
+        let update = build(&settings_state(), &Layout::default());
+        let text = uia_lines(&update);
+        // What the Windows run compares with what UI Automation reports of the window
+        // (`preck/shell/uia-expected-settings-tree.txt`, issue #285).
+        let expected = include_str!("../uia-expected-settings-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the page of settings differs from preck/shell/uia-expected-settings-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_is_on_the_item_of_the_page_that_has_it() {
+        let state = settings_state();
+        let (node, label) = focused(&state);
+        assert_eq!(label.as_deref(), Some("Search settings"));
+        let keyboard = state
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.keyboard)
+            .expect("an item has the keyboard");
+        assert_eq!(node, settings_node(keyboard));
     }
 }

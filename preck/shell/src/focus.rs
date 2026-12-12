@@ -188,7 +188,8 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::Cancel |
         Command::PressFocused |
         Command::ShowSiteInformation |
-        Command::ToggleBlocking => None,
+        Command::ToggleBlocking |
+        Command::OpenSettings => None,
     }
 }
 
@@ -398,6 +399,7 @@ mod tests {
             Command::PressFocused,
             Command::ShowSiteInformation,
             Command::ToggleBlocking,
+            Command::OpenSettings,
         ] {
             assert_eq!(after(command, &state), None, "{command:?}");
         }

@@ -1,0 +1,321 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window needs to open the settings page: which of the specification's things this
+//! browser carries out today (rule EE10), the commands of the window as the Keyboard category
+//! lists them, the profile and the file beside the program, and what the window has to do when a
+//! setting changes. Nothing here knows of Iced or of the engine.
+//!
+//! **Left out, because the browser does not do what they say yet** (section 5.8 of the
+//! specification and rule EE10): the folder for downloads (nothing is downloaded yet, so a folder
+//! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
+//! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
+//! sites to keep, "Clear data", every permission and the list of answers, the suggestions of the
+//! search engine, the colours, the bookmarks bar, motion, the stronger focus outline, contrast,
+//! "Check now", the default browser, "What is new", the two legal texts and the page of
+//! licences, and "Report a problem". Each is a line of the follow-ups of the pull request.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use super::fixed::{self, Read};
+use super::keys::{CommandKeys, Keymap, SYSTEM_KEYS};
+use super::page::Facts;
+use super::profile::{Context, Profile};
+use super::store::Store;
+use super::tree::Build;
+use crate::commands::Command;
+use crate::strings::settings as words;
+
+/// The things of the page that this browser carries out today.
+pub const SHOWN: &[&str] = &[
+    "startup.open",
+    "protection.mode",
+    "blocking.enabled",
+    "blocking.off_for_sites",
+    "blocking.update_lists",
+    "search.engine",
+    "appearance.text_size",
+    "keys.changed",
+    "accessibility.zoom",
+    "the version",
+    "updates.automatic",
+];
+
+/// The commands whose keys cannot be changed (rule EK6).
+const FIXED_COMMANDS: [Command; 4] = [
+    Command::NextControl,
+    Command::PreviousControl,
+    Command::PressFocused,
+    Command::Cancel,
+];
+
+/// What this copy of the browser is (rule EE10). It has no list of search engines: which engine
+/// is the default is the owner's decision, and the setting waits for it.
+pub fn context() -> Context {
+    Context {
+        build: Build::only(SHOWN),
+        engines: Vec::new(),
+        default_engine: None,
+        // The two checks are off until a qualified lawyer has answered (own requests, #233).
+        release_checks: (false, false),
+    }
+}
+
+/// The commands of the window, with their own keys, as the Keyboard category lists them.
+pub fn keymap() -> Keymap {
+    Keymap {
+        commands: Command::ALL
+            .into_iter()
+            .map(|command| CommandKeys {
+                name: command.name().to_owned(),
+                label: command.label().to_owned(),
+                keys: command
+                    .shortcuts()
+                    .iter()
+                    .map(|shortcut| shortcut.describe())
+                    .collect(),
+                fixed: FIXED_COMMANDS.contains(&command),
+            })
+            .collect(),
+        system: SYSTEM_KEYS.iter().map(|key| (*key).to_owned()).collect(),
+    }
+}
+
+/// The command that these keys send, if the person gave them to one (rule EK2). A command whose
+/// keys were changed answers to those and not to its own.
+pub fn command_for_keys(profile: &Profile, keys: &str) -> Option<Command> {
+    Command::ALL.into_iter().find(|command| {
+        profile
+            .keys
+            .get(command.name())
+            .is_some_and(|own| own.iter().any(|key| key == keys))
+    })
+}
+
+/// Whether the person took these keys away from the command, or gave it others, so that they do
+/// not send it any more.
+pub fn keys_left(profile: &Profile, command: Command, keys: &str) -> bool {
+    profile
+        .keys
+        .get(command.name())
+        .is_some_and(|own| !own.iter().any(|key| key == keys))
+}
+
+/// A profile as the window found it.
+#[derive(Debug)]
+pub struct Loaded {
+    pub store: Option<Store>,
+    pub profile: Profile,
+    /// Why the file of the settings could not be read, if it could not. Nothing is written to it
+    /// in this run (follow-up 18 of the specification).
+    pub unreadable: Option<String>,
+    /// What the file beside the program says.
+    pub fixed: Read,
+    /// A write failed, or there is no folder to write to.
+    pub not_kept: bool,
+}
+
+/// Opens the profile in `directory` (the folder of `--profile`), and reads the file beside the
+/// program at `fixed_file`. `off_sites` is the list that the site button keeps (`switch.rs`).
+pub fn load(
+    directory: Option<&Path>,
+    fixed_file: Option<&Path>,
+    off_sites: &BTreeSet<String>,
+) -> Loaded {
+    let context = context();
+    let store = directory.map(Store::new);
+    let (mut profile, unreadable) = match &store {
+        Some(store) => {
+            let opened = store.open(&context);
+            (opened.profile, opened.unreadable)
+        },
+        None => (Profile::new(&context), None),
+    };
+    profile.lists.off_sites = off_sites.iter().cloned().collect();
+    let text = fixed_file.and_then(|path| std::fs::read_to_string(path).ok());
+    let read = fixed::read_file(text.as_deref(), context.build.packaged);
+    fixed::apply(&mut profile, &read);
+    Loaded {
+        not_kept: store.is_none(),
+        store,
+        profile,
+        unreadable,
+        fixed: read,
+    }
+}
+
+impl Loaded {
+    /// Writes the settings (rule EN3), unless the file could not be read in this run.
+    pub fn keep(&mut self, profile: &Profile) {
+        self.profile = profile.clone();
+        let Some(store) = &self.store else {
+            return;
+        };
+        if self.unreadable.is_some() {
+            return;
+        }
+        if let Err(error) = store.write(profile) {
+            eprintln!("preck-shell: the settings could not be written: {error}");
+            self.not_kept = true;
+        }
+    }
+
+    /// The facts the page states (rules EB1, EA2, and follow-up 18).
+    pub fn facts(&self) -> Facts {
+        let mut notices = Vec::new();
+        if let Some(why) = &self.unreadable {
+            eprintln!("preck-shell: the file of the settings could not be read: {why}");
+            notices.push(words::PROFILE_UNREADABLE.to_owned());
+        } else if self.store.is_none() {
+            notices.push(words::PROFILE_NONE.to_owned());
+        } else if self.not_kept {
+            notices.push(words::PROFILE_NOT_WRITTEN.to_owned());
+        }
+        Facts {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            folder: String::new(),
+            default_browser: None,
+            lists_date: None,
+            private: false,
+            file_lines: fixed::unread_lines(&self.fixed),
+            notices,
+        }
+    }
+}
+
+/// The file beside the program that fixes settings (rule EA1).
+pub fn fixed_file_beside_the_program() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(fixed::FILE))
+}
+
+/// How large the browser's own windows are drawn: the setting `appearance.text_size`, as a
+/// factor (rule EV2).
+pub fn text_scale(profile: &Profile, context: &Context) -> f32 {
+    let percent: f32 = profile
+        .in_force(context, "appearance.text_size")
+        .parse()
+        .unwrap_or(100.0);
+    (percent / 100.0).clamp(1.0, 2.0)
+}
+
+/// The zoom of web pages: the setting `accessibility.zoom`, as a factor (rule EY4).
+pub fn zoom(profile: &Profile, context: &Context) -> f32 {
+    let percent: f32 = profile
+        .in_force(context, "accessibility.zoom")
+        .parse()
+        .unwrap_or(100.0);
+    (percent / 100.0).clamp(0.25, 5.0)
+}
+
+/// Whether blocking is on for all sites (the switch `blocking.enabled`).
+pub fn blocking_on(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "blocking.enabled") == "on"
+}
+
+/// Whether the browser opens the tabs of last time (the setting `startup.open`).
+pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "startup.open") == "last_tabs"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::tree::thing;
+
+    #[test]
+    fn every_setting_the_window_shows_is_a_thing_of_the_specification() {
+        for id in SHOWN {
+            let _ = thing(id);
+        }
+    }
+
+    #[test]
+    fn the_window_lists_every_command_and_fixes_the_four_of_rule_ek6() {
+        let keymap = keymap();
+        assert_eq!(keymap.commands.len(), Command::ALL.len());
+        let mut fixed: Vec<&str> = keymap
+            .commands
+            .iter()
+            .filter(|command| command.fixed)
+            .map(|command| command.name.as_str())
+            .collect();
+        fixed.sort_unstable();
+        assert_eq!(
+            fixed,
+            [
+                "address.cancel",
+                "focus.next",
+                "focus.press",
+                "focus.previous"
+            ]
+        );
+        assert_eq!(
+            keymap.get("navigation.back").map(|c| c.keys.clone()),
+            Some(vec!["Alt+Left".to_owned()])
+        );
+        assert_eq!(
+            keymap.get("settings.open").map(|c| c.keys.clone()),
+            Some(vec!["Ctrl+,".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_key_given_to_a_command_sends_it_and_takes_the_key_from_no_one_else() {
+        let context = context();
+        let keymap = keymap();
+        let profile = Profile::new(&context);
+        let result = keymap.give_key(&profile, "settings.open", "Ctrl+J", false);
+        assert!(result.ok, "{:?}", result.line);
+        assert_eq!(
+            command_for_keys(&result.profile, "Ctrl+J"),
+            Some(Command::OpenSettings)
+        );
+        // A command can have several keys: its own stay.
+        assert!(!keys_left(&result.profile, Command::OpenSettings, "Ctrl+,"));
+        assert_eq!(command_for_keys(&result.profile, "Ctrl+R"), None);
+        // Taking a key away from Reload leaves the command with the others, and the key sends
+        // nothing.
+        let result = keymap.remove_key(&profile, "navigation.reload", "F5");
+        assert!(result.ok, "{:?}", result.line);
+        assert!(keys_left(&result.profile, Command::Reload, "F5"));
+        assert!(!keys_left(&result.profile, Command::Reload, "Ctrl+R"));
+        assert!(!keys_left(&result.profile, Command::Back, "Alt+Left"));
+    }
+
+    #[test]
+    fn nothing_is_sent_to_the_browsers_own_file_when_it_cannot_be_read() {
+        let directory = tempfile::tempdir().expect("a folder");
+        std::fs::write(directory.path().join("settings.json"), "not json").expect("a file");
+        let mut loaded = load(Some(directory.path()), None, &BTreeSet::new());
+        assert!(loaded.unreadable.is_some());
+        let mut profile = loaded.profile.clone();
+        profile
+            .own
+            .insert("appearance.text_size".to_owned(), "150".to_owned());
+        loaded.keep(&profile);
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("settings.json")).expect("the file"),
+            "not json"
+        );
+        assert!(loaded.facts().notices[0].contains("could not be read"));
+    }
+
+    #[test]
+    fn a_change_is_kept_for_the_next_start() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let mut loaded = load(Some(directory.path()), None, &BTreeSet::new());
+        assert!(loaded.unreadable.is_none());
+        let mut profile = loaded.profile.clone();
+        profile
+            .own
+            .insert("appearance.text_size".to_owned(), "150".to_owned());
+        loaded.keep(&profile);
+        let again = load(Some(directory.path()), None, &BTreeSet::new());
+        assert_eq!(text_scale(&again.profile, &context()), 1.5);
+    }
+}

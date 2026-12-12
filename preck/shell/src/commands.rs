@@ -45,6 +45,9 @@ pub enum Command {
     /// Turn blocking off for this site, or on again (rules SW1 and SW3): what the switch of the
     /// panel does. It has no key of its own either.
     ToggleBlocking,
+    /// Open the page of settings in this tab (`docs/design/ux/settings.md`, rule EL1). It has no
+    /// key of its own until the person gives it one on the page (rule EK2).
+    OpenSettings,
 }
 
 /// A key that is not a letter or a digit.
@@ -118,12 +121,16 @@ const NEXT_KEYS: [Shortcut; 1] = [plain(Key::Tab)];
 const PREVIOUS_KEYS: [Shortcut; 1] = [shift(Key::Tab)];
 const SWITCH_KEYS: [Shortcut; 1] = [plain(Key::F6)];
 const PRESS_KEYS: [Shortcut; 1] = [plain(Key::Space)];
+/// Settings has Ctrl+comma, the key that the specification of the settings page gives it in its
+/// examples (`docs/design/ux/settings.md`, section 5.5); neither Firefox nor Chrome lists one on
+/// Windows or on Linux, so no other command is made to give one up (note 9 of the table).
+const SETTINGS_KEYS: [Shortcut; 1] = [ctrl(Key::Char(','))];
 /// The commands of the site button have no key of their own (section 9.1 of its specification).
 const NO_KEYS: [Shortcut; 0] = [];
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 12] = [
+    pub const ALL: [Command; 13] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -136,6 +143,7 @@ impl Command {
         Command::PressFocused,
         Command::ShowSiteInformation,
         Command::ToggleBlocking,
+        Command::OpenSettings,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -153,6 +161,7 @@ impl Command {
             Command::PressFocused => "focus.press",
             Command::ShowSiteInformation => "site.information",
             Command::ToggleBlocking => "site.blocking",
+            Command::OpenSettings => "settings.open",
         }
     }
 
@@ -171,6 +180,7 @@ impl Command {
             Command::PressFocused => strings::PRESS_FOCUSED,
             Command::ShowSiteInformation => strings::SHOW_SITE_INFORMATION,
             Command::ToggleBlocking => strings::TOGGLE_BLOCKING,
+            Command::OpenSettings => strings::OPEN_SETTINGS,
         }
     }
 
@@ -188,6 +198,7 @@ impl Command {
             Command::SwitchPane => &SWITCH_KEYS,
             Command::PressFocused => &PRESS_KEYS,
             Command::ShowSiteInformation | Command::ToggleBlocking => &NO_KEYS,
+            Command::OpenSettings => &SETTINGS_KEYS,
         }
     }
 
@@ -273,6 +284,7 @@ mod tests {
             "Space" => Key::Space,
             "F5" => Key::F5,
             "F6" => Key::F6,
+            "," => Key::Char(','),
             letter if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_uppercase()) => {
                 Key::Char(letter.to_ascii_lowercase().chars().next().unwrap())
             },

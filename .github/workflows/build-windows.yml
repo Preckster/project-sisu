@@ -347,6 +347,15 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # The page of settings (issue #285), opened by its address with a profile folder of its own,
+      # and a picture of it: the window must start on it, draw it and end. The picture is kept
+      # with the others below.
+      - name: A picture of the page of settings (preck-shell about:settings)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --profile "$env:RUNNER_TEMP\settings-picture-profile" about:settings --screenshot "$env:RUNNER_TEMP\preck-shell-check-settings.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell about:settings failed' }
+
       # The pictures the self-check took (one at each stop of the keyboard, and one with the site
       # button's panel open), kept for 14 days so that what the window looked like on Windows can
       # be seen, as the page `docs/checks.md` says. They are made by the step above, and are not
@@ -405,7 +414,7 @@ jobs:
           # Starts the window on an address, runs uia-dump on it, and ends the window and everything
           # it started, whatever happened. The exit code of uia-dump goes to $script:codes.
           $script:codes = @{}
-          function Read-Window([string]$Label, [string]$Address, [string[]]$Commands) {
+          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands) {
             $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
             $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
             $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
@@ -471,6 +480,43 @@ jobs:
             'expect', 'Window', 'Site information',
             'expect-heading', 'Page of the browser',
             'expect', 'Group', 'Connection',
+            'dump'
+          )
+
+          # The page of settings (docs/design/ux/settings.md, issue #285): a window page that the
+          # program draws itself, opened by its address with a profile folder of its own. Its tree
+          # is below the group `Page` and is compared with the file, as the window's controls are
+          # (the file holds the first category, General); then the seven categories are read, and
+          # a category is chosen through UI Automation, as a screen reader's user does, to read
+          # the controls of three more: the two modes and the switches of Privacy and protection,
+          # the list of the text size, and the zoom.
+          $settingsProfile = Join-Path $env:RUNNER_TEMP 'uia-settings-profile'
+          Read-Window 'settings' @('--profile', $settingsProfile, 'about:settings') @(
+            'check-tree', 'preck\shell\uia-expected-settings-tree.txt',
+            'expect', 'Document', 'Settings',
+            'expect', 'Edit', 'Search settings',
+            'expect-focused', 'Edit', 'Search settings',
+            'expect', 'List', 'Categories',
+            'expect', 'ListItem', 'General',
+            'expect', 'ListItem', 'Privacy and protection',
+            'expect', 'ListItem', 'Search',
+            'expect', 'ListItem', 'Appearance',
+            'expect', 'ListItem', 'Keyboard',
+            'expect', 'ListItem', 'Accessibility',
+            'expect', 'ListItem', 'About',
+            'expect', 'Button', 'Put all settings back',
+            'expect', 'ComboBox', 'When the browser starts, open',
+            'select', 'Privacy and protection',
+            'expect', 'RadioButton', 'User-friendly',
+            'expect', 'RadioButton', 'Privacy first',
+            'expect', 'Button', 'Block ads and trackers',
+            'expect', 'Button', 'Keep the blocking lists up to date',
+            'select', 'Appearance',
+            'expect', 'ComboBox', 'Text size of the browser''s own windows',
+            'select', 'Accessibility',
+            'expect', 'ComboBox', 'Zoom for web pages',
+            'select', 'About',
+            'expect', 'Button', 'Check for updates automatically',
             'dump'
           )
 

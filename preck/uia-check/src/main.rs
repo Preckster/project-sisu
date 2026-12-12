@@ -24,7 +24,8 @@
 //!   of the expected-tree file (`preck/shell/uia-expected-tree.txt`), and say which control
 //!   differs. Positions and sizes are not compared. The elements that Windows itself adds (the
 //!   title bar and the system menu, which name no UI framework) are left out. What is below the
-//!   group `Page` is the page's own tree, and is left out too (issue #119). A tree that is
+//!   group `Page` is the page's own tree, and is left out too (issue #119), except the window's
+//!   own page of settings, a document named "Settings" (issue #285). A tree that is
 //!   still being built is read again for up to ten seconds before it is judged.
 //! - `forbid TEXT`: fail if the name, value or text of any element (Windows' own included)
 //!   holds TEXT. It is the hook for the census rule of issue #72: no password characters and
@@ -42,6 +43,8 @@
 //!   element called NAME, as an element of the page is below the group `Page` (issue #119). The
 //!   same wait.
 //! - `invoke NAME`: press it (the Invoke pattern).
+//! - `select NAME`: choose it (the SelectionItem pattern), for an entry of a list that keeps
+//!   which one is chosen, such as a category of the settings page (issue #285).
 //! - `expand NAME`, `collapse NAME`: open or close it (the ExpandCollapse pattern), for a
 //!   control that keeps a state of open or closed and so has no Invoke pattern, such as the site
 //!   button that opens its panel (issue #278).
@@ -127,6 +130,7 @@ mod client {
             UIA_MenuControlTypeId => "Menu",
             UIA_MenuItemControlTypeId => "MenuItem",
             UIA_PaneControlTypeId => "Pane",
+            UIA_RadioButtonControlTypeId => "RadioButton",
             UIA_ScrollBarControlTypeId => "ScrollBar",
             UIA_StatusBarControlTypeId => "StatusBar",
             UIA_TabControlTypeId => "Tab",
@@ -335,7 +339,18 @@ mod client {
                 control_type_name(unsafe { element.CurrentControlType() }.unwrap_or_default());
             let name = text(unsafe { element.CurrentName() });
             let children = if tree::is_the_page(&kind, &name) {
-                Vec::new()
+                // Servo's tree is left out; the window's own page of settings is not.
+                self.children(element)
+                    .iter()
+                    .filter(|child| {
+                        let child_kind = control_type_name(
+                            unsafe { child.CurrentControlType() }.unwrap_or_default(),
+                        );
+                        let child_name = text(unsafe { child.CurrentName() });
+                        tree::is_own_page(&child_kind, &child_name)
+                    })
+                    .map(|child| self.controls(child))
+                    .collect()
             } else {
                 self.children(element)
                     .iter()
@@ -873,6 +888,25 @@ mod client {
                             passed = false;
                         },
                     }
+                },
+                // An entry of a list that keeps which one is chosen (a category of the settings
+                // page) has no Invoke pattern: UI Automation gives it SelectionItem.
+                "select" => {
+                    let name = need(&mut args, "a name")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                                UIA_SelectionItemPatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe { pattern.Select() })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: select {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
                 },
                 "invoke" => {
                     let name = need(&mut args, "a name")?;
