@@ -7,8 +7,8 @@
 //! `js::rust`: handles, the engine and runtime, and the global class, plus
 //! `js::rust::wrappers2`, the functions of SpiderMonkey's interface that this slice offers.
 
+use std::cell::Cell;
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -25,7 +25,8 @@ use super::jsapi;
 use super::jsapi::{JSClass, JSClassOps};
 
 thread_local! {
-    static RUNTIME_ON_THIS_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The context of this thread's runtime, while there is one ([`Runtime::get`]).
+    static RUNTIME_CONTEXT: Cell<Option<NonNull<RawJSContext>>> = const { Cell::new(None) };
 }
 
 /// Options for a new realm. Not used by this slice.
@@ -135,7 +136,10 @@ impl Drop for JSEngine {
 
 /// A runtime: Boa's context, with the thread's collector. One per thread.
 pub struct Runtime {
-    state: ManuallyDrop<Box<RawJSContext>>,
+    /// The context, from `Box::leak`: owned by the runtime, given back in `drop`, and reached
+    /// only through this pointer and copies of it (`cx`, [`Runtime::get`]), so that no `Box` of
+    /// it is moved or used while they are.
+    state: NonNull<RawJSContext>,
     cx: JSContext,
     _engine: JSEngineHandle,
 }
@@ -144,14 +148,10 @@ impl Runtime {
     /// Makes the runtime of this thread.
     pub fn new(engine: JSEngineHandle) -> Runtime {
         assert!(
-            !RUNTIME_ON_THIS_THREAD.get(),
+            RUNTIME_CONTEXT.get().is_none(),
             "this thread has a runtime already"
         );
-        RUNTIME_ON_THIS_THREAD.set(true);
-        let mut state = Box::new(RawJSContext {
-            ctx: Context::default(),
-            pending_exception: None,
-        });
+        let mut state = Box::new(RawJSContext::new(Context::default()));
         // The realm that the context starts in, so that `AutoRealm::new` on its global enters it
         // from another realm.
         let global = state.ctx.global_object();
@@ -162,13 +162,27 @@ impl Runtime {
         // that Boa makes for its built-ins are not what the mode is for.
         #[cfg(target_pointer_width = "64")]
         super::dom::start_thread();
-        // SAFETY: the box is alive as long as the runtime, and this is its only `JSContext`.
-        let cx = unsafe { JSContext::from_ptr(NonNull::from(&mut *state)) };
+        let state = NonNull::from(Box::leak(state));
+        // SAFETY: the context is alive as long as the runtime, and this is its first `JSContext`.
+        let cx = unsafe { JSContext::from_ptr(state) };
+        RUNTIME_CONTEXT.set(Some(state));
         Runtime {
-            state: ManuallyDrop::new(state),
+            state,
             cx,
             _engine: engine,
         }
+    }
+
+    /// The context of this thread's runtime, or `None` if the thread has none, as on
+    /// SpiderMonkey. `script_bindings` uses it where no `JSContext` is at hand (when a
+    /// `PermanentRoot` is dropped, for instance).
+    ///
+    /// The pointer is the one that every `JSContext` of the runtime holds. A `JSContext` made
+    /// from it with [`JSContext::from_ptr`] is subject to that function's rules: in particular,
+    /// `from_ptr` panics while a native function that `js::context::in_native_function` runs is
+    /// running on the thread, because that function's own `JSContext` is the one to use then.
+    pub fn get() -> Option<NonNull<RawJSContext>> {
+        RUNTIME_CONTEXT.get()
     }
 
     /// The context.
@@ -190,10 +204,11 @@ impl Drop for Runtime {
         // handed out) goes, the context goes, and everything is collected.
         super::object::clear_thread_state();
         super::roots::clear();
-        // SAFETY: dropped here and nowhere else; `cx` is not used again.
-        unsafe { ManuallyDrop::drop(&mut self.state) };
+        RUNTIME_CONTEXT.set(None);
+        // SAFETY: made by `Box::leak` in `new` and given back here only; `cx` is not used again,
+        // and `Runtime::get` gives no pointer from now on.
+        drop(unsafe { Box::from_raw(self.state.as_ptr()) });
         boa_gc::force_collect();
-        RUNTIME_ON_THIS_THREAD.set(false);
     }
 }
 
@@ -361,9 +376,7 @@ pub mod wrappers2 {
     /// # Safety
     /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
     pub unsafe fn JS_IsExceptionPending(cx: &JSContext) -> bool {
-        // SAFETY: a `JSContext` points to a live context, and nothing else borrows it while
-        // a `&JSContext` is being used.
-        unsafe { (*cx.ptr.as_ptr()).pending_exception.is_some() }
+        cx.is_pending()
     }
 
     /// Clears the pending exception.
@@ -371,8 +384,7 @@ pub mod wrappers2 {
     /// # Safety
     /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
     pub unsafe fn JS_ClearPendingException(cx: &JSContext) {
-        // SAFETY: as above.
-        unsafe { (*cx.ptr.as_ptr()).pending_exception = None }
+        cx.clear_pending();
     }
 
     /// Makes the location `vp` a root until [`RemoveRawValueRoot`]: the value in it is kept alive
