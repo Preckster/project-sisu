@@ -12,7 +12,7 @@
 - **Builds on:** [starting processes behind one crate](process-launch.md) (#90); [the transport on Windows](../decisions/0004-windows-transport.md) (#91, #243); [the process split](process-split.md) (#54), sections 4 and 6 (step 12); [the test lockdown on Linux](process-lockdown-linux.md) (#92); [the plan for the Boa swap](boa-swap.md), section 4.8, for the ban on new machine code
 - **Feeds:** the work list of [section 7](#7-the-work-list) and the audit of [section 8](#8-the-audit)
 
-**Nothing here is a security boundary, and nothing here has been audited.** This note says with which pieces of Windows a content process is to be confined, shows what each piece did to a real child process on a Windows runner, and lists what is in the way of turning them on for the engine. The pieces are in the code so that they can be tried. `servoshell --sandbox` on Windows is still the test token of #91, unless an environment variable names pieces. Until the audit of [section 8](#8-the-audit) has been done and its findings dealt with, nothing in this note, in an option's help, in the README or in the roadmap may call any of this a sandbox, and the browser may not be called security-first.
+**Nothing here is a security boundary, and nothing here has been audited.** This note says with which pieces of Windows a content process is to be confined, shows what each piece did to a real child process on a Windows runner, and lists what is in the way of turning them on for the engine. The pieces are in the code so that they can be tried. Since issue #270 `servoshell --sandbox` on Windows is seven of them, those that today's engine runs under ([5.10](#510-what---sandbox-is-since-270)), unless an environment variable names others; they are not the lockdown that this note proposes, and a content process under them can still read the user's files and open the user's other programs. Until the audit of [section 8](#8-the-audit) has been done and its findings dealt with, nothing in this note, in an option's help, in the README or in the roadmap may call any of this a sandbox, and the browser may not be called security-first.
 
 ## In brief
 
@@ -21,7 +21,7 @@
 | What is proposed? | A content process runs (1) under a restricted token that can open nothing by name, with a second token on its first thread for the time before it locks itself down; (2) at untrusted integrity; (3) in a job of its own, with one process at most and the job's limits on the window system; (4) with mitigation policies that are given when the process is made; (5) with no right to make processes, and with strict handle checks. When the content process holds no SpiderMonkey it also gets (6) the ban on new machine code, no calls into the window system's kernel half, and the system's fonts only. It is the shape of Chromium's renderer [1], which the roadmap names as the reference design. [Section 6](#6-the-design). |
 | AppContainer or a restricted token? | A restricted token first. An AppContainer was tried as well. It refused what the proposed token refuses of the user's processes and files, but left the files of Windows and (the plain one) the registry readable, and the plain one could listen on a port ([5.1](#51-the-tokens)); it starts only with a registered profile; and the launcher cannot start a child in one today ([5.5](#55-an-appcontainer)). It is kept as a later layer on top of the token, which is how Chromium uses it. [Section 6.7](#67-an-appcontainer-later-and-on-top). |
 | What is in the code after this? | `preck_process::WindowsLockdown`: five tokens and eleven other pieces, each put on through the lockdown hook of #90. What Windows can be asked about a piece it is asked, in the first process before the child runs one instruction and in the child before it is sent anything ([6.8](#68-a-piece-that-is-not-there-stops-the-start)). The hook has a fourth part, `Lockdown::start`, because on Windows most of what confines a process is an argument of the call that makes it. [Section 3](#3-the-pieces-and-how-they-are-put-on). |
-| Does `--sandbox` change? | No. Without the environment variable `PRECK_WINDOWS_LOCKDOWN` it is the test token of #91, as before. With it, the named pieces; a name that is no piece starts nothing. |
+| Does `--sandbox` change? | Not with this note. Since issue #270 it does: without the environment variable `PRECK_WINDOWS_LOCKDOWN` it is the pieces `low,job,job-ui,policies,system-fonts,no-child,strict-handles`, which today's engine runs under, in place of the test token of #91 ([5.10](#510-what---sandbox-is-since-270)). With the variable, the named pieces; a name that is no piece starts nothing. |
 | Was it run? | Yes, on a `windows-2022` runner: the probe, as the runner's administrator (2,317 answers) and as a user who is no administrator (2,244 answers), and servoshell itself under thirteen shapes. Ten broken versions of the lockdown were run against the probe as well, and it failed on each. [Section 4](#4-the-probe) and [5.7](#57-the-engine-under-the-pieces). |
 | What did it find that matters most? | Under every token but the plainest one, **a content process cannot make a channel**: `ipc-channel` makes a pipe with a name and opens it by that name, and Windows refuses one or the other. The engine makes channels in a content process from its first moments, so under the proposed token servoshell's content process starts, locks itself down, and fails at the first channel it makes. [5.4](#54-the-transport-under-each-token) and [5.7](#57-the-engine-under-the-pieces). |
 | What can today's engine run under? | The token at low integrity with the job, the job's limits on the window system, the general policies, the system's fonts only, no child processes and strict handle checks: the headless smoke test passed under them, 9 of 9. Not yet under the restricted token, untrusted integrity, the ban on new machine code, or the policy against Win32k. [5.7](#57-the-engine-under-the-pieces). |
@@ -76,7 +76,7 @@ pub trait Lockdown: Send + Sync {
 }
 ```
 
-The default of `start` is what the launcher did before: `Command::spawn`. `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the two handles that a child needs from the launcher since #91, its control pipe and its first channel. Every process that is made there
+The default of `start` is what the launcher did before: `Command::spawn`. `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
 
 - is made **suspended**: not one instruction of it runs until the lockdown has looked at it from outside and resumed its first thread;
 - inherits **only the handles that are listed** (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), whatever else in the first process happens to be inheritable at that moment;
@@ -134,7 +134,7 @@ What this costs is said in [the risks](#10-risks): between the moment the first 
 
 ### 3.5 Asking for pieces
 
-The environment variable `PRECK_WINDOWS_LOCKDOWN` names a token and any of the other pieces, with commas between them, as in `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`. servoshell reads it when `--sandbox` is given; the first process passes it on to each child, so that the child knows what to find itself under. Without the variable, `--sandbox` is the test token of #91. A value that names something that is no piece gives a lockdown that refuses every start with the reason, so that a mistyped name cannot end in a child that is confined less than was asked for (`a_name_that_is_no_piece_starts_nothing`).
+The environment variable `PRECK_WINDOWS_LOCKDOWN` names a token and any of the other pieces, with commas between them, as in `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`. servoshell reads it when `--sandbox` is given; the first process passes it on to each child, so that the child knows what to find itself under. Without the variable, `--sandbox` was the test token of #91 when this note was written, and since issue #270 it is the pieces that are turned on, `WindowsLockdown::TURNED_ON` ([5.10](#510-what---sandbox-is-since-270)). A value that names something that is no piece gives a lockdown that refuses every start with the reason, so that a mistyped name cannot end in a child that is confined less than was asked for (`a_name_that_is_no_piece_starts_nothing`).
 
 ## 4. The probe
 
@@ -205,6 +205,14 @@ python3 docs/design/process-lockdown-windows/tables.py
 ```
 
 The table of [5.7](#57-the-engine-under-the-pieces) is not made by it. The script counts that table's first three columns from [`results/engine.txt`](process-lockdown-windows/results/engine.txt) and compares them; the last column is our reading of servoshell's log, of which that file holds the first lines for each shape. That file, `results/environment.txt`, `results/broken-versions.txt` and `results/probe-first-round.txt` are extracts of the logs of their runs, cut out with a script that is not kept.
+
+The three tables of [5.10](#510-what---sandbox-is-since-270), which is of issue #270 and of later runs, are made in the same way by a second script, [`process-lockdown-windows/turned_on.py`](process-lockdown-windows/turned_on.py), from the logs of the workflow that is kept as [`trial/turned-on.yml`](process-lockdown-windows/trial/turned-on.yml): the probe and the broken versions from run [48894529071](https://github.com/Preckster/project-sisu/actions/runs/48894529071) on commit `b568780b44b`, and the engine from run [48894836805](https://github.com/Preckster/project-sisu/actions/runs/48894836805) on commit `bc23f517089`, which differs from the other in that workflow's last step and in nothing else. Its results files are `results/turned-on-probe.txt`, `results/turned-on-broken.txt` and `results/turned-on-engine.txt`, and without a log it reads those and says whether the tables of this note are the ones that they give:
+
+```sh
+python3 docs/design/process-lockdown-windows/turned_on.py
+```
+
+The commits are those of the pull request's branch; the runs were on a scratch branch whose commits are those with the workflow added as one commit on top.
 
 ## 5. What the probe found
 
@@ -386,7 +394,7 @@ The launcher starts a child under both. Windows says from outside that the token
 
 Since #91 a child inherits its first channel and its control pipe, and every handle that it is sent afterwards is put into it by the first process. That part works under every token under which the child starts. What does not work is **a channel that the child makes**: `ipc-channel` makes a channel by making a pipe with a name and opening it by that name, in the process that asks for it, and [5.1](#51-the-tokens) shows that every token but `low` refuses one of the two steps (the row "make a channel as ipc-channel does").
 
-The start itself has such a step. In step 2 of [the start](process-launch.md#3-where-the-lockdown-hook-runs) the child "sends a channel of its own on which to be told things". Under `restricted` and in an AppContainer the launcher did not start the child: it ended before it connected, and [5.1](#51-the-tokens) says that it cannot make a channel. Under `lockdown` and under `low,untrusted` the launcher did start it, and the order of the start says why: at that step the first thread of the one still has its starting token, and the other is still at low integrity. Both lock themselves down two steps later.
+The start itself has such a step. In step 2 of [the start](process-launch.md#3-where-the-lockdown-hook-runs) the child "sends a channel of its own on which to be told things". Under `restricted` and in an AppContainer the launcher did not start the child: it ended before it connected, and [5.1](#51-the-tokens) says that it cannot make a channel. Under `lockdown` and under `low,untrusted` the launcher did start it, and the order of the start says why: at that step the first thread of the one still has its starting token, and the other is still at low integrity. Both lock themselves down two steps later. (Since issue #271 the step makes no channel, and the launcher starts a child under every token: [5.11](#511-the-start-since-271). The table above is of the code as it was.)
 
 ### 5.5 An AppContainer
 
@@ -450,7 +458,7 @@ What this says:
 
 So how often it comes differs much from one run to the next, and it comes under the test token of #91, which this pull request does not change, so it is not the doing of the pieces. It does not show in the automated checks, because `preck-headless` prints the lines of servoshell's log that hold `panicked at`, and this line does not. Whether it also comes without `--sandbox` was not run. It was not looked into here, and it is on the work list.
 
-The engine was not run as a user who is no administrator.
+The engine was not run as a user who is no administrator. (It was for issue #270: [5.10](#510-what---sandbox-is-since-270).)
 
 ### 5.8 A token that is lowered from outside
 
@@ -472,6 +480,210 @@ The design makes the token before the process, so that nothing of the child ever
 - **That nothing can get out.** A row that says `no` says that this attempt was refused. It does not say that there is no other way.
 - **The time before `enter`.** The child tries things after it has locked itself down. What it could do before, under the starting token, is not probed.
 - **The cost.** No start was timed.
+
+### 5.10 What `--sandbox` is since #270
+
+Item 1 of [the work list](#7-the-work-list) is done: without the environment variable, `--sandbox` on Windows now puts seven pieces on each content process, `low,job,job-ui,policies,system-fonts,no-child,strict-handles`, in place of the test token of #91. The list is one constant, `WindowsLockdown::TURNED_ON` in `preck/process/src/windows_lockdown.rs`, and it is the last row of the table of [5.7](#57-the-engine-under-the-pieces).
+
+**It is not the lockdown of [section 6](#6-the-design), and it is no security boundary.** Its token is `low`, and the column `low` of [5.1](#51-the-tokens) says what a child under that token can do: open the user's other programs with the right to end them, read the user's files and registry, read the memory of another content process, connect to the network. What the seven pieces add to the test token is a job of the child's own, the job's limits on the window system, and five kinds of policy. What is in the way of the token that the design proposes is items 2 to 12 of the work list, as before.
+
+#### How the probe reads it
+
+The probe has a twenty-second description, written `--sandbox` in its lines. It names no pieces: the child is started by a launcher that was told nothing about the lockdown (`Launcher::new()`), with no pieces named in the environment (the test stops at once if the variable is set), so it gets the lockdown that the crate chooses, as servoshell's content processes do. The test never spells the list out. A piece that is taken out of the constant is therefore gone from this child, and from nothing else in the test.
+
+Of each piece the test requires an answer that only that piece gives, and it requires that the same child under `low` alone answers otherwise, so that an answer that the token, the job of #87 or the runner gives anyway cannot stand in for the piece. The table is of the run as the runner's administrator. The run as a user who is no administrator gave the same answer in every cell but one: for that user the first process is at `0x2000`, and every answer of the child that was started as `--sandbox` starts it, in the table and outside it, is the administrator's.
+
+<!-- turned_on.py: pieces -->
+| Piece | What shows it | Without the piece (`low`) | As `--sandbox` |
+| --- | --- | --- | --- |
+| `low` | from outside: integrity level | 0x3000 (the first process) | 0x1000 |
+| `job` | about: limits of the innermost job | 0x2000, processes at most: no limit | 0x408, processes at most: 1 |
+| `job-ui` | about: limits of the innermost job on the window system | 0x0 | 0xff |
+| `job-ui` | open the clipboard and ask for its text | yes | no (5) |
+| `job-ui` | make a desktop | yes | no (5) |
+| `policies` | from outside: policy: images are always moved | off | on |
+| `policies` | from outside: policy: no extension points | off | on |
+| `policies` | from outside: policy: no images from other machines | off | on |
+| `policies` | from outside: policy: no images with a low label | off | on |
+| `policies` | load a library that has a low label | yes | no (5) |
+| `system-fonts` | from outside: policy: system fonts only | off | on |
+| `system-fonts` | give the window system a font that is not one of its own | yes | no (0) |
+| `no-child` | from outside: policy: no child processes | off | on |
+| `no-child` | start a program | yes | no (367) |
+| `strict-handles` | from outside: policy: strict handle checks | off | on |
+| `strict-handles` | a child of its own: ask Windows about a handle that is not one | no (6); the child goes on | Windows ends the child (0xc0000008) |
+| `strict-handles` | a child of its own: wait for a handle that is not one | no (6); the child goes on | Windows ends the child (0xc0000008) |
+| `strict-handles` | a child of its own: close a handle that never was one | no (6); the child goes on | no (6); the child goes on |
+| `strict-handles` | a child of its own: close a handle a second time | no (6); the child goes on | no (6); the child goes on |
+<!-- turned_on.py: end -->
+
+What the rows say, and what they do not:
+
+1. **`low` is shown against the first process**, because a child under `low` alone is at the same level: Windows reports the child at `0x1000` and the first process at another level, and the child is refused the first process with the right to copy handles. The name `low` cannot be taken out of the list to any effect. It is the token that a description has when it names none, so the list without the name is the same lockdown, and the probe passes on it, as it should. What shows that the token is lowered is the broken versions below in which it is not.
+2. **`job` and `no-child` are told apart by the error.** Both refuse a new program. The job's limit of one process refuses it with error 1816, and the policy with error 367; with both on, 367 is the one that comes, and with the policy taken out it is 1816. So the row of `no-child` fails without the policy although the program is still refused.
+3. **Two attempts are new**, because `policies` and `system-fonts` showed in nothing but Windows' own report of the policy, and a report is not an effect. For the first the test copies a library of Windows (`version.dll`) into its own folder and gives the copy a low label (`icacls /setintegritylevel L`); the child loads it under `low`, and is refused with error 5 with `policies`. For the second the child reads a font file of Windows (Arial) and gives the bytes to the window system's font code from its own memory (`AddFontMemResourceEx`); under `low` it is taken, and with `system-fonts` it is refused. A font from a file in a folder of the user's was not tried.
+4. **Strict handle checks end a child for some uses of a handle that is not one, and not for others.** Each use is tried by a child of its own, because the child is not there afterwards. A child that asked Windows about a number that is no handle (`GetHandleInformation`), or waited for it (`WaitForSingleObject`), was ended with `0xC0000008`, the code of an invalid handle, under `low,strict-handles` and as `--sandbox`, and under `low` the call failed with error 6 and the child went on. A child that closed such a number, or closed a handle a second time, was not ended: `CloseHandle` failed with error 6 with the piece and without it. The test requires the first two and prints the other two as a record. Why closing is not caught was not looked into; it is on the work list as a question.
+5. **The job is read by the child and not from outside.** A process cannot be asked from outside for the limits of the job that it is in without a handle of that job, and the launcher closes its handle once the child runs. So the two rows of the job are what the child reads of the innermost job that it is in ([3.2](#32-the-order)).
+
+#### Broken versions
+
+As in [section 4](#4-the-probe), the probe was run against versions of the lockdown that are broken on purpose, each by a replacement of text in `windows_lockdown.rs` ([`trial/turned_on_broken.py`](process-lockdown-windows/trial/turned_on_broken.py)). There are three kinds. **T** takes a piece's name out of the list and changes nothing else; it is what "the piece is removed" means to someone who edits the list. **L** leaves the name and takes out the code that puts the piece on a child; the lockdown asks Windows about each piece ([6.8](#68-a-piece-that-is-not-there-stops-the-start)), so here it is the lockdown that stops the start, and the probe sees a child that the launcher did not start. **I** takes out the lockdown's own question as well, so that only the probe is left to notice.
+
+<!-- turned_on.py: broken -->
+| Broken version | The probe | Its lines about what was not as required are about |
+| --- | --- | --- |
+| restored | passed | nothing |
+| T low: the name is taken out, which changes nothing: a description that names no token has this one | passed | nothing |
+| T job-ui: the name is taken out of the list | failed | job-ui |
+| T policies: the name is taken out of the list | failed | policies |
+| T system-fonts: the name is taken out of the list | failed | system-fonts |
+| T no-child: the name is taken out of the list | failed | no-child |
+| T strict-handles: the name is taken out of the list | failed | strict-handles |
+| T job: the name is taken out, and `job-ui` is left, which means nothing without it | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| T job and job-ui: both names are taken out of the list | failed | job, job-ui |
+| T the list is not used: `--sandbox` is the test token of #91 again | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| L low: the token is not lowered, and the lockdown asks | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| L job: no job is made, and the lockdown asks | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| L job-ui: the limits are not set, and the lockdown asks | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| L policies: the policies are not given, and the lockdown asks | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| L system-fonts: the policy is not given, and the lockdown asks | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| L no-child: the attribute is not given, and the lockdown asks | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| L strict-handles: the child does not turn them on, and the lockdown asks | failed | job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport |
+| I low: the token is not lowered, and nobody asks | failed | low |
+| I job: no job is made, and nobody asks | failed | job, job-ui |
+| I job-ui: the limits are not set, and nobody asks | failed | job-ui |
+| I policies: the policies are not given, and nobody asks | failed | policies |
+| I system-fonts: the policy is not given, and nobody asks | failed | system-fonts |
+| I no-child: the attribute is not given, and nobody asks | failed | no-child |
+| I strict-handles: the child does not turn them on, and nobody asks | failed | strict-handles |
+<!-- turned_on.py: end -->
+
+The probe passed on the code as it is and on the list without `low`, and failed on every other version, 22 of them. In the kind I, and in the kind T where a piece's name is taken out, its lines about what was not as required name the piece that was broken and no other, with one exception that is as it should be: the limits on the window system are limits of the job, so without the job the lines of `job-ui` come as well. Two versions of the kind T start nothing: the name `job` taken out alone, which leaves a `job-ui` that means nothing, so that the description is refused; and the list not used at all, with the test token of #91 back in its place, under which nobody tells the probe's child what pieces it is under, and it ends before it connects. There, and in the kind L, every requirement is unmet, and the line that counts is the one that says that the launcher did not start the child.
+
+#### The engine
+
+servoshell was built as the Windows check built it then (`.\mach build`, a debug build with GStreamer; since issue #269 the check builds without it, so the run of the smoke test on such a build is the Windows check of the pull request of #270, and not these runs), from the code of this change, on a `windows-2022` runner, once as it is and once with the name `system-fonts` taken out of the list in `preck-process` and out of nothing else. `preck-headless smoke --sandbox` was then run as the runner's administrator and as a user who is no administrator, whom the job makes for the run (in the group Users and in no other; Windows reports the user's programs at medium integrity); that user also ran the smoke test without `--sandbox`.
+
+<!-- turned_on.py: engine -->
+| Version | Who | What | Outcome |
+| --- | --- | --- | --- |
+| as it is | the runner's administrator | `preck-headless smoke --sandbox` | exit code 0 |
+| as it is | a user who is no administrator | `preck-headless smoke` | exit code 0 |
+| as it is | a user who is no administrator | `preck-headless smoke --sandbox` | exit code 0 |
+| as it is | the runner's administrator | `servoshell --headless --multiprocess --sandbox --exit about:blank`, 30 times | 30 with exit code 0 |
+| as it is | the runner's administrator | of those, lines about a receiver that the set does not know | 5 |
+| as it is | the runner's administrator | `servoshell --headless --multiprocess --exit about:blank`, 30 times | 30 with exit code 0 |
+| as it is | the runner's administrator | of those, lines about a receiver that the set does not know | 7 |
+| with system-fonts taken out | the runner's administrator | `preck-headless smoke --sandbox` | exit code 1 |
+| with system-fonts taken out | a user who is no administrator | `preck-headless smoke` | exit code 0 |
+| with system-fonts taken out | a user who is no administrator | `preck-headless smoke --sandbox` | exit code 1 |
+<!-- turned_on.py: end -->
+
+1. **The smoke test passes under the seven pieces as both users**, 9 of 9. As the other user servoshell is at medium integrity (`0x2000`) and its content processes at low; as the administrator servoshell is at high (`0x3000`). The run without `--sandbox` as the other user is there to show that the engine runs at all for a user who has no rights on the runner's folders; it had not been run as one before.
+2. **The smoke test reads the pieces from outside, and has its own copy of the list.** Its check of the lockdown asks Windows for the integrity level and the mitigation policies of each content process, and requires the level and every policy that a piece of its own list turns on (`WINDOWS_PIECES_TURNED_ON` in `preck/headless/src/shell.rs`). With `system-fonts` taken out of the engine's list, the pages still passed and that check failed, for both users, with the line that Windows does not report the policy "system fonts only" as on. So a piece that is taken out of the engine fails the Windows check twice: in the probe, and here. The two lists have to change together, and that is the point of having two.
+3. **The job does not show in the smoke test**, for the reason of point 5 above. The probe is what reads it.
+
+**An empty page, and the line that is not about the lockdown.** [5.7](#57-the-engine-under-the-pieces) says that some runs of `servoshell --headless --multiprocess --exit about:blank` print a line of the transport, `Windows IPC ReceiverSet got notification for a receiver it doesn't know about`, and that whether it comes without `--sandbox` was not run. It was run here, thirty times each way, and the counts are in the table above: the line came in 5 of 30 runs with `--sandbox` and in 7 of 30 without it, so it is the engine's and not the doing of any lockdown. The line is a panic in `ipc-channel`'s code that takes a set of receivers apart (`Drop` for `OsIpcReceiverSet`, which calls `fetch_iocp_result`; it is code of ipc-channel 0.23.1 that our fork has not changed), on a thread that is ending; in all 12 it was the thread `ResourceManager`, which is in the first process. All 60 runs ended with exit code 0.
+
+**One earlier run did not.** Before those 60, the same job ran the page ten times under `--sandbox` on two earlier commits of this change, which differ from the last in the probe's test and its child, in the records of the trials and in documents ([the lines of both](process-lockdown-windows/results/turned-on-empty-page-earlier.txt)). In [the first](https://github.com/Preckster/project-sisu/actions/runs/48891198107), one of the ten ended with `0xC0000409` and not with 0. That is the code of a program that ends itself at once, as a Rust program does when it aborts. Its log begins with the same line, on the thread `router-proxy`, and a stack that reaches that `Drop`; the step kept 40 lines of the log, and they end in the middle of the stack, so what the `Drop` was called from is not there, and neither is why a panic on that thread ended the process this once (in the runs of [5.7](#57-the-engine-under-the-pieces) the line came once on that thread, and the exit code was 0). In [the second](https://github.com/Preckster/project-sisu/actions/runs/48894590871) all ten ended with 0. So servoshell under `--sandbox` ended wrongly in 1 of 50 runs of an empty page, and in 0 of 30 without `--sandbox`, which is too few to say that `--sandbox` has a part in it; the panic itself comes either way. The step now keeps 400 lines of such a log.
+
+The smoke test does not see any of this: it asks servoshell to end through WebDriver, ends it itself after ten seconds if it has not, and does not read its exit code. It is item 11 of the work list, with what was learned here.
+
+#### The check
+
+The Windows check runs `preck-headless smoke --sandbox` twice: as before, as the runner's administrator, and in a new step as a user who is no administrator, made for the run as in the trial (`.github/workflows/build-windows.yml`; [checks.md](../checks.md) says what the step requires). The probe runs in the step of `cargo test -p preck-process`, as the administrator.
+
+#### What this does not show
+
+- **Nothing about what the token allows.** Every row above is about a piece that is on. That a content process under these pieces can still read the user's files is [5.1](#51-the-tokens), and it is why this is not the design.
+- **One version of Windows**, as in [5.9](#59-what-the-probe-does-not-show). The error codes that tell `job` from `no-child`, and which uses of a handle end a child, are what Windows Server 2022 did.
+- **The engine as a third user.** The other user is a local user of the runner with a new profile. A person's account with years of settings in it was not tried.
+- **Time.** No start was timed, so what the job and the policies cost a content process's start is not known.
+
+### 5.11 The start since #271
+
+Item 2 of [the work list](#7-the-work-list) is done: **a child makes no channel in order to start.** On Windows the launcher now makes the channel on which a child is told things, before it starts the child, and the child inherits that channel's receiving end as a third handle, beside its control pipe and the channel on which it reports ([decision record 0004](../decisions/0004-windows-transport.md), `preck/process/src/first_channel.rs`). What follows `--content-process` is `inherited:` and three numbers. In step 2 of [the start](process-launch.md#3-where-the-lockdown-hook-runs) the child takes its three handles and says that it is there; it makes nothing and opens nothing. Our fork of `ipc-channel` has a topic for it, `receiver-handle`, which lets a receiving end be a handle that a process inherits.
+
+**It is half of the transport's problem, and the smaller half.** A child that has started still cannot make a channel of its own under any token but `low`, and the engine's content process makes one in its first moments ([5.7](#57-the-engine-under-the-pieces)). That is item 3, issue #272. Nothing here changes what `--sandbox` is, and nothing here is a security boundary.
+
+#### What changed in the table of 5.4
+
+The probe of [section 4](#4-the-probe), on the code of this change, as the runner's administrator. The run as a user who is no administrator gave the same answer in every cell.
+
+<!-- first_channel.py: tokens -->
+| What the child tried | `low` | `low,untrusted` | `restricted` | `restricted,untrusted` | `lockdown` | `lockdown,untrusted` | `appcontainer,profile` | `lpac,profile` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| the launcher starts the child | yes | yes | yes | yes | yes | yes | yes | yes |
+| make a channel as ipc-channel does (a pipe with a name, then open it) | yes | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) | no (0x80070005) |
+| handles from the first process to the child | ok | ok | ok | ok | ok | ok | ok | ok |
+| handles from the child to the first process | ok | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) | none (the child cannot make them) |
+| the child hears on a channel that it made | ok | not reached | not reached | not reached | not reached | not reached | not reached | not reached |
+<!-- first_channel.py: end -->
+
+1. **The launcher starts a child under every token.** Under `restricted`, and in an AppContainer that has a profile, the child ended before it connected ([5.4](#54-the-transport-under-each-token)); now it starts, and handles reach it from the first process. `restricted,untrusted` is a column that the table of 5.4 does not have. An AppContainer without a profile still does not start, for the reason of [5.5](#55-an-appcontainer), which is not about the transport.
+2. **The second row is why the first one says something.** Under every token but `low` the same child, once started, cannot make a channel (the code is "access is denied", as `ipc-channel` passes it on). So it made none in order to start. The probe requires both answers of the child under `restricted`.
+3. **The last two rows are what is left**, and they are as before: such a child can send the first process no handle that it has to make itself.
+
+#### Step 2 without the starting token
+
+Under the `lockdown` token the launcher started the child before this change too, and [5.4](#54-the-transport-under-each-token) says why: at step 2 the first thread still has its starting token, which has the access of the first process. That the step works there says nothing about what the step needs. So the probe has a child that does step 2 without it. The child is under the `lockdown` token and is started by the launcher; told so by the probe, it takes the starting token off its thread before step 2 and keeps a handle of it, says whether the thread had a token of its own when the step was done, puts the token back, closes the handle, and goes on into `enter` as every child under that token does. `enter` needs the starting token to ask Windows about the process ([3.2](#32-the-order)), and then gives it up for good.
+
+<!-- first_channel.py: step two -->
+| What is said of the child, in the order of its start | The answer |
+| --- | --- |
+| the start: the thread's own token when the program began | has one |
+| the start: the starting token is taken off before step 2 | yes |
+| the start: the thread's own token when step 2 was done | none (error 1008) |
+| the start: the starting token is put back before `enter` | yes |
+| the launcher starts the child | yes |
+| from outside: restricted token | yes |
+| about: token | unreadable (5) |
+| make a channel as ipc-channel does (a pipe with a name, then open it) | no (0x80070005) |
+| handles from the first process to the child | ok |
+<!-- first_channel.py: end -->
+
+1. **The step needs nothing that the `lockdown` token refuses.** With no token of its own on the thread (Windows' error 1008, `ERROR_NO_TOKEN`), the thread acts under the token of the process, which can open nothing by name. Under it the child took its three handles, said that it was there, and heard that it was to begin.
+2. **A thread under the `lockdown` token could put its starting token back on itself.** The call did not fail, and `enter` then opened the process's token, which is its first step and ends the start if it fails. Without the starting token that cannot be done: the same child could not read its token once `enter` had given the starting token up (the row `about: token`, error 5). This is the probe's own doing and nothing that a content process does; it is written down because it bears on question 2 of [the audit](#8-the-audit): while a process holds a handle of its starting token, giving the token up is not final. The lockdown holds no such handle, and the probe's child closes its own before it enters.
+3. **This row will have to change with item 3.** That the child cannot make a channel is what makes "the launcher starts the child" an answer about the start. When a child can ask the first process for a channel (issue #272), a child that made one in step 2 would start as well, and the test's requirement that it cannot make one fails by design, so that it is replaced there by a count of the channels that the child made by the end of step 2.
+
+#### Broken versions
+
+As in [section 4](#4-the-probe) and [5.10](#broken-versions), both halves were broken on purpose ([`trial/first_channel_broken.py`](process-lockdown-windows/trial/first_channel_broken.py)): the fork's topic, against the fork's tests, and `preck/process`, against the probe. What is not as required of the start is printed by the probe on lines that begin `probe-requirement|the start|`.
+
+<!-- first_channel.py: broken -->
+| Broken version | The tests | What failed |
+| --- | --- | --- |
+| the fork: as it is | passed | nothing |
+| the fork: a receiving end that holds bytes becomes a handle, and the bytes stay behind | failed | `a_receiving_end_that_holds_bytes_does_not_become_a_handle` |
+| the fork: a read that waits is not given up before the handle is taken | failed | `a_receiving_end_that_waited_for_nothing_becomes_a_handle` |
+| `preck/process`: restored | passed | nothing |
+| `preck/process`: the child makes the channel of step 2 itself, as before issue #271 | failed | the probe, with lines about: the start |
+| `preck/process`: the child does not inherit its end of the channel that the launcher made | failed | the probe, with lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the start, the transport |
+| `preck/process`: the probe's child does step 2 with the starting token still on its thread | failed | the probe, with lines about: the start |
+<!-- first_channel.py: end -->
+
+1. **With the channel of step 2 made by the child again**, which is the code as it was before this change, the probe fails, and every one of its lines about what is not as required is about the start: the child under `restricted`, and the child that does step 2 without the starting token, both end before they connect. A child under `lockdown` that keeps its starting token started on that code ([5.4](#54-the-transport-under-each-token)), which is why the second child is there.
+2. **With the child's end not among the handles that it inherits**, the launcher starts neither of the two children of this section, and the probe fails on more than the start: its lines are about each of the seven pieces of `--sandbox` and about the transport as well, because the child that is started as `--sandbox` starts it does not start either.
+3. **With the starting token left on the thread**, the probe fails with one line about what is not as required, its own row about the token at step 2: the thread has one. This breaks the probe's child and not the launcher: it shows that the row is read from Windows and is not assumed.
+4. **The fork's two broken versions** each fail the one test that is about what they break, and the other tests of the topic pass.
+
+The script reads the probe's lines that begin `probe-requirement|`. The probe's older requirements are plain assertions, which print no such line, so "about the start" above is said of those lines and of nothing more.
+
+#### The runs
+
+[`trial/first-channel.yml`](process-lockdown-windows/trial/first-channel.yml) is the workflow, kept as a record like the others. The tables are made by [`process-lockdown-windows/first_channel.py`](process-lockdown-windows/first_channel.py) from the log of run [48920072514](https://github.com/Preckster/project-sisu/actions/runs/48920072514) on commit `9176127be6c`, which is of the pull request's branch (the run was on a scratch branch that has the workflow added as one commit on top, and differs in nothing else), in the way of [section 4](#how-the-tables-are-made): it first compares with the log what this section relies on, among it that the two users got the same answers, and writes nothing if one differs. Its results files are `results/first-channel-probe.txt` and `results/first-channel-broken.txt`, and without a log it reads those and says whether the tables of this note are the ones that they give:
+
+```sh
+python3 docs/design/process-lockdown-windows/first_channel.py
+```
+
+The tables of 5.1 to 5.5 are left as they are: they are of the runs of issue #96, on the code as it was then, and `tables.py` still makes them from those results.
+
+#### What this does not show
+
+- **The engine.** servoshell was not run for this change. Under `--sandbox` it is the smoke test of the Windows check that runs it, as before; under the `lockdown` token it still stops at the first channel that a content process makes ([5.7](#57-the-engine-under-the-pieces)), which is item 3.
+- **The time before step 2.** The program's own start-up code still runs under the starting token ([the risks](#10-risks)). What changed is that the launcher's protocol no longer needs it.
+- **One version of Windows**, as in [5.9](#59-what-the-probe-does-not-show).
 
 ## 6. The design
 
@@ -541,10 +753,10 @@ Each of these is a decision for the audit to judge, and none is hidden in the co
 
 ## 7. The work list
 
-In order. Each item ends with what shows that it is done. None of this is filed as an issue yet.
+In order. Each item ends with what shows that it is done. Items 1 to 3 are issues #270, #271 and #272; the others are not filed as issues yet.
 
-1. **Turn on what the engine already runs under.** `--sandbox` on Windows becomes `low,job,job-ui,policies,system-fonts,no-child,strict-handles` in place of the test token; the engine was run under exactly that ([5.7](#57-the-engine-under-the-pieces)). *Shown by:* the smoke test of the Windows check passes under it, also as a user who is no administrator, which the engine has not been run as.
-2. **No pipe by name in a content process: the start.** The launcher makes the channel that the child makes in step 2 of the start, and the child inherits it with its other two handles. *Shown by:* the launcher starts the probe's child under `restricted`, and under `lockdown` without a starting token on the thread at that step.
+1. **Turn on what the engine already runs under.** *Done in issue #270: [5.10](#510-what---sandbox-is-since-270).* `--sandbox` on Windows becomes `low,job,job-ui,policies,system-fonts,no-child,strict-handles` in place of the test token; the engine was run under exactly that ([5.7](#57-the-engine-under-the-pieces)). *Shown by:* the smoke test of the Windows check passes under it, also as a user who is no administrator, which the engine has not been run as.
+2. **No pipe by name in a content process: the start.** *Done in issue #271: [5.11](#511-the-start-since-271).* The launcher makes the channel that the child makes in step 2 of the start, and the child inherits it with its other two handles. *Shown by:* the launcher starts the probe's child under `restricted`, and under `lockdown` without a starting token on the thread at that step.
 3. **No pipe by name in a content process: every channel after that.** A content process asks the first process for a channel, on the control pipe that it has since #91, and gets both ends put into it. Count first how many channels a content process makes while the smoke test runs, because each becomes a round trip; if that is too many, the first process hands a child a stock of ready channels ahead of need. Running many channels over one pipe, as Chromium's transport does, is the larger change and is not proposed. *Shown by:* the probe's row "make a channel as ipc-channel does" says yes under both shapes, and servoshell under `lockdown` passes `servo.rs:1578`.
 4. **Everything is loaded before `enter`.** With item 3 done, servoshell runs further under `lockdown` and stops at the first library or file that it reaches for afterwards. Each is either loaded before `enter` or not needed in a content process. *Shown by:* an empty page opens under the first shape of [5.3](#53-the-two-shapes).
 5. **Fonts from the first process on Windows** (gap G4, the Windows half of #93): under the `lockdown` token a content process can open no font file and no registry. *Shown by:* the smoke test's pages of text render under the first shape.
@@ -553,7 +765,7 @@ In order. Each item ends with what shows that it is done. None of this is filed 
 8. **A program for content processes that does not link the window system** (gap G14), so that `no-win32k` can be given. *Shown by:* a check of the program's import table like the one for `OpenProcess`, and an empty page under the second shape.
 9. **No privilege in the token**, and none in the starting token. *Shown by:* a row of the probe that reads the privileges of both from outside.
 10. **A list of every handle that a content process holds after `enter`**, compared with a written list by a test, because of what Chromium says about a leaked handle ([3.4](#34-the-starting-token)).
-11. **The questions that the probe left open:** why the child under `low,no-win32k` does not finish as a user who is no administrator ([5.6](#56-as-a-user-who-is-no-administrator)); whether `microsoft-only` can be turned on from inside ([6.5](#65-the-policies)); the job's limits on the window system on other versions of Windows ([5.2](#52-the-other-pieces)); the line about a receiver that the transport's set does not know, which came in 11 of 33, 1 of 43 and 8 of 43 runs of an empty page in three runs of the engine, under the test token too ([5.7](#57-the-engine-under-the-pieces)); the probe on Windows 10 and 11.
+11. **The questions that the probe left open:** why the child under `low,no-win32k` does not finish as a user who is no administrator ([5.6](#56-as-a-user-who-is-no-administrator)); whether `microsoft-only` can be turned on from inside ([6.5](#65-the-policies)); the job's limits on the window system on other versions of Windows ([5.2](#52-the-other-pieces)); the line about a receiver that the transport's set does not know, which came in 11 of 33, 1 of 43 and 8 of 43 runs of an empty page in three runs of the engine, under the test token too ([5.7](#57-the-engine-under-the-pieces)), and, as issue #270 found, in 7 of 30 runs without `--sandbox`, and once with an exit code that was not 0 ([5.10](#510-what---sandbox-is-since-270)); why strict handle checks do not end a child that closes a handle that is not one ([5.10](#510-what---sandbox-is-since-270)); the probe on Windows 10 and 11.
 12. **The switch.** `--sandbox` on Windows is the shape, chosen by the build's engine ([6.6](#66-the-ban-on-new-machine-code)); the environment variable goes; the smoke test runs under the shape in the Windows check, and its own check of a content process's level, which requires low (`0x1000`) today (`preck/headless/src/smoke.rs`), follows the shape.
 13. **How the programs are built**: control flow guard and the other protections that are a matter of the compiler and the linker.
 14. **An AppContainer on top** ([6.7](#67-an-appcontainer-later-and-on-top)).
@@ -599,10 +811,10 @@ Item 11 of [process-split.md, section 6](process-split.md#6-the-steps-as-propose
 
 | Not done | Why |
 | --- | --- |
-| Change what `--sandbox` does | The engine cannot run under the proposed token yet ([5.7](#57-the-engine-under-the-pieces)). Item 1 of the work list turns on what it can run under |
+| Change what `--sandbox` does | The engine cannot run under the proposed token yet ([5.7](#57-the-engine-under-the-pieces)). Item 1 of the work list turns on what it can run under, and issue #270 has done that ([5.10](#510-what---sandbox-is-since-270)) |
 | Fix the transport | It is the largest item of the work list and a change to our fork of `ipc-channel`; this note is what says that it is needed, and why |
 | A desktop of its own, no privileges, a list of handles | Items 7, 9 and 10 |
-| Run the engine as a user who is no administrator, or on Windows 10 or 11 | The runner has one version of Windows; the engine's run takes most of an hour. Item 1 and item 11 |
+| Run the engine as a user who is no administrator, or on Windows 10 or 11 | The runner has one version of Windows; the engine's run takes most of an hour. Item 1 and item 11. (Issue #270 ran it as such a user: [5.10](#510-what---sandbox-is-since-270).) |
 | Time anything | [5.9](#59-what-the-probe-does-not-show) |
 | The audit | [Section 8](#8-the-audit) plans it |
 | macOS and other systems | "Each later platform needs its own lockdown layer" (the roadmap) |

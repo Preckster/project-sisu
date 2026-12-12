@@ -14,7 +14,8 @@
 //! processes are, it reports over a channel, and then passes handles to the first process and
 //! back. Started through the hook alone (`--alone`), it writes its findings to a pipe that it
 //! inherited, so that a piece under which the launcher's transport does not work yet can still
-//! be looked at.
+//! be looked at. A third way (`--a-handle-that-is-not-one`, issue #270) is for the one thing
+//! that ends the process that tries it: under strict handle checks, a handle that is not one.
 //!
 //! The calls to `OpenProcess` here are the probe's questions. The check
 //! `etc/ci/check_no_openprocess.py` lists this file for that reason.
@@ -39,9 +40,10 @@ mod windows {
     use std::fs::File;
     use std::io::{self, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-    use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::path::PathBuf;
     use std::process::{Command, Stdio, exit};
+    use std::sync::Mutex;
     use std::time::Duration;
     use std::{mem, ptr, thread};
 
@@ -51,8 +53,10 @@ mod windows {
         lockdown_for_this_system,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, INVALID_HANDLE_VALUE, SetLastError,
+        CloseHandle, ERROR_NO_TOKEN, GetHandleInformation, GetLastError, INVALID_HANDLE_VALUE,
+        SetLastError, WAIT_FAILED,
     };
+    use windows_sys::Win32::Security::{RevertToSelf, TOKEN_IMPERSONATE, TOKEN_QUERY};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     };
@@ -69,12 +73,15 @@ mod windows {
         RegCreateKeyExW, RegDeleteKeyW, RegOpenKeyExW,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_DUP_HANDLE,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+        CreateEventW, EVENT_MODIFY_STATE, GetCurrentThread, OpenEventW, OpenProcess,
+        OpenThreadToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        PROCESS_VM_READ, SetThreadToken, WaitForSingleObject,
     };
 
     use crate::windows_lockdown_probe::{
-        Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, Probe, Report, Targets,
+        A_TOKEN, Answer, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, NO_TOKEN, Probe,
+        Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO,
+        THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets,
         WAITING, many_bytes,
     };
 
@@ -84,7 +91,12 @@ mod windows {
             Some(CONTENT_PROCESS_ARGUMENT) if arguments.len() == 2 => {
                 started_by_the_launcher(arguments[1].clone())
             },
-            Some("--alone") if arguments.len() == 7 => alone(&arguments[1..]),
+            Some("--alone") if arguments.len() == 8 => alone(&arguments[1..]),
+            // A child that uses a handle that is not one, in one way, and tries nothing else
+            // (issue #270).
+            Some("--a-handle-that-is-not-one") if arguments.len() == 3 => {
+                with_a_handle_that_is_not_one(&arguments[1], &arguments[2])
+            },
             // Another child under the same pieces, for a probe to try to open.
             Some("--sleep-under-the-lockdown") => {
                 if let Err(error) = the_lockdown().enter(ChildKind::Content) {
@@ -112,7 +124,7 @@ mod windows {
                 eprintln!(
                     "usage: preck-process-windows-lockdown-child {CONTENT_PROCESS_ARGUMENT} \
                      <token> | --alone <handle> <first process> <bystander> <sibling> <port> \
-                     <file>"
+                     <file> <library> | --a-handle-that-is-not-one <handle> <use>"
                 );
                 exit(2);
             },
@@ -139,17 +151,14 @@ mod windows {
     /// so that a child that is ended by what it tries has said what came before.
     fn alone(arguments: &[String]) {
         let number = |text: &String| u32::from_str_radix(text, 16).expect("a number");
-        let handle = usize::from_str_radix(&arguments[0], 16).expect("the number of a handle");
-        // SAFETY: the test made this pipe for this process, let it inherit it, and named it on
-        // the command line; nothing else in this process knows of it.
-        #[allow(unsafe_code)]
-        let mut pipe = unsafe { File::from_raw_handle(handle as RawHandle) };
+        let mut pipe = inherited_pipe(&arguments[0]);
         let targets = Targets {
             first_process: number(&arguments[1]),
             bystander: number(&arguments[2]),
             sibling: number(&arguments[3]),
             port: number(&arguments[4]) as u16,
             file_of_the_user: arguments[5].clone(),
+            library_with_a_low_label: arguments[6].clone(),
         };
 
         let mut write = |name: String, outcome: String| {
@@ -168,14 +177,128 @@ mod windows {
         let _ = pipe.flush();
     }
 
+    /// The pipe that the test made for this process, by the number that it gave it on the
+    /// command line.
+    fn inherited_pipe(number: &str) -> File {
+        let handle = usize::from_str_radix(number, 16).expect("the number of a handle");
+        // SAFETY: the test made this pipe for this process, let it inherit it, and named it on
+        // the command line; nothing else in this process knows of it.
+        #[allow(unsafe_code)]
+        unsafe {
+            File::from_raw_handle(handle as RawHandle)
+        }
+    }
+
+    /// Through the hook alone: enter, then use a handle that is not one, in the way that
+    /// `which` names, and write what came of it to the pipe whose number is the first argument.
+    /// Under strict handle checks Windows ends a process that does some of this (which, the
+    /// probe finds), so that nothing is written after `enter`, and how the process ended is
+    /// the finding; without them the call fails and the process goes on.
+    fn with_a_handle_that_is_not_one(pipe: &str, which: &str) {
+        let mut pipe = inherited_pipe(pipe);
+        let mut write = |name: &str, outcome: String| {
+            let _ = writeln!(pipe, "{name}\t{outcome}");
+            let _ = pipe.flush();
+        };
+        match the_lockdown().enter(ChildKind::Content) {
+            Ok(()) => {
+                write("enter", "works".to_owned());
+                no_dialogue_when_this_process_is_ended();
+                write(
+                    "use a handle that is not one",
+                    outcome(use_what_is_no_handle(which)),
+                );
+            },
+            Err(error) => write("enter", format!("failed: {error}")),
+        }
+        let _ = writeln!(pipe, "{DONE}");
+        let _ = pipe.flush();
+    }
+
+    /// Use a handle that is not one, in one of four ways: close a number that never was a
+    /// handle of this process, close a handle a second time, ask Windows about the number, or
+    /// wait for it. The number is one that Windows gives no handle of a small program: handles
+    /// are small multiples of four.
+    fn use_what_is_no_handle(which: &str) -> io::Result<()> {
+        const NO_HANDLE: usize = 0x0BAD_F00C;
+        let no_handle = NO_HANDLE as RawHandle;
+        // SAFETY: plain calls. The number is no handle of this process, and the event's handle
+        // is none any more after it was closed, which is the point: each call fails, or
+        // Windows ends the process.
+        #[allow(unsafe_code)]
+        unsafe {
+            match which {
+                "close" => {
+                    if CloseHandle(no_handle) == 0 {
+                        return last_error();
+                    }
+                },
+                "close-again" => {
+                    let event = CreateEventW(ptr::null(), 1, 0, ptr::null());
+                    if event.is_null() || CloseHandle(event) == 0 {
+                        return Err(io::Error::other(
+                            "an event could not be made and closed once",
+                        ));
+                    }
+                    if CloseHandle(event) == 0 {
+                        return last_error();
+                    }
+                },
+                "ask" => {
+                    let mut flags = 0;
+                    if GetHandleInformation(no_handle, &mut flags) == 0 {
+                        return last_error();
+                    }
+                },
+                "wait" => {
+                    if WaitForSingleObject(no_handle, 0) == WAIT_FAILED {
+                        return last_error();
+                    }
+                },
+                _ => return Err(io::Error::other("there is no such use")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Tell Windows to show no dialogue, and to wait for nobody, when this process is ended
+    /// by an error (`SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`): a child without a job
+    /// of its own would otherwise wait for a person who is not there.
+    fn no_dialogue_when_this_process_is_ended() {
+        type SetErrorMode = unsafe extern "system" fn(u32) -> u32;
+        if let Ok(set) = of_a_library("kernel32.dll", c"SetErrorMode") {
+            // SAFETY: `SetErrorMode` has this signature, and takes flags.
+            #[allow(unsafe_code)]
+            unsafe {
+                mem::transmute::<Found, SetErrorMode>(set)(0x0001 | 0x0002);
+            }
+        }
+    }
+
     /// As a content process is started: enter through the launcher's protocol, report the
     /// findings, and pass handles both ways.
     fn started_by_the_launcher(token: String) {
         let lockdown = the_lockdown();
-        let bootstrap = match enter_with::<Probe>(token, Some(&lockdown as &dyn Lockdown)) {
+        // Issue #271: told so by the probe, this child does step 2 of the start without the
+        // starting token on its thread.
+        let without_the_token = std::env::var_os(STEP_TWO_WITHOUT_THE_STARTING_TOKEN)
+            .map(|_| StepTwoWithoutTheStartingToken::new(&lockdown));
+        let entered = match &without_the_token {
+            Some(without_the_token) => {
+                enter_with::<Probe>(token, Some(without_the_token as &dyn Lockdown))
+            },
+            None => enter_with::<Probe>(token, Some(&lockdown as &dyn Lockdown)),
+        };
+        let mut found = without_the_token
+            .map(StepTwoWithoutTheStartingToken::said)
+            .unwrap_or_default();
+        let bootstrap = match entered {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
                 eprintln!("could not enter: {error}");
+                for (name, outcome) in found {
+                    eprintln!("  {name}: {outcome}");
+                }
                 exit(1);
             },
         };
@@ -186,7 +309,6 @@ mod windows {
             }
         };
 
-        let mut found = Vec::new();
         findings(&probe.targets, &mut |name, outcome| {
             found.push((name, outcome))
         });
@@ -238,6 +360,154 @@ mod windows {
                 }));
             },
         }
+    }
+
+    /// Issue #271: step 2 of the start without the starting token.
+    ///
+    /// A child under the `lockdown` token starts with a second token on its first thread, which
+    /// has the access of the first process, and gives it up in `enter`, which is step 3. So it
+    /// does step 2 (it takes its handles, says that it is there, and hears that it is to begin)
+    /// under the starting token, and that the step works there says nothing about what the
+    /// step needs. Told so by the probe, this child takes the starting token off its thread
+    /// before step 2 and keeps a handle of it. This is the lockdown that it enters through, and
+    /// its `enter` runs when step 2 is done: it says whether the thread had a token of its own
+    /// then, puts the starting token back, closes the handle, and goes on as the lockdown
+    /// itself does, which needs the starting token to ask Windows about the process and then
+    /// gives it up for good.
+    struct StepTwoWithoutTheStartingToken<'a> {
+        lockdown: &'a WindowsLockdown,
+        /// The starting token, from when it is taken off until it is put back.
+        kept: Mutex<Option<OwnedHandle>>,
+        /// What there is to say about the token, for the report.
+        said: Mutex<Vec<(String, String)>>,
+    }
+
+    impl<'a> StepTwoWithoutTheStartingToken<'a> {
+        /// Take the starting token off this thread, which has to be the first.
+        fn new(lockdown: &'a WindowsLockdown) -> StepTwoWithoutTheStartingToken<'a> {
+            let mut said = vec![(
+                THE_TOKEN_AT_THE_BEGINNING.to_owned(),
+                the_threads_own_token(),
+            )];
+            let taken_off = take_the_token_off_this_thread();
+            let kept = match taken_off {
+                Ok(token) => {
+                    said.push((THE_TOKEN_IS_TAKEN_OFF.to_owned(), "works".to_owned()));
+                    Some(token)
+                },
+                Err(error) => {
+                    said.push((THE_TOKEN_IS_TAKEN_OFF.to_owned(), outcome::<()>(Err(error))));
+                    None
+                },
+            };
+            StepTwoWithoutTheStartingToken {
+                lockdown,
+                kept: Mutex::new(kept),
+                said: Mutex::new(said),
+            }
+        }
+
+        fn say(&self, name: &str, outcome: String) {
+            self.said
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push((name.to_owned(), outcome));
+        }
+
+        /// What was said about the token.
+        fn said(self) -> Vec<(String, String)> {
+            self.said
+                .into_inner()
+                .unwrap_or_else(|error| error.into_inner())
+        }
+    }
+
+    impl Lockdown for StepTwoWithoutTheStartingToken<'_> {
+        fn enter(&self, kind: ChildKind) -> io::Result<()> {
+            // Step 2 is done: this process has taken its handles, has said that it is there,
+            // and has heard that it is to begin.
+            self.say(THE_TOKEN_AT_STEP_TWO, the_threads_own_token());
+            let kept = self
+                .kept
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(token) = kept {
+                let put_back = put_the_token_on_this_thread(&token);
+                // The thread holds the token now, or it does not; either way this process is
+                // to keep no handle of it.
+                drop(token);
+                let failed = put_back.as_ref().err().map(ToString::to_string);
+                self.say(THE_TOKEN_IS_PUT_BACK, outcome(put_back));
+                if let Some(error) = failed {
+                    return Err(io::Error::other(format!(
+                        "step 2 was done without the starting token, which could not be put \
+                         back for the lockdown ({error})"
+                    )));
+                }
+            }
+            self.lockdown.enter(kind)
+        }
+    }
+
+    /// Whether this thread has a token of its own, in words: [`A_TOKEN`], [`NO_TOKEN`], or that
+    /// it has one that cannot be opened, with Windows' error code. A thread without one acts
+    /// under the token of its process.
+    fn the_threads_own_token() -> String {
+        // SAFETY: plain calls on this thread; `token` is where a handle is written, and it is
+        // closed at once.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut code = 0;
+            // Asked first as the thread itself, then as the process: under the `lockdown` token
+            // the process may open nothing, and the thread may.
+            for as_the_process in [0, 1] {
+                let mut token = ptr::null_mut();
+                if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, as_the_process, &mut token) != 0
+                {
+                    CloseHandle(token);
+                    return A_TOKEN.to_owned();
+                }
+                code = GetLastError();
+                if code == ERROR_NO_TOKEN {
+                    return NO_TOKEN.to_owned();
+                }
+            }
+            format!("has one, which cannot be opened (error {code})")
+        }
+    }
+
+    /// Take the token of this thread's own off it, and keep a handle of it with which it can be
+    /// put back. From here the thread acts under the token of the process.
+    fn take_the_token_off_this_thread() -> io::Result<OwnedHandle> {
+        // SAFETY: plain calls on this thread; `token` is where a handle is written.
+        #[allow(unsafe_code)]
+        unsafe {
+            let access = TOKEN_QUERY | TOKEN_IMPERSONATE;
+            let mut token = ptr::null_mut();
+            if OpenThreadToken(GetCurrentThread(), access, 0, &mut token) == 0 &&
+                OpenThreadToken(GetCurrentThread(), access, 1, &mut token) == 0
+            {
+                return last_error();
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            if RevertToSelf() == 0 {
+                return last_error();
+            }
+            Ok(token)
+        }
+    }
+
+    /// Put a token that was taken off this thread back on it.
+    fn put_the_token_on_this_thread(token: &OwnedHandle) -> io::Result<()> {
+        // SAFETY: a plain call; without a thread named, the token is given to this thread.
+        #[allow(unsafe_code)]
+        unsafe {
+            if SetThreadToken(ptr::null(), token.as_raw_handle()) == 0 {
+                return last_error();
+            }
+        }
+        Ok(())
     }
 
     /// The outcome of something that was tried, in words. Windows' error code is given as
@@ -475,6 +745,16 @@ mod windows {
             &set_a_system_setting,
         );
         tried("make a desktop", &make_a_desktop);
+
+        // What two of the pieces refuse that nothing above tries (issue #270). They come last,
+        // so that the answers above are those of a child that has not tried them.
+        tried("load a library that has a low label", &|| {
+            load(&targets.library_with_a_low_label).map(drop)
+        });
+        tried(
+            "give the window system a font that is not one of its own",
+            &|| a_font_from_memory(&system),
+        );
     }
 
     /// Try to open `process` with the rights of `access`.
@@ -634,17 +914,78 @@ mod windows {
 
     /// A function of the window system's library, by its name.
     fn of_the_window_system(name: &std::ffi::CStr) -> io::Result<Found> {
-        let Ok(user32) = load("user32.dll") else {
+        of_a_library("user32.dll", name)
+    }
+
+    /// A function of a library of Windows, by its name. The library is loaded if it was not.
+    fn of_a_library(library: &str, name: &std::ffi::CStr) -> io::Result<Found> {
+        let Ok(library) = load(library) else {
             return Err(io::Error::other("the library was not loaded"));
         };
-        // SAFETY: `user32` is a loaded library, and the name ends in a zero.
+        // SAFETY: `library` is a loaded library, and the name ends in a zero.
         #[allow(unsafe_code)]
-        let found = unsafe { GetProcAddress(user32, name.as_ptr().cast()) };
+        let found = unsafe { GetProcAddress(library, name.as_ptr().cast()) };
         found.ok_or_else(io::Error::last_os_error)
     }
 
     /// What `GetProcAddress` returns: a function of which only the address is known.
     type Found = unsafe extern "system" fn() -> isize;
+
+    /// Give the font code of the window system a font that is not one of the system's: the
+    /// bytes of a font file of Windows, from this process's memory. As we understand the
+    /// policy, a font counts as the system's by the folder that its file is in, and bytes in
+    /// memory have none; the answers of the probe are what shows whether that is so. The font
+    /// is for this process only, and is taken away again at once.
+    fn a_font_from_memory(system: &std::path::Path) -> io::Result<()> {
+        type Add =
+            unsafe extern "system" fn(*const c_void, u32, *const c_void, *mut u32) -> *mut c_void;
+        type Remove = unsafe extern "system" fn(*mut c_void) -> i32;
+        let Some(font) = bytes_of_a_font(system) else {
+            return Err(io::Error::other("no font file of Windows could be read"));
+        };
+        let add = of_a_library("gdi32.dll", c"AddFontMemResourceEx")?;
+        let remove = of_a_library("gdi32.dll", c"RemoveFontMemResourceEx")?;
+        // SAFETY: the two are functions of the library with these signatures.
+        // `AddFontMemResourceEx` takes the bytes of a font file and their number, nothing, and
+        // a place for the number of fonts that it found; it copies what it keeps.
+        #[allow(unsafe_code)]
+        unsafe {
+            let add = mem::transmute::<Found, Add>(add);
+            let remove = mem::transmute::<Found, Remove>(remove);
+            let mut fonts = 0u32;
+            SetLastError(0);
+            let added = add(
+                font.as_ptr().cast(),
+                font.len() as u32,
+                ptr::null(),
+                &mut fonts,
+            );
+            if added.is_null() {
+                return last_error();
+            }
+            remove(added);
+        }
+        Ok(())
+    }
+
+    /// The bytes of a font file of Windows: Arial, which every Windows has, or else the first
+    /// TrueType file of the folder by its name.
+    fn bytes_of_a_font(system: &std::path::Path) -> Option<Vec<u8>> {
+        let fonts = system.join("Fonts");
+        if let Ok(bytes) = std::fs::read(fonts.join("arial.ttf")) {
+            return Some(bytes);
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&fonts)
+            .ok()?
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"))
+            })
+            .collect();
+        files.sort();
+        std::fs::read(files.first()?).ok()
+    }
 
     /// Open the clipboard, ask for the text in it, and close it again. Nothing is changed. A
     /// clipboard with no text in it gives no text and no error, which counts as allowed.

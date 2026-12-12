@@ -8,7 +8,7 @@
 
 use std::io;
 
-use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
+use ipc_channel::ipc::{IpcReceiver, IpcSender};
 
 use crate::kind::{ChildKind, Confinement};
 use crate::lockdown::{Lockdown, lockdown_for_this_system};
@@ -51,19 +51,26 @@ pub fn enter<P: Payload>(token: String) -> io::Result<Bootstrap<P>> {
 }
 
 /// The first thing a child does: reach the launcher that started it with what `token` says (on
-/// Windows the two handles that the child inherited, elsewhere the name of a connection), enter
+/// Windows the three handles that the child inherited, elsewhere the name of a connection), enter
 /// the lockdown if the launcher says so, and only then receive what it is to run.
 ///
 /// Nothing is received before the lockdown has been entered. A lockdown that fails, or that is
 /// asked for and not there, ends the start before any data has been sent: the launcher is told
 /// why, and this returns an error.
+///
+/// On Windows the child makes no channel here (issue #271): the launcher made the one on which
+/// the child is told things, and the child inherited its receiving end. So this works under a
+/// token that can make no pipe with a name and open none.
 pub fn enter_with<P: Payload>(
     token: String,
     lockdown: Option<&dyn Lockdown>,
 ) -> io::Result<Bootstrap<P>> {
-    let connection = first_channel::connect::<P>(&token)?;
-    let (to_child, from_launcher) = ipc::channel::<ToChild<P>>()?;
-    send_to_launcher(&connection, FromChild::Connected(to_child))?;
+    let first_channel::Ends {
+        to_launcher: connection,
+        from_launcher,
+        for_launcher,
+    } = first_channel::connect::<P>(&token)?;
+    send_to_launcher(&connection, FromChild::Connected(for_launcher))?;
 
     let (kind, confinement) = match receive(&from_launcher)? {
         ToChild::Begin { kind, confinement } => (kind, confinement),

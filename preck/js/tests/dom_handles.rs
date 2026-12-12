@@ -734,6 +734,7 @@ unsafe impl DomStruct for LeftBehind {}
 #[test]
 fn a_thread_that_ends_with_an_object_alive_frees_it_in_order() {
     std::thread::spawn(|| {
+        js::dom::start_thread();
         let object = Dom::new(LeftBehind {
             counts: CountsItsEnd,
         });

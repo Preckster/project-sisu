@@ -8,6 +8,7 @@
 name = "preck-dom-check"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "A model of the DOM, written with the real `#[dom_struct]` and `#[derive(JSTraceable)]`, built once with each JavaScript engine."
 license.workspace = true
 edition.workspace = true
@@ -23,6 +24,9 @@ path = "src/lib.rs"
 default = ["spidermonkey"]
 spidermonkey = ["preck-js/spidermonkey"]
 boa = ["preck-js/boa", "dep:boa_engine"]
+# Hands the feature of `preck-js` on: every test thread starts in the mode that collects at every
+# allocation (issue 15). Does nothing without `boa`.
+gc-stress = ["preck-js/gc-stress"]
 
 [dependencies]
 boa_engine = { workspace = true, optional = true }

@@ -8,6 +8,7 @@
 name = "preck-js"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "The one crate through which the scripting crates reach the JavaScript engine."
 license.workspace = true
 edition.workspace = true
@@ -33,6 +34,12 @@ boa = ["dep:boa_engine", "dep:boa_gc", "dep:jstraceable_derive", "dep:wasmtime"]
 # be measured: `preck/js/examples/dom_handles.rs`, built with and without it. Does nothing
 # without `boa`.
 dom-live-count = []
+
+# Collects at every allocation (issue 15 of docs/design/boa-swap/milestone-2.md): a thread that
+# runs a test of `js::dom` starts with a threshold of 0 and the growth rule off, so that every
+# allocation runs a full collection first (`js::dom::collect_at_every_allocation`). For test
+# builds; the function does the same in any build when it is called. Does nothing without `boa`.
+gc-stress = []
 
 # The features that this tree asks of `js`. Each one is handed on to `mozjs`
 # when `spidermonkey` is on, and does nothing otherwise.

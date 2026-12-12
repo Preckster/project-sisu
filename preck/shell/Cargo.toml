@@ -8,6 +8,7 @@
 name = "preck-shell"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
 license.workspace = true
 edition.workspace = true
@@ -37,7 +38,6 @@ window = [
     "dep:image",
     "dep:rustls",
     "dep:servo",
-    "dep:tempfile",
     "preck-blocker/engine",
 ]
 
@@ -99,7 +99,7 @@ servo = { workspace = true, optional = true, features = [
     "skrifa_backend",
     "testbinding",
 ] }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 # What counts as one character of the address field: Iced's text field counts grapheme clusters
 # with this crate, and the tree must count the same ones (`src/field.rs`).
 unicode-segmentation = { workspace = true }

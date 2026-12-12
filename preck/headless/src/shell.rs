@@ -61,7 +61,8 @@ pub struct ShellOptions {
     pub multiprocess: bool,
     /// Ask for the test lockdown of content processes (servoshell's `--sandbox`, issue #92). On
     /// Linux a content process then cannot open files, make sockets or start programs, and its
-    /// standard error, which is servoshell's log, says what it asked for. It needs
+    /// standard error, which is servoshell's log, says what it asked for. On Windows it runs
+    /// under the pieces of the Windows lockdown that are turned on (issue #270). It needs
     /// `multiprocess`. Off by default.
     pub sandbox: bool,
 }
@@ -511,17 +512,77 @@ fn end_process(pid: u32) {
 #[cfg(not(any(unix, windows)))]
 fn end_process(_pid: u32) {}
 
-/// The integrity level that the test token of issue #91 gives a content process on Windows: low.
-/// Medium, a user's programs, is `0x2000`, and high, an administrator's, is `0x3000`.
-#[cfg(windows)]
+/// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
+/// environment names nothing else (issue #270, `docs/design/process-lockdown-windows.md`).
+///
+/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke test
+/// is no part of the engine, and says for itself what it expects to find on a content process; a
+/// piece that is turned on or off in the engine is changed here in the same pull request, or
+/// `smoke --sandbox` fails on Windows.
+pub const WINDOWS_PIECES_TURNED_ON: &str =
+    "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
+
+/// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
+/// inherits it from this program, so what the smoke test expects follows it.
+pub const WINDOWS_PIECES_VARIABLE: &str = "PRECK_WINDOWS_LOCKDOWN";
+
+/// The integrity level of a content process under the pieces at low integrity, which are all
+/// but `untrusted`. Medium, a user's programs, is `0x2000`, and high, an administrator's, is
+/// `0x3000`.
 pub const LOW_INTEGRITY: u32 = 0x1000;
+
+/// The integrity level of a content process under the piece `untrusted`.
+pub const UNTRUSTED_INTEGRITY: u32 = 0;
+
+/// A mitigation policy that a piece of the Windows lockdown turns on, and that Windows reports
+/// for a process: the piece, the policy by the name that `preck-process` gives it, the class to
+/// ask Windows for (a `PROCESS_MITIGATION_POLICY`), and the bit of the answer that says that the
+/// policy is on.
+///
+/// The piece `policies` also turns on two kinds of randomisation, which Windows reports as on
+/// without it, and a policy of the heap, which Windows does not report; they are not here.
+pub const WINDOWS_POLICIES_OF_PIECES: [(&str, &str, i32, u32); 10] = [
+    ("policies", "images are always moved", 1, 0x2),
+    ("policies", "no extension points", 6, 0x1),
+    ("policies", "no images from other machines", 10, 0x1),
+    ("policies", "no images with a low label", 10, 0x2),
+    ("no-new-code", "no new machine code", 2, 0x1),
+    ("no-win32k", "no Win32k calls", 4, 0x1),
+    ("microsoft-only", "Microsoft-signed images only", 8, 0x1),
+    ("system-fonts", "system fonts only", 9, 0x1),
+    ("no-child", "no child processes", 13, 0x1),
+    ("strict-handles", "strict handle checks", 3, 0x1),
+];
+
+/// Whether `pieces`, names with commas between them, names `piece`.
+fn names_piece(pieces: &str, piece: &str) -> bool {
+    pieces.split(',').any(|name| name.trim() == piece)
+}
+
+/// The integrity level that a content process is to run at under `pieces`.
+pub fn windows_level_under(pieces: &str) -> u32 {
+    if names_piece(pieces, "untrusted") {
+        UNTRUSTED_INTEGRITY
+    } else {
+        LOW_INTEGRITY
+    }
+}
+
+/// The policies that Windows is to report as on for a content process under `pieces`, by name.
+pub fn windows_policies_under(pieces: &str) -> Vec<&'static str> {
+    WINDOWS_POLICIES_OF_PIECES
+        .iter()
+        .filter(|(piece, ..)| names_piece(pieces, piece))
+        .map(|&(_, policy, ..)| policy)
+        .collect()
+}
 
 /// The integrity level of a running process, as Windows keeps it in the process's token.
 ///
-/// The smoke test reads it from outside, to see that a content process really runs under the test
-/// token (`preck/process/src/windows.rs`), and not only that the engine said so. This program is
-/// never a content process, so it may open one: `etc/ci/openprocess_allowed.txt` lists this file
-/// for that reason.
+/// The smoke test reads it from outside, to see that a content process really runs at the level
+/// of the pieces of the Windows lockdown (`preck/process/src/windows_lockdown.rs`), and not only
+/// that the engine said so. This program is never a content process, so it may open one:
+/// `etc/ci/openprocess_allowed.txt` lists this file for that reason.
 #[cfg(windows)]
 pub fn integrity_level(pid: u32) -> Result<u32> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -578,6 +639,71 @@ pub fn integrity_level(pid: u32) -> Result<u32> {
         }
         Ok(*GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
     }
+}
+
+/// The policies of [`WINDOWS_POLICIES_OF_PIECES`] that Windows reports as on for a running
+/// process, by name.
+///
+/// The smoke test asks from outside, as it does for the integrity level: what Windows says of a
+/// content process, and not what the engine says of it.
+#[cfg(windows)]
+pub fn policies_that_are_on(pid: u32) -> Result<Vec<&'static str>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::System::Threading::{
+        GetProcessMitigationPolicy, OpenProcess, PROCESS_QUERY_INFORMATION, ProcessASLRPolicy,
+        ProcessChildProcessPolicy, ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy,
+        ProcessFontDisablePolicy, ProcessImageLoadPolicy, ProcessSignaturePolicy,
+        ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy,
+    };
+
+    // The table gives the classes as numbers, so that it is the same on every system. They are
+    // the numbers of Windows.
+    const _: () = assert!(
+        ProcessASLRPolicy == 1 &&
+            ProcessDynamicCodePolicy == 2 &&
+            ProcessStrictHandleCheckPolicy == 3 &&
+            ProcessSystemCallDisablePolicy == 4 &&
+            ProcessExtensionPointDisablePolicy == 6 &&
+            ProcessSignaturePolicy == 8 &&
+            ProcessFontDisablePolicy == 9 &&
+            ProcessImageLoadPolicy == 10 &&
+            ProcessChildProcessPolicy == 13
+    );
+
+    let failed = |what: &str| {
+        Error::new(format!(
+            "{what} of process {pid}: {}",
+            std::io::Error::last_os_error()
+        ))
+    };
+    let mut on = Vec::new();
+    // SAFETY: each call's result is checked before the next one uses it. The handle is owned as
+    // soon as it exists, so it is closed on every way out. Every policy of the table is reported
+    // as one 32-bit number of flags, and `flags` is where it is written.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(failed("cannot open a handle"));
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        for (_, policy, class, bit) in WINDOWS_POLICIES_OF_PIECES {
+            let mut flags = 0u32;
+            let read = GetProcessMitigationPolicy(
+                process.as_raw_handle(),
+                class,
+                std::ptr::addr_of_mut!(flags).cast(),
+                std::mem::size_of::<u32>(),
+            );
+            if read == 0 {
+                return Err(failed(&format!("cannot read the policy \"{policy}\"")));
+            }
+            if flags & bit != 0 {
+                on.push(policy);
+            }
+        }
+    }
+    Ok(on)
 }
 
 /// The addresses on which something listens on TCP port `port`, from the kernel's table
@@ -760,5 +886,43 @@ mod tests {
     #[test]
     fn nothing_runs_among_no_processes() {
         assert!(running_content_processes(&[]).expect("no error").is_empty());
+    }
+
+    /// What `smoke --sandbox` expects Windows to report for a content process follows the
+    /// pieces: those that are turned on, or the ones that the environment names.
+    #[test]
+    fn the_level_and_the_policies_follow_the_pieces() {
+        assert_eq!(windows_level_under(WINDOWS_PIECES_TURNED_ON), LOW_INTEGRITY);
+        assert_eq!(
+            windows_policies_under(WINDOWS_PIECES_TURNED_ON),
+            [
+                "images are always moved",
+                "no extension points",
+                "no images from other machines",
+                "no images with a low label",
+                "system fonts only",
+                "no child processes",
+                "strict handle checks",
+            ]
+        );
+        // A piece that is not named asks for nothing, and `job-ui` is not `job`.
+        assert_eq!(windows_level_under("low"), LOW_INTEGRITY);
+        assert!(windows_policies_under("low,job,job-ui").is_empty());
+        assert_eq!(
+            windows_policies_under("low, no-new-code"),
+            ["no new machine code"]
+        );
+        assert_eq!(
+            windows_level_under("lockdown,untrusted,job"),
+            UNTRUSTED_INTEGRITY
+        );
+        // Every piece of the table has a name of its own for each of its policies.
+        let mut names: Vec<&str> = WINDOWS_POLICIES_OF_PIECES
+            .iter()
+            .map(|&(_, policy, ..)| policy)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), WINDOWS_POLICIES_OF_PIECES.len());
     }
 }

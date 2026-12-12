@@ -78,13 +78,17 @@ What follows from this:
 1. a control pipe (`broker::ChildLink`), and
 2. the channel on which the child will speak first, whose sending end it turns into a plain handle.
 
-The child's end of each is marked inheritable for the moment of the start and no longer, one start at a time. The command line of the child carries the two numbers: `--content-process inherited:<control>,<first channel>`. The child checks that each number is an open pipe, enters the control pipe, and speaks. When the child exists, the launcher starts serving its control pipe; when the child ends, the first channel closes, because the child held its only sending end, and the launcher sees that at once.
+Since issue #271 it makes a third:
+
+3. the channel on which the child is told things, whose receiving end it turns into a plain handle. Before, the child made this channel itself and sent its sending end as the first thing that it said. A channel is made by making a pipe with a name and opening it by that name, and the tokens of the Windows lockdown refuse that ([`design/process-lockdown-windows.md`](../design/process-lockdown-windows.md), section 5.11). The fork's topic for it is `receiver-handle`: a receiving end can become a handle and back, as a sending end could.
+
+The child's end of each is marked inheritable for the moment of the start and no longer, one start at a time. The command line of the child carries the numbers: `--content-process inherited:<control>,<first channel>,<channel on which it is told things>`. The child checks that each number is an open pipe, enters the control pipe, and speaks; it makes no channel and opens nothing by name. When the child exists, the launcher starts serving its control pipe; when the child ends, the first channel closes, because the child held its only sending end, and the launcher sees that at once.
 
 On the other systems nothing changes: the token is still the name of a connection. `preck/process` hides the difference, and the engine, which calls `Launcher::spawn` and `preck_process::enter`, is the same on both.
 
 ### The test token
 
-`WindowsTestToken` in `preck/process/src/windows.rs` is the `Lockdown` that the build has for Windows. **It is a test tool and not a security boundary.**
+`WindowsTestToken` in `preck/process/src/windows.rs` is the `Lockdown` that the build has for Windows. **It is a test tool and not a security boundary.** (Since issue #270 it is no longer what `--sandbox` uses: that is now pieces of the Windows lockdown of #96, whose `low` gives a child the same level with a token that is made low before the child exists ([process-lockdown-windows.md](../design/process-lockdown-windows.md#510-what---sandbox-is-since-270)). The test token is kept, with its tests, which are the tests of this transport; the rest of this section is as it was written.)
 
 - `prepare`, in the first process: the first process puts a label on itself (below), and the child is started suspended. A first process that itself runs at low integrity fails the start, because the token would mean nothing there.
 - `adopt`: the launcher lowers the integrity level of the child's token to low, reads it back, and only then lets the child's first thread run. The child never runs a single instruction under the first process's token.

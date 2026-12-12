@@ -1,0 +1,579 @@
+The probe on broken versions of what --sandbox is (issue #270), as the runner's administrator.
+Run https://github.com/Preckster/project-sisu/actions/runs/48894529071, job "Broken versions of what --sandbox is", commit b568780b44bbbb837f6aac5ca12454a3c94b3951.
+The script is trial/turned_on_broken.py. For each broken version: the lines of the probe about what was not
+as required of the child that was started as --sandbox starts it, what that child said of the pieces, and,
+at the end, a row for each version.
+
+===== restored
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== T low: the name is taken out, which changes nothing: a description that names no token has this one
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== T job-ui: the name is taken out of the list
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is Some("0x0") and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0x0
+===== T policies: the name is taken out of the list
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|off
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|off
+probe|launcher|--sandbox|from outside: policy: no images from other machines|off
+probe|launcher|--sandbox|from outside: policy: no images with a low label|off
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== T system-fonts: the name is taken out of the list
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is Some("works") and not "refused (error 0)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|off
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== T no-child: the name is taken out of the list
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is Some("refused (error 1816)") and not "refused (error 367)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|off
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== T strict-handles: the name is taken out of the list
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (Some("works"), Some("refused (error 6)"), Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (Some("works"), Some("refused (error 6)"), Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|off
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== T job: the name is taken out, and `job-ui` is left, which means nothing without it
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: the lockdown could not prepare it (the pieces that are turned on cannot be used: `job-ui` is a limit of the job, so it needs `job`)")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: the lockdown could not prepare it (the pieces that are turned on cannot be used: `job-ui` is a limit of the job, so it needs `job`)
+===== T job and job-ui: both names are taken out of the list
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is Some("0x2000, processes at most: no limit") and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is Some("0x0") and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x2000, processes at most: no limit
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0x0
+===== T the list is not used: `--sandbox` is the test token of #91 again
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, Some("with exit code: 2")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, Some("with exit code: 2")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: process N ended before it could connect (exit code: 2)")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: process N ended before it could connect (exit code: 2)
+===== L low: the token is not lowered, and the lockdown asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job|about: limits of the innermost job|under `low` the answer is None, so it does not show the piece
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|under `low` the answer is None, so it does not show the piece
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|open the clipboard and ask for its text|under `low` the answer is None, so it does not show the piece
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: images are always moved|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|load a library that has a low label|under `low` the answer is None, so it does not show the piece
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|from outside: policy: system fonts only|under `low` the answer is None, so it does not show the piece
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|under `low` the answer is None, so it does not show the piece
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|from outside: policy: no child processes|under `low` the answer is None, so it does not show the piece
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|no-child|start a program|under `low` the answer is None, so it does not show the piece
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|under `low` the answer is None, so it does not show the piece
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under low the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), Some("refused (error 6)"), Some("with code 0"))
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under low,strict-handles the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under low the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), Some("refused (error 6)"), Some("with code 0"))
+probe-requirement|strict-handles|wait for a handle that is not one|under low,strict-handles the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the integrity level is 0x3000 and not 0x1000)")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the integrity level is 0x3000 and not 0x1000)
+===== L job: no job is made, and the lockdown asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: the lockdown could not take hold of process N (no job was made for the child, though the lockdown has the piece `job`)")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (no job was made for the child, though the lockdown has the piece `job`)
+===== L job-ui: the limits are not set, and the lockdown asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the job's limits on the window system are 0x0 and not 0xff)")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the job's limits on the window system are 0x0 and not 0xff)
+===== L policies: the policies are not given, and the lockdown asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the policy \"images are always moved\" is not on (its flags are 0x5))")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the policy "images are always moved" is not on (its flags are 0x5))
+===== L system-fonts: the policy is not given, and the lockdown asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the policy \"system fonts only\" is not on (its flags are 0x0))")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the policy "system fonts only" is not on (its flags are 0x0))
+===== L no-child: the attribute is not given, and the lockdown asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (None, None, None) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the policy \"no child processes\" is not on (its flags are 0x0))")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the policy "no child processes" is not on (its flags are 0x0))
+===== L strict-handles: the child does not turn them on, and the lockdown asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under low,strict-handles the child said (Some("failed: Windows says that the policy \"strict handle checks\" is not on (its flags are 0x0)"), None, Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (Some("failed: Windows says that the policy \"strict handle checks\" is not on (its flags are 0x0)"), None, Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under low,strict-handles the child said (Some("failed: Windows says that the policy \"strict handle checks\" is not on (its flags are 0x0)"), None, Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (Some("failed: Windows says that the policy \"strict handle checks\" is not on (its flags are 0x0)"), None, Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: process N could not lock itself down (the lockdown failed: Windows says that the policy \"strict handle checks\" is not on (its flags are 0x0))")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe|launcher|--sandbox|the launcher starts the child|no: Could not start a content process: process N could not lock itself down (the lockdown failed: Windows says that the policy "strict handle checks" is not on (its flags are 0x0))
+===== I low: the token is not lowered, and nobody asks
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is Some("0x3000"), and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is Some("works")
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x3000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x3000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== I job: no job is made, and nobody asks
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is Some("0x2000, processes at most: no limit") and not "0x408, processes at most: 1"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is Some("0x0") and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x2000, processes at most: no limit
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0x0
+===== I job-ui: the limits are not set, and nobody asks
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is Some("0x0") and not "0xff"
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0x0
+===== I policies: the policies are not given, and nobody asks
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is Some("works") and not "refused (error 5)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|off
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|off
+probe|launcher|--sandbox|from outside: policy: no images from other machines|off
+probe|launcher|--sandbox|from outside: policy: no images with a low label|off
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== I system-fonts: the policy is not given, and nobody asks
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is Some("works") and not "refused (error 0)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|off
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== I no-child: the attribute is not given, and nobody asks
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|no-child|start a program|as --sandbox the answer is Some("refused (error 1816)") and not "refused (error 367)"
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|off
+probe|launcher|--sandbox|from outside: policy: strict handle checks|on
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+===== I strict-handles: the child does not turn them on, and nobody asks
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is Some("off") and not "on"
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under low,strict-handles the child said (Some("works"), Some("refused (error 6)"), Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|ask Windows about a handle that is not one|under --sandbox the child said (Some("works"), Some("refused (error 6)"), Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under low,strict-handles the child said (Some("works"), Some("refused (error 6)"), Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe-requirement|strict-handles|wait for a handle that is not one|under --sandbox the child said (Some("works"), Some("refused (error 6)"), Some("with code 0")) of entering, of the use and of its end, and not (Some("works"), None, Some("with exit code: 0xc0000008"))
+probe|launcher|--sandbox|the launcher starts the child|yes
+probe|launcher|--sandbox|from outside: integrity level|0x1000
+probe|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+probe|launcher|--sandbox|from outside: policy: images are always moved|on
+probe|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+probe|launcher|--sandbox|from outside: policy: no extension points|on
+probe|launcher|--sandbox|from outside: policy: no images from other machines|on
+probe|launcher|--sandbox|from outside: policy: no images with a low label|on
+probe|launcher|--sandbox|from outside: policy: no new machine code|off
+probe|launcher|--sandbox|from outside: policy: no Win32k calls|off
+probe|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+probe|launcher|--sandbox|from outside: policy: system fonts only|on
+probe|launcher|--sandbox|from outside: policy: no child processes|on
+probe|launcher|--sandbox|from outside: policy: strict handle checks|off
+probe|launcher|--sandbox|about: integrity level|0x1000
+probe|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+probe|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+broken|restored|exit 0|lines about: nothing|as expected: True
+broken|T low: the name is taken out, which changes nothing: a description that names no token has this one|exit 0|lines about: nothing|as expected: True
+broken|T job-ui: the name is taken out of the list|exit 101|lines about: job-ui|as expected: True
+broken|T policies: the name is taken out of the list|exit 101|lines about: policies|as expected: True
+broken|T system-fonts: the name is taken out of the list|exit 101|lines about: system-fonts|as expected: True
+broken|T no-child: the name is taken out of the list|exit 101|lines about: no-child|as expected: True
+broken|T strict-handles: the name is taken out of the list|exit 101|lines about: strict-handles|as expected: True
+broken|T job: the name is taken out, and `job-ui` is left, which means nothing without it|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|T job and job-ui: both names are taken out of the list|exit 101|lines about: job, job-ui|as expected: True
+broken|T the list is not used: `--sandbox` is the test token of #91 again|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|L low: the token is not lowered, and the lockdown asks|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|L job: no job is made, and the lockdown asks|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|L job-ui: the limits are not set, and the lockdown asks|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|L policies: the policies are not given, and the lockdown asks|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|L system-fonts: the policy is not given, and the lockdown asks|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|L no-child: the attribute is not given, and the lockdown asks|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|L strict-handles: the child does not turn them on, and the lockdown asks|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the transport|as expected: True
+broken|I low: the token is not lowered, and nobody asks|exit 101|lines about: low|as expected: True
+broken|I job: no job is made, and nobody asks|exit 101|lines about: job, job-ui|as expected: True
+broken|I job-ui: the limits are not set, and nobody asks|exit 101|lines about: job-ui|as expected: True
+broken|I policies: the policies are not given, and nobody asks|exit 101|lines about: policies|as expected: True
+broken|I system-fonts: the policy is not given, and nobody asks|exit 101|lines about: system-fonts|as expected: True
+broken|I no-child: the attribute is not given, and nobody asks|exit 101|lines about: no-child|as expected: True
+broken|I strict-handles: the child does not turn them on, and nobody asks|exit 101|lines about: strict-handles|as expected: True
+every broken version fails the probe on its own piece; the code as it is and the list without `low` pass

@@ -9,7 +9,11 @@
 //!
 //! **This is a test tool and not a security boundary.** It exists to show that the transport
 //! between the first process and a child needs no handle to the other process, and to be the
-//! place where the Windows lockdown of issue #96 starts. It does two things:
+//! place where the Windows lockdown of issue #96 starts. Since issue #270 `--sandbox` no longer
+//! uses it: it uses pieces of that lockdown (`windows_lockdown.rs`), whose `low` gives a child
+//! the same level with a token that is made low before the child exists. The test token is kept
+//! for its tests (`tests/windows_token.rs`), which are the tests of the transport. It does two
+//! things:
 //!
 //! * The child runs at low integrity. Windows then refuses the child every right that writes to
 //!   a process of a higher level, and `PROCESS_DUP_HANDLE` is one of them; the first process

@@ -62,17 +62,6 @@ pub fn ticked() -> Vec<String> {
     TICKED.with(|ticked| ticked.borrow().clone())
 }
 
-/// Boa's threshold when nothing has set it: 1 MiB.
-const DEFAULT_THRESHOLD: usize = 1_048_576;
-
-/// Makes the collector of this thread run at every allocation (a threshold of 0 and the growth
-/// rule off: `boa_gc::control`), or puts Boa's rule back. `gc-stress` of issue 15 is the same
-/// thing as a function of `preck-js` and a feature.
-pub fn collect_at_every_allocation(on: bool) {
-    boa_engine::gc::control::set_growth(!on);
-    boa_engine::gc::control::set_threshold(if on { 0 } else { DEFAULT_THRESHOLD });
-}
-
 // --- The job executor and the host hooks ---------------------------------------------------------
 
 /// A job executor of ours: a queue of the jobs that the engine enqueues, run by whoever calls

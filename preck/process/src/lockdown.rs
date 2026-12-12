@@ -71,10 +71,11 @@ pub trait Lockdown: Send + Sync {
 /// What a child is to inherit from the launcher at the moment it is made, for a lockdown that
 /// makes the child itself ([`Lockdown::start`]).
 ///
-/// On Windows these are the two handles of `docs/decisions/0004-windows-transport.md`, the
-/// child's control pipe and its first channel. The launcher has made them inheritable for the
-/// length of the call. On the other systems a child inherits nothing that the launcher has to
-/// name, and this is empty.
+/// On Windows these are the three handles of `docs/decisions/0004-windows-transport.md`: the
+/// child's control pipe, and its ends of the two first channels, the one on which it reports
+/// and the one on which it is told things (issue #271). The launcher has made them inheritable
+/// for the length of the call. On the other systems a child inherits nothing that the launcher
+/// has to name, and this is empty.
 #[derive(Debug, Default)]
 pub struct Inherited {
     #[cfg(windows)]
@@ -98,13 +99,15 @@ impl Inherited {
 /// * **Linux on x86-64 and aarch64:** the test lockdown of issue #92 ([`LinuxLockdown`]). It bans
 ///   new machine code, unless the build says that its engine makes machine code at run time (the
 ///   crate's feature `engine-makes-machine-code`, which Servo's `js_jit` turns on).
-/// * **Windows:** the test token of issue #91 ([`WindowsTestToken`](crate::WindowsTestToken)):
-///   a child at low integrity, which cannot open the first process. It is a test tool. The
-///   pieces of the Windows lockdown of issue #96
-///   ([`WindowsLockdown`](crate::WindowsLockdown),
-///   `docs/design/process-lockdown-windows.md`) are there to be tried, and are chosen with the
-///   environment variable `PRECK_WINDOWS_LOCKDOWN`; a value that names no such piece starts
-///   nothing.
+/// * **Windows:** the pieces of the Windows lockdown that are turned on
+///   ([`WindowsLockdown::TURNED_ON`](crate::WindowsLockdown::TURNED_ON), issue #270): a child at
+///   low integrity, which cannot open the first process, in a job of its own, with the policies
+///   that today's engine runs under. They are less than the lockdown that
+///   `docs/design/process-lockdown-windows.md` proposes, and no security boundary. The
+///   environment variable `PRECK_WINDOWS_LOCKDOWN` names other pieces of
+///   [`WindowsLockdown`](crate::WindowsLockdown), to be tried; a value that names no such piece
+///   starts nothing. Until issue #270 this was the test token of issue #91
+///   ([`WindowsTestToken`](crate::WindowsTestToken)), which is kept for its tests.
 /// * **Elsewhere:** none yet, so a child that is asked to be locked down is not started, with a
 ///   message that says so.
 pub fn lockdown_for_this_system() -> Option<Arc<dyn Lockdown>> {

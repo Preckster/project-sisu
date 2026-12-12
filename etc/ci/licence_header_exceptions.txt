@@ -35,5 +35,9 @@ docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that C
 components/fonts/tests/support/*/OFL.txt | licence text of the font project, unchanged
 docs/third-party-licences/windows-build/*-* | licence texts of the libraries that travel with the Windows download, taken from those projects; only index.txt is ours and has the header
 
+# Pages that a program shows, written by a script. (resources/resource_protocol/license.html, the page of
+# servoshell, needs no line: Servo has that file, so it is not a file of ours.)
+preck/*/LICENCES.html | the licence page of a program: etc/ci/licence_pages.py writes it with cargo-about from etc/about.hbs, and the `Dependencies` check fails if it is not what that writes; a header would be lost the next time it is written, and the licence texts in it are those of the packages, not ours
+
 # Made-up inputs of tests.
 preck/blocker/tests/fixtures/model-*.txt | made-up filter lists that the tests parse; their own `! Title` and `! Licence` lines are part of what is tested, so a header would change the test

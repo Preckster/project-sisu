@@ -8,6 +8,7 @@
 name = "preck-js-check"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "One test suite for both JavaScript engines: it is built once with SpiderMonkey and once with Boa, from the same source."
 license.workspace = true
 edition.workspace = true
@@ -23,6 +24,10 @@ path = "src/lib.rs"
 default = ["spidermonkey"]
 spidermonkey = ["preck-js/spidermonkey"]
 boa = ["preck-js/boa"]
+# Hands the feature of `preck-js` on: every thread of a test that uses a `Runtime` starts, once
+# the runtime is made, in the mode that collects at every allocation (issue 15). Does nothing
+# without `boa`.
+gc-stress = ["preck-js/gc-stress"]
 
 [dependencies]
 # `preck-js` without its default feature, as the root manifest declares it for this crate. Its

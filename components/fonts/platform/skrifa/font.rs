@@ -270,6 +270,23 @@ impl PlatformFontMethods for PlatformFont {
         )
     }
 
+    const LOCAL_FONTS_FROM_DATA: bool = true;
+
+    fn new_from_local_font_data(
+        font_identifier: LocalFontIdentifier,
+        font_data: &FontData,
+        requested_size: Option<Au>,
+    ) -> Result<PlatformFont, &'static str> {
+        // The bytes are those that the system font service read: this process opens no file.
+        Self::new(
+            FontDataAndIndex {
+                data: font_data.clone(),
+                index: font_identifier.index(),
+            },
+            requested_size,
+        )
+    }
+
     fn new_from_local_font_identifier(
         font_identifier: LocalFontIdentifier,
         requested_size: Option<Au>,

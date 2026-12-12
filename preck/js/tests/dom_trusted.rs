@@ -508,6 +508,7 @@ fn a_trusted_to_the_parent_and_one_to_the_child_share_an_entry() {
 #[test]
 fn a_thread_that_ends_with_entries_in_its_table_ends_in_order() {
     let trusted = thread::spawn(|| {
+        js::dom::start_thread();
         let trusted = trusted_thing("left-behind");
         assert_eq!(trusted_entries(), 1);
         trusted
