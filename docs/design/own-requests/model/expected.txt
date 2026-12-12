@@ -10,21 +10,18 @@
 # O1, the index
 GET /v1/index HTTP/1.1
 Host: updates.example.org
-User-Agent: {application}
 Accept-Encoding: identity
 Connection: close
 
 # O2, the lists file (the address comes from the index)
 GET /v1/lists/5f1c0a6f6d1e7a0c8b1d6c0e2f9a4b3c7d8e9f00112233445566778899aabbcc HTTP/1.1
 Host: updates.example.org
-User-Agent: {application}
 Accept-Encoding: identity
 Connection: close
 
 # O3, the package for windows-x86_64 (the address comes from the index)
 GET /v1/packages/browser-1.4.2-windows-x86_64.exe HTTP/1.1
 Host: updates.example.org
-User-Agent: {application}
 Accept-Encoding: identity
 Connection: close
 
@@ -45,7 +42,8 @@ Connection: close
 | A part of a file (`Range`) | It says how far an earlier download got; a broken download starts again (UC9) | yes |
 | A name and password, or a token (`Authorization`) | The files are public | yes |
 | A body | The three requests only fetch | yes |
-| Any other header field | Four fields are enough (UC2); a fifth is where the next value would go | yes |
+| A `User-Agent` field, with the application's name or without it | Neither the message nor the file needs it (UC2) | yes |
+| Any other header field | Three fields are enough (UC2); a fourth is where the next value would go | yes |
 | A secure connection taken up again from an earlier one | The ticket for taking it up again is chosen by the host and ties two connections together | yes |
 | A connection used for more than one request | Requests on one connection are known to come from one copy | yes |
 | A certificate of the browser's own | It would name the copy outright | yes |
@@ -115,6 +113,26 @@ Connection: close
 | 16 | The last check worked on Tuesday at 11:10; "Check now" is pressed at 15:00 with no network, and fails | Tue 11:10 | 0.25 | Wed 12:40 | Less than 24 hours since the last check that worked: the next is 24 hours after it, plus up to 6 hours (UW2) |
 | 17 | The computer's clock has been put back: it shows Monday 12:00, and the kept time of the last check is the Thursday after | Thu 10:00 | 0.5 | Tue 15:00 | The kept time of the last check lies later than the clock, and is taken as the present moment: the next is 24 hours later, plus up to 6 hours (UW8) |
 | 18 | The last check worked on Monday at 09:40, and the browser is started on Tuesday at 09:39, a minute before a check may be made again | Mon 09:40 | 0 | Tue 09:49 | The 24 hours since the last check that worked end within the wait after the start: the check waits those 10 to 70 minutes (UW2, UW3) |
+| 19 | A release that goes out with both checks off: the screen is finished on Monday at 09:00, and the person turns neither switch on | never | 0.5 | none | Both switches are off: no own request at all (UO4) |
+| 20 | In that run the person turns the switch for updates on, on the welcome page, at 09:02 | never | 0.5 | Mon 09:42 | A check is due: 10 to 70 minutes after the switch is turned on, never at that moment itself (UW3) |
+
+== Section 8.3: what the host keeps, worked ==
+| # | The address a request comes from | The moment | The file |
+| --- | --- | --- | --- |
+| 1 | `192.0.2.17` | 2027-03-02 09:41 | `/v1/index` |
+| 2 | `192.0.2.17` | 2027-03-02 09:41 | `/v1/lists/5f1c0a6f6d1e7a0c8b1d6c0e2f9a4b3c7d8e9f00112233445566778899aabbcc` |
+| 3 | `198.51.100.4` | 2027-03-02 14:05 | `/v1/index` |
+| 4 | `198.51.100.4` | 2027-03-02 14:25 | `/v1/index` |
+| 5 | `192.0.2.17` | 2027-03-02 16:30 | `/v1/index` |
+| 6 | `2001:db8::9` | 2027-03-03 08:12 | `/v1/index` |
+| 7 | `2001:db8::9` | 2027-03-03 08:12 | `/v1/packages/browser-1.4.2-windows-x86_64.exe` |
+
+| Day | File | Requests |
+| --- | --- | --- |
+| 2027-03-02 | `/v1/index` | 4 |
+| 2027-03-02 | `/v1/lists/5f1c0a6f6d1e7a0c8b1d6c0e2f9a4b3c7d8e9f00112233445566778899aabbcc` | 1 |
+| 2027-03-03 | `/v1/index` | 1 |
+| 2027-03-03 | `/v1/packages/browser-1.4.2-windows-x86_64.exe` | 1 |
 
 == Section 9.2: the switches ==
 | Automatic updates | Updating the lists | Nothing is newer | The lists are newer | The browser is newer | Both are newer |
@@ -126,6 +144,37 @@ Connection: close
 | off, and the person presses "Check now" | on | O1 | O1, O2 | O1, O3 | O1, O2, O3 |
 | off, and the person presses "Check now" | off | O1 | O1 | O1, O3 | O1, O3 |
 | none: a copy that someone else updates (UO8) | on | O1 | O1, O2 | O1 | O1, O2 |
+
+== Section 9.3: releases, worked ==
+| # | A qualified lawyer's written answer to question 1 | Updates by default | The lists by default | Of the facts of UN4, the short notice on step 1 | The welcome page asks about | May the release go out? |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | There is none yet | off | off | states none of them | both | yes |
+| 2 | There is none yet | on | on | states all six | neither | no: the check for updates is on by default, and no qualified lawyer has answered question 1 in writing (UO2); the updating of the lists is on by default, and no qualified lawyer has answered question 1 in writing (UO2) |
+| 3 | There is none yet | on | off | states all six | the lists | no: the check for updates is on by default, and no qualified lawyer has answered question 1 in writing (UO2) |
+| 4 | Both may be on | on | on | states all six | neither | yes |
+| 5 | Both may be on | on | on | states N1, N5, N9 and N10 and "about once a day" (N2) | neither | no: a check is on by default, and the short notice on step 1 does not state N3 (UN4) |
+| 6 | Both may be on | on | on | states none of them | neither | no: a check is on by default, and the short notice on step 1 does not state N1, N2, N3, N5, N9, N10 (UN4) |
+| 7 | The check for updates may be on, the updating of the lists may not | on | off | states all six | the lists | yes |
+| 8 | The check for updates may be on, the updating of the lists may not | on | on | states all six | neither | no: the updating of the lists is on by default, and the written answer does not allow that (UO2) |
+| 9 | The check for updates may be on, the updating of the lists may not | on | off | states all six | neither | no: the updating of the lists is off by default, and the welcome page does not ask about it (UO7) |
+| 10 | The updating of the lists may be on, the check for updates may not | off | on | states all six | updates | yes |
+| 11 | The updating of the lists may be on, the check for updates may not | on | on | states all six | neither | no: the check for updates is on by default, and the written answer does not allow that (UO2) |
+| 12 | Both may be on, and the makers keep the lists off | on | off | states all six | the lists | yes |
+| 13 | Both may be on, and the makers keep both off | off | off | states none of them | both | yes |
+| 14 | Neither may be on | off | off | states none of them | both | yes |
+| 15 | Neither may be on | off | off | states none of them | updates | no: the updating of the lists is off by default, and the welcome page does not ask about it (UO7) |
+| 16 | Neither may be on | off | on | states all six | updates | no: the updating of the lists is on by default, and the written answer does not allow that (UO2) |
+| 17 | Both may be on | on | on | states all six | both | no: the check for updates is on by default, and the welcome page asks about it all the same (UO7); the updating of the lists is on by default, and the welcome page asks about it all the same (UO7) |
+
+== Section 9.4: the question on the welcome page, worked ==
+| # | What the person does | Updates | The lists | The dates kept in the profile | Sent at that moment |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Finishes the first-run screen; the welcome page opens with the question | off | off | nothing | nothing |
+| 2 | Turns the switch for updates on, on the welcome page, on 2 March 2027 | on | off | `updates.automatic` turned on by the person on 2027-03-02 | nothing |
+| 3 | Leaves the welcome page | on | off | `updates.automatic` turned on by the person on 2027-03-02 | nothing |
+| 4 | Turns the switch for the lists on in Settings, on 9 March | on | on | `updates.automatic` turned on by the person on 2027-03-02; `blocking.update_lists` turned on by the person on 2027-03-09 | nothing |
+| 5 | Turns the switch for updates off in Settings, on 20 March | off | on | `blocking.update_lists` turned on by the person on 2027-03-09 | nothing |
+| 6 | Turns it on again, on 1 April | on | on | `updates.automatic` turned on by the person on 2027-04-01; `blocking.update_lists` turned on by the person on 2027-03-09 | nothing |
 
 == Section 10.1: About ==
 +----------------------------------------------------------------------------+
@@ -176,31 +225,70 @@ Connection: close
 | `lists_date` | Lists from {date} | Privacy and protection: beside the switch; the date of the lists file that is in use |
 | `lists_off` | The lists are not being updated. Ads and trackers that are newer than {date} may not be blocked. | Privacy and protection: under the note, while the switch is off |
 
+== Section 10.4: the question on the welcome page ==
++----------------------------------------------------------------------------+
+| ... the welcome page of #78, and its own words ...                         |
+|                                                                            |
+|   Check for updates automatically                                  [ off ] |
+|     About once a day, this browser asks its makers' server whether         |
+|     there is a newer version, and downloads it if there is. The            |
+|     question is the same from every copy of this browser and says          |
+|     nothing about you. A download shows only which kind of computer        |
+|     it is for. The server sees the internet address it comes from,         |
+|     as every server does.                                                  |
+|     Automatic checks are off. This browser learns of security fixes        |
+|     only when you press "Check now".                                       |
+|                                                                            |
+|   Keep the blocking lists up to date                               [ off ] |
+|     About once a day, this browser asks its makers' server for newer       |
+|     lists of ads and trackers to block. The request is the same from       |
+|     every copy of this browser and says nothing about you. The             |
+|     server sees the internet address it comes from, as every server        |
+|     does.                                                                  |
+|     Lists from 2 March 2027                                                |
+|     The lists are not being updated. Ads and trackers that are newer       |
+|     than 2 March 2027 may not be blocked.                                  |
+|                                                                            |
+|   ... a line of #78's that says both are off until they are turned on,     |
+|   and where in Settings they are found again ...                           |
++----------------------------------------------------------------------------+
+
 == Section 11.1: the facts ==
 | # | Fact | Rules | Shown by |
 | --- | --- | --- | --- |
 | N1 | The browser makes three kinds of request on its own, all to one host of its makers: for the index, for the lists file and for a newer version. It makes no other request that neither a page nor the person asked for | UR1, UR3 | UT1, UT7 |
-| N2 | It asks for the index about once a day while it is running, at a moment drawn at random and never at the moment it starts. After a check that worked it does not ask again for 24 hours, unless the person presses "Check now". A check that failed is tried again, with at most four tries of its own in 24 hours | UW2, UW3, UW5, UW6 | UT6 |
+| N2 | While a check is on, the browser asks for the index about once a day while it is running, at a moment drawn at random and never at the moment it starts. After a check that worked it does not ask again for 24 hours, unless the person presses "Check now". A check that failed is tried again, with at most four tries of its own in 24 hours | UW2, UW3, UW5, UW6 | UT6 |
 | N3 | The requests for the index and for the lists file are the same from every copy of the browser. The request for a newer version is the same from every copy on the same kind of computer. None holds an identifier, the version that is running, a language, a date, a setting, or anything else read from the profile | UC1, UC2, UC3 | UT1, UT2 |
 | N4 | No cookie is sent or kept. Nothing the host sends is kept, except the files themselves once they have been checked | UC4, UC6, UV2, UV5 | UT3, UT4 |
 | N5 | The host sees the internet (IP) address that each request comes from, and the time, as every server does | Section 8.1 | none: it is how the network works |
-| N6 | Who runs the host, what it records of a request, and for how long: **to be supplied by the owner when the host is set up** | UL1, UL4 | UT10 |
+| N6 | Who runs the host, what it records of a request, and for how long: **to be supplied by the owner when the host is set up**. Rule UL1 says what it may record: no address, and of the requests it answers no more than totals for each day and each file | UL1, UL4 | UT10 |
 | N7 | The download of a newer version shows the host which kind of computer it is for, and nothing else about the computer. No request says which version was running | UC1, UC5 | UT2 |
-| N8 | From the number of requests, the makers can tell roughly how many copies of the browser are in use. The count says nothing about any one of them | UL2 | UT10 |
+| N8 | From the number of requests, the makers can tell roughly how many copies of the browser are in use. The count says nothing about any one of them. It is a count of requests: addresses are never counted | UL2 | UT10 |
 | N9 | Each of the two checks can be switched off in Settings. With both off, the browser contacts its makers' host only when the person presses "Check now" | UO1, UO4, UW6 | UT5 |
-| N10 | In a new profile both checks are on from the first start, in both protection modes, until the person switches them off | UO2, UN3 | UT5 |
+| N10 | Whether a check is on in a new profile is set for each release, for each of the two checks by itself, and is the same in both protection modes. A check that is on by default is on from the first start until the person switches it off. A check that is off by default stays off until the person turns it on, on the welcome page or in Settings; "Check now" looks for a newer version whatever the switches say (N9). Until a qualified lawyer has answered question 1 of section 15 in writing, a release goes out with both checks off | UO2, UO7, UN3 | UT5 |
 | N11 | A check that fails is reported to nobody | UC8 | UT4 |
 | N12 | No request is made before the first-run screen is finished | UR5 | UT5 |
 | N13 | The lists come from the makers' host and from nowhere else: the people who write the lists are not contacted | UV7 | UT7 |
 | N14 | To reach the host, the computer looks up its name, as it does for any site. Whoever answers such lookups, and the network on the way, can see that this browser is in use there. On Windows and macOS the system may also ask the issuer of the host's certificate whether it is still good | Section 8.1, UC7 | none: not observed (section 17) |
 
+== Section 15: the questions for the lawyer ==
+| # | Question | Status | In this document |
+| --- | --- | --- | --- |
+| 1 | May the two checks be on from the first start without the person having been asked, given what a request holds (section 5), what the host can learn (section 8) and that each can be switched off (section 9)? | For a qualified lawyer | Until the written answer exists, a release goes out with both checks off and the question of UO7 on the welcome page (UO2). The answer is asked for each check by itself, and is kept with the comparison (point 5 of section 11.4) |
+| 2 | If not: is the course of UO7 enough, and does turning a switch on in Settings, or choosing it on the welcome page, count as having been asked? | Answered | UO7 and its conditions; the date on which a switch was turned on, in section 14 |
+| 3 | May the sentence "neither sends anything about you to the makers of this browser", and the row "Sent to the makers of this browser: Nothing", stand beside a daily request from which the host sees the address? If not, which changes: the sentence, or the notice beside it? | Answered | UN4 and UN5 |
+| 4 | Which of the facts of section 11.1 does the short notice on step 1 have to say, and which may be left to the full text? | Answered | UN4 names them |
+| 5 | What may the host record, and for how long (N6)? Does the count of requests (N8) need saying? | Answered | UL1 and UL2. N6 can be supplied only when there is a host |
+| 6 | If a hosting company runs the host: what has to be agreed with it, and what does the notice say about it? | Answered. The hosting agreement goes to a qualified lawyer when a hosting company is chosen | UL4, and the list of UT10 |
+| 7 | Do the lookup of the host's name and the system's own checking of its certificate (N14) belong in the notice? | Answered | No rule is changed. UT10 gains a note on the host's certificate |
+
 == Section 12.2: two copies, two days ==
 | Copy | Profile | Language of the system | Mode | Version | Computer | Day | Its request for the index, through the door | The same request, dressed as the engine dresses a page's |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A | a new one | en-GB | user-friendly | 1.4.1 | windows-x86_64 | Monday | the constant of section 5.1; no mark | 5 marks: the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; any other header field |
-| B | another new one | sv-SE | privacy-first | 1.4.1 | windows-x86_64 | Monday | the constant of section 5.1; no mark | 5 marks: the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; any other header field |
-| A again | the profile of A | en-GB | user-friendly | 1.4.1 | windows-x86_64 | Tuesday | the constant of section 5.1; no mark | 8 marks: a cookie; the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; a validator from an earlier answer (`If-None-Match`, `If-Modified-Since`); any other header field; a secure connection taken up again from an earlier one |
-| C | a third | de-DE | user-friendly | 1.3.0 | linux-x86_64 | Thursday | the constant of section 5.1; no mark | 5 marks: the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; any other header field |
+| A | a new one | en-GB | user-friendly | 1.4.1 | windows-x86_64 | Monday | the constant of section 5.1; no mark | 6 marks: the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; a `User-Agent` field, with the application's name or without it; any other header field |
+| B | another new one | sv-SE | privacy-first | 1.4.1 | windows-x86_64 | Monday | the constant of section 5.1; no mark | 6 marks: the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; a `User-Agent` field, with the application's name or without it; any other header field |
+| A again | the profile of A | en-GB | user-friendly | 1.4.1 | windows-x86_64 | Tuesday | the constant of section 5.1; no mark | 9 marks: a cookie; the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; a validator from an earlier answer (`If-None-Match`, `If-Modified-Since`); a `User-Agent` field, with the application's name or without it; any other header field; a secure connection taken up again from an earlier one |
+| C | a third | de-DE | user-friendly | 1.3.0 | linux-x86_64 | Thursday | the constant of section 5.1; no mark | 6 marks: the version of the browser that is running; the system, its version or the kind of processor; the language of the system or of the person; anything about a page, a site or a search; a `User-Agent` field, with the application's name or without it; any other header field |
 
 == Section 12.3: a host that tries ==
 | # | The stand-in host | What the browser must do | What the test looks at |
@@ -217,10 +305,12 @@ Connection: close
 | 10 | ... answers very slowly, or without end | Give up after a fixed time and a fixed size | The connection is closed; the check counts as failed; nothing is reported |
 
 == Check ==
-own requests: 3; header fields in each: 4; host: updates.example.org; user agent: {application}
-things that are never in a request: 19; found by the checker when put in on purpose: 19
-answers and files worked: 10; worked days: 18; cases of a start and a draw tried: 198; of a waking or a switch in a copy that has never checked: 132
+own requests: 3; header fields in each: 3, and no User-Agent among them; host: updates.example.org
+things that are never in a request: 20; found by the checker when put in on purpose: 20
+answers and files worked: 10; worked days: 20; cases of a start and a draw tried: 198; of a waking or a switch in a copy that has never checked: 132
 cases of a browser started again after failed tries: 237600; runs of three days with the host out of reach: 60, with 597 unasked tries in all
 switches: 56 combinations of mode, switches and situation, the same in both modes
+defaults of a new profile today: updates.automatic off, blocking.update_lists off; moments at which such a profile makes no check: 36
+releases worked: 17; steps of the question worked: 12; requests that reach the host: 7, kept as 4 totals; questions for the lawyer: 7
 strings: 14; facts for the notice: 14; copies compared: 4
 all checks passed

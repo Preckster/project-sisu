@@ -1,0 +1,124 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Commands and keys: the one table
+
+Issue #73, follow-up 2 of [`ux-direction.md`](../ux-direction.md) (section 10). Every action of the browser window is a named command with a default key on Windows and on Linux. This page is the list of them, and the key that Firefox and Chrome use for the same thing. `preck/shell/src/commands.rs` holds the same table as code, and a unit test reads this page and fails when the two differ, so one cannot change without the other.
+
+## Contents
+
+1. [How the page and the code stay the same](#1-how-the-page-and-the-code-stay-the-same)
+2. [The table](#2-the-table)
+3. [What the notes say](#3-what-the-notes-say)
+4. [F6 and the order of the keyboard](#4-f6-and-the-order-of-the-keyboard)
+5. [Keys that are not taken yet](#5-keys-that-are-not-taken-yet)
+6. [Adding or changing a command](#6-adding-or-changing-a-command)
+7. [Sources](#7-sources)
+
+## 1. How the page and the code stay the same
+
+- **One list in the code.** `Command::ALL` in `commands.rs` is the list of commands. Each has a name, a label (the words on the button or in the tooltip, from `strings.rs`) and its keys. A button, a key and the window's self-check all send the same `Command`, so a button cannot do something its key does not.
+- **One table here.** Section 2 has one row for each command, in the order of `Command::ALL`. The columns "Name", "Label", "Windows" and "Linux" are read by the test `the_page_and_the_code_agree` in `commands.rs` (with `include_str!`, so the page is compiled into the test). It fails, naming the row, when:
+  - a command has no row, a row has no command, or the rows are in another order;
+  - a label differs from the code's label;
+  - the keys in the "Windows" or "Linux" column differ from the code's keys, which must be in the same order (the first is the one the tooltip names), though the modifiers of one key may be in any order (`Ctrl+Alt+L` is `Alt+Ctrl+L`);
+  - two rows have a key in common on Windows, or on Linux (the test `no_two_commands_share_a_key` checks the code the same way; both use one function, and a test gives that function a table with a key twice, to see that it notices);
+  - the "Firefox" or "Chrome" column of a row has no number in square brackets, or a number that section 7 does not define.
+- **Why checked and not generated.** A generated page could not hold the "Firefox", "Chrome" and "Notes" columns, which a person writes and reads against the browsers' own pages. A check does not need a build step and fails in the same unit tests (`cargo test -p preck-shell --no-default-features`) that run on Linux and on Windows in every pull request.
+- **Windows and Linux.** The two columns are the same today, because the keys are the same. They are two columns so that a difference, when there is one, shows in the table; the code has one list for both until then. A key that Windows or a desktop on Linux keeps for itself (for example Alt+F4, or Alt+Space for the system menu) is not taken by any command.
+
+## 2. The table
+
+Keys are written as the window's tooltips write them (`Shortcut::describe`): modifiers in the order Ctrl, Alt, Shift, then the key. A cell with more than one key lists them separated by commas, the first being the one the tooltip names. The Firefox and Chrome columns say what their pages list for the same action on Windows and Linux; the number is the source in section 7. "Not listed" means that the page has no row for it.
+
+| Name | Label | Windows | Linux | Firefox | Chrome | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `navigation.back` | Back | Alt+Left | Alt+Left | Alt+Left (Linux also Ctrl+[) [1] | Alt+Left [2] | Note 1. |
+| `navigation.forward` | Forward | Alt+Right | Alt+Right | Alt+Right (Linux also Ctrl+]) [1] | Alt+Right [2] | Note 1. |
+| `navigation.reload` | Reload | F5, Ctrl+R | F5, Ctrl+R | F5, Ctrl+R [1] | F5, Ctrl+R [2] | |
+| `address.go` | Go to the typed address | Enter | Enter | Not listed [1] | Enter [2] | Note 2. |
+| `address.focus` | Go to the address | Ctrl+L, Alt+D | Ctrl+L, Alt+D | Ctrl+L, Alt+D, F6 [1] | Ctrl+L, Alt+D, F6 [2] | Note 3. |
+| `address.cancel` | Put back the address | Escape | Escape | Esc stops loading [1] | Esc stops loading [2] | Note 4. |
+| `focus.next` | Go to the next control | Tab | Tab | Tab [1] | Tab [2] | Note 5. |
+| `focus.previous` | Go to the previous control | Shift+Tab | Shift+Tab | Shift+Tab [1] | Shift+Tab [2] | Note 5. |
+| `focus.switch` | Switch between the interface and the page | F6 | F6 | F6 [1] | F6, Ctrl+F6 [2] | Note 6, and section 4. |
+| `focus.press` | Press the button that has the keyboard | Space | Space | Not listed [1] | Space, Enter [2] | Note 7. |
+
+## 3. What the notes say
+
+1. **Back and Forward.** Firefox also goes back with Backspace and forward with Shift+Backspace, but only when `browser.backspace_action` is set to 0, which is not the default;[1] on Linux it also has Ctrl+[ for Back and Ctrl+] for Forward (the page lists them when it is read as Linux, and Firefox's own `browser-sets.inc.xhtml` has them under `#ifdef XP_UNIX`),[1][3] and the page lists other keys for macOS, which this page does not claim. Chrome lists only the two Alt keys for Windows and Linux.[2] The shell takes the two that both agree on, Alt+Left and Alt+Right, on both systems. Ctrl+[ and Ctrl+] are not taken by any command, so they stay free; if a command takes them later, it is a key in its own row, and the tests check it like any other.
+2. **Enter.** Both browsers go to what is typed in the address bar on Enter. Chrome's page says so ("Type a search term + Enter").[2] Firefox's page lists only variants of it (Alt+Enter, Shift+Enter, Ctrl+Enter),[1] and Enter for opening a focused link or bookmark. In the shell Enter is also the second key of "Press the button that has the keyboard" (note 7): in the address field it goes to the address, on a button it presses the button, and elsewhere it does nothing. It is written in this table once, against the command it is the key of in the address field, so that no key is in two rows.
+3. **The address.** Ctrl+L and Alt+D are in both browsers' pages. Both pages also list F6 for it. The shell does not use F6 for it: see section 4.
+4. **Escape.** Both browsers stop loading the page on Escape.[1][2] The shell puts back the address of the page if the address field was edited, or showed a message, and closes the message. **Stopping a load is not there:** the engine's embedding API has no call for it (`docs/shell.md`, "Keys").
+5. **Tab and Shift+Tab** go to the next and the previous "link or input field" (Firefox)[1] or "clickable item" (Chrome).[2] In the shell they go through every control of the window as well, and into the page (section 4). The keys do not reach the page yet: the window passes it no keyboard.
+6. **F6** is two things in the browsers, and the shell takes the one that `ux-direction.md` (section 8, item 6) asks for. See section 4.
+7. **Press the button that has the keyboard.** Neither page lists a key for pressing a button of the toolbar (on a web page, Space scrolls down a screen in both).[1][2] Chrome does list Space or Enter for the header of a tab group that has the keyboard.[2] This is the key of any button in a browser, of the system's own controls, and so of the shell's. Space is the only key in the shell's list for it, and Enter does the same when a button or a stop of the window's own pages has the keyboard (note 2). The address field has its own use of Space: it types a space.
+
+## 4. F6 and the order of the keyboard
+
+This is the description of issue #117 ([`shell.md`](../../shell.md#keyboard-focus) has the pictures and the history); `preck/shell/src/focus.rs` holds the code, and its tests press the keys.
+
+**The order of Tab.** Tab goes through every control of the window that can take the keyboard, in this order:
+
+1. each tab, left to right;
+2. Back, Forward and Reload, but not a button that cannot be pressed now (Back and Forward when there is nowhere to go; Reload on a blank page), as a browser skips a disabled button;
+3. the address field;
+4. the page: on a page of the web, the page itself (the engine's own order inside it is not reachable yet, because no key reaches it); on the window's own pages (the new tab page and the welcome page), each of their stops in turn (each pinned site; each choice and "Continue").
+
+After the last, Tab comes round to the first tab. **Shift+Tab** is the same order backwards, and from the first control it comes round to the page. A window opens with the keyboard on the page. If a button loses the keyboard because it has just been disabled, the keyboard moves to the address field.
+
+**F6** jumps between the two halves of the window, and does not stop at each control:
+
+- from any control of the interface (a tab, a button, the address field) to the page; on one of the window's own pages, to its first stop;
+- from the page (or a stop of the window's own page) to the address field, with all its text selected, as Ctrl+L leaves it.
+
+So F6 pressed twice from the page ends on the page again, with the address field between, and the keyboard is never stuck in either half: Tab and Shift+Tab always leave the page, as no key reaches the page.
+
+**Where this differs from Firefox and Chrome, and why.** Firefox's page lists F6 under "Focus Address Bar", and also as "Move to Next Frame, Pop-Up" (Shift+F6 goes the other way).[1] Chrome's lists F6 as "Jump to the address bar", and also as the key that switches the focus to a dialog and the toolbars; Ctrl+F6 is "Skip to web contents".[2] Each of them cycles through more places than two (the toolbars, the sidebar, a dialog), so the same key lands in the address bar from the page and elsewhere from the toolbar. The shell has two halves, and `ux-direction.md` (section 8, item 6) asks for a key that jumps between them without stopping at the controls in between. F6 does that. The keys that go straight to the address field are Ctrl+L and Alt+D, which both browsers have too. Whether Ctrl+F6 should also go to the page, and Shift+F6 should go the other way, is not decided; neither is a command yet, and a command would be a new row here (section 6).
+
+**The ring and the tree.** A ring two pixels wide, dark blue, is drawn on the control that has the keyboard, on every control. The node that the window's accessibility tree calls focused is that control, and an assistive tool that asks for the keyboard to be put on a control gets it. A button that Tab skips cannot be given the keyboard from outside either.
+
+## 5. Keys that are not taken yet
+
+The window has no tabs to open or close, no search in the page, no bookmarks, history or settings, so it has no command and no key for them. Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
+
+| Action | Firefox | Chrome | Same? |
+| --- | --- | --- | --- |
+| New tab | Ctrl+T [1] | Ctrl+T [2] | Yes |
+| Close the tab | Ctrl+W, Ctrl+F4 [1] | Ctrl+W, Ctrl+F4 [2] | Yes |
+| Next tab | Ctrl+Page Down, Ctrl+Tab [1] | Ctrl+Tab, Ctrl+Page Down [2] | Yes (Firefox's Ctrl+Tab can be set to go in the order of last use) |
+| Previous tab | Ctrl+Page Up, Ctrl+Shift+Tab [1] | Ctrl+Shift+Tab, Ctrl+Page Up [2] | Yes |
+| Reopen the closed tab | Ctrl+Shift+T [1] | Ctrl+Shift+T [2] | Yes |
+| New window | Ctrl+N [1] | Ctrl+N [2] | Yes |
+| New private window | Ctrl+Shift+P [1] | Ctrl+Shift+N (Incognito) [2] | **No.** Ctrl+Shift+N is "Undo Close Window" in Firefox.[1] |
+| Find in the page | Ctrl+F [1] | Ctrl+F, F3 [2] | Yes |
+| Bookmark this page | Ctrl+D [1] | Ctrl+D [2] | Yes |
+| History | Ctrl+H (sidebar) [1] | Ctrl+H (page) [2] | Yes (the keys; what opens differs) |
+| Downloads | Ctrl+J (Windows), Ctrl+Shift+Y (Linux) [1][3] | Ctrl+J [2] | Windows only. On Linux Firefox's key is Ctrl+Shift+Y. |
+| Clear browsing data | Ctrl+Shift+Delete [1] | Ctrl+Shift+Delete [2] | Yes |
+| Zoom in, out, reset | Ctrl++, Ctrl+-, Ctrl+0 [1] | Ctrl++, Ctrl+-, Ctrl+0 [2] | Yes |
+| Full screen | F11 [1] | F11 [2] | Yes |
+| Reload, ignoring the cache | Ctrl+F5, Ctrl+Shift+R [1] | Shift+F5, Ctrl+Shift+R [2] | Only Ctrl+Shift+R. Chrome's page gives Ctrl+F5 another meaning ("Move cursor to the address bar").[2] |
+
+This table is not read by any test: it is a note for whoever builds the next command.
+
+## 6. Adding or changing a command
+
+One pull request changes three places, and the unit tests fail until all three agree:
+
+1. `commands.rs`: the new `Command`, in `Command::ALL`, with its `name`, `label` and keys. The `match`es in `access.rs` and `focus.rs` that list every command will not compile until the command is in them.
+2. A row in the table of section 2, in the order of `Command::ALL`, with the Firefox and Chrome columns filled in from their pages (with the number of the source), or "Not listed [n]" where the page has no such row.
+3. If the key is in section 5, its row there goes.
+
+A key already in the table cannot be given to a second command: the tests fail for the code and for this page. If the same action has a different key in Firefox and in Chrome, say so in the Notes column and say which the shell took, and why.
+
+## 7. Sources
+
+Read on 11 December 2026. The Mozilla page [1] shows different keys depending on the reader's system (it follows the browser's user agent), so the table is written for two readings, Windows and Linux, and a key that differs between them is written for its system only. A script cannot fetch the page (the site asks for a captcha), so whoever checks it must open it in a browser on each system; the keys that differ between Windows and Linux (Ctrl+[ and Ctrl+] for Back and Forward, Ctrl+J or Ctrl+Shift+Y for Downloads) are also checked against Firefox's own source, [3], which gives them for each system (Linux builds define `XP_UNIX`, and `XP_GNOME` for the Downloads key). Google's page [2] is read with its "Windows & Linux" part. The pages change; a key that a page no longer lists is a reason to look again, not a reason to change the table by itself.
+
+- [1] Mozilla Support: "Keyboard shortcuts - Perform common Firefox tasks quickly", https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly. The rows used: Navigation (Back, Forward, Reload, Stop), Current Page (Focus Next Link or Input Field, Focus Previous Link or Input Field, Move to Next Frame, Pop-Up), Miscellaneous (Focus Address Bar), Windows & Tabs, Bookmarks, History and Tools.
+- [2] Google Chrome Help: "Chrome keyboard shortcuts", the "Windows & Linux" part, https://support.google.com/chrome/answer/157179?hl=en&co=GENIE.Platform%3DDesktop. The rows used: Tab & window shortcuts, Google Chrome feature shortcuts (Switch focus to unfocused dialog and all toolbars; Skip to web contents), Address bar shortcuts (Jump to the address bar) and Webpage shortcuts (Reload, Stop the page loading, Browse clickable items).
+- [3] Firefox source, `browser/base/content/browser-sets.inc.xhtml` (the keys `goBackKb2` and `goForwardKb2` under `#ifdef XP_UNIX`, with `[` and `]` in `browser/locales/en-US/browser/browserSets.ftl`; and `key_openDownloads`, with `accel,shift` under `#ifdef XP_GNOME`, and `downloads-shortcut`, which is `Y` for `[linux]` and `J` otherwise), https://github.com/mozilla-firefox/firefox/blob/main/browser/base/content/browser-sets.inc.xhtml. Read on 11 December 2026 as a second source, for the keys that differ on Linux.

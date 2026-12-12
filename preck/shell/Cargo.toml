@@ -8,6 +8,7 @@
 name = "preck-shell"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
 license.workspace = true
 edition.workspace = true
@@ -35,6 +36,7 @@ window = [
     "dep:euclid",
     "dep:iced",
     "dep:image",
+    "dep:preck-blocker",
     "dep:rustls",
     "dep:servo",
     "dep:tempfile",
@@ -43,10 +45,20 @@ window = [
 # Passed on to the engine by `./mach build --use-crown`, as for servoshell.
 crown = ["window", "servo/crown"]
 
+# Audio and video through GStreamer, for testing media on one's own machine (docs/building.md,
+# "Building with GStreamer"). It is off by default and is left off in every build that is
+# published: a published build carries no GStreamer, as decided on issue #191 (docs/licences-native.md,
+# section 4). Without it the engine has the dummy media backend, and `canPlayType` answers "".
+media-gstreamer = ["servo?/media-gstreamer"]
+
 [dependencies]
 # The tree the window describes itself with (`src/access.rs`). AccessKit is what Servo describes
 # each page with, so the tree and the page's trees are the same version: no second copy.
 accesskit = { workspace = true }
+# AccessKit's own reader of trees, which every adapter is built on. The self-check reads the
+# window's tree and the page's with it, on every system (`src/page_tree.rs`), and the tests use it
+# to check that the tree is one an adapter accepts.
+accesskit_consumer = { workspace = true }
 dpi = { workspace = true, optional = true }
 euclid = { workspace = true, optional = true }
 # Only the software renderer (`tiny-skia`) is turned on. The GPU renderer (`wgpu`) is left out
@@ -60,6 +72,8 @@ iced = { version = "0.14", optional = true, default-features = false, features =
     "x11",
 ] }
 image = { workspace = true, optional = true }
+# The content blocker (issue #248): every request of a page is put to it before it is sent.
+preck-blocker = { workspace = true, optional = true, features = ["engine"] }
 rustls = { workspace = true, optional = true, features = ["aws-lc-rs"] }
 # The engine features are close to the ones servoshell turns on in a default build, and are
 # listed in full and not cut down, so that the engine is built in the configuration its own
@@ -76,12 +90,14 @@ servo = { workspace = true, optional = true, features = [
     "geolocation",
     "harfrust",
     "js_jit",
-    "media-gstreamer",
     "multiprocess",
     "skrifa_backend",
     "testbinding",
 ] }
 tempfile = { workspace = true, optional = true }
+# What counts as one character of the address field: Iced's text field counts grapheme clusters
+# with this crate, and the tree must count the same ones (`src/field.rs`).
+unicode-segmentation = { workspace = true }
 url = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -89,11 +105,20 @@ url = { workspace = true }
 # Other systems have no adapter yet.
 accesskit_windows = { workspace = true, optional = true }
 servo = { workspace = true, optional = true, features = ["no-wgl"] }
-
-[dev-dependencies]
-# The library every AccessKit adapter reads a tree with. The tests use it to check that the tree
-# is one an adapter accepts.
-accesskit_consumer = { workspace = true }
+# What Windows says about contrast themes (`src/appearance.rs`): whether one is on, and its
+# colours. The same version and the same calls as the title-bar trial (issue #80) used.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints]
 workspace = true
+
+# The page test of the content blocker (issue #248): a page with a tracker, an icon and a redirect,
+# loaded in the engine, from a server of its own on the loopback address.
+[[test]]
+name = "blocker_page"
+required-features = ["window"]

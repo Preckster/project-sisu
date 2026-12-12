@@ -18,12 +18,24 @@
 //! checked with AccessKit's own reader, the library every adapter reads a tree with.
 //! `docs/design/accessibility-route.md`, section 5.3, calls this piece 2.
 //!
+//! The address field is a text field to a screen reader (piece 4): its value is the address, its
+//! text is in runs the reader can walk by character and by word, and it reports where its caret
+//! is and what is selected ([`State::caret`]). A reader can also put the caret somewhere and set
+//! the whole value, and says so by the actions `SetTextSelection` and `SetValue`. What Iced's text
+//! field keeps to itself is read out of it by `watch.rs`; how a character is counted is
+//! `field.rs`.
+//!
 //! What is *not* here yet, because it is another piece of work (issues of their own):
 //!
-//! * the caret and the selection of the address field, and typing into it from outside
-//!   (piece 4): the field has its text and its value, nothing more;
-//! * the page (piece 5): [`PAGE`] is the node under which Servo's tree of the page will be
-//!   grafted. Until then it is a picture named "Page", which is what the window knows of it.
+//! * where each character of the address is on screen (a magnifier that follows the caret
+//!   needs it; Iced does not say, see `docs/shell.md`).
+//!
+//! The page (piece 5, issue #119) is here. [`PAGE`] is a group named "Page". Once an assistive
+//! tool has asked for the tree, and the engine has been told to build the page's own tree
+//! (`State::page_tree`), the node [`PAGE_GRAFT`] below it is where that tree hangs: it is
+//! *grafted* there, in AccessKit's word, and an assistive tool finds the page's headings and
+//! links inside the window's own tree. Until then the group has nothing in it. `page_tree.rs`
+//! reads the joined trees.
 //!
 //! Keyboard focus is piece 3 and is here: the tree says which control has the keyboard (the one of
 //! [`State::focus`], found by [`node_of`]), and every control that can take it says so, by the
@@ -31,9 +43,13 @@
 
 use std::collections::HashMap;
 
-use accesskit::{Action, Affine, Live, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, TreeId, TreeInfo,
+    TreeUpdate,
+};
 
 use crate::commands::Command;
+use crate::field::{self, Caret};
 use crate::focus::Focus;
 use crate::strings::{self, Control};
 
@@ -46,8 +62,15 @@ pub const FORWARD: NodeId = NodeId(11);
 pub const RELOAD: NodeId = NodeId(12);
 pub const ADDRESS: NodeId = NodeId(13);
 pub const NOT_SECURE: NodeId = NodeId(14);
-/// The area of the window where the page is. Piece 5 grafts the page's own tree here.
+/// The area of the window where the page is: a group named "Page". The page's own tree hangs
+/// below it, at [`PAGE_GRAFT`], when there is one.
 pub const PAGE: NodeId = NodeId(30);
+/// Holds the graft. It is hidden while the window shows one of its own pages instead of a page
+/// of the web, so that the engine's blank page behind it is not offered to anyone.
+pub const PAGE_HOLDER: NodeId = NodeId(31);
+/// The node that the engine's tree of the page is grafted onto (`State::page_tree`). It has no
+/// children of its own: AccessKit puts the page's root in its place.
+pub const PAGE_GRAFT: NodeId = NodeId(32);
 pub const STATUS: NodeId = NodeId(40);
 pub const STATUS_TEXT: NodeId = NodeId(41);
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
@@ -150,6 +173,20 @@ impl Default for Layout {
     }
 }
 
+/// The tree of the page that the engine builds for an assistive tool, as far as the window's own
+/// tree is concerned (issue #119).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageTree {
+    /// The id the engine gave the page's tree: the window's tree hangs it from [`PAGE_GRAFT`].
+    pub id: TreeId,
+    /// Whether the engine has sent the first tree of the page. The keyboard cannot be put on
+    /// the graft before: AccessKit stops the program when it is asked for a focus that is not
+    /// there.
+    pub sent: bool,
+    /// Whether a page of the web is what the window shows, and not one of its own pages.
+    pub shown: bool,
+}
+
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -163,6 +200,10 @@ pub struct State {
     /// Whether there is an engine to reload with.
     pub can_reload: bool,
     pub address: String,
+    /// Where the caret of the address field is, and what is selected. `None` until the window
+    /// has asked its field. It is a count of characters as `field.rs` counts them, and is kept
+    /// inside the address when the tree is made.
+    pub caret: Option<Caret>,
     /// Whether the address is one that is not encrypted, and the window says so.
     pub not_secure: bool,
     /// What the panel over the page says, if it is shown.
@@ -173,6 +214,9 @@ pub struct State {
     /// The control that has the keyboard. It is always one that the window has: see
     /// [`Focus::settled`].
     pub focus: Focus,
+    /// The page's own tree, once an assistive tool has asked for it. `None` for as long as none
+    /// has: the engine builds nothing for nobody.
+    pub page_tree: Option<PageTree>,
 }
 
 impl State {
@@ -200,7 +244,7 @@ pub fn role_of(role: strings::Role) -> Role {
         strings::Role::TextField => Role::TextInput,
         strings::Role::Tab => Role::Tab,
         strings::Role::Status => Role::Status,
-        strings::Role::Image => Role::Image,
+        strings::Role::Group => Role::Group,
     }
 }
 
@@ -286,19 +330,25 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         nodes.push((id, button));
     }
 
-    // The address field. It has its text and its value; where the caret is, and what can be
-    // done to the text from outside, is piece 4.
-    let characters: Vec<u8> = state
-        .address
-        .chars()
-        .map(|character| character.len_utf8() as u8)
-        .collect();
+    // The address field: its value, its text, the caret and the selection, and what a screen
+    // reader may do to it. It can take the keyboard, have its whole value replaced (as a person
+    // does by selecting everything and typing), and have its caret and selection moved.
+    let characters = field::characters(&state.address);
     let runs = text_runs(&state.address, &characters);
     let mut address = Node::new(role_named(strings::ADDRESS));
     address.set_label(strings::ADDRESS);
     address.set_value(state.address.clone());
     address.set_placeholder(strings::ADDRESS_PLACEHOLDER);
     address.add_action(Action::Focus);
+    address.add_action(Action::SetValue);
+    address.add_action(Action::SetTextSelection);
+    if let Some(caret) = state.caret {
+        let caret = caret.within(characters.len());
+        address.set_text_selection(TextSelection {
+            anchor: text_position(caret.anchor, characters.len()),
+            focus: text_position(caret.focus, characters.len()),
+        });
+    }
     set_bounds(&mut address, layout, Part::Address);
     address.set_children(
         (0..runs.len())
@@ -320,13 +370,27 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         nodes.push((NOT_SECURE, warning));
     }
 
-    // The page. A picture the engine made, named for what it is. Piece 5 turns this node into
-    // the place where Servo's tree of the page hangs.
+    // The page. A group named for what it is, with nothing in it until an assistive tool has
+    // asked for the page's tree. Then the tree hangs below it (piece 5, issue #119).
     let mut page = Node::new(role_named(strings::PAGE));
     page.set_label(strings::PAGE);
     set_bounds(&mut page, layout, Part::Page);
     page.add_action(Action::Focus);
+    if state.page_tree.is_some() {
+        page.set_children(vec![PAGE_HOLDER]);
+    }
     nodes.push((PAGE, page));
+    if let Some(tree) = state.page_tree {
+        let mut holder = Node::new(Role::GenericContainer);
+        if !tree.shown {
+            holder.set_hidden();
+        }
+        holder.set_children(vec![PAGE_GRAFT]);
+        nodes.push((PAGE_HOLDER, holder));
+        let mut graft = Node::new(Role::GenericContainer);
+        graft.set_tree_id(tree.id);
+        nodes.push((PAGE_GRAFT, graft));
+    }
 
     // The status line. A polite live region: a screen reader says its text aloud when it
     // changes, without the person having to go and look. The text is a child, because that is
@@ -357,7 +421,20 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         tree_id: TreeId::ROOT,
         // The keyboard is where the window's own idea of it says. A control that has gone (a
         // button that has just been disabled) is replaced first, so the node always exists.
-        focus: node_of(state.focus.settled(state)),
+        // When the page has it and the page's tree has been sent, it is on the graft, which
+        // is how a reader finds it on the node of the page that has it.
+        focus: keyboard_node(state),
+    }
+}
+
+/// The node that has the keyboard in the window's tree: the control's own, or, when the page has
+/// it and the page's tree is there to hold it, the node the page's tree hangs from, so that a
+/// reader finds the keyboard on the element of the page that has it.
+fn keyboard_node(state: &State) -> NodeId {
+    let focus = state.focus.settled(state);
+    match state.page_tree {
+        Some(tree) if focus == Focus::Page && tree.shown && tree.sent => PAGE_GRAFT,
+        _ => node_of(focus),
     }
 }
 
@@ -410,6 +487,37 @@ fn text_runs(text: &str, characters: &[u8]) -> Vec<Node> {
         runs.push(run);
     }
     runs
+}
+
+/// The place of the `character`th character of a field of `length` characters, as the run it is
+/// in and its number within that run. The place after the last character is in the last run.
+pub fn text_position(character: usize, length: usize) -> TextPosition {
+    let character = character.min(length);
+    let last_run = length.saturating_sub(1) / RUN;
+    let run = (character / RUN).min(last_run);
+    TextPosition {
+        node: NodeId(ADDRESS_TEXT + run as u64),
+        character_index: character - run * RUN,
+    }
+}
+
+/// The number of the character that `position` is at, counted from the start of the field, if
+/// the position is in the address field's text.
+pub fn character_of(position: TextPosition) -> Option<usize> {
+    let run = usize::try_from(position.node.0.checked_sub(ADDRESS_TEXT)?).ok()?;
+    Some(run * RUN + position.character_index)
+}
+
+/// The caret and selection that an assistive tool asked for, if both ends are in the address
+/// field's text. They are kept inside the text of `length` characters.
+pub fn caret_asked(selection: TextSelection, length: usize) -> Option<Caret> {
+    Some(
+        Caret {
+            anchor: character_of(selection.anchor)?,
+            focus: character_of(selection.focus)?,
+        }
+        .within(length),
+    )
 }
 
 /// The controls of [`strings::CONTROLS`] that the tree has no node for, by name: no node of the
@@ -489,10 +597,12 @@ mod tests {
             can_go_forward: false,
             can_reload: true,
             address: "http://example.org/".to_owned(),
+            caret: None,
             not_secure: true,
             status: Some("Loading...".to_owned()),
             page_stops: 0,
             focus: Focus::Page,
+            page_tree: None,
         }
     }
 
@@ -810,7 +920,7 @@ mod tests {
         let roles: Vec<Role> = root.children().map(|child| child.role()).collect();
         assert_eq!(
             roles,
-            [Role::TabList, Role::Toolbar, Role::Image, Role::Status]
+            [Role::TabList, Role::Toolbar, Role::Group, Role::Status]
         );
         let toolbar = root.children().nth(1).expect("the toolbar");
         let toolbar_roles: Vec<Role> = toolbar.children().map(|child| child.role()).collect();
@@ -866,7 +976,7 @@ mod tests {
         // A window opens with the keyboard on the page.
         let tree = read(&state(), &layout());
         let focus = tree.state().focus().expect("a focused node");
-        assert_eq!(focus.role(), Role::Image);
+        assert_eq!(focus.role(), Role::Group);
         assert_eq!(focus.label().as_deref(), Some("Page"));
     }
 
@@ -967,5 +1077,327 @@ mod tests {
                 node_of(focus)
             );
         }
+    }
+
+    /// The text that the tree says is selected in the address field, and whether the selection
+    /// is only a caret. `None` if the tree reports no caret.
+    fn selected(state: &State) -> Option<(String, bool)> {
+        let tree = read(state, &layout());
+        let tree_state = tree.state();
+        let address = tree_state
+            .node_by_tree_local_id(ADDRESS, TreeId::ROOT)
+            .expect("the address field");
+        let range = address.text_selection()?;
+        Some((range.text(), range.is_degenerate()))
+    }
+
+    /// The characters before the focus of the selection, which is where the caret is.
+    fn caret_after(state: &State) -> Option<String> {
+        let tree = read(state, &layout());
+        let tree_state = tree.state();
+        let address = tree_state
+            .node_by_tree_local_id(ADDRESS, TreeId::ROOT)
+            .expect("the address field");
+        let focus = address.text_selection_focus()?;
+        let mut range = address.document_range();
+        range.set_end(focus);
+        Some(range.text())
+    }
+
+    #[test]
+    fn the_address_field_says_where_its_caret_is_and_what_is_selected() {
+        let mut state = state();
+        // No caret known yet: the tree has none.
+        assert_eq!(selected(&state), None);
+
+        state.address = "https://example.org/third".to_owned();
+        state.caret = Some(Caret {
+            anchor: 8,
+            focus: 15,
+        });
+        assert_eq!(selected(&state), Some(("example".to_owned(), false)));
+        assert_eq!(caret_after(&state).as_deref(), Some("https://example"));
+
+        // Only a caret, after the twentieth character.
+        state.caret = Some(Caret::at(20));
+        assert_eq!(selected(&state), Some((String::new(), true)));
+        assert_eq!(caret_after(&state).as_deref(), Some("https://example.org/"));
+
+        // Everything selected, as when the keyboard arrives in the field.
+        state.caret = Some(Caret {
+            anchor: 0,
+            focus: 25,
+        });
+        assert_eq!(selected(&state).map(|(text, _)| text), Some(state.address));
+    }
+
+    #[test]
+    fn a_caret_at_the_end_or_in_an_empty_field_is_somewhere_a_reader_can_find() {
+        let mut state = state();
+        state.caret = Some(Caret::at(19));
+        assert_eq!(caret_after(&state).as_deref(), Some("http://example.org/"));
+        state.address = String::new();
+        state.caret = Some(Caret::at(0));
+        assert_eq!(selected(&state), Some((String::new(), true)));
+        // A caret that is further than the text (the text was shortened under it) is brought
+        // back to the end, and AccessKit's reader accepts the tree.
+        state.address = "ab".to_owned();
+        state.caret = Some(Caret::at(40));
+        assert_eq!(caret_after(&state).as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn the_caret_is_found_in_a_long_address_that_is_in_several_runs() {
+        let mut state = state();
+        // 450 characters, some of them two bytes long: three runs.
+        state.address = "é/".repeat(225);
+        for place in [0, 199, 200, 201, 399, 400, 449, 450] {
+            state.caret = Some(Caret::at(place));
+            let before = caret_after(&state).expect("a caret");
+            assert_eq!(field::length(&before), place, "caret at {place}");
+        }
+        state.caret = Some(Caret {
+            anchor: 449,
+            focus: 450,
+        });
+        assert_eq!(selected(&state), Some(("/".to_owned(), false)));
+        // A selection that goes from the first run to the last.
+        state.caret = Some(Caret {
+            anchor: 150,
+            focus: 420,
+        });
+        let (text, _) = selected(&state).expect("a selection");
+        assert_eq!(field::length(&text), 270);
+    }
+
+    #[test]
+    fn an_accent_does_not_count_as_a_character_of_its_own() {
+        let mut state = state();
+        // "e", an accent, "x", "y": three characters, the first of three bytes.
+        state.address = "e\u{301}xy".to_owned();
+        state.caret = Some(Caret {
+            anchor: 0,
+            focus: 1,
+        });
+        assert_eq!(selected(&state), Some(("e\u{301}".to_owned(), false)));
+        state.caret = Some(Caret::at(2));
+        assert_eq!(caret_after(&state).as_deref(), Some("e\u{301}x"));
+    }
+
+    #[test]
+    fn a_caret_that_goes_backwards_is_kept_as_it_was() {
+        // The end that moves is before the end that stays, as after Shift+Left.
+        let mut state = state();
+        state.address = "https://example.org/third".to_owned();
+        state.caret = Some(Caret {
+            anchor: 15,
+            focus: 8,
+        });
+        let tree = read(&state, &layout());
+        let tree_state = tree.state();
+        let address = tree_state
+            .node_by_tree_local_id(ADDRESS, TreeId::ROOT)
+            .expect("the address field");
+        let anchor = address.text_selection_anchor().expect("an anchor");
+        let focus = address.text_selection_focus().expect("a focus");
+        assert_eq!(
+            (
+                anchor.to_global_utf16_index(),
+                focus.to_global_utf16_index()
+            ),
+            (15, 8)
+        );
+    }
+
+    #[test]
+    fn the_address_field_can_be_changed_from_outside_and_says_so() {
+        let tree = read(&state(), &layout());
+        let tree_state = tree.state();
+        let address = tree_state
+            .node_by_tree_local_id(ADDRESS, TreeId::ROOT)
+            .expect("the address field");
+        let data = address.data();
+        for action in [Action::Focus, Action::SetValue, Action::SetTextSelection] {
+            assert!(data.supports_action(action), "{action:?}");
+        }
+        // The page and the buttons cannot be typed into.
+        let page = tree_state
+            .node_by_tree_local_id(PAGE, TreeId::ROOT)
+            .expect("the page");
+        assert!(!page.data().supports_action(Action::SetValue));
+    }
+
+    #[test]
+    fn a_place_in_the_text_is_turned_into_a_character_number_and_back() {
+        for (length, character) in [
+            (0, 0),
+            (5, 3),
+            (200, 200),
+            (201, 200),
+            (450, 449),
+            (450, 450),
+        ] {
+            let position = text_position(character, length);
+            assert_eq!(
+                character_of(position),
+                Some(character),
+                "{character}/{length}"
+            );
+        }
+        // A place after the end is the end.
+        assert_eq!(character_of(text_position(99, 5)), Some(5));
+        // A place that is not in the address field's text is none.
+        let elsewhere = TextPosition {
+            node: PAGE,
+            character_index: 0,
+        };
+        assert_eq!(character_of(elsewhere), None);
+        let selection = TextSelection {
+            anchor: elsewhere,
+            focus: text_position(1, 5),
+        };
+        assert_eq!(caret_asked(selection, 5), None);
+        let selection = TextSelection {
+            anchor: text_position(8, 25),
+            focus: text_position(15, 25),
+        };
+        assert_eq!(
+            caret_asked(selection, 25),
+            Some(Caret {
+                anchor: 8,
+                focus: 15
+            })
+        );
+        // And one that asks for more than there is.
+        assert_eq!(
+            caret_asked(selection, 10),
+            Some(Caret {
+                anchor: 8,
+                focus: 10
+            })
+        );
+    }
+
+    #[test]
+    fn with_no_page_tree_the_page_group_is_empty() {
+        let tree = read(&state(), &layout());
+        let tree_state = tree.state();
+        let page = tree_state
+            .node_by_tree_local_id(PAGE, TreeId::ROOT)
+            .expect("the page");
+        assert_eq!(page.role(), Role::Group);
+        assert_eq!(page.children().count(), 0);
+        assert!(
+            tree_state
+                .node_by_tree_local_id(PAGE_GRAFT, TreeId::ROOT)
+                .is_none()
+        );
+    }
+
+    fn page_tree(sent: bool, shown: bool) -> Option<PageTree> {
+        Some(PageTree {
+            id: TreeId(accesskit::Uuid::from_bytes([9; 16])),
+            sent,
+            shown,
+        })
+    }
+
+    #[test]
+    fn a_page_tree_hangs_from_the_graft_below_the_page_group() {
+        let mut state = state();
+        state.page_tree = page_tree(false, true);
+        let tree = read(&state, &layout());
+        let tree_state = tree.state();
+        let graft = tree_state
+            .node_by_tree_local_id(PAGE_GRAFT, TreeId::ROOT)
+            .expect("the graft");
+        assert!(graft.is_graft());
+        assert_eq!(
+            graft.data().tree_id(),
+            page_tree(false, true).map(|tree| tree.id)
+        );
+        let page = tree_state
+            .node_by_tree_local_id(PAGE, TreeId::ROOT)
+            .expect("the page");
+        assert_eq!(page.role(), Role::Group);
+        assert_eq!(page.label().as_deref(), Some("Page"));
+        // Windows' own controls stay where they were, and the page is still the third.
+        let roles: Vec<Role> = tree_state
+            .root()
+            .children()
+            .map(|child| child.role())
+            .collect();
+        assert_eq!(
+            roles,
+            [Role::TabList, Role::Toolbar, Role::Group, Role::Status]
+        );
+        // The graft exists before the page's first tree: the engine's trees may follow at once.
+        assert_eq!(
+            missing_controls(&build(&state, &layout())),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn the_keyboard_goes_to_the_graft_only_when_the_page_has_it_and_its_tree_is_there() {
+        let mut state = state();
+        // The page's tree is asked for but has not arrived: the keyboard stays on the group.
+        state.page_tree = page_tree(false, true);
+        assert_eq!(focused(&state).0, PAGE);
+        // Arrived: AccessKit would stop the program if the keyboard were on a graft with no tree,
+        // which is why it was not put there before. Here nothing of the page is in the reader,
+        // so the reader's focus is the graft's place; what matters is the id in the update.
+        state.page_tree = page_tree(true, true);
+        assert_eq!(build(&state, &layout()).focus, PAGE_GRAFT);
+        // A window's own page is what is shown: the engine's blank page behind it has nothing
+        // to give the keyboard to.
+        state.page_tree = page_tree(true, false);
+        assert_eq!(build(&state, &layout()).focus, PAGE);
+        // Another control has it: it stays there.
+        state.page_tree = page_tree(true, true);
+        state.focus = Focus::Address;
+        assert_eq!(build(&state, &layout()).focus, ADDRESS);
+    }
+
+    #[test]
+    fn the_graft_is_hidden_while_the_window_shows_one_of_its_own_pages() {
+        let mut state = state();
+        state.page_tree = page_tree(true, false);
+        let tree = read(&state, &layout());
+        let holder = tree
+            .state()
+            .node_by_tree_local_id(PAGE_HOLDER, TreeId::ROOT)
+            .expect("the holder");
+        assert!(holder.is_hidden());
+        state.page_tree = page_tree(true, true);
+        // The keyboard is not on the page here: AccessKit stops at a focused graft whose tree it
+        // has not been given, and this test gives it none.
+        state.focus = Focus::Address;
+        let tree = read(&state, &layout());
+        let holder = tree
+            .state()
+            .node_by_tree_local_id(PAGE_HOLDER, TreeId::ROOT)
+            .expect("the holder");
+        assert!(!holder.is_hidden());
+    }
+
+    #[test]
+    fn the_tree_with_a_caret_is_one_a_second_update_accepts() {
+        let mut state = state();
+        let mut tree = read(&state, &layout());
+        state.address = "https://example.org/third".to_owned();
+        for caret in [
+            Caret::at(25),
+            Caret::at(0),
+            Caret {
+                anchor: 8,
+                focus: 15,
+            },
+        ] {
+            state.caret = Some(caret);
+            tree.update_and_process_changes(build(&state, &layout()), &mut NoChanges);
+        }
+        state.address = "x".to_owned();
+        tree.update_and_process_changes(build(&state, &layout()), &mut NoChanges);
     }
 }

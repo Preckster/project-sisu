@@ -88,6 +88,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_multiprocess(&server, &pages[0], &options.load));
         report(check_killed_engine(&server, &pages[0], &options.load));
     }
+    #[cfg(windows)]
+    if options.load.shell.sandbox {
+        report(check_windows_pieces(&server, &pages[0], &options.load));
+    }
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
@@ -358,6 +362,128 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
                 end_content_processes(&content);
                 break;
             },
+        }
+    }
+    result
+}
+
+/// With `--sandbox` on Windows, the content processes must run under the pieces of the Windows
+/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md), or under
+/// the pieces that the environment names. The engine checks this itself when it starts a content
+/// process; here Windows is asked from outside, by a program that is no part of the engine, for
+/// what it tells anybody about a process: its integrity level, which must be that of the pieces
+/// and below servoshell's, which is what stops it from opening servoshell; and its mitigation
+/// policies, of which every one that a named piece turns on must be on.
+///
+/// The job of a content process cannot be asked about from here: Windows gives a job's limits
+/// to the process itself or to whoever holds the job's handle. The probe of `preck-process` is
+/// where the job is read.
+///
+/// That every page of the test passed in such a process is the other half: handles reach it
+/// through servoshell.
+#[cfg(windows)]
+fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    use crate::shell::{
+        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, policies_that_are_on,
+        windows_level_under, windows_policies_under,
+    };
+
+    let mut result = CheckResult {
+        name: "lockdown: Windows reports the level and the policies of the pieces for each \
+               content process, below servoshell"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    // servoshell inherits the variable from this program, so the pieces are the same for both.
+    let pieces = match std::env::var(WINDOWS_PIECES_VARIABLE) {
+        Ok(named) => named,
+        Err(std::env::VarError::NotPresent) => WINDOWS_PIECES_TURNED_ON.to_owned(),
+        Err(error) => {
+            result
+                .problems
+                .push(format!("{WINDOWS_PIECES_VARIABLE} cannot be read: {error}"));
+            return result;
+        },
+    };
+    let expected_level = windows_level_under(&pieces);
+    let expected_policies = windows_policies_under(&pieces);
+
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    // Windows is asked while the engine runs: a process that has ended has no token.
+    let read = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let engine = run
+            .engine_process()
+            .ok_or_else(|| Error::new("servoshell is not running"))?;
+        let engine_level = integrity_level(engine)?;
+        let mut content = Vec::new();
+        for pid in run.content_processes()? {
+            content.push((pid, integrity_level(pid)?, policies_that_are_on(pid)?));
+        }
+        Ok((engine_level, content))
+    });
+    run.finish();
+    let (engine_level, content) = match read {
+        Ok(read) => read,
+        Err(error) => {
+            result.problems.push(format!(
+                "could not read the integrity levels and the policies: {error}"
+            ));
+            return result;
+        },
+    };
+    println!("        pieces: {pieces}");
+    println!(
+        "        integrity levels: servoshell {engine_level:#x}, content processes [{}]",
+        content
+            .iter()
+            .map(|&(_, level, _)| format!("{level:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for (pid, _, policies) in &content {
+        println!(
+            "        policies that are on for content process {pid}: {}",
+            if policies.is_empty() {
+                "none of those that a piece turns on".to_owned()
+            } else {
+                policies.join("; ")
+            }
+        );
+    }
+    if content.is_empty() {
+        result.problems.push(
+            "servoshell was started with --sandbox, but it has no content process to look at"
+                .to_owned(),
+        );
+    }
+    for (pid, level, policies) in content {
+        if level != expected_level {
+            result.problems.push(format!(
+                "content process {pid} runs at integrity level {level:#x}, not at \
+                 {expected_level:#x}: it is not under the pieces \"{pieces}\""
+            ));
+        }
+        if level >= engine_level {
+            result.problems.push(format!(
+                "content process {pid} (level {level:#x}) is not below servoshell (level \
+                 {engine_level:#x}), so the level does not stop it from opening servoshell"
+            ));
+        }
+        for policy in &expected_policies {
+            if !policies.contains(policy) {
+                result.problems.push(format!(
+                    "Windows does not report the policy \"{policy}\" as on for content process \
+                     {pid}, and a piece of \"{pieces}\" turns it on"
+                ));
+            }
         }
     }
     result

@@ -1,6 +1,8 @@
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // A model of the requests the browser makes on its own (docs/design/own-requests.md).
 // It is a throwaway: it is not part of the browser, and nothing depends on it.
@@ -12,8 +14,6 @@
 
 /** The one host (UR3). Made up: the makers have no host yet. */
 export const HOST = "updates.example.org";
-/** Stands for the application's name, which comes from one constant and is undecided. */
-export const APPLICATION = "{application}";
 /** The kinds of computer a package is built for. */
 export const PLATFORMS = ["windows-x86_64", "linux-x86_64"];
 
@@ -80,13 +80,17 @@ export const KINDS = [
   },
 ];
 
-/** The header fields of every own request, in this order, and no others (UC2). */
+/**
+ * The header fields of every own request, in this order, and no others (UC2). Each is there because
+ * the message or the file needs it. There is no `User-Agent`: neither needs the application's name.
+ */
 export const HEADERS = [
   ["Host", HOST],
-  ["User-Agent", APPLICATION],
   ["Accept-Encoding", "identity"],
   ["Connection", "close"],
 ];
+/** Which of the two needs each field (UC2). */
+export const NEEDED_BY = { Host: "the message", "Accept-Encoding": "the file", Connection: "the message" };
 
 /**
  * The door (UR2, UC1, UC2). It takes a kind from the closed list and, for O2 and O3, the index.
@@ -143,13 +147,13 @@ export const NEVER = [
     id: "the version of the browser that is running",
     why: "The comparison is made on the computer (UC5), so the host has no use for it; with the address it narrows down who is asking",
     seen: (c, r) => /\d/.test(value(r, "User-Agent")),
-    sample: (r) => setHeader(r, "User-Agent", `${APPLICATION}/1.4.1`),
+    sample: (r) => addHeader(r, "User-Agent", "Browser/1.4.1"),
   },
   {
     id: "the system, its version or the kind of processor",
     why: "The same; the index holds the entries for every kind of computer. One request has to show the kind of computer, and shows nothing else of it: O3 asks for the package that is built for it (UC1)",
     seen: (c, r) => /[();]|windows|linux|mac|x86|arm|win64/i.test(value(r, "User-Agent")),
-    sample: (r) => setHeader(r, "User-Agent", `${APPLICATION} (Windows NT 10.0; Win64; x64)`),
+    sample: (r) => addHeader(r, "User-Agent", "Browser (Windows NT 10.0; Win64; x64)"),
   },
   {
     id: "the language of the system or of the person",
@@ -212,8 +216,14 @@ export const NEVER = [
     sample: (r) => ({ ...r, method: "POST", body: '{"event":"check"}' }),
   },
   {
+    id: "a `User-Agent` field, with the application's name or without it",
+    why: "Neither the message nor the file needs it (UC2)",
+    seen: (c, r) => has(r, "User-Agent"),
+    sample: (r) => addHeader(r, "User-Agent", "Browser"),
+  },
+  {
     id: "any other header field",
-    why: "Four fields are enough (UC2); a fifth is where the next value would go",
+    why: "Three fields are enough (UC2); a fourth is where the next value would go",
     seen: (c, r) => r.headers.some(([n]) => !HEADERS.some(([allowed]) => allowed.toLowerCase() === n.toLowerCase())),
     sample: (r) => addHeader(r, "Accept", "*/*"),
   },
@@ -245,9 +255,6 @@ export const NEVER = [
 
 function addHeader(r, name, text) {
   return { ...r, headers: [...r.headers, [name, text]] };
-}
-function setHeader(r, name, text) {
-  return { ...r, headers: r.headers.map(([n, v]) => (n === name ? [n, text] : [n, v])) };
 }
 function setTarget(r, target) {
   return { ...r, target };
@@ -370,10 +377,150 @@ export function acceptFile(file, named) {
 
 export const MODES = ["user-friendly", "privacy-first"];
 
-/** The defaults (UO2). One constant each, the same in both modes. */
-export function defaults(mode) {
+export const SWITCHES = ["updates.automatic", "blocking.update_lists"];
+const CHECK_NAME = { "updates.automatic": "the check for updates", "blocking.update_lists": "the updating of the lists" };
+
+/**
+ * What a qualified lawyer has answered in writing to question 1 of section 15, for each check:
+ * "yes" (the check may be on before the person has been asked), "no", or null while there is no
+ * written answer. Today there is none.
+ */
+export const ANSWER = { "updates.automatic": null, "blocking.update_lists": null };
+
+/**
+ * The defaults a release goes out with (UO2), each switch by itself. `wanted` is what the makers
+ * would choose; a switch is on by default only where the written answer for that check is "yes".
+ */
+export function releaseDefaults(answer = ANSWER, wanted = { "updates.automatic": "on", "blocking.update_lists": "on" }) {
+  const out = {};
+  for (const name of SWITCHES) out[name] = wanted[name] === "on" && answer[name] === "yes" ? "on" : "off";
+  return out;
+}
+
+/** The defaults of a new profile (UO2). One constant each, set for the release, the same in both modes. */
+export function defaults(mode, answer = ANSWER) {
   if (!MODES.includes(mode)) throw new Error(`no such mode: ${mode}`);
-  return { "updates.automatic": "on", "blocking.update_lists": "on" };
+  return releaseDefaults(answer);
+}
+
+/** UN4: what the short notice on step 1 states in a build with either check on by default. */
+export const STEP_1_STATES = ["N1", "N2", "N3", "N5", "N9", "N10"];
+/** How UN4 asks for each of them. */
+export const STEP_1_HOW = { N2: "\"about once a day\" (N2)", N3: "a clause for N3" };
+
+/** What a release with these defaults needs beside the switches: on step 1 (UN4) and on the welcome page (UO7). */
+export function releaseNeeds(chosen) {
+  const anyOn = SWITCHES.some((name) => chosen[name] === "on");
+  return {
+    step1: anyOn ? [...STEP_1_STATES] : [],
+    welcomeAsks: SWITCHES.filter((name) => chosen[name] === "off"),
+  };
+}
+
+/**
+ * Why a release may not go out (UO2, UN4, UO7); an empty answer means that it may.
+ * `release` is: the two defaults, the written answer for each check, the facts that the short
+ * notice on step 1 states, and the switches that the welcome page asks about.
+ */
+export function releaseProblems({ chosen, answer, step1 = [], welcomeAsks = [] }) {
+  const problems = [];
+  for (const name of SWITCHES) {
+    if (chosen[name] !== "on") continue;
+    if (answer[name] === null) problems.push(`${CHECK_NAME[name]} is on by default, and no qualified lawyer has answered question 1 in writing (UO2)`);
+    else if (answer[name] !== "yes") problems.push(`${CHECK_NAME[name]} is on by default, and the written answer does not allow that (UO2)`);
+  }
+  const needs = releaseNeeds(chosen);
+  const silentOn = needs.step1.filter((fact) => !step1.includes(fact));
+  if (silentOn.length > 0) problems.push(`a check is on by default, and the short notice on step 1 does not state ${silentOn.join(", ")} (UN4)`);
+  for (const name of needs.welcomeAsks) if (!welcomeAsks.includes(name)) problems.push(`${CHECK_NAME[name]} is off by default, and the welcome page does not ask about it (UO7)`);
+  for (const name of welcomeAsks) if (chosen[name] === "on") problems.push(`${CHECK_NAME[name]} is on by default, and the welcome page asks about it all the same (UO7)`);
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
+// UO7: the question on the welcome page, and the date a person turned a switch on.
+// ---------------------------------------------------------------------------
+
+/**
+ * A new profile, as far as the two switches go: their values, the defaults it was made with, and
+ * the dates on which the person turned them on. A default is read once, here (UO2).
+ */
+export function newProfile(mode, answer = ANSWER) {
+  const turnedOn = {};
+  for (const name of SWITCHES) turnedOn[name] = null;
+  const madeWith = defaults(mode, answer);
+  return { settings: { ...madeWith }, madeWith, turnedOn };
+}
+
+/**
+ * A later release opens a profile that exists (UO2): whatever its defaults are, it turns no switch
+ * on, and it changes nothing that the person set. A check that is off stays off until its person
+ * turns it on. One case is not specified, and this function leaves it as it finds it: a switch
+ * that is on only because that was the default, opened by a release whose default is off.
+ */
+export function openedByLaterRelease(profile, answer) {
+  void answer;
+  return profile;
+}
+
+const LABEL = { "updates.automatic": "updates_switch", "blocking.update_lists": "lists_switch" };
+const NOTE = { "updates.automatic": "updates_note", "blocking.update_lists": "lists_note" };
+
+/**
+ * The question on the welcome page (UO7): one switch for each check that was off by default when
+ * the profile was made, each with its label and its note, and each in the state the profile has
+ * it in. Nothing is chosen for the person. A copy that someone else updates has no switch for
+ * updates (UO8), and its question is about the lists alone.
+ */
+export function question(profile, packaged = false) {
+  return {
+    switches: SWITCHES.filter((name) => profile.madeWith[name] === "off" && !(packaged && name === "updates.automatic")).map((name) => ({
+      name,
+      label: text(LABEL[name]),
+      note: text(NOTE[name]),
+      state: profile.settings[name],
+    })),
+  };
+}
+
+/** Leaving the welcome page, whatever was or was not turned on: nothing changes, and no answer is needed (UO7). */
+export function leave(profile) {
+  return profile;
+}
+
+/**
+ * The person turns a switch, on the welcome page or in Settings: it is the same switch (UO1, UO7).
+ * Turning it on writes the date into the profile; turning it off takes that date out again.
+ * Nothing is sent at that moment (UO6). The door is not given the profile (UR2), so it cannot send the date.
+ */
+export function turn(profile, name, to, today) {
+  if (!SWITCHES.includes(name)) throw new Error(`no such switch: ${name}`);
+  if (to !== "on" && to !== "off") throw new Error(`no such value: ${to}`);
+  if (profile.settings[name] === to) return profile;
+  return {
+    ...profile,
+    settings: { ...profile.settings, [name]: to },
+    turnedOn: { ...profile.turnedOn, [name]: to === "on" ? today : null },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// UL1, UL2: what the host keeps of the requests it answers.
+// ---------------------------------------------------------------------------
+
+/**
+ * What the host keeps of the requests it answers (UL1): a total for each day and each file.
+ * An arrival is what the host sees while it answers: the address, the moment (a day and a time), the file.
+ * The address and the moment are used for the answer and are kept nowhere (UL1); requests are
+ * counted, never addresses (UL2).
+ */
+export function hostKeeps(arrivals) {
+  const totals = new Map();
+  for (const { moment, file } of arrivals) {
+    const key = `${moment.slice(0, 10)} ${file}`;
+    totals.set(key, (totals.get(key) || 0) + 1);
+  }
+  return [...totals].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, count]) => ({ day: key.slice(0, 10), file: key.slice(11), requests: count }));
 }
 
 /**

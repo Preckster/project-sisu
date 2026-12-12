@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # What a page gives a screen reader, and what it takes to give it the rest
 
 - **Status:** research. Its proposed issues ([section 12](#12-proposed-issues)) are not filed, and its decisions ([section 9](#9-decisions-for-the-owner)) are the owner's
@@ -335,6 +341,8 @@ A claim about screen readers is four claims, and they stand very differently.
 Until levels 3 and 4 hold, "screen-reader ready", "accessible" or "works with NVDA" would be untrue of pages, in our browser as in servoshell. What can be said today without overstating:
 
 > With a preference switched on, the headings, links and named regions of a page are offered to assistive tools on Windows. The text of pages, lists, images, tables and forms are not yet. This comes from Servo's accessibility support, which is in development. Nobody has tested it with a screen reader.
+
+**Where the statement is, and who revises it** (issue [#159](https://github.com/Preckster/project-sisu/issues/159)). This paragraph is the project's statement of what works, and it is the wording for the first public release: decision 3 below was taken in favour of option (a), as decided on issues #72 and #121. It is word for word in [`README.md`](../../README.md), in [`docs/shell.md`](../shell.md#what-a-screen-reader-is-given) and in [`accessibility-route.md`](accessibility-route.md), and `etc/ci/check_accessibility_claims.py` (a step of the `Style` check) fails if one of the three differs from this paragraph. The same script fails if any other document of the project says that pages are "screen-reader ready" or "accessible", or that they work with a named screen reader, unless the line is listed in `etc/ci/accessibility_claims_allowed.txt` with the reason it is not a claim about pages. At each monthly merge of Servo, whoever reads the changed lines of [the expected file of the page census](accessibility-page-content/census/expected-tree.txt) revises the statement against them, in all four places at once ([`docs/checks.md`](../checks.md#the-page-census)).
 
 ## 9. Decisions for the owner
 

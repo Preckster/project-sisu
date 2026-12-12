@@ -4,12 +4,13 @@
 | Before you start                                               Step 1 of 2 |
 |                                                                            |
 | Privacy notice                                                             |
-|   [PLACEHOLDER: the short privacy notice, about eight lines of plain       |
+|   [PLACEHOLDER: the short privacy notice, about nine lines of plain        |
 |   sentences. To be written by a lawyer and the owner.]                     |
 |   .                                                                        |
 |   .                                                                        |
 |   .                                                                        |
-|   .                                  (room for about eight lines in all)   |
+|   .                                   (room for about nine lines in all)   |
+|   .                                                                        |
 |   .                                                                        |
 |   .                                                                        |
 |   [ Read the full privacy notice ]                                         |
@@ -226,7 +227,7 @@
 | `step` | Step {n} of {total} | Top right of both steps; left out when the installer has answered one step, and at step 1 shown again |
 | `s1_heading` | Before you start | Step 1, heading |
 | `s1_privacy_heading` | Privacy notice | Step 1, heading of the first part |
-| `s1_privacy_short` | [PLACEHOLDER: the short privacy notice, about eight lines of plain sentences. To be written by a lawyer and the owner.] | Step 1, the short notice |
+| `s1_privacy_short` | [PLACEHOLDER: the short privacy notice, about nine lines of plain sentences. To be written by a lawyer and the owner.] | Step 1, the short notice |
 | `s1_read_privacy` | Read the full privacy notice | Step 1, button |
 | `s1_terms_heading` | Terms of use | Step 1, heading of the second part |
 | `s1_terms_short` | [PLACEHOLDER: a few lines that say what the terms of use are. To be written by a lawyer and the owner.] | Step 1, under that heading |

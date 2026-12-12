@@ -44,10 +44,10 @@ use boa_engine::{
 use js::context::JSContext;
 use js::dom::{
     AssociatedMemory, Dom, DomObject, DomRoot, DomStruct, HasPrototype, Inherits,
-    MaybeUnreflectedDom, PrototypeInitializer, Reflector, install_world, live_objects,
-    live_wrappers, reflect_dom_object, set_world_document, set_world_prototype, unwrap_dom,
-    unwrap_dom_value, world_document, world_number, wrap, wrap_object, wrapper_realm,
-    wrapper_world,
+    MaybeUnreflectedDom, PrototypeInitializer, Reflector, WeakReferenceable, install_world,
+    live_objects, live_wrappers, reflect_dom_object, set_world_document, set_world_prototype,
+    testing, unwrap_dom, unwrap_dom_value, world_document, world_number, wrap, wrap_object,
+    wrapper_realm, wrapper_world,
 };
 use js::jsapi::{JSObject, OnNewGlobalHookOption};
 use js::realm::AutoRealm;
@@ -493,25 +493,21 @@ impl Worlds {
     }
 }
 
-/// Runs `test` on a thread of its own, with a runtime, and then checks on that thread that no
-/// DOM object and no wrapper is left alive once the runtime has gone.
+/// Runs `test` on a thread of its own, with a runtime, and then shuts the thread down and checks
+/// that no DOM object and no wrapper is left alive once the runtime has gone (issue 14).
 #[track_caller]
 fn on_a_thread_of_its_own(test: impl FnOnce(&mut JSContext) + Send + 'static) {
-    let result = std::thread::spawn(move || {
-        assert_eq!(live(), 0, "a new thread has no DOM object");
-        assert_eq!(live_wrapper_count(), 0, "a new thread has no wrapper");
+    let report = testing::on_a_thread_of_its_own(move || {
         let mut runtime = Runtime::new(engine_handle());
         test(runtime.cx());
         // The runtime collects what is left when it ends (`Runtime::drop`).
         drop(runtime);
-        force_collect();
-        assert_eq!(live(), 0, "the test leaves a DOM object alive");
-        assert_eq!(live_wrapper_count(), 0, "the test leaves a wrapper alive");
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    });
+    assert_eq!(
+        report.live_wrappers,
+        Some(0),
+        "the test leaves a wrapper alive"
+    );
 }
 
 // --- The probe's checks 1 to 10: wrappers and worlds -----------------------------------------
@@ -700,6 +696,60 @@ fn check_10_with_no_reference_left_the_object_and_its_wrappers_in_both_worlds_ar
             "and so are its two wrappers; the document's stay"
         );
         assert!(!freed("document"));
+    });
+}
+
+// --- A weak reference to a reflected object (issue 12) --------------------------------------------
+
+// What the binding generator writes for an interface marked `weakReferenceable`.
+impl WeakReferenceable for Node {}
+impl WeakReferenceable for Element {}
+
+/// The weak reference of an object that has wrappers in two worlds does not keep it alive, nor
+/// do its wrappers (which hold the object, and which the object holds) keep it alive by
+/// themselves: what holds it is what script holds. The case that a plain object does not have:
+/// the object and its wrappers are a cycle, and the weak reference's target is part of it.
+#[test]
+fn a_weak_reference_to_a_reflected_object_does_not_keep_it_or_its_wrappers_alive() {
+    on_a_thread_of_its_own(|cx| {
+        let worlds = Worlds::new(cx, 2);
+        worlds.eval(
+            cx,
+            0,
+            "var d = createElement('div'); getDocument().appendChild(d); d = undefined;",
+        );
+        worlds.eval(cx, 1, "globalThis.keep = getDocument().firstChild;");
+        let weak = {
+            let first = worlds.document.node.children.borrow()[0].clone();
+            first.downgrade()
+        };
+        // The document's wrappers in the two worlds, and the div's.
+        assert_eq!(live_wrapper_count(), 4);
+        force_collect();
+        assert!(weak.is_alive(), "it is in the tree");
+
+        // Out of the tree, it is held by the isolated world's wrapper.
+        worlds.eval(cx, 0, "getDocument().removeChildren();");
+        force_collect();
+        assert!(
+            weak.is_alive() && !freed("div"),
+            "script in a world holds it"
+        );
+        let rooted = weak.root().expect("alive");
+        assert_eq!(rooted.canary.0, "div");
+
+        // The script lets go, and the weak reference's root holds it, with its wrappers.
+        worlds.eval(cx, 1, "keep = undefined;");
+        force_collect();
+        assert!(!freed("div") && weak.is_alive(), "the root holds it");
+        assert_eq!(live_wrapper_count(), 4, "and its two wrappers stay");
+
+        // The root goes: the object and both wrappers are freed, and the weak reference is dead.
+        drop(rooted);
+        force_collect();
+        assert!(freed("div"));
+        assert!(!weak.is_alive() && weak.root().is_none());
+        assert_eq!(live_wrapper_count(), 2, "the document's stay");
     });
 }
 

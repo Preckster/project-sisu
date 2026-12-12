@@ -5,22 +5,26 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::io;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::Arc;
 
 use crate::kind::ChildKind;
+use crate::process::ChildProcess;
 
 /// The hook where a lockdown is applied to a child before any page data reaches it.
 ///
-/// A lockdown is made of three parts, because no system confines a process from one side only:
-/// what the launcher can do to a child from outside (a restricted token and a job object on
-/// Windows, namespaces and a cgroup on Linux), and what the child can only do to itself (a system
-/// call filter). All three run only for a child that is to be locked down, and the launcher sends
-/// that child nothing until all three have returned (the crate documentation gives the order).
+/// A lockdown is made of four parts, because no system confines a process from one side only:
+/// what the launcher can do to a child before it exists, as it is made, and from outside once
+/// it exists (a restricted token, the list of handles that it inherits and a job object on
+/// Windows, namespaces and a cgroup on Linux), and what the child can only do to itself (a
+/// system call filter). All four run only for a child that is to be locked down, and the
+/// launcher sends that child nothing until all four have returned (the crate documentation
+/// gives the order).
 ///
 /// A hook that fails stops the start: the child is ended, and the failure is the error of
 /// [`Launcher::spawn`](crate::Launcher::spawn), with the reason in its message. Every method has a
-/// default that does nothing, so that the lockdown of one system implements what it needs.
+/// default that does nothing more than an unconfined start does, so that the lockdown of one
+/// system implements what it needs.
 pub trait Lockdown: Send + Sync {
     /// In the launcher, before the child is started: change how it is started.
     fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
@@ -28,9 +32,28 @@ pub trait Lockdown: Send + Sync {
         Ok(())
     }
 
+    /// In the launcher: start the child. The default runs `command` as Rust's `Command::spawn`
+    /// does.
+    ///
+    /// A lockdown starts the child itself where the system takes what confines a process as
+    /// arguments of the call that makes it, and Rust's `Command` cannot pass them. Windows is
+    /// such a system: the token that a process runs under, the exact list of handles that it
+    /// inherits and the policies that it cannot take off again are all given when it is made
+    /// (issue #96, `docs/design/process-lockdown-windows.md`). `inherited` names the handles
+    /// that the child needs from the launcher, which such a lockdown has to pass on.
+    fn start(
+        &self,
+        kind: ChildKind,
+        command: &mut Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        let _ = inherited;
+        ChildProcess::spawn(kind, command)
+    }
+
     /// In the launcher, as soon as the child exists and before it is told anything: put the
     /// child under the limits that only the launcher can set.
-    fn adopt(&self, kind: ChildKind, child: &Child) -> io::Result<()> {
+    fn adopt(&self, kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
         let _ = (kind, child);
         Ok(())
     }
@@ -38,10 +61,35 @@ pub trait Lockdown: Send + Sync {
     /// In the child, before it receives any channel, option or preference: confine this process.
     /// It is called by [`enter`](crate::enter), so a child that skips `enter` is not confined. For
     /// that reason what only the child can do belongs here, and what must hold whatever the child
-    /// does belongs in [`adopt`](Lockdown::adopt).
+    /// does belongs in [`start`](Lockdown::start) or [`adopt`](Lockdown::adopt).
     fn enter(&self, kind: ChildKind) -> io::Result<()> {
         let _ = kind;
         Ok(())
+    }
+}
+
+/// What a child is to inherit from the launcher at the moment it is made, for a lockdown that
+/// makes the child itself ([`Lockdown::start`]).
+///
+/// On Windows these are the two handles of `docs/decisions/0004-windows-transport.md`, the
+/// child's control pipe and its first channel. The launcher has made them inheritable for the
+/// length of the call. On the other systems a child inherits nothing that the launcher has to
+/// name, and this is empty.
+#[derive(Debug, Default)]
+pub struct Inherited {
+    #[cfg(windows)]
+    handles: Vec<std::os::windows::io::RawHandle>,
+}
+
+#[cfg(windows)]
+impl Inherited {
+    /// The handles that a child is to inherit. Each must be inheritable when the child is made.
+    pub fn new(handles: Vec<std::os::windows::io::RawHandle>) -> Inherited {
+        Inherited { handles }
+    }
+
+    pub fn handles(&self) -> &[std::os::windows::io::RawHandle] {
+        &self.handles
     }
 }
 
@@ -50,8 +98,17 @@ pub trait Lockdown: Send + Sync {
 /// * **Linux on x86-64 and aarch64:** the test lockdown of issue #92 ([`LinuxLockdown`]). It bans
 ///   new machine code, unless the build says that its engine makes machine code at run time (the
 ///   crate's feature `engine-makes-machine-code`, which Servo's `js_jit` turns on).
+/// * **Windows:** the pieces of the Windows lockdown that are turned on
+///   ([`WindowsLockdown::TURNED_ON`](crate::WindowsLockdown::TURNED_ON), issue #270): a child at
+///   low integrity, which cannot open the first process, in a job of its own, with the policies
+///   that today's engine runs under. They are less than the lockdown that
+///   `docs/design/process-lockdown-windows.md` proposes, and no security boundary. The
+///   environment variable `PRECK_WINDOWS_LOCKDOWN` names other pieces of
+///   [`WindowsLockdown`](crate::WindowsLockdown), to be tried; a value that names no such piece
+///   starts nothing. Until issue #270 this was the test token of issue #91
+///   ([`WindowsTestToken`](crate::WindowsTestToken)), which is kept for its tests.
 /// * **Elsewhere:** none yet, so a child that is asked to be locked down is not started, with a
-///   message that says so. The Windows lockdown is issue #96.
+///   message that says so.
 pub fn lockdown_for_this_system() -> Option<Arc<dyn Lockdown>> {
     #[cfg(all(
         target_os = "linux",
@@ -63,9 +120,16 @@ pub fn lockdown_for_this_system() -> Option<Arc<dyn Lockdown>> {
                 .forbid_new_machine_code(!cfg!(feature = "engine-makes-machine-code")),
         ))
     }
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(windows)]
+    {
+        Some(crate::windows_lockdown::for_this_process())
+    }
+    #[cfg(not(any(
+        windows,
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
     )))]
     {
         None

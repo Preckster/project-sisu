@@ -21,7 +21,7 @@ use super::live;
 /// The largest alignment that a DOM object may have. Up to it, `boa_gc` puts the value at the
 /// same place in its allocation whatever its alignment (`Gc::from_ref`, topic `gc-from-ref` of
 /// our fork of Boa).
-const MAX_ALIGN: usize = 16;
+pub const MAX_ALIGN: usize = 16;
 
 /// A reference to a DOM object, for a field of another DOM object.
 ///
@@ -101,6 +101,13 @@ impl<T: DomStruct> Dom<T> {
     where
         C: Inherits<T>,
     {
+        // The guard of `Castable::is` in Servo (`script_bindings/inheritance.rs`), which catches
+        // a `Drop` that interacts with DOM objects while the runtime shuts down and finalizes
+        // what is left. Here it is the thread that shuts down (`shut_down_thread`).
+        debug_assert!(
+            super::thread_is_alive(),
+            "Attempting to interact with DOM objects after the thread has shut down."
+        );
         if !C::is_instance(&this) {
             return None;
         }
@@ -129,6 +136,16 @@ impl<T: Trace + 'static> Dom<T> {
         Dom {
             handle: unsafe { Gc::cast_unchecked::<P>(handle) },
         }
+    }
+
+    /// The collector's own handle, for `js::dom`'s own code (weak references).
+    pub(super) fn gc(&self) -> &Gc<T> {
+        &self.handle
+    }
+
+    /// A handle made from the collector's own, which is moved in.
+    pub(super) fn from_gc(handle: Gc<T>) -> Dom<T> {
+        Dom { handle }
     }
 
     /// The address of the object. It does not move for as long as it is alive.

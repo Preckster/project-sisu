@@ -283,19 +283,19 @@ impl Ord for StringView<'_> {
 /// The js string could be garbage collected and, hence, violating this
 /// could lead to undefined behavior
 unsafe impl Trace for DOMStringType {
-    unsafe fn trace(&self, tracer: *mut js::jsapi::JSTracer) {
-        unsafe {
-            match self {
-                DOMStringType::Rust(_s) => {},
-                DOMStringType::JSString(rooted_traceable_box) => rooted_traceable_box.trace(tracer),
-                #[cfg(test)]
-                DOMStringType::Latin1Vec(_s) => {},
-                DOMStringType::RustStatic(_) => {},
-                DOMStringType::Atom(_) => {},
-            }
+    js::custom_trace!(this, mark, {
+        match this {
+            DOMStringType::Rust(_s) => {},
+            DOMStringType::JSString(rooted_traceable_box) => mark(&**rooted_traceable_box),
+            #[cfg(test)]
+            DOMStringType::Latin1Vec(_s) => {},
+            DOMStringType::RustStatic(_) => {},
+            DOMStringType::Atom(_) => {},
         }
-    }
+    });
 }
+
+js::impl_finalize!(DOMStringType);
 
 impl malloc_size_of::MallocSizeOf for DOMStringType {
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {

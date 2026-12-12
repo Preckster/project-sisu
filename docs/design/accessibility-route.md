@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # How a screen reader reaches the interface and the page on Windows
 
 - **Status:** proposed; it becomes the route when its pull request is merged. The owner answered decisions 1 and 3 of [section 9](#9-decisions-for-the-owner) on 10 December 2026; decisions 2 and 4 are still open
@@ -8,6 +14,10 @@
 The roadmap builds the browser's interface in Iced. Iced tells the operating system nothing about what is in its window, so a screen reader finds a window with a title bar and nothing else. The UX direction rated this critical and asked for a trial before phase 2 builds on Iced. This document is the result of that trial: the routes that exist, a prototype of the one that works, what a Windows runner read out of it, what it would cost to build properly, and what nobody has checked yet.
 
 **One thing was not done and cannot be done by this team: nobody listened to a screen reader.** The checks' Windows runner has no person and no speech. What was done instead is the step before speech: a small program of ours asked UI Automation, the interface through which NVDA and Narrator read applications,[1] what the window contains, and the answers are printed in full in [`accessibility-route/results/`](accessibility-route/results/). [Section 8](#8-what-a-person-has-to-try-by-hand) is the script for the person who can listen.
+
+**What can be said of pages today.** The statement is the one of [section 8 of the study of what a page gives a screen reader](accessibility-page-content.md#8-how-honest-a-claim-can-be), word for word, as it is in the README and in [`shell.md`](../shell.md#what-a-screen-reader-is-given):
+
+> With a preference switched on, the headings, links and named regions of a page are offered to assistive tools on Windows. The text of pages, lists, images, tables and forms are not yet. This comes from Servo's accessibility support, which is in development. Nobody has tested it with a screen reader.
 
 **What was looked at.** Everything was read or run on 10 December 2026.
 

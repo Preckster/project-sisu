@@ -24,7 +24,8 @@
 //! forgets to trace is a leak, never a dangling pointer.
 //!
 //! [`DomStruct`] and [`Inherits`] are the promises that a struct makes for this to be sound.
-//! They are `unsafe` traits, written by `#[dom_struct]` from issue 10 on.
+//! They are `unsafe` traits. `#[dom_struct]` writes the first (issue 10, `macros.rs`); the binding
+//! generator will write the second.
 //!
 //! # A handle is a `Gc<T>`, not a pointer to the value
 //!
@@ -80,28 +81,74 @@
 //! holds a handle to the DOM object and the realm it was made in; the DOM object holds its
 //! wrappers. The design is in `docs/design/boa-swap/dom-wrappers.md`.
 //!
+//! # The cells (issue 11)
+//!
+//! The cells that DOM objects keep their handles in are `MutDom`, `MutNullableDom` and
+//! `DomOnceCell` (`mutable.rs`, with `UnrootedDom`) and `DomRefCell` (`cell.rs`). They have the
+//! methods and the names of `script_bindings/dom.rs` and `cell.rs`. A cell reports what it holds
+//! to the collector, and a `DomRefCell` that is borrowed mutably while a collection runs is left
+//! out of the tracing, so that what it holds is kept alive as roots until the borrow ends. Both
+//! files say why, and `preck/js/tests/dom_cells.rs` tests it. The design is in
+//! `docs/design/boa-swap/dom-cells.md`.
+//!
+//! # Weak references (issue 12)
+//!
+//! [`WeakRef`], [`MutableWeakRef`], [`WeakRefVec`] and [`DOMTracker`] are in `weak.rs`, on
+//! Boa's `WeakGc`. The design is in `docs/design/boa-swap/weak-refs.md`.
+//!
+//! # `Trusted<T>` (issue 13)
+//!
+//! A reference that may cross threads and keeps its object alive (`trusted.rs`). Its table is on
+//! the owning thread, holds strong handles, and is swept by a call of the script thread's own
+//! ([`sweep_trusted`]), because Boa has no callback before a collection. The file explains it.
+//!
+//! # Leaving a thread in order (issue 14)
+//!
+//! [`shut_down_thread`] is the one function that a script thread calls before it ends. It drops
+//! the thread's tables, runs a collection, calls `shutdown()` of `collector-control`, and
+//! returns a [`Teardown`]: the count of live DOM objects at that point, and the type of each. A
+//! thread in the test mode ([`set_test_mode`]) fails if the count is above zero, and
+//! [`testing::on_a_thread_of_its_own`] is the helper that every test of this module ends with.
+//! `teardown.rs` has the order, the crash that it prevents, and what the caller must have
+//! dropped.
+//!
 //! # What is not here yet
 //!
-//! `#[dom_struct]` and `JSTraceable` on Boa's `Trace` are issue 10. The cells that DOM objects
-//! keep handles in (`MutNullableDom`, `DomRefCell`) and `UnrootedDom` are issue 11, weak
-//! references issue 12, `Trusted` issue 13.
+//! Nothing of milestone 2's DOM model is left but collecting at every allocation (issue 15).
+//! (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`, issue 10, are in `macros.rs` and in
+//! `js::custom_trace!`.)
 
+mod cell;
 mod handle;
 mod inherit;
 mod live;
+mod macros;
+mod mutable;
 mod reflector;
 mod slice;
+mod teardown;
+mod trusted;
+mod weak;
 mod world;
 mod wrap;
 
-pub use self::handle::{Dom, DomRoot};
+pub use self::cell::{DomRefCell, Ref, RefCell, RefMut};
+pub use self::handle::{Dom, DomRoot, MAX_ALIGN};
 pub use self::inherit::{DomStruct, Inherits};
 pub use self::live::{live_objects, live_wrappers};
+pub use self::mutable::{DomOnceCell, MutDom, MutNullableDom, UnrootedDom};
 pub use self::reflector::{
     AssociatedMemory, AssociatedMemorySize, DomObject, HasPrototype, PAGE_WORLD,
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
 };
 pub use self::slice::{DomSlice, RefSlice};
+pub use self::teardown::{
+    LiveType, Teardown, set_test_mode, shut_down_thread, test_mode, testing, thread_is_alive,
+};
+pub use self::trusted::{Trusted, destruct_trusted, sweep_trusted, trusted_entries};
+pub use self::weak::{
+    DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
+};
 pub use self::world::{
     ContextAccess, install_world, set_world_document, set_world_prototype, world_document,
     world_number, world_prototype,

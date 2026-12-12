@@ -1,0 +1,22 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The three tests that differed between run 1 and run 2 of the Skrifa rasteriser (README.md, "The web
+# platform tests"), each run ten times in one ./mach test-wpt (--repeat 10 --processes 4), with the build
+# that has the Skrifa rasteriser on and with the one that has FreeType draw (both on the second pull
+# request's tree). Outcome of the test, and how many times. Made with the logs of the two runs and
+# python3 repeats.py of the ticket; the logs are not in the repository.
+#
+# css/css-inline/text-box-trim/text-box-trim-initial-letter-start-001.html
+#   Skrifa rasteriser: PASS 7, FAIL 3
+#   FreeType:          PASS 8, FAIL 2
+# css/css-text-decor/text-underline-position-from-font-variable.html
+#   Skrifa rasteriser: PASS 4, FAIL 6
+#   FreeType:          PASS 6, FAIL 4
+# css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html (harness OK 10 of 10 with both)
+#   subtests ".test 1" and ".test 2": FAIL 10 of 10 with both
+#   (".test 3: the boundaries are not soft wrap opportunities for min-content" passed in run 1 of the
+#   Skrifa rasteriser and failed in run 2; it did not fail in these ten runs with either)

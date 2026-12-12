@@ -23,21 +23,37 @@
 //! - `check-tree FILE`: fail unless the names and types of the window's own controls are those
 //!   of the expected-tree file (`preck/shell/uia-expected-tree.txt`), and say which control
 //!   differs. Positions and sizes are not compared. The elements that Windows itself adds (the
-//!   title bar and the system menu, which name no UI framework) are left out. A tree that is
+//!   title bar and the system menu, which name no UI framework) are left out. What is below the
+//!   group `Page` is the page's own tree, and is left out too (issue #119). A tree that is
 //!   still being built is read again for up to ten seconds before it is judged.
 //! - `forbid TEXT`: fail if the name, value or text of any element (Windows' own included)
 //!   holds TEXT. It is the hook for the census rule of issue #72: no password characters and
 //!   no hidden text in the tree. See `docs/checks.md`.
 //! - `expect TYPE NAME`: fail unless an element has this control type (`Button`, `Edit`,
-//!   `Text`…) and this name. Prints the name and the type as a screen reader pairs them.
-//! - `expect-heading NAME`: fail unless an element with this name says it is a heading.
+//!   `Text`…) and this name. Prints the name and the type as a screen reader pairs them. It
+//!   looks again for up to ten seconds, because the window hands over the page's tree after the
+//!   page has loaded (issue #119).
+//! - `expect-heading NAME`: fail unless an element with this name says it is a heading (the
+//!   same wait).
 //! - `expect-focused TYPE NAME`: fail unless the element that has the keyboard has this control
 //!   type and this name. The keyboard is asked for again for up to three seconds, because the
 //!   window answers a request for it on its own thread (issue #117, `docs/checks.md`).
+//! - `expect-focused-in NAME`: fail unless the element that has the keyboard is below the
+//!   element called NAME, as an element of the page is below the group `Page` (issue #119). The
+//!   same wait.
 //! - `invoke NAME`: press it (the Invoke pattern).
 //! - `set-value NAME VALUE`: type into it (the Value pattern).
 //! - `select-text NAME START END`: select its text from the character numbered START up to
 //!   the one numbered END (the Text pattern), as a screen reader does to move the caret.
+//! - `expect-value NAME VALUE`: fail unless the text field says it holds exactly VALUE, both
+//!   as its value (the Value pattern) and as its text (the Text pattern). It asks again for up
+//!   to three seconds, because the window answers on its own thread (issue #118).
+//! - `expect-value-ends NAME ENDING`: fail unless the text field's value (the Value pattern)
+//!   ends with ENDING; for an address that depends on where the checkout is.
+//! - `expect-caret NAME N`: fail unless the text field's caret is after the Nth character and
+//!   nothing is selected (the Text pattern; the same wait).
+//! - `expect-selection NAME START END`: fail unless the characters from START up to END are
+//!   selected in the text field (the Text pattern; the same wait).
 //! - `focus NAME`: give it the keyboard.
 //! - `focused`: print the element that has the keyboard.
 //! - `resize WIDTH HEIGHT`: change the size of the window, as a person dragging its edge
@@ -308,19 +324,117 @@ mod client {
         /// The window's own controls as the expected-tree file writes them: type and name, and
         /// the controls in each. An element that names no UI framework is Windows' own (the
         /// title bar, the system menu and their buttons) and is left out with what is in it.
+        /// What is below the group named "Page" is the page's own tree, Servo's, which the
+        /// window only hangs there (issue #119): it is not a control of the window, and the
+        /// commands `expect`, `expect-heading` and `forbid` are how the page's tree is checked.
         fn controls(&self, element: &Element) -> tree::Control {
-            let children = self
-                .children(element)
-                .iter()
-                .filter(|child| !text(unsafe { child.CurrentFrameworkId() }).is_empty())
-                .map(|child| self.controls(child))
-                .collect();
+            let kind =
+                control_type_name(unsafe { element.CurrentControlType() }.unwrap_or_default());
+            let name = text(unsafe { element.CurrentName() });
+            let children = if tree::is_the_page(&kind, &name) {
+                Vec::new()
+            } else {
+                self.children(element)
+                    .iter()
+                    .filter(|child| !text(unsafe { child.CurrentFrameworkId() }).is_empty())
+                    .map(|child| self.controls(child))
+                    .collect()
+            };
+            let value = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            }
+            .ok()
+            .map(|pattern| text(unsafe { pattern.CurrentValue() }));
             tree::Control {
-                kind: control_type_name(
-                    unsafe { element.CurrentControlType() }.unwrap_or_default(),
-                ),
-                name: text(unsafe { element.CurrentName() }),
+                kind,
+                name,
+                value,
                 children,
+            }
+        }
+
+        /// Whether `element` is below an element called `name`, which is not the element itself.
+        fn is_inside(&self, element: &Element, name: &str) -> bool {
+            let mut current = unsafe { self.walker.GetParentElement(element) }.ok();
+            while let Some(parent) = current {
+                if text(unsafe { parent.CurrentName() }) == name {
+                    return true;
+                }
+                current = unsafe { self.walker.GetParentElement(&parent) }.ok();
+            }
+            false
+        }
+
+        /// Like [`Client::find`], asked again for up to ten seconds: the window hands over the
+        /// page's tree after the page has loaded, and a person's screen reader waits for it too.
+        fn find_waiting(
+            &self,
+            root: &Element,
+            wanted: &dyn Fn(&Element) -> bool,
+        ) -> Option<Element> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(found) = self.find(root, wanted) {
+                    return Some(found);
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+
+        /// Asks the text field called `name` what it holds, again and again for up to three
+        /// seconds, until `holds` accepts the answer: the window answers a request made through
+        /// UI Automation on its own thread, a moment after the request returns. Gives the
+        /// field and what it said last, and whether that was accepted; `None` if no element
+        /// has the name.
+        fn read_field_until(
+            &self,
+            window: &Element,
+            name: &str,
+            holds: &dyn Fn(&Field) -> bool,
+        ) -> Option<(Element, Field, bool)> {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let element = self.find_named(window, name)?;
+                let field = read_field(&element);
+                let accepted = holds(&field);
+                if accepted || Instant::now() >= deadline {
+                    return Some((element, field, accepted));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// Prints whether the text field called `name` says what `holds` wants, and what a
+        /// screen reader is given when it does. `label` is the command as the log shows it,
+        /// `wanted` says what was wanted, in words.
+        fn check_field(
+            &self,
+            window: &Element,
+            label: &str,
+            name: &str,
+            wanted: &str,
+            holds: &dyn Fn(&Field) -> bool,
+        ) -> bool {
+            match self.read_field_until(window, name, holds) {
+                Some((element, _, true)) => {
+                    println!("uia-dump: PASS {label}: {wanted}");
+                    println!("uia-dump:      {}", self.describe(&element));
+                    true
+                },
+                Some((_, field, false)) => {
+                    println!(
+                        "uia-dump: FAIL {label}: wanted {wanted}; it says {}",
+                        field.said()
+                    );
+                    false
+                },
+                None => {
+                    println!("uia-dump: FAIL {label}: no element named {name:?}");
+                    false
+                },
             }
         }
 
@@ -408,6 +522,82 @@ mod client {
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
+        }
+    }
+
+    /// What a text field says it holds: through the Value pattern and through the Text pattern,
+    /// and where the selection is in the Text pattern's text, as a count of characters from its
+    /// start (the caret is a selection that starts and ends at the same place).
+    struct Field {
+        value: Option<String>,
+        text: Option<String>,
+        selection: Option<(usize, usize)>,
+    }
+
+    impl Field {
+        /// For a message: what the field said, in words.
+        fn said(&self) -> String {
+            let shown = |text: &Option<String>| match text {
+                Some(text) => format!("{text:?}"),
+                None => "nothing".to_owned(),
+            };
+            let place = match self.selection {
+                None => "no caret or selection".to_owned(),
+                Some((start, end)) if start == end => format!("the caret after character {start}"),
+                Some((start, end)) => format!("characters {start} to {end} selected"),
+            };
+            format!(
+                "value {}, text {}, {place}",
+                shown(&self.value),
+                shown(&self.text)
+            )
+        }
+    }
+
+    /// The number of characters of the document before one end of `selection`: the document is
+    /// copied and its end is moved to that end of the selection.
+    fn characters_before(
+        document: &IUIAutomationTextRange,
+        selection: &IUIAutomationTextRange,
+        end: TextPatternRangeEndpoint,
+    ) -> Option<usize> {
+        let range = unsafe { document.Clone() }.ok()?;
+        unsafe { range.MoveEndpointByRange(TextPatternRangeEndpoint_End, selection, end) }.ok()?;
+        Some(text(unsafe { range.GetText(-1) }).chars().count())
+    }
+
+    fn read_field(element: &Element) -> Field {
+        let value =
+            unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+                .ok()
+                .map(|pattern| text(unsafe { pattern.CurrentValue() }));
+        let pattern =
+            unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+                .ok();
+        let document = pattern
+            .as_ref()
+            .and_then(|pattern| unsafe { pattern.DocumentRange() }.ok());
+        let all = document
+            .as_ref()
+            .map(|document| text(unsafe { document.GetText(-1) }));
+        let selection = pattern
+            .as_ref()
+            .zip(document.as_ref())
+            .and_then(|(pattern, document)| {
+                let ranges = unsafe { pattern.GetSelection() }.ok()?;
+                if unsafe { ranges.Length() }.unwrap_or(0) == 0 {
+                    return None;
+                }
+                let selection = unsafe { ranges.GetElement(0) }.ok()?;
+                Some((
+                    characters_before(document, &selection, TextPatternRangeEndpoint_Start)?,
+                    characters_before(document, &selection, TextPatternRangeEndpoint_End)?,
+                ))
+            });
+        Field {
+            value,
+            text: all,
+            selection,
         }
     }
 
@@ -555,7 +745,7 @@ mod client {
                 "expect" => {
                     let wanted_type = need(&mut args, "a control type")?;
                     let name = need(&mut args, "a name")?;
-                    let found = client.find(&window, &|element| {
+                    let found = client.find_waiting(&window, &|element| {
                         text(unsafe { element.CurrentName() }) == name &&
                             control_type_name(
                                 unsafe { element.CurrentControlType() }.unwrap_or_default(),
@@ -578,7 +768,7 @@ mod client {
                 },
                 "expect-heading" => {
                     let name = need(&mut args, "a name")?;
-                    let found = client.find(&window, &|element| {
+                    let found = client.find_waiting(&window, &|element| {
                         text(unsafe { element.CurrentName() }) == name &&
                             text(unsafe { element.CurrentAriaRole() }) == "heading"
                     });
@@ -589,6 +779,44 @@ mod client {
                         },
                         None => {
                             println!("uia-dump: FAIL expect-heading {name:?}: not found");
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-focused-in" => {
+                    // The keyboard is on an element of the page: one below the element of this
+                    // name, not that element itself. Asked for again for up to three seconds,
+                    // as `expect-focused` is, and for the same reason.
+                    let name = need(&mut args, "a name")?;
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    let outcome: Result<Element, String> = loop {
+                        let focused = unsafe { client.automation.GetFocusedElement() }.ok();
+                        if let Some(element) = &focused &&
+                            client.is_inside(element, &name)
+                        {
+                            break Ok(element.clone());
+                        }
+                        if Instant::now() >= deadline {
+                            break Err(match &focused {
+                                Some(element) => client.describe(element),
+                                None => "no element".to_owned(),
+                            });
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    };
+                    match outcome {
+                        Ok(element) => {
+                            println!(
+                                "uia-dump: PASS expect-focused-in {name:?}: the keyboard is on an \
+                                 element of the page"
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        Err(found) => {
+                            println!(
+                                "uia-dump: FAIL expect-focused-in {name:?}: the keyboard is not \
+                                 on an element below {name:?}, it is on {found}"
+                            );
                             passed = false;
                         },
                     }
@@ -730,6 +958,74 @@ mod client {
                         None => println!("uia-dump: select-text {name:?} {start} {end}: FAILED"),
                     }
                     passed &= done.is_some();
+                },
+                "expect-value" => {
+                    let name = need(&mut args, "a name")?;
+                    let wanted = need(&mut args, "a value")?;
+                    let label = format!("expect-value {name:?} {wanted:?}");
+                    let holds = |field: &Field| {
+                        field.value.as_deref() == Some(wanted.as_str()) &&
+                            field.text.as_deref() == Some(wanted.as_str())
+                    };
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        "its value and its text are that",
+                        &holds,
+                    );
+                },
+                "expect-value-ends" => {
+                    // For an address that depends on where the checkout is on the runner.
+                    let name = need(&mut args, "a name")?;
+                    let suffix = need(&mut args, "an ending")?;
+                    let label = format!("expect-value-ends {name:?} {suffix:?}");
+                    let holds = |field: &Field| {
+                        field
+                            .value
+                            .as_deref()
+                            .is_some_and(|value| value.ends_with(suffix.as_str()))
+                    };
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("its value ends with {suffix:?}"),
+                        &holds,
+                    );
+                },
+                "expect-caret" => {
+                    let name = need(&mut args, "a name")?;
+                    let place: usize = need(&mut args, "a number")?
+                        .parse()
+                        .map_err(|_| "expect-caret needs a number of characters")?;
+                    let label = format!("expect-caret {name:?} {place}");
+                    let holds = |field: &Field| field.selection == Some((place, place));
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("the caret is after character {place}, with nothing selected"),
+                        &holds,
+                    );
+                },
+                "expect-selection" => {
+                    let name = need(&mut args, "a name")?;
+                    let start: usize = need(&mut args, "a start")?
+                        .parse()
+                        .map_err(|_| "expect-selection needs two numbers")?;
+                    let end: usize = need(&mut args, "an end")?
+                        .parse()
+                        .map_err(|_| "expect-selection needs two numbers")?;
+                    let label = format!("expect-selection {name:?} {start} {end}");
+                    let holds = |field: &Field| field.selection == Some((start, end));
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("characters {start} to {end} are selected"),
+                        &holds,
+                    );
                 },
                 "focus" => {
                     let name = need(&mut args, "a name")?;

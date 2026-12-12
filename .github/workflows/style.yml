@@ -7,8 +7,9 @@
 # Style: Servo's own tidy check, which covers the licence headers, line and
 # file rules, the Python and WebIDL lints, and the formatting of Rust, Python
 # and TOML files, a check that no new file calls the JavaScript engine
-# directly, and a check that docs/checks.md lists the tests of the build
-# workflows. See docs/checks.md.
+# directly, a check that docs/checks.md lists the tests of the build
+# workflows, and a check that every file of ours has the licence header. See
+# docs/checks.md.
 
 name: Style
 
@@ -63,6 +64,32 @@ jobs:
       # the table of tests in docs/checks.md.
       - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
         run: python3 etc/ci/check_checks_doc.py
+
+      # Reads preck/shell/palette.toml, the one file the window's colours and sizes are built
+      # from: no text under 4.5 to 1, no edge of a control under 3 to 1, in light, dark and
+      # high contrast. The first command changes the file in memory and checks that the second
+      # would fail each time.
+      - name: Colours and sizes of the window (etc/ci/check_palette.py)
+        run: |
+          python3 etc/ci/check_palette.py --self-test
+          python3 etc/ci/check_palette.py
+
+      # Reads the project's own documents: the claims they make about screen readers, and the
+      # honest statement of what works in the places that describe the project. The first
+      # command tries the check on made-up input.
+      - name: Claims about screen readers (etc/ci/check_accessibility_claims.py)
+        run: |
+          python3 etc/ci/check_accessibility_claims.py --self-test
+          python3 etc/ci/check_accessibility_claims.py
+
+      # A file of ours is one that the commit has and Servo's branch has not. Only the paths of
+      # servo-upstream are fetched (no file contents), so it takes a few seconds.
+      - name: Licence header on every file of ours (etc/ci/check_licence_headers.py)
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 --filter=blob:none origin servo-upstream:refs/remotes/origin/servo-upstream
+          python3 etc/ci/check_licence_headers.py --self-test
+          python3 etc/ci/check_licence_headers.py
 
       - name: Install uv, taplo and cargo-deny
         run: |

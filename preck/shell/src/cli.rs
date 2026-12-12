@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use crate::look::Choice;
+
 pub const USAGE: &str = "\
 preck-shell: a minimal browser window, with an address bar, back, forward and reload.
 
@@ -36,9 +38,16 @@ Options:
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
+  --lists FILE         Put every request of a page to the content blocker, with the lists file
+                       FILE (the form of docs/design/blocker-lists.md). Without it nothing is
+                       blocked: no lists file is shipped with the program yet.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
+  --colours NAME       The colours to draw the window in: system (the default: what the system
+                       says, which is light or dark, or a contrast theme on Windows), light,
+                       dark or high-contrast. The window's own colours only; pages are not
+                       changed. docs/design/ux/palette.md says more.
   -h, --help           Print this text.
   -V, --version        Print the version.
 
@@ -57,8 +66,12 @@ pub struct Options {
     pub check_start_pages: bool,
     pub screenshot: Option<PathBuf>,
     pub stats: bool,
+    /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
+    pub lists: Option<PathBuf>,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
+    /// Which colours to draw the window in: the system's choice, or one of the three variants.
+    pub colours: Choice,
 }
 
 impl Default for Options {
@@ -70,7 +83,9 @@ impl Default for Options {
             check_start_pages: false,
             screenshot: None,
             stats: false,
+            lists: None,
             size: (1100, 800),
+            colours: Choice::System,
         }
     }
 }
@@ -94,6 +109,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--welcome" => options.welcome = true,
             "--check-start-pages" => options.check_start_pages = true,
             "--stats" => options.stats = true,
+            "--lists" => {
+                let path = args
+                    .next()
+                    .ok_or("--lists needs the path of a lists file")?;
+                options.lists = Some(PathBuf::from(path));
+            },
             "--screenshot" => {
                 let path = args.next().ok_or("--screenshot needs a file name")?;
                 options.screenshot = Some(PathBuf::from(path));
@@ -101,6 +122,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--size" => {
                 let size = args.next().ok_or("--size needs a size such as 1100x800")?;
                 options.size = parse_size(&size)?;
+            },
+            "--colours" => {
+                let name = args
+                    .next()
+                    .ok_or_else(|| format!("--colours needs one of: {}", Choice::NAMES))?;
+                options.colours = Choice::parse(&name)
+                    .ok_or_else(|| format!("{name:?} is not one of: {}", Choice::NAMES))?;
             },
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => {
@@ -210,6 +238,32 @@ mod tests {
         assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
+    }
+
+    #[test]
+    fn a_lists_file_is_given_with_its_path() {
+        let Ok(Command::Run(options)) = parse_all(&["--lists", "lists.gz", "example.org"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.lists, Some(PathBuf::from("lists.gz")));
+        assert_eq!(Options::default().lists, None);
+        assert!(parse_all(&["--lists"]).is_err());
+    }
+
+    #[test]
+    fn the_colours_are_asked_for_by_name() {
+        use crate::look::Variant;
+        let Ok(Command::Run(options)) = parse_all(&["--colours", "high-contrast"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.colours, Choice::Variant(Variant::HighContrast));
+        assert_eq!(Options::default().colours, Choice::System);
+        let Ok(Command::Run(options)) = parse_all(&["--colours", "dark", "a.org"]) else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.colours, Choice::Variant(Variant::Dark));
+        assert!(parse_all(&["--colours"]).is_err());
+        assert!(parse_all(&["--colours", "blue"]).is_err());
     }
 
     #[test]

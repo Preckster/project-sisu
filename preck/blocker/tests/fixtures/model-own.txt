@@ -1,0 +1,8 @@
+! Title: The makers' own list
+! Licence: https://mozilla.org/MPL/2.0/
+! The name below is one of the two on which the examples of the lists file are tried (BF5).
+||stopped.lists-check.invalid^
+! #9999 (a made-up issue): the player of shop.example needs this file
+@@||ads.example/needed.js
+! #9998 (a made-up issue): withdraws a rule of EasyList (GPL-3.0-or-later OR CC-BY-SA-3.0), which took the pictures out of shop.example
+||pictures.example^$badfilter

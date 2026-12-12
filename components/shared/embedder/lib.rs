@@ -715,6 +715,24 @@ pub struct WebResourceRequest {
     pub referrer_url: Option<ServoUrl>,
     pub is_for_main_frame: bool,
     pub is_redirect: bool,
+    /// The engine is reading ahead in the page's text and fetching what the page will need;
+    /// the page has not asked for it yet. When the page comes to the place, it asks for the
+    /// file itself and that is a separate request.
+    pub is_reading_ahead: bool,
+    /// The engine used a kept copy of a file and is fetching a fresh one in the background.
+    /// The page asked once, and was answered.
+    pub is_background_refresh: bool,
+    /// The request opens a connection that is kept open (a WebSocket). For such a request
+    /// `url` has the scheme `http` or `https`, as the WebSocket specification says, and
+    /// `destination` does not tell it apart from another request.
+    pub keeps_connection_open: bool,
+    /// For a request that follows a redirect (`is_redirect`), the address that the redirect
+    /// points to. `url` stays the first address of the request.
+    pub redirect_url: Option<ServoUrl>,
+    /// The engine has already refused this request, for example because it breaks the
+    /// page's security policy, uses a bad port, or is an unencrypted part of an encrypted
+    /// page. Nothing will be sent, whatever the embedder answers.
+    pub is_already_refused: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

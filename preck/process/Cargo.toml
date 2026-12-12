@@ -8,6 +8,7 @@
 name = "preck-process"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "The one crate through which the engine starts its child processes, and where a lockdown is applied to them."
 license.workspace = true
 edition.workspace = true
@@ -38,6 +39,22 @@ name = "preck-process-lockdown-child"
 path = "test-support/lockdown_child.rs"
 test = false
 
+# The child of the Windows test token's tests (issue #91): it says at which integrity level it
+# runs and whether it can open the process that started it, and passes handles both ways. On
+# other systems it is an empty program.
+[[bin]]
+name = "preck-process-token-child"
+path = "test-support/token_child.rs"
+test = false
+
+# The child of the probe of the Windows lockdown (issue #96): it enters the pieces that it was
+# started under, tries what a lockdown is to refuse, and reports what Windows answered. On other
+# systems it is an empty program.
+[[bin]]
+name = "preck-process-windows-lockdown-child"
+path = "test-support/windows_lockdown_child.rs"
+test = false
+
 [dependencies]
 ipc-channel = { workspace = true }
 log = { workspace = true }
@@ -50,7 +67,9 @@ libc = { workspace = true }
 seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# `Win32_System_LibraryLoader`, `Win32_System_Memory`, `Win32_System_Pipes` and
+# `Win32_System_Registry` are for the probe's child only (test-support/windows_lockdown_child.rs).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

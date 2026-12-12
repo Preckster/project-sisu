@@ -18,14 +18,14 @@ macro_rules! task {
         }
         #[expect(unsafe_code)]
         unsafe impl<F> js::gc::Traceable for $name<F> {
-            #[expect(unsafe_code)]
-            unsafe fn trace(&self, tracer: *mut ::js::jsapi::JSTracer) {
-                unsafe { $(self.$field.trace(tracer);)* }
-                // We cannot trace the actual task closure. This is safe because
-                // all referenced values from within the closure are either borrowed
-                // or moved into fields in the struct (and therefore traced).
-            }
+            // We cannot trace the actual task closure. This is safe because
+            // all referenced values from within the closure are either borrowed
+            // or moved into fields in the struct (and therefore traced).
+            js::custom_trace!(this, mark, {
+                $(mark(&this.$field);)*
+            });
         }
+        js::impl_finalize!([<F>] [] $name<F>);
         impl<F> $crate::task::NonSendTaskOnce for $name<F>
         where
             F: ::std::ops::FnOnce($($field_type,)*),
@@ -66,14 +66,14 @@ macro_rules! task {
         }
         #[expect(unsafe_code)]
         unsafe impl<F> js::gc::Traceable for $name<F> {
-            #[expect(unsafe_code)]
-            unsafe fn trace(&self, tracer: *mut ::js::jsapi::JSTracer) {
-                unsafe { $(self.$field.trace(tracer);)* }
-                // We cannot trace the actual task closure. This is safe because
-                // all referenced values from within the closure are either borrowed
-                // or moved into fields in the struct (and therefore traced).
-            }
+            // We cannot trace the actual task closure. This is safe because
+            // all referenced values from within the closure are either borrowed
+            // or moved into fields in the struct (and therefore traced).
+            js::custom_trace!(this, mark, {
+                $(mark(&this.$field);)*
+            });
         }
+        js::impl_finalize!([<F>] [] $name<F>);
         impl<F> $crate::tasks::NonSendTaskOnce for $name<F>
         where
             F: ::std::ops::FnOnce(&mut js::context::JSContext, $($field_type,)*),

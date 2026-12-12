@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The process split: what Servo does today, and what the sandbox needs
 
 - **Status:** proposed; it becomes the plan when its pull request is merged
@@ -403,7 +409,7 @@ A crate under `preck/` owns: starting a child of a given kind (content, worker, 
 - [ ] The lockdown hook runs before the child receives its channels, and a test shows the order.
 - [ ] The smoke test passes in both modes on Linux and Windows; the list of Servo's files that changed is in the pull request.
 
-**7. A transport on Windows that needs no handle to the other process (G8).**
+**7. A transport on Windows that needs no handle to the other process (G8).** (Done in issue #91: [decision record 0004](../decisions/0004-windows-transport.md). `ipc-channel` comes from a fork of ours in which handles pass through the first process, and a child inherits its first channel. What [section 3.5](#35-on-windows) and the row for G8 say about the transport is the state before that.)
 Changes to `ipc-channel`, carried as decision record 0003 carries Boa, or another transport for the process boundary; the issue starts with that decision.
 - [ ] A test starts a content process under a token that cannot open the first process, and the smoke test passes with it.
 - [ ] No call to `OpenProcess` is reachable from a content process; a check in the tree fails if one appears.
@@ -430,7 +436,7 @@ Security-critical: second review. Each content process gets channels of its own,
 - [ ] The same for a `file:` request from a page that is not a `file:` page, and for clipboard reads without a user action.
 - [ ] A table in the pull request lists every message type that crosses the boundary and says whether it is checked, with the unchecked ones filed as follow-ups.
 
-**12. The Windows lockdown (phase 2 of the roadmap).**
+**12. The Windows lockdown (phase 2 of the roadmap).** (The design, the probe and the plan of the audit are in issue #96: [process-lockdown-windows.md](process-lockdown-windows.md). The lockdown itself is not built. Since issue #270 `--sandbox` on Windows is the pieces of it that today's engine runs under, in place of the test token of issue 7; they are not the token that the design proposes, and what is in the way of that is the rest of that note's [work list](process-lockdown-windows.md#7-the-work-list).)
 Listed for completeness; it starts when issues 6 and 7 are done. AppContainer or a restricted token, a job object, the mitigation policies, and the ban on new machine code once the content process holds no SpiderMonkey.
 - [ ] A design document with a probe like this one, run on a Windows runner.
 - [ ] The independent audit the roadmap asks for is planned before anything is called security-first.

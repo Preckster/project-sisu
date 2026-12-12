@@ -15,8 +15,9 @@
 
 use iced::font::Weight;
 use iced::widget::{Space, button, checkbox, column, container, text};
-use iced::{Border, Color, Element, Fill, Font, Theme};
+use iced::{Element, Fill, Font};
 
+use crate::paint::Paint;
 use crate::start_page::{Choice, Choices, PinnedSite};
 use crate::{look, strings};
 
@@ -39,25 +40,13 @@ fn heading<'a, M: 'a>(words: &'static str) -> Element<'a, M> {
 }
 
 /// A stop of the keyboard. It is drawn as the controls of the window are (`app.rs`, `ring`): a
-/// ring of `look::RING_COLOUR`, 2 pixels wide. The ring is there, transparent, when the stop has
-/// no focus, so that nothing moves when the focus does. Colour is not the only sign of it: the
-/// ring is also a shape that is not there otherwise.
-fn stop<'a, M: 'a>(body: impl Into<Element<'a, M>>, focused: bool) -> Element<'a, M> {
-    let [red, green, blue] = look::RING_COLOUR;
+/// ring of the colour that `palette.toml` gives the ring, 2 pixels wide. The ring is there,
+/// transparent, when the stop has no focus, so that nothing moves when the focus does. Colour is
+/// not the only sign of it: the ring is also a shape that is not there otherwise.
+fn stop<'a, M: 'a>(paint: Paint, body: impl Into<Element<'a, M>>, focused: bool) -> Element<'a, M> {
     container(body)
         .padding(look::RING_WIDTH + look::RING_GAP)
-        .style(move |_theme: &Theme| container::Style {
-            border: Border {
-                color: if focused {
-                    Color::from_rgb8(red, green, blue)
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: look::RING_WIDTH,
-                radius: look::RING_RADIUS.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(paint.ring(focused))
         .into()
 }
 
@@ -67,6 +56,7 @@ fn stop<'a, M: 'a>(body: impl Into<Element<'a, M>>, focused: bool) -> Element<'a
 /// The line that counts what was blocked is not here, because there is no blocker yet to count.
 /// A line that said "0" would claim a protection that does not exist.
 pub fn new_tab<'a, M: Clone + 'a>(
+    paint: Paint,
     sites: &'a [PinnedSite],
     focus: Option<usize>,
     open: fn(usize) -> M,
@@ -77,8 +67,10 @@ pub fn new_tab<'a, M: Clone + 'a>(
     }
     for (index, site) in sites.iter().enumerate() {
         body = body.push(stop(
+            paint,
             button(text(site.title.clone()).size(look::TEXT))
                 .height(look::TARGET)
+                .style(paint.button())
                 .on_press(open(index)),
             focus == Some(index),
         ));
@@ -90,6 +82,7 @@ pub fn new_tab<'a, M: Clone + 'a>(
 /// and two optional things, neither chosen in advance. It has no choice of search engine and says
 /// nothing about donations. The tab it is in can simply be closed.
 pub fn welcome<'a, M: Clone + 'a>(
+    paint: Paint,
     choices: Choices,
     focus: Option<usize>,
     toggle: fn(Choice) -> M,
@@ -98,10 +91,12 @@ pub fn welcome<'a, M: Clone + 'a>(
     let sentence = |words: &'static str| text(words).size(look::TEXT);
     let choice = |choice: Choice, label: &'static str, index: usize| {
         stop(
+            paint,
             checkbox(choices.is_chosen(choice))
                 .label(label)
                 .size(look::TARGET - 8.0)
                 .text_size(look::TEXT)
+                .style(paint.checkbox())
                 .on_toggle(move |_| toggle(choice)),
             focus == Some(index),
         )
@@ -122,8 +117,10 @@ pub fn welcome<'a, M: Clone + 'a>(
         ]
         .spacing(look::GAP),
         stop(
+            paint,
             button(text(strings::WELCOME_CONTINUE).size(look::TEXT))
                 .height(look::TARGET)
+                .style(paint.button())
                 .on_press(proceed),
             focus == Some(2),
         ),

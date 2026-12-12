@@ -9,13 +9,17 @@
 //!
 //! The file holds names and types, never positions, one control to a line, two spaces of
 //! indentation for each level of nesting. A line is the control type that UI Automation reports
-//! (`Button`, `Edit`, `ToolBar`…), a space, and the control's name in double quotes:
+//! (`Button`, `Edit`, `ToolBar`…), a space, and the control's name in double quotes. A text field
+//! may also say what it holds, after its name, as `value="…"`: the comparison then checks the
+//! value as well (issue #118). Caret and selection are not in the file, because they depend on
+//! where the keyboard has been; `uia-dump` checks those with commands of its own.
 //!
 //! ```text
 //! # A line that starts with # is a comment.
 //! Window "Preck"
 //!   ToolBar "Navigation"
 //!     Button "Reload"
+//!     Edit "Address" value="about:blank"
 //! ```
 //!
 //! [`compare`] says what differs in words a person can act on: which control, where it stands,
@@ -23,10 +27,13 @@
 //! or both.
 
 /// One control of the tree: what UI Automation calls its type, its name, and the controls in it.
+/// In a tree that was read from a window, `value` is what the control's Value pattern says, if
+/// it has one; in the expected tree, it is what the file says the control must hold, if it says.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Control {
     pub kind: String,
     pub name: String,
+    pub value: Option<String>,
     pub children: Vec<Control>,
 }
 
@@ -35,6 +42,7 @@ impl Control {
         Control {
             kind: kind.to_owned(),
             name: name.to_owned(),
+            value: None,
             children,
         }
     }
@@ -77,7 +85,7 @@ pub fn parse(text: &str) -> Result<Control, String> {
                 depth - open.len() + 1
             ));
         }
-        let (kind, name) =
+        let (kind, name, value) =
             parse_line(content).map_err(|error| format!("line {number}: {error}"))?;
         while open.len() > depth {
             close_one(&mut open, &mut root).map_err(|error| format!("line {number}: {error}"))?;
@@ -87,7 +95,9 @@ pub fn parse(text: &str) -> Result<Control, String> {
                 "line {number}: there is more than one control at the top; the tree has one window"
             ));
         }
-        open.push(Control::new(&kind, &name, Vec::new()));
+        let mut control = Control::new(&kind, &name, Vec::new());
+        control.value = value;
+        open.push(control);
     }
     while !open.is_empty() {
         close_one(&mut open, &mut root)?;
@@ -107,31 +117,63 @@ fn close_one(open: &mut Vec<Control>, root: &mut Option<Control>) -> Result<(), 
     Ok(())
 }
 
-fn parse_line(content: &str) -> Result<(String, String), String> {
+/// A control type, a name, and the value the line says the control holds, if it says.
+type Line = (String, String, Option<String>);
+
+fn parse_line(content: &str) -> Result<Line, String> {
     let (kind, rest) = content
         .split_once(' ')
         .ok_or("expected a control type, a space and the name in double quotes")?;
     if kind.is_empty() || kind.contains('"') {
         return Err("the control type comes first, as `Button`".to_owned());
     }
-    let inner = rest
-        .trim()
+    let (name, rest) = read_quoted(rest.trim(), "name")?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Ok((kind.to_owned(), name, None));
+    }
+    let quoted_value = rest.strip_prefix("value=").ok_or(
+        "after the name only `value=\"…\"` may follow, as `Edit \"Address\" value=\"about:blank\"`",
+    )?;
+    let (value, rest) = read_quoted(quoted_value, "value")?;
+    if !rest.trim().is_empty() {
+        return Err("nothing may follow the value".to_owned());
+    }
+    Ok((kind.to_owned(), name, Some(value)))
+}
+
+/// Reads a text in double quotes from the start of `text`, and gives what follows it. A double
+/// quote or a backslash inside is written with a backslash in front.
+fn read_quoted<'a>(text: &'a str, what: &str) -> Result<(String, &'a str), String> {
+    let inner = text
         .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .ok_or("the name must be in double quotes, as `Button \"Reload\"`")?;
-    let mut name = String::new();
-    let mut characters = inner.chars();
-    while let Some(character) = characters.next() {
+        .ok_or_else(|| format!("the {what} must be in double quotes, as `Button \"Reload\"`"))?;
+    let mut value = String::new();
+    let mut characters = inner.char_indices();
+    while let Some((at, character)) = characters.next() {
         match character {
             '\\' => match characters.next() {
-                Some(escaped @ ('"' | '\\')) => name.push(escaped),
-                _ => return Err("in a name only \\\" and \\\\ may follow a backslash".to_owned()),
+                Some((_, escaped @ ('"' | '\\'))) => value.push(escaped),
+                _ => {
+                    return Err(format!(
+                        "in a {what} only \\\" and \\\\ may follow a backslash"
+                    ));
+                },
             },
-            '"' => return Err("a double quote inside a name is written \\\"".to_owned()),
-            other => name.push(other),
+            '"' => return Ok((value, &inner[at + 1..])),
+            other => value.push(other),
         }
     }
-    Ok((kind.to_owned(), name))
+    Err(format!("the closing double quote of the {what} is missing"))
+}
+
+/// Whether a control is the group named "Page", which the window hangs the page's own tree from
+/// (issue #119). What is below it is Servo's tree of the page, not a control of the window, so
+/// the comparison with the expected tree stops there: a Servo change to what a page offers must
+/// not turn the check of the window red. The page's tree is checked by `uia-dump`'s other
+/// commands.
+pub fn is_the_page(kind: &str, name: &str) -> bool {
+    kind == "Group" && name == "Page"
 }
 
 /// Everything that differs between the expected tree and the actual one, one sentence each, in
@@ -140,6 +182,7 @@ fn parse_line(content: &str) -> Result<(String, String), String> {
 pub fn compare(expected: &Control, actual: &Control) -> Vec<String> {
     let mut differences = Vec::new();
     if expected.same_as(actual) {
+        compare_value(&expected.label(), expected, actual, &mut differences);
         compare_children(&expected.label(), expected, actual, &mut differences);
     } else {
         differences.push(format!(
@@ -166,6 +209,23 @@ fn reason(expected: &Control, found: &Control) -> &'static str {
         " (the control's name has changed)"
     } else {
         " (another control stands there)"
+    }
+}
+
+/// If the expected control says what it holds, whether the control found holds that.
+fn compare_value(path: &str, expected: &Control, actual: &Control, out: &mut Vec<String>) {
+    let Some(wanted) = &expected.value else {
+        return;
+    };
+    if actual.value.as_ref() != Some(wanted) {
+        let found = match &actual.value {
+            Some(value) => format!("the value {}", quoted(value)),
+            None => "no value".to_owned(),
+        };
+        out.push(format!(
+            "{path}: expected the value {}, found {found}",
+            quoted(wanted)
+        ));
     }
 }
 
@@ -216,6 +276,7 @@ fn compare_children(path: &str, expected: &Control, actual: &Control, out: &mut 
         if let Some(i) = matched[index] {
             order.push(i);
             let here = format!("{path} > {}", control.label());
+            compare_value(&here, control, &found[i], out);
             compare_children(&here, control, &found[i], out);
         } else if let Some(&(_, i)) = changed.iter().find(|&&(w, _)| w == index) {
             out.push(format!(
@@ -269,7 +330,7 @@ Window "Preck"
     Button "Back"
     Button "Reload"
     Edit "Address"
-  Image "Page"
+  Group "Page"
 "#;
 
     fn window() -> Control {
@@ -283,7 +344,7 @@ Window "Preck"
         let kinds: Vec<_> = tree.children.iter().map(Control::label).collect();
         assert_eq!(
             kinds,
-            ["Tab \"Tabs\"", "ToolBar \"Navigation\"", "Image \"Page\""]
+            ["Tab \"Tabs\"", "ToolBar \"Navigation\"", "Group \"Page\""]
         );
         assert_eq!(tree.children[1].children.len(), 3);
         assert_eq!(tree.children[1].children[2].label(), "Edit \"Address\"");
@@ -335,6 +396,14 @@ Window "Preck"
             }
             without_the_name(child, kind, name);
         }
+    }
+
+    #[test]
+    fn the_group_of_the_page_is_where_the_comparison_stops() {
+        assert!(is_the_page("Group", "Page"));
+        assert!(!is_the_page("Image", "Page"));
+        assert!(!is_the_page("Group", "Pages"));
+        assert!(!is_the_page("Group", ""));
     }
 
     #[test]
@@ -391,7 +460,7 @@ Window "Preck"
             "{differences:?}"
         );
         assert!(
-            differences[1].starts_with("Window \"Preck\": Image \"Page\" is missing"),
+            differences[1].starts_with("Window \"Preck\": Group \"Page\" is missing"),
             "{differences:?}"
         );
     }
@@ -433,5 +502,95 @@ Window "Preck"
                  name has changed)"
             ]
         );
+    }
+
+    const WITH_A_VALUE: &str = r#"
+Window "Preck"
+  ToolBar "Navigation"
+    Edit "Address" value="about:blank"
+"#;
+
+    /// The address field of the sample, as the window reports it.
+    fn field_of(tree: &mut Control) -> &mut Control {
+        &mut tree.children[0].children[0]
+    }
+
+    #[test]
+    fn a_value_in_the_file_is_read_with_its_quotes_and_backslashes() {
+        let tree = parse(WITH_A_VALUE).unwrap();
+        let field = &tree.children[0].children[0];
+        assert_eq!(field.label(), "Edit \"Address\"");
+        assert_eq!(field.value.as_deref(), Some("about:blank"));
+        // The window and the toolbar say nothing about a value.
+        assert_eq!(tree.value, None);
+        let escaped = parse("Window \"A\" value=\"a \\\"b\\\" \\\\ c\"").unwrap();
+        assert_eq!(escaped.value.as_deref(), Some("a \"b\" \\ c"));
+        // An empty value is a value: the field must hold nothing.
+        assert_eq!(
+            parse("Window \"A\" value=\"\"").unwrap().value.as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_a_value_names_the_line() {
+        let cases = [
+            (
+                "Window \"A\" valu=\"x\"",
+                "line 1: after the name only `value=",
+            ),
+            (
+                "Window \"A\" value=x",
+                "line 1: the value must be in double quotes",
+            ),
+            (
+                "Window \"A\" value=\"x",
+                "line 1: the closing double quote of the value",
+            ),
+            (
+                "Window \"A\" value=\"x\" more",
+                "line 1: nothing may follow the value",
+            ),
+            ("Window \"A\" value=\"a\\n\"", "line 1: in a value only"),
+        ];
+        for (text, wanted) in cases {
+            let error = parse(text).expect_err(text);
+            assert!(error.starts_with(wanted), "{text:?} gave {error:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_there_passes_and_one_that_is_not_is_named() {
+        let expected = parse(WITH_A_VALUE).unwrap();
+        let mut actual = parse(WITH_A_VALUE).unwrap();
+        assert!(compare(&expected, &actual).is_empty());
+
+        field_of(&mut actual).value = Some("https://example.org/".to_owned());
+        assert_eq!(
+            compare(&expected, &actual),
+            [
+                "Window \"Preck\" > ToolBar \"Navigation\" > Edit \"Address\": expected the value \
+                 \"about:blank\", found the value \"https://example.org/\""
+            ]
+        );
+
+        // A field that reports no value at all, which a screen reader could not read.
+        field_of(&mut actual).value = None;
+        assert_eq!(
+            compare(&expected, &actual),
+            [
+                "Window \"Preck\" > ToolBar \"Navigation\" > Edit \"Address\": expected the value \
+                 \"about:blank\", found no value"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_control_that_the_file_gives_no_value_may_have_any() {
+        // The file says nothing about the value of the address field: whatever it holds passes.
+        let expected = window();
+        let mut actual = window();
+        actual.children[1].children[2].value = Some("anything".to_owned());
+        assert!(compare(&expected, &actual).is_empty());
     }
 }

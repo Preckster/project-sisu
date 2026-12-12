@@ -10,13 +10,14 @@
 //! image, and is drawn by [`PageView`]. Everything in this file runs on the main thread, where
 //! the engine was made.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use accesskit::{Action as AccessAction, ActionRequest, Rect, TreeId};
+use accesskit::{Action as AccessAction, ActionData, ActionRequest, Rect, TextSelection, TreeId};
 use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
 use iced::advanced::widget::operation::{Outcome, TextInput};
@@ -26,9 +27,10 @@ use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::{Stack, button, column, container, operation, row, text, text_input, tooltip};
 use iced::window::{self, Screenshot};
 use iced::{
-    Border, Color, Element, Fill, Rectangle, Size, Subscription, Task, Theme, event, exit,
-    keyboard, mouse,
+    Element, Fill, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse, system, theme,
 };
+use preck_blocker::hook::Hook;
+use preck_blocker::{Blocker, Named, Source, State};
 use tempfile::TempDir;
 use url::Url;
 
@@ -39,12 +41,16 @@ use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
+use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
+use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
+use crate::paint::Paint;
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::tab::{Content, Tabs};
-use crate::{look, start_view, strings};
+use crate::watch::watched;
+use crate::{appearance, look, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -101,12 +107,22 @@ fn surveyed_parts(tabs: usize) -> Vec<(widget::Id, Part)> {
     parts
 }
 
+/// What a look at the window found: where its parts are, and where the caret of the address
+/// field is.
+#[derive(Clone, Debug, Default)]
+struct Surveyed {
+    parts: HashMap<Part, Rect>,
+    /// `None` if the window has no address field to ask (or `watch.rs` did not answer).
+    caret: Option<Caret>,
+}
+
 /// Walks Iced's widgets and notes where each of the parts that have an id is. Iced's own widgets
 /// know their place and say nothing about their name or role, so this is all the accessibility
-/// tree takes from Iced (`docs/design/accessibility-route.md`, section 5.2).
+/// tree takes from Iced (`docs/design/accessibility-route.md`, section 5.2), apart from the
+/// caret of the address field, which `watch.rs` has to read out of the field itself.
 struct Survey {
     wanted: Vec<(widget::Id, Part)>,
-    found: HashMap<Part, Rect>,
+    found: Surveyed,
 }
 
 impl Survey {
@@ -116,7 +132,7 @@ impl Survey {
         };
         for (wanted, part) in &self.wanted {
             if wanted == id {
-                self.found.insert(
+                self.found.parts.insert(
                     *part,
                     Rect {
                         x0: f64::from(bounds.x),
@@ -130,8 +146,8 @@ impl Survey {
     }
 }
 
-impl Operation<HashMap<Part, Rect>> for Survey {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<HashMap<Part, Rect>>)) {
+impl Operation<Surveyed> for Survey {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Surveyed>)) {
         operate(self);
     }
 
@@ -148,8 +164,46 @@ impl Operation<HashMap<Part, Rect>> for Survey {
         self.note(id, bounds);
     }
 
-    fn finish(&self) -> Outcome<HashMap<Part, Rect>> {
+    /// The caret, which `watch.rs` offers after the address field has answered.
+    fn custom(&mut self, id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        if id == Some(&widget::Id::new(ADDRESS_ID)) &&
+            let Some(caret) = state.downcast_ref::<Caret>()
+        {
+            self.found.caret = Some(*caret);
+        }
+    }
+
+    fn finish(&self) -> Outcome<Surveyed> {
         Outcome::Some(self.found.clone())
+    }
+}
+
+/// Moves the caret of the address field, or selects part of its text. Iced lets an operation do
+/// this and not read it back (`watch.rs` does that).
+struct Select {
+    caret: Caret,
+}
+
+impl<T> Operation<T> for Select {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        state: &mut dyn TextInput,
+    ) {
+        if id != Some(&widget::Id::new(ADDRESS_ID)) {
+            return;
+        }
+        if self.caret.is_collapsed() {
+            state.move_cursor_to(self.caret.focus);
+        } else {
+            // The end that stays first, then the end that moves, as Iced's own field keeps them.
+            state.select_range(self.caret.anchor, self.caret.focus);
+        }
     }
 }
 
@@ -162,13 +216,25 @@ struct Access {
     attached: bool,
     /// Where the parts of the window were, the last time they were looked for.
     parts: HashMap<Part, Rect>,
+    /// Where the caret of the address field was, the last time it was looked for.
+    caret: Option<Caret>,
     /// What the window showed when its parts were last looked for. A change of it is the reason
-    /// to look again.
+    /// to look again. It never holds the caret: only a look finds that.
     surveyed: Option<access::State>,
     /// What the tree was last made from.
     published: Option<(access::State, Layout)>,
     /// What became of the last trees handed over.
     handed_over: Option<bridge::Published>,
+    /// The id of the page's tree, once an assistive tool has asked and the engine was told to
+    /// build it. Until then it is `None`, and the engine has built nothing (issue #119).
+    page_tree: Option<TreeId>,
+    /// Whether the engine's first tree of the page has been handed over.
+    page_sent: bool,
+    /// How many tree updates of the page have been handed over.
+    page_updates: u64,
+    /// AccessKit's reader, given what the adapter is given. Only the self-check has one: it is
+    /// how it finds what a screen reader would find on systems that have no adapter.
+    reader: Option<Reader>,
 }
 
 /// Reads a key press as a shortcut, if it is one the window knows. It is given every key press,
@@ -213,6 +279,19 @@ fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -
         iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
     )
     .then_some(Message::MousePressed)
+}
+
+/// Reads any press or release of a key or of a mouse button, whatever it was for, so that the
+/// window can look at the address field's caret again: arrow keys, Home, End, Shift with them
+/// and a click all move it, and Iced does not say when.
+fn input_seen(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Keyboard(
+            keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. }
+        ) | iced::Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_))
+    )
+    .then_some(Message::Input)
 }
 
 /// The exit code the program should end with, set by the self-check.
@@ -268,6 +347,9 @@ enum Message {
     MousePressed,
     /// Whether Iced's address field has the keyboard, which is its own doing when it is clicked.
     AddressFocused(bool),
+    /// A key was pressed or released, or a mouse button was: whatever it did to the address
+    /// field's caret, the window looks at it again.
+    Input,
     /// A choice of the welcome page was ticked or cleared.
     Choose(Choice),
     /// "Continue" on the welcome page.
@@ -283,10 +365,16 @@ enum Message {
     /// The adapter was attached to the window (`true`), there is none on this system (`false`),
     /// or attaching it failed.
     AccessAttached(Result<bool, String>),
-    /// Where the parts of the window are.
-    Surveyed(HashMap<Part, Rect>),
+    /// Where the parts of the window are, and the address field's caret.
+    Surveyed(Surveyed),
     /// The system's accessibility interface asked for something.
     Platform(FromPlatform),
+    /// The system says whether it is set to light or to dark colours.
+    SystemMode(theme::Mode),
+    /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
+    /// read (`appearance.rs`), so elsewhere nothing sends this.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    SystemContrast(Option<look::SystemColours>),
 }
 
 struct App {
@@ -316,6 +404,11 @@ struct App {
     /// The control that has the keyboard (`focus.rs`). It may name a control that has just gone;
     /// [`App::access_state`] gives the one that really has it.
     focus: Focus,
+    /// What the system says about colours: light or dark (Iced reads it), and the contrast
+    /// theme, if one is on (Windows).
+    system: look::System,
+    /// The colours the window is drawn in, from `system` and `--colours`.
+    paint: Paint,
     script: Option<Script>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
@@ -327,13 +420,35 @@ struct App {
     _pages: Option<TempDir>,
 }
 
+/// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
+/// thread of its own, and every request of the first page waits until it can answer (BQ1), so
+/// the engine can be started at once.
+fn start_blocker(options: &Options) -> Option<Hook> {
+    let path = options.lists.as_ref()?;
+    // A file that cannot be read is named by nothing, and the start says why it failed.
+    let source = Source::from_file(path).unwrap_or_else(|_| Source {
+        path: path.clone(),
+        named: Named::of(b"", ""),
+    });
+    let blocker = Blocker::start(vec![source], None);
+    // The site button says that blocking does not work (its rule SE6); it is not built yet, so
+    // until it is the standard error does.
+    let waiter = blocker.clone();
+    std::thread::spawn(move || {
+        if let State::NotWorking(why) = waiter.wait_for_start() {
+            eprintln!("preck-shell: the content blocker is not working, nothing is blocked: {why}");
+        }
+    });
+    Some(Hook::new(blocker))
+}
+
 /// Opens the window and runs until it is closed. Returns when the window is gone.
 pub fn run(options: Options) -> iced::Result {
     let (width, height) = options.size;
     iced::application(move || App::boot(options.clone()), App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
-        .theme(|_: &App| Theme::Light)
+        .theme(|app: &App| app.paint.theme())
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),
             // AccessKit's adapter must be attached before the window is first shown, so on a
@@ -352,6 +467,12 @@ impl App {
             *slot = Some(receiver);
         }
 
+        // The system's contrast theme is read now; whether it is set to light or dark is asked
+        // of Iced below, and the answer arrives as a message.
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
         let mut app = App {
             engine: None,
             problem: None,
@@ -366,6 +487,11 @@ impl App {
             page_size: None,
             access: Access::default(),
             focus: Focus::default(),
+            system,
+            paint: Paint::new(look::Colours::new(
+                look::variant(options.colours, &system),
+                &system,
+            )),
             script: None,
             screenshot_path: None,
             bench: None,
@@ -385,7 +511,7 @@ impl App {
                 .saturating_sub(look::CHROME_HEIGHT)
                 .max(1),
         );
-        match Engine::new(wake, size, 1.0, start) {
+        match Engine::with_blocker(wake, size, 1.0, start, start_blocker(&app.options)) {
             Ok(engine) => app.engine = Some(engine),
             Err(error) => {
                 eprintln!("preck-shell: {error}");
@@ -402,7 +528,10 @@ impl App {
             Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
             _ => Task::none(),
         };
-        (app, focus)
+        (
+            app,
+            Task::batch([focus, system::theme().map(Message::SystemMode)]),
+        )
     }
 
     /// Decides which page to open, and sets up the script if there is one.
@@ -514,10 +643,16 @@ impl App {
             can_go_forward: tab.page.can_go_forward,
             can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
+            caret: self.access.caret,
             not_secure: is_unencrypted(&tab.address),
             status: self.status_text(),
             page_stops: self.page_stops().len(),
             focus: Focus::default(),
+            page_tree: self.access.page_tree.map(|id| access::PageTree {
+                id,
+                sent: self.access.page_sent,
+                shown: tab.content == Content::Web,
+            }),
         };
         // The control that has the keyboard, or the one that took its place if it has gone.
         state.focus = self.focus.settled(&state);
@@ -525,10 +660,17 @@ impl App {
     }
 
     /// Gives the keyboard to a control, and says so to Iced's own field: it is given the keyboard
-    /// when it is the address field, and is taken from it for any other control.
+    /// when it is the address field, and is taken from it for any other control. The field's
+    /// caret moves when it takes the keyboard (everything is selected), so it is looked at again
+    /// afterwards.
     fn set_focus(&mut self, focus: Focus) -> Task<Message> {
         self.focus = focus;
-        focus_task(focus)
+        let moved = focus_task(focus);
+        if self.watched() {
+            moved.chain(self.survey())
+        } else {
+            moved
+        }
     }
 
     /// If the control that was meant to have the keyboard has gone (a button that was disabled
@@ -562,29 +704,45 @@ impl App {
         }
     }
 
-    /// Asks Iced where the parts of the window are. The answer comes back as
-    /// [`Message::Surveyed`], and the tree is made again from it.
+    /// Whether the window is being read, by an assistive tool (an adapter is attached) or by its
+    /// own self-check, which reads the tree on every system.
+    fn watched(&self) -> bool {
+        self.access.attached || self.script.is_some()
+    }
+
+    /// What the window shows, as far as a survey is concerned: the same as the tree's, without
+    /// the caret, which only a survey finds out.
+    fn surveyable_state(&self) -> access::State {
+        access::State {
+            caret: None,
+            ..self.access_state()
+        }
+    }
+
+    /// Asks Iced where the parts of the window are, and where the address field's caret is. The
+    /// answer comes back as [`Message::Surveyed`], and the tree is made again from it.
     fn survey(&mut self) -> Task<Message> {
-        self.access.surveyed = Some(self.access_state());
+        self.access.surveyed = Some(self.surveyable_state());
         widget::operate(Survey {
             wanted: surveyed_parts(self.tabs.len()),
-            found: HashMap::new(),
+            found: Surveyed::default(),
         })
         .map(Message::Surveyed)
     }
 
     /// Looks for the parts again, if the window shows something other than it did last time.
     fn survey_if_changed(&mut self) -> Option<Task<Message>> {
-        if !self.access.attached || self.access.surveyed.as_ref() == Some(&self.access_state()) {
+        if !self.watched() || self.access.surveyed.as_ref() == Some(&self.surveyable_state()) {
             return None;
         }
         Some(self.survey())
     }
 
     /// Makes the tree from what the window shows and where it is, and hands it to the adapter,
-    /// unless the adapter has it already. With `again`, it is handed over in any case.
+    /// unless the adapter has it already. With `again`, it is handed over in any case. The
+    /// self-check has no adapter on most systems, and reads what the adapter would be given.
     fn publish_tree(&mut self, again: bool) {
-        if !self.access.attached {
+        if !self.access.attached && self.script.is_none() {
             return;
         }
         let state = self.access_state();
@@ -597,6 +755,15 @@ impl App {
         }
         let update = access::build(&state, &layout);
         self.access.published = Some((state, layout));
+        if self.script.is_some() {
+            match &mut self.access.reader {
+                Some(reader) => reader.apply(update.clone()),
+                None => self.access.reader = Some(Reader::new(update.clone())),
+            }
+        }
+        if !self.access.attached {
+            return;
+        }
         let handed_over = bridge::publish(vec![update]);
         if self.access.handed_over != Some(handed_over) {
             eprintln!("preck-shell: the window's tree was handed to the adapter: {handed_over:?}");
@@ -604,11 +771,82 @@ impl App {
         }
     }
 
-    /// Does what an assistive tool asked for: pressing a button, and putting the keyboard on a
-    /// control. The address field's caret and its text (piece 4) are other work.
+    /// An assistive tool has asked for the window's tree: the engine is asked to build the tree
+    /// of the page too, which it does not do until now, and the window's tree is made again with
+    /// the node the page's hangs from. Nothing of the page is handed over before that node is.
+    fn start_page_tree(&mut self) {
+        if self.access.page_tree.is_none() &&
+            let Some(engine) = &self.engine
+        {
+            self.access.page_tree = engine.start_page_tree();
+            match self.access.page_tree {
+                Some(_) => eprintln!("preck-shell: the engine is asked to build the page's tree"),
+                None => eprintln!("preck-shell: the engine would not build the page's tree"),
+            }
+        }
+    }
+
+    /// Hands over what the engine has sent of the page's tree since the last time, in order. The
+    /// window's own tree follows when this changes it (the keyboard may now be on the page).
+    fn forward_page_updates(&mut self) {
+        let Some(updates) = self.engine.as_ref().map(Engine::take_tree_updates) else {
+            return;
+        };
+        if updates.is_empty() {
+            return;
+        }
+        let Some(id) = self.access.page_tree else {
+            return;
+        };
+        if let Some(reader) = &mut self.access.reader {
+            for update in &updates {
+                reader.apply(update.clone());
+            }
+        }
+        let first = updates.iter().any(|update| update.tree_id == id);
+        self.access.page_updates += updates.len() as u64;
+        if self.access.attached {
+            bridge::publish_page(updates);
+        }
+        if first && !self.access.page_sent {
+            self.access.page_sent = true;
+            eprintln!(
+                "preck-shell: the page's tree was handed to the adapter ({} updates so far)",
+                self.access.page_updates
+            );
+        }
+        self.publish_tree(false);
+    }
+
+    /// Does what an assistive tool asked of a node of the page's tree: the request goes to the
+    /// engine, which knows the node (press it, give it the keyboard). When it is the keyboard
+    /// that was asked for, the window's own idea of where the keyboard is follows: it is on the
+    /// page, and the window's tree says so (issue #119).
+    fn page_action(&mut self, request: ActionRequest) -> Task<Message> {
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
+        if self.access.page_tree.is_none() {
+            return Task::none();
+        }
+        eprintln!(
+            "preck-shell: an assistive tool asked the page for {:?}",
+            request.action
+        );
+        let keyboard = request.action == AccessAction::Focus;
+        engine.forward_page_action(request);
+        if keyboard {
+            self.set_focus(Focus::Page)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Does what an assistive tool asked for: pressing a button, putting the keyboard on a
+    /// control, and, in the address field, putting in a new text or moving the caret.
     fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
         if request.target_tree != TreeId::ROOT {
-            return Task::none();
+            return self.page_action(request);
         }
         match request.action {
             AccessAction::Click => match access::command_of(request.target_node) {
@@ -633,8 +871,62 @@ impl App {
                     _ => Task::none(),
                 }
             },
+            AccessAction::SetValue if request.target_node == access::ADDRESS => {
+                match request.data {
+                    Some(ActionData::Value(value)) => self.set_address_from_outside(&value),
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::SetTextSelection if request.target_node == access::ADDRESS => {
+                match request.data {
+                    Some(ActionData::SetTextSelection(selection)) => {
+                        self.select_from_outside(selection)
+                    },
+                    _ => Task::none(),
+                }
+            },
             _ => Task::none(),
         }
+    }
+
+    /// Puts a whole new text in the address field, as a person does by selecting everything and
+    /// typing: the text is the person's to send with Enter (nothing is loaded), the caret is at
+    /// its end, and a line break, which a single line cannot hold, is left out.
+    fn set_address_from_outside(&mut self, value: &str) -> Task<Message> {
+        let value = field::one_line(value);
+        eprintln!(
+            "preck-shell: an assistive tool put a text of {} characters in the address field",
+            field::length(&value)
+        );
+        let tab = self.tabs.active_mut();
+        tab.address = value;
+        tab.address_edited = true;
+        tab.notice = None;
+        operation::move_cursor_to_end(ADDRESS_ID).chain(self.survey())
+    }
+
+    /// Moves the caret of the address field, or selects part of its text, where an assistive
+    /// tool asked, and gives the field the keyboard, which it needs to show a caret. Iced puts the
+    /// caret at the end of the text when a field takes the keyboard, so the keyboard comes first
+    /// and the caret after it.
+    fn select_from_outside(&mut self, selection: TextSelection) -> Task<Message> {
+        let length = field::length(&self.tabs.active().address);
+        let Some(caret) = access::caret_asked(selection, length) else {
+            return Task::none();
+        };
+        eprintln!(
+            "preck-shell: an assistive tool moved the caret of the address field to {}..{}",
+            caret.anchor, caret.focus
+        );
+        let keyboard = if self.focus == Focus::Address {
+            Task::none()
+        } else {
+            self.focus = Focus::Address;
+            operation::focus(ADDRESS_ID)
+        };
+        keyboard
+            .chain(widget::operate(Select { caret }))
+            .chain(self.survey())
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -647,8 +939,12 @@ impl App {
         ];
         subscriptions.push(event::listen_with(shortcut_of));
         subscriptions.push(event::listen_with(left_press));
+        subscriptions.push(event::listen_with(input_seen));
         subscriptions.push(window::open_events().map(Message::Opened));
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
+        subscriptions.push(system::theme_changes().map(Message::SystemMode));
+        #[cfg(windows)]
+        subscriptions.push(Subscription::run(appearance::changes).map(Message::SystemContrast));
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
             // the time-out something to count with.
@@ -787,22 +1083,52 @@ impl App {
                 self.publish_tree(true);
                 Task::batch([show, self.survey()])
             },
-            Message::Surveyed(parts) => {
-                self.access.parts = parts;
+            Message::Surveyed(surveyed) => {
+                self.access.parts = surveyed.parts;
+                self.access.caret = surveyed.caret;
                 self.publish_tree(false);
                 Task::none()
             },
+            Message::Input => {
+                if self.watched() {
+                    self.survey()
+                } else {
+                    Task::none()
+                }
+            },
             Message::Platform(FromPlatform::Activated) => {
                 eprintln!("preck-shell: an assistive tool asked for the window's tree");
+                // Only now does the engine build the tree of the page (issue #119), and the
+                // window's tree is made again with the node that it hangs from, before
+                // anything of the page is handed over.
+                self.start_page_tree();
                 self.publish_tree(true);
+                self.forward_page_updates();
                 self.survey()
             },
             Message::Platform(FromPlatform::Action(request)) => self.access_action(request),
+            Message::SystemMode(mode) => {
+                self.system.dark = mode == theme::Mode::Dark;
+                self.restyle();
+                Task::none()
+            },
+            Message::SystemContrast(contrast) => {
+                self.system.contrast = contrast;
+                self.restyle();
+                Task::none()
+            },
         }
+    }
+
+    /// Draws in the colours that `--colours` and the system now call for.
+    fn restyle(&mut self) {
+        let variant = look::variant(self.options.colours, &self.system);
+        self.paint = Paint::new(look::Colours::new(variant, &self.system));
     }
 
     fn view(&self) -> Element<'_, Message> {
         let tab = self.tabs.active();
+        let paint = self.paint;
         // The same state the accessibility tree is made from, so that what is drawn and what is
         // described are the same thing.
         let state = self.access_state();
@@ -817,9 +1143,10 @@ impl App {
                 .enumerate()
                 .map(|(index, label)| -> Element<'_, Message> {
                     ring(
+                        paint,
                         container(text(label.clone()).size(look::SMALL_TEXT))
                             .padding([4.0, look::GAP * 2.0])
-                            .style(container::bordered_box)
+                            .style(paint.panel())
                             .id(tab_id(index)),
                         focus == Focus::Tab(index),
                     )
@@ -829,27 +1156,35 @@ impl App {
 
         let toolbar = row![
             command_button(
+                paint,
                 Command::Back,
                 state.enabled(Command::Back),
                 focus == Focus::Button(Command::Back)
             ),
             command_button(
+                paint,
                 Command::Forward,
                 state.enabled(Command::Forward),
                 focus == Focus::Button(Command::Forward)
             ),
             command_button(
+                paint,
                 Command::Reload,
                 state.enabled(Command::Reload),
                 focus == Focus::Button(Command::Reload)
             ),
             ring(
-                text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
-                    .id(ADDRESS_ID)
-                    .on_input(Message::AddressEdited)
-                    .on_submit(Message::Command(Command::GoToAddress))
-                    .size(look::TEXT)
-                    .padding(look::GAP),
+                paint,
+                watched(
+                    ADDRESS_ID,
+                    &tab.address,
+                    text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                        .on_input(Message::AddressEdited)
+                        .on_submit(Message::Command(Command::GoToAddress))
+                        .size(look::TEXT)
+                        .padding(look::GAP)
+                        .style(paint.field()),
+                ),
                 focus == Focus::Address
             )
             .width(Fill),
@@ -881,10 +1216,10 @@ impl App {
         let content: Element<'_, Message> = match tab.content {
             Content::Web => PageView::new(self.frame.as_ref(), Message::Page).into(),
             Content::Start(StartPage::NewTab) => {
-                start_view::new_tab(&self.pinned, stop, Message::OpenSite)
+                start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
             },
             Content::Start(StartPage::Welcome) => {
-                start_view::welcome(self.choices, stop, Message::Choose, Message::Proceed)
+                start_view::welcome(paint, self.choices, stop, Message::Choose, Message::Proceed)
             },
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
@@ -893,7 +1228,7 @@ impl App {
                 container(
                     container(text(status).size(look::SMALL_TEXT))
                         .padding(look::PANEL_PADDING)
-                        .style(container::rounded_box)
+                        .style(paint.panel())
                         .id(widget::Id::new(STATUS_ID)),
                 )
                 .padding(look::GAP)
@@ -902,6 +1237,7 @@ impl App {
             );
         }
         let page = ring(
+            paint,
             container(page)
                 .id(widget::Id::new(PAGE_ID))
                 .width(Fill)
@@ -925,7 +1261,17 @@ impl App {
             return Task::none();
         };
         engine.spin();
-
+        // What the engine has to say of the page's tree is handed over first, so that the
+        // window's own tree, if it changes with it, follows.
+        self.forward_page_updates();
+        let facts = if self.script.is_some() && self.access.page_tree.is_some() {
+            self.access.reader.as_ref().map(Reader::facts)
+        } else {
+            None
+        };
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
         if let Some(frame) = engine.take_frame() {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
@@ -942,6 +1288,9 @@ impl App {
                     Content::Start(own) => Some(own),
                     Content::Web => None,
                 },
+                tree_updates: engine.tree_updates_sent(),
+                tree_asked: self.access.page_tree.is_some(),
+                tree: facts.as_ref(),
             });
         }
         let tab = self.tabs.active_mut();
@@ -983,9 +1332,33 @@ impl App {
         let Some(script) = self.script.as_mut() else {
             return Task::none();
         };
+        script.see_field(&self.tabs.active().address, self.access.caret);
         match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
             Some(action) => self.perform(action),
             None => Task::none(),
+        }
+    }
+
+    /// Asks, as an assistive tool does through the adapter, for something to be done to the link
+    /// of the page's tree that has this name. If the reader has no such link, the self-check
+    /// fails, and says so.
+    fn ask_of_link(&mut self, name: &str, action: AccessAction) -> Task<Message> {
+        let facts: PageFacts = self
+            .access
+            .reader
+            .as_ref()
+            .map(Reader::facts)
+            .unwrap_or_default();
+        match facts.links.iter().find(|link| link.name == name) {
+            Some(link) => self.access_action(ActionRequest {
+                action,
+                target_tree: link.tree,
+                target_node: link.node,
+                data: None,
+            }),
+            None => self.perform(Action::Finish(Err(format!(
+                "the page's tree has no link named {name:?}, to ask {action:?} of"
+            )))),
         }
     }
 
@@ -1004,6 +1377,31 @@ impl App {
                 self.run(Command::FocusAddress)
             },
             Action::Key(shortcut) => self.key(shortcut),
+            Action::AccessSetValue(value) => self.access_action(ActionRequest {
+                action: AccessAction::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: access::ADDRESS,
+                data: Some(ActionData::Value(value.into_boxed_str())),
+            }),
+            Action::AccessSelect(caret) => {
+                // The request is made as the adapter makes it: two places in the field's text.
+                let length = field::length(&self.tabs.active().address);
+                self.access_action(ActionRequest {
+                    action: AccessAction::SetTextSelection,
+                    target_tree: TreeId::ROOT,
+                    target_node: access::ADDRESS,
+                    data: Some(ActionData::SetTextSelection(TextSelection {
+                        anchor: access::text_position(caret.anchor, length),
+                        focus: access::text_position(caret.focus, length),
+                    })),
+                })
+            },
+            Action::AssistiveToolAsks => {
+                // What the adapter does when an assistive tool first asks: it tells the window.
+                self.handle(Message::Platform(FromPlatform::Activated))
+            },
+            Action::AccessFocusLink(name) => self.ask_of_link(&name, AccessAction::Focus),
+            Action::AccessPressLink(name) => self.ask_of_link(&name, AccessAction::Click),
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()
@@ -1255,15 +1653,22 @@ impl App {
 /// around it has the id that the accessibility tree finds the button's place by: Iced's button
 /// passes none of its own on. A click sends [`Message::Pressed`], which also takes the keyboard
 /// to the button.
-fn command_button(command: Command, enabled: bool, focused: bool) -> Element<'static, Message> {
+fn command_button(
+    paint: Paint,
+    command: Command,
+    enabled: bool,
+    focused: bool,
+) -> Element<'static, Message> {
     ring(
+        paint,
         container(tooltip(
             button(text(command.label()).size(look::TEXT))
                 .height(look::TARGET)
+                .style(paint.button())
                 .on_press_maybe(enabled.then_some(Message::Pressed(command))),
             container(text(command.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
-                .style(container::rounded_box),
+                .style(paint.panel()),
             tooltip::Position::Bottom,
         ))
         .id(widget::Id::new(command.name())),
@@ -1276,24 +1681,13 @@ fn command_button(command: Command, enabled: bool, focused: bool) -> Element<'st
 /// (and is empty when the control does not have the keyboard), so that nothing moves when the
 /// keyboard does.
 fn ring<'a>(
+    paint: Paint,
     control: impl Into<Element<'a, Message>>,
     focused: bool,
 ) -> iced::widget::Container<'a, Message> {
-    let [red, green, blue] = look::RING_COLOUR;
     container(control)
         .padding(look::RING_WIDTH + look::RING_GAP)
-        .style(move |_theme: &Theme| container::Style {
-            border: Border {
-                color: if focused {
-                    Color::from_rgb8(red, green, blue)
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: look::RING_WIDTH,
-                radius: look::RING_RADIUS.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(paint.ring(focused))
 }
 
 /// What Iced has to do when the keyboard goes to a control: the address field is Iced's own and
