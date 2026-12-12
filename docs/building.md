@@ -234,7 +234,7 @@ python3 etc/ci/licence_pages.py write   # writes the three pages
 python3 etc/ci/licence_pages.py check   # what the Dependencies check runs: fails when a page is stale
 ```
 
-The `Dependencies` check runs the second command on every pull request ([checks.md](checks.md#dependencies)). **Why the pages are checked in, with a check, and not made in the build:** the programs contain their page (`preck-shell` and `preck-headless` compile it in; servoshell's resource protocol serves it), so it has to exist before the program is compiled, on a machine that has no `cargo-about`; and a page that is in the repository can be read in a review. The cost is a check that fails when a dependency changes, which is the point of it.
+The `Dependencies` check runs the second command on every pull request ([checks.md](checks.md#dependencies)). **Why the pages are checked in, with a check, and not made in the build:** the programs contain their page (servoshell's resource protocol serves its page; `preck-shell` and `preck-headless` will compile theirs in, which #190 adds), so it has to exist before the program is compiled, on a machine that has no `cargo-about`; and a page that is in the repository can be read in a review. The cost is a check that fails when a dependency changes, which is the point of it.
 
 **The tag in the page.** The template's opening paragraph has a place for the tag or commit that the source is at. In the pages that are checked in it says "named in the release that holds this build". A release build puts its tag there before it compiles, with `python3 etc/ci/licence_pages.py fill <tag>`, which needs no `cargo-about`; `docs/releasing.md` has the step.
 

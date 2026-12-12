@@ -8,6 +8,7 @@
 name = "preck-uia-check"
 version = "0.1.0"
 authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
 description = "Reads the browser window through UI Automation, as a screen reader does, and checks the names and types of its controls against a file (issue #120)."
 license.workspace = true
 edition.workspace = true
