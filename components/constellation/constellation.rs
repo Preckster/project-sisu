@@ -4540,12 +4540,18 @@ where
             // cares about a navigation that follows it.
             self.handle_allow_navigation_response(source_id, true);
         } else {
+            // Whether the pipeline is the top-level document of the webview or one of the frames
+            // in it: an embedder may treat what a frame asks for as the page's own matter.
+            let top_level = self.pipelines.get(&source_id).is_some_and(|pipeline| {
+                pipeline.browsing_context_id == BrowsingContextId::from(webview_id)
+            });
             // Allow the embedder to handle the url itself
             self.constellation_to_embedder_proxy.send(
                 ConstellationToEmbedderMsg::AllowNavigationRequest(
                     webview_id,
                     source_id,
                     load_data.url,
+                    top_level,
                 ),
             );
         }

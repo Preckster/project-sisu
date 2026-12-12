@@ -83,6 +83,20 @@ fn answer(mut stream: TcpStream) {
               style=\"display:block;width:300px;height:100px\">next</a>\
              </body></html>",
         ),
+        // A page with a frame, and the frame's page, which has a link to a `mailto:` address that
+        // fills its top: a part of a page that asks for such an address shows nothing (NM8).
+        "/framed" => (
+            "200 OK",
+            "<!doctype html><html><head><title>a framed page</title></head><body style=\"margin:0\">\
+             <iframe src=\"/inner\" style=\"border:0;display:block;width:400px;height:300px\">\
+             </iframe></body></html>",
+        ),
+        "/inner" => (
+            "200 OK",
+            "<!doctype html><html><head><title>the frame</title></head><body style=\"margin:0\">\
+             <a id=c href=\"mailto:ana@example.org\" \
+              style=\"display:block;width:300px;height:200px\">mail</a></body></html>",
+        ),
         "/next" => (
             "200 OK",
             "<!doctype html><html><head><title>the next page</title></head>\
@@ -348,6 +362,24 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     assert_eq!(page.title.as_deref(), Some("two links"));
     assert_eq!(page.loads, loads, "the tab loaded something");
     assert_eq!(page.failure, None);
+
+    // 8. A frame of a page whose link goes to a `mailto:` address: the frame's own matter. The
+    // window is told nothing, so it shows no line, and the page stays as it was (rule NM8).
+    let framed = format!("http://127.0.0.1:{port}/framed");
+    engine.load(Url::parse(&framed).unwrap());
+    let page = until(&engine, "the framed page", |page| {
+        page.title.as_deref() == Some("a framed page") && page.loaded
+    });
+    assert_eq!(page.url.as_deref(), Some(framed.as_str()));
+    keep_going(&engine, Duration::from_secs(1));
+    click(&engine, 50.0, 50.0);
+    keep_going(&engine, Duration::from_secs(2));
+    assert_eq!(
+        engine.take_refused(),
+        Vec::<String>::new(),
+        "a frame's link to a mailto: address brought a line"
+    );
+    assert_eq!(engine.page().url.as_deref(), Some(framed.as_str()));
 }
 
 /// A click of the left button at `x`, `y`, as the window passes it on.

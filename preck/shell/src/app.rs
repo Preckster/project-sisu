@@ -25,7 +25,8 @@ use iced::advanced::widget::{self, Operation};
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::{
-    Space, Stack, button, column, container, mouse_area, operation, row, text, text_input, tooltip,
+    Space, Stack, button, column, container, mouse_area, operation, row, scrollable, text,
+    text_editor, text_input, tooltip,
 };
 use iced::window::{self, Screenshot};
 use iced::{
@@ -40,25 +41,28 @@ use crate::access::{self, Layout, Part};
 use crate::address::{AddressError, parse_address};
 use crate::bridge::{self, FromPlatform};
 use crate::broken::line;
+use crate::broken::report::{self as report_rules, Problem, Tick};
 use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
+use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, Pressed as NoticePressed};
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
+use crate::report_page::{self, Pressed as ReportPressed, ReportPage, Stop as ReportStop};
 use crate::site::site_key;
 use crate::site_state::{Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
-use crate::tab::{Content, Tabs};
+use crate::tab::{Content, REPORT_ADDRESS, Tabs};
 use crate::watch::watched;
-use crate::{appearance, look, notice_view, site_view, start_view, strings};
+use crate::{appearance, look, notice_view, report_view, site_view, start_view, strings};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -261,6 +265,8 @@ fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) 
     let key = match key.as_ref() {
         keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => Key::Left,
         keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Key::Right,
+        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => Key::Up,
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => Key::Down,
         keyboard::Key::Named(keyboard::key::Named::Enter) => Key::Enter,
         keyboard::Key::Named(keyboard::key::Named::Escape) => Key::Escape,
         keyboard::Key::Named(keyboard::key::Named::Tab) => Key::Tab,
@@ -331,6 +337,29 @@ fn wake() {
     }
 }
 
+/// How long "Page loaded" stays where it is said, before the window forgets the load.
+const LOADED_SHOWN: Duration = Duration::from_secs(3);
+
+/// A step of the moving line, a little more than fifteen times a second, for as long as this
+/// stream is held, which is while a page loads and for a moment after (rule NG1). Iced has no
+/// timer with its thread pool, so a thread of its own sleeps between the steps; it ends when the
+/// stream is dropped and a step cannot be sent.
+fn load_steps() -> impl Stream<Item = Message> {
+    iced::stream::channel(1, async |mut output| {
+        let (sender, mut receiver) = mpsc::unbounded::<()>();
+        std::thread::spawn(move || {
+            while sender.unbounded_send(()).is_ok() {
+                std::thread::sleep(Duration::from_millis(loading::STEP_MILLIS));
+            }
+        });
+        while receiver.next().await.is_some() {
+            if output.send(Message::LoadStep).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 fn wake_messages() -> impl Stream<Item = Message> {
     iced::stream::channel(8, async |mut output| {
         let receiver = WAKE_RECEIVER.lock().ok().and_then(|mut slot| slot.take());
@@ -348,6 +377,8 @@ fn wake_messages() -> impl Stream<Item = Message> {
 enum Message {
     /// The engine has something for the window to do.
     Wake,
+    /// The moving line takes a step, and a load that ended is forgotten after a while.
+    LoadStep,
     /// Time passes, while the self-check runs.
     Tick,
     AddressEdited(String),
@@ -378,6 +409,19 @@ enum Message {
     OpenSite(usize),
     /// A button of a page of ours (a failed load, a warning) was pressed, by its number.
     NoticePressed(usize),
+    /// A choice of "What goes wrong?" on the report page was made with the pointer.
+    ReportChoose(Problem),
+    /// A tick of the report page was set or cleared with the pointer.
+    ReportTick(Tick),
+    /// The description on the report page was written in.
+    ReportDescribe(String),
+    /// Something was done to the report's text: it can be read and selected, not written in.
+    ReportEdit(text_editor::Action),
+    /// A button of the report page was pressed with the pointer, by its number.
+    ReportPressed(usize),
+    /// Whether Iced's field for the description has the keyboard, which is its own doing when it
+    /// is clicked.
+    DescribeFocused(bool),
     /// A button of the line under the toolbar was pressed, by its number.
     LinePressed(usize),
     Page(PageEvent),
@@ -434,6 +478,16 @@ struct App {
     /// The page of ours that was last shown, as its address and the number of loads then, so
     /// that the keyboard goes to its first button when a page appears (rule NK2).
     notice_shown: Option<(String, u64)>,
+    /// The report's text as a field that can be read and selected and not written in (rule NR5):
+    /// the same text as the report page's, put in again whenever the report changes.
+    report_text: text_editor::Content,
+    /// How the load of the page stands, for the moving line and the two things said of it (rules
+    /// NG1 to NG3), where along its trip the line is, when the page loaded, and whether the system
+    /// is set to show less motion.
+    load: Load,
+    load_phase: f32,
+    loaded_at: Option<Instant>,
+    less_motion: bool,
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
@@ -542,6 +596,11 @@ impl App {
             site,
             notice: notice::State::default(),
             notice_shown: None,
+            report_text: text_editor::Content::new(),
+            load: Load::default(),
+            load_phase: 0.0,
+            loaded_at: None,
+            less_motion: appearance::reduced_motion(),
             blocker_failed,
             shape: None,
             panel_closed_by_page: false,
@@ -585,6 +644,8 @@ impl App {
         // page does not take the keyboard: the first Tab goes to its first choice.
         let focus = match app.tabs.active().content {
             Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
+            // The report page has the keyboard on its first stop (rule NK2).
+            Content::Report => app.set_focus(Focus::Stop(0)),
             _ => Task::none(),
         };
         (
@@ -640,6 +701,21 @@ impl App {
             }
             return opened.load.unwrap_or(blank);
         };
+        // The address of the report page, given at the start: a report about the browser (rule
+        // NR1), with the new tab page behind it. Nothing is asked of the engine.
+        if typed.trim().eq_ignore_ascii_case(REPORT_ADDRESS) {
+            let facts = self.report_facts(report_rules::Kind::Browser);
+            let tab = self.tabs.active_mut();
+            tab.return_to = Content::Start(StartPage::NewTab);
+            tab.content = Content::Report;
+            tab.report = Some(ReportPage::new(facts));
+            tab.address = REPORT_ADDRESS.to_owned();
+            self.refresh_report_text();
+            if let Some(path) = self.options.screenshot.clone() {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
         match parse_address(&typed) {
             Ok(url) => {
                 let tab = self.tabs.active_mut();
@@ -677,6 +753,8 @@ impl App {
         let tab = self.tabs.active();
         match tab.content {
             Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
+            // The heading of the report page is the tab's title (NA5).
+            Content::Report => strings::window_title(Some(&tab.label(strings::NO_TITLE))),
             // A page of ours gives the tab its heading as its title (NA5).
             Content::Web => match self.ours() {
                 Some(screen) => strings::window_title(Some(&screen.heading)),
@@ -702,7 +780,7 @@ impl App {
     fn line_host(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) => String::new(),
+            Content::Start(_) | Content::Report => String::new(),
             Content::Web => tab
                 .page
                 .url
@@ -718,7 +796,7 @@ impl App {
     fn page_address(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) => tab.address.clone(),
+            Content::Start(_) | Content::Report => tab.address.clone(),
             Content::Web => tab
                 .page
                 .url
@@ -740,9 +818,10 @@ impl App {
         } else if let Some(notice) = &tab.notice {
             Some(notice.clone())
         } else if tab.content == Content::Web &&
-            self.engine.as_ref().is_some_and(Engine::is_loading)
+            let Some(said) = self.load.said(&self.page_address())
         {
-            Some(strings::LOADING.to_string())
+            // NG3: "Loading example.org" when a load starts and "Page loaded" when it ends.
+            Some(said)
         } else {
             None
         }
@@ -753,6 +832,7 @@ impl App {
     fn access_state(&self) -> access::State {
         let tab = self.tabs.active();
         let ours = self.ours();
+        let report = self.report_screen();
         let mut tabs: Vec<String> = self
             .tabs
             .iter()
@@ -766,7 +846,7 @@ impl App {
             title: self.title(),
             tabs,
             active_tab: self.tabs.active_index(),
-            can_go_back: tab.page.can_go_back,
+            can_go_back: tab.page.can_go_back || tab.content == Content::Report,
             can_go_forward: tab.page.can_go_forward,
             can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
@@ -775,9 +855,10 @@ impl App {
             panel: self.site.panel(&self.page_address()),
             status: self.status_text(),
             line: self.notice.row(&self.line_host()),
-            page_stops: match &ours {
-                Some(screen) => screen.buttons.len(),
-                None => self.page_stops().len(),
+            page_stops: match (&ours, &report) {
+                (Some(screen), _) => screen.buttons.len(),
+                (None, Some(screen)) => screen.stops.len(),
+                (None, None) => self.page_stops().len(),
             },
             focus: Focus::default(),
             page_tree: self.access.page_tree.map(|id| access::PageTree {
@@ -786,6 +867,7 @@ impl App {
                 shown: tab.content == Content::Web && ours.is_none(),
             }),
             ours,
+            report,
         };
         // The control that has the keyboard, or the one that took its place if it has gone.
         state.focus = self.focus.settled(&state);
@@ -798,7 +880,9 @@ impl App {
     /// afterwards.
     fn set_focus(&mut self, focus: Focus) -> Task<Message> {
         self.focus = focus;
-        let moved = focus_task(focus);
+        let moved = self
+            .report_focus_task(focus)
+            .unwrap_or_else(|| focus_task(focus));
         if self.watched() {
             moved.chain(self.survey())
         } else {
@@ -824,6 +908,10 @@ impl App {
 
     /// Does what a key press asks, if it is one the window knows.
     fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
+        // Arrow keys on the group of choices of the report page choose, as in any group.
+        if let Some(task) = self.report_arrow(shortcut) {
+            return task;
+        }
         match Command::for_shortcut(shortcut) {
             None => Task::none(),
             // Enter belongs to the address field, which sends the command itself when it has the
@@ -864,6 +952,7 @@ impl App {
             self.site.panel(&self.page_address()).as_ref(),
         );
         wanted.extend(notice_view::wanted(&self.surveyable_state()));
+        wanted.extend(report_view::wanted(&self.surveyable_state()));
         widget::operate(Survey {
             wanted,
             found: Surveyed::default(),
@@ -1050,6 +1139,55 @@ impl App {
                 eprintln!("preck-shell: an assistive tool pressed button {index} of the line");
                 self.line_press(index)
             },
+            // The controls of the report page. A choice of "What goes wrong?" is a node of its
+            // own; every other control is a stop of the page, numbered as the keyboard numbers
+            // them. Pressing one does what the keyboard and the pointer do.
+            AccessAction::Click
+                if self.tabs.active().content == Content::Report &&
+                    access::report_radio_of(request.target_node).is_some() =>
+            {
+                let at = access::report_radio_of(request.target_node).unwrap_or_default();
+                let kind = self.tabs.active().report.as_ref().map(ReportPage::kind);
+                let problem = kind.and_then(|kind| Problem::of(kind).get(at).copied());
+                match problem {
+                    Some(problem) => {
+                        eprintln!("preck-shell: an assistive tool chose {problem:?} on the report");
+                        self.handle(Message::ReportChoose(problem))
+                    },
+                    None => Task::none(),
+                }
+            },
+            AccessAction::SetValue
+                if self.tabs.active().content == Content::Report &&
+                    access::ours_button_of(request.target_node)
+                        .and_then(|index| self.report_stop_at(index)) ==
+                        Some(ReportStop::Describe) =>
+            {
+                match request.data {
+                    Some(ActionData::Value(value)) => {
+                        eprintln!(
+                            "preck-shell: an assistive tool wrote {} characters in the report's \
+                             description",
+                            value.chars().count()
+                        );
+                        self.handle(Message::ReportDescribe(value.to_string()))
+                    },
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if self.tabs.active().content == Content::Report &&
+                    access::ours_button_of(request.target_node).is_some() =>
+            {
+                let Some(index) = access::ours_button_of(request.target_node) else {
+                    return Task::none();
+                };
+                if request.action != AccessAction::Click {
+                    return Task::none();
+                }
+                eprintln!("preck-shell: an assistive tool pressed stop {index} of the report");
+                self.handle(Message::ReportPressed(index))
+            },
             // The buttons of a page of ours: "Details" and "More" keep a state, so that
             // UI Automation gives them Expand and Collapse as well as Invoke.
             AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
@@ -1168,6 +1306,9 @@ impl App {
         subscriptions.push(event::listen_with(left_press));
         subscriptions.push(event::listen_with(input_seen));
         subscriptions.push(window::open_events().map(Message::Opened));
+        if self.load != Load::Idle {
+            subscriptions.push(Subscription::run(load_steps));
+        }
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
         subscriptions.push(system::theme_changes().map(Message::SystemMode));
         #[cfg(windows)]
@@ -1215,6 +1356,16 @@ impl App {
                 WAKE_PENDING.store(false, Ordering::SeqCst);
                 self.pump()
             },
+            Message::LoadStep => {
+                self.load_phase = loading::advance(self.load_phase);
+                if self.load == Load::Loaded &&
+                    self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
+                {
+                    self.load = Load::Idle;
+                    self.loaded_at = None;
+                }
+                Task::none()
+            },
             Message::Tick => {
                 self.redraws += 1;
                 self.pump()
@@ -1250,10 +1401,23 @@ impl App {
                 self.panel_closed_by_page = false;
                 // A click takes the keyboard from a stop of the window's own page, as it does
                 // from a button.
-                if matches!(self.focus, Focus::Stop(_)) && self.ours().is_none() {
+                if matches!(self.focus, Focus::Stop(_)) &&
+                    self.ours().is_none() &&
+                    self.tabs.active().content != Content::Report
+                {
                     self.focus = Focus::Page;
                 }
-                operation::is_focused(ADDRESS_ID).map(Message::AddressFocused)
+                let address = operation::is_focused(ADDRESS_ID).map(Message::AddressFocused);
+                // The description is Iced's own field too: a click on it gives it the keyboard.
+                if self.tabs.active().content == Content::Report {
+                    Task::batch([
+                        address,
+                        operation::is_focused(report_view::describe_id())
+                            .map(Message::DescribeFocused),
+                    ])
+                } else {
+                    address
+                }
             },
             Message::AddressFocused(focused) => {
                 // Iced's field takes the keyboard from a click on itself, and gives it up on a
@@ -1285,6 +1449,65 @@ impl App {
                 self.site.close_panel();
                 let moved = self.set_focus(Focus::Line(index));
                 Task::batch([moved, self.line_press(index)])
+            },
+            Message::ReportChoose(problem) => {
+                if let Some(report) = self.tabs.active_mut().report.as_mut() {
+                    report.choose(problem);
+                }
+                self.refresh_report_text();
+                self.set_focus(Focus::Stop(0))
+            },
+            Message::ReportTick(tick) => {
+                if let Some(report) = self.tabs.active_mut().report.as_mut() {
+                    report.toggle(tick);
+                }
+                self.refresh_report_text();
+                match self.report_stop_index(ReportStop::Tick(tick)) {
+                    Some(index) => self.set_focus(Focus::Stop(index)),
+                    None => Task::none(),
+                }
+            },
+            Message::ReportDescribe(written) => {
+                if let Some(report) = self.tabs.active_mut().report.as_mut() {
+                    report.describe(&written);
+                }
+                self.refresh_report_text();
+                // Whatever is typed in the field, the field has the keyboard.
+                if let Some(index) = self.report_stop_index(ReportStop::Describe) {
+                    self.focus = Focus::Stop(index);
+                }
+                Task::none()
+            },
+            Message::ReportEdit(action) => {
+                // The report can be read and selected, and not written in (NR5): a change is
+                // dropped, and the text is what the page says it is.
+                if !action.is_edit() {
+                    if matches!(action, text_editor::Action::Click(_)) &&
+                        let Some(index) = self.report_stop_index(ReportStop::Text)
+                    {
+                        self.focus = Focus::Stop(index);
+                    }
+                    self.report_text.perform(action);
+                }
+                Task::none()
+            },
+            Message::ReportPressed(index) => {
+                self.site.close_panel();
+                let moved = self.set_focus(Focus::Stop(index));
+                Task::batch([moved, self.report_press(index)])
+            },
+            Message::DescribeFocused(focused) => {
+                let describe = self.report_stop_index(ReportStop::Describe);
+                if focused {
+                    if let Some(index) = describe {
+                        self.focus = Focus::Stop(index);
+                    }
+                } else if let Some(index) = describe &&
+                    self.focus == Focus::Stop(index)
+                {
+                    self.focus = Focus::Page;
+                }
+                Task::none()
             },
             Message::Page(event) => {
                 let resized = matches!(event, PageEvent::Resized(_));
@@ -1470,9 +1693,25 @@ impl App {
         ]
         .spacing(look::GAP)
         .align_y(iced::Center);
-        let toolbar = container(toolbar)
+        let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
-            .width(Fill);
+            .width(Fill)
+            .into();
+        // The line that moves along the toolbar's lower edge while a page loads, over the
+        // toolbar and taking no room (NG1, NG2).
+        let toolbar: Element<'_, Message> = if self.load.shows_the_line() {
+            Stack::new()
+                .push(toolbar)
+                .push(notice_view::loading_bar(
+                    paint,
+                    self.load_phase,
+                    self.less_motion,
+                ))
+                .width(Fill)
+                .into()
+        } else {
+            toolbar
+        };
 
         // What the window has to say about the page. It is drawn over the page, in its corner, by
         // Iced: the page is a picture inside Iced's own drawing, so anything of the interface
@@ -1497,6 +1736,23 @@ impl App {
             },
             Content::Start(StartPage::Welcome) => {
                 start_view::welcome(paint, self.choices, stop, Message::Choose, Message::Proceed)
+            },
+            // The report page, drawn by the window. The engine is asked for nothing.
+            Content::Report => match &state.report {
+                Some(screen) => report_view::page(
+                    paint,
+                    screen,
+                    stop,
+                    &self.report_text,
+                    report_view::Handlers {
+                        choose: Message::ReportChoose,
+                        tick: Message::ReportTick,
+                        describe: Message::ReportDescribe,
+                        edit: Message::ReportEdit,
+                        press: Message::ReportPressed,
+                    },
+                ),
+                None => Space::new().into(),
             },
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
@@ -1615,7 +1871,7 @@ impl App {
                 requested: &engine.requested(),
                 shown: match self.tabs.active().content {
                     Content::Start(own) => Some(own),
-                    Content::Web => None,
+                    Content::Web | Content::Report => None,
                 },
                 tree_updates: engine.tree_updates_sent(),
                 tree_asked: self.access.page_tree.is_some(),
@@ -1632,6 +1888,7 @@ impl App {
                 // A page of the web is on screen, whoever asked for it (the address field, a
                 // link, Forward).
                 tab.content = Content::Web;
+                tab.report = None;
                 tab.address = url.clone();
                 tab.address_edited = false;
                 tab.notice = None;
@@ -1668,11 +1925,28 @@ impl App {
                 CHECK_TIMEOUT.as_secs()
             ))));
         }
+        // The load, for the moving line and the two things said of it (NG1 to NG3): only a page
+        // of the web that the engine drew has one; a page of ours for a failure is read as a page.
+        let loading = self.engine.as_ref().is_some_and(Engine::is_loading);
+        let tab = self.tabs.active();
+        let shows_a_page = tab.content == Content::Web &&
+            tab.page
+                .url
+                .as_deref()
+                .is_some_and(|url| url != "about:blank") &&
+            self.ours().is_none();
+        let before = self.load;
+        self.load = before.next(loading, shows_a_page);
+        if before == Load::Loading && self.load == Load::Loaded {
+            self.loaded_at = Some(Instant::now());
+        }
         let moved = self.focus_new_notice();
         let focus = self.access_state().focus;
+        let report = self.report_screen();
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
+        script.see_report(report);
         script.see_field(&self.tabs.active().address, self.access.caret);
         match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
             Some(action) => Task::batch([moved, self.perform(action)]),
@@ -1741,6 +2015,19 @@ impl App {
                 self.run(Command::FocusAddress)
             },
             Action::Key(shortcut) => self.key(shortcut),
+            // A text for the report's description, put in as an assistive tool does it: the
+            // request names the node of the stop that holds the field (`SetValue`).
+            Action::ReportDescribe(value) => match self.report_stop_index(ReportStop::Describe) {
+                Some(index) => self.access_action(ActionRequest {
+                    action: AccessAction::SetValue,
+                    target_tree: TreeId::ROOT,
+                    target_node: access::ours_button_node(index),
+                    data: Some(ActionData::Value(value.into_boxed_str())),
+                }),
+                None => self.perform(Action::Finish(Err(
+                    "the report page has no field for a description".to_string(),
+                ))),
+            },
             Action::AccessSetValue(value) => self.access_action(ActionRequest {
                 action: AccessAction::SetValue,
                 target_tree: TreeId::ROOT,
@@ -1836,6 +2123,11 @@ impl App {
     fn run(&mut self, command: Command) -> Task<Message> {
         match command {
             Command::Back => {
+                // On the report page, Back leaves it for the page it was opened from, and asks
+                // the engine for nothing: the page is still there behind it.
+                if self.tabs.active().content == Content::Report {
+                    return self.close_report();
+                }
                 if let Some(engine) = &self.engine {
                     engine.go_back();
                 }
@@ -1850,7 +2142,7 @@ impl App {
                     engine.reload();
                 }
             },
-            Command::GoToAddress => self.submit_address(),
+            Command::GoToAddress => return self.submit_address(),
             Command::FocusAddress |
             Command::NextControl |
             Command::PreviousControl |
@@ -1949,6 +2241,9 @@ impl App {
         let moved = self.set_focus(focus);
         let task = match pressed {
             Pressed::Nothing => Task::none(),
+            // Step 2 of "Site not working?": the report opens, about the page that is on screen
+            // (NR1). The panel is closed by it, and the keyboard is on the report's first stop.
+            Pressed::Report => return self.open_report(report_rules::Kind::Site),
             Pressed::Reload => {
                 if let Some(engine) = &self.engine {
                     engine.reload();
@@ -1963,7 +2258,18 @@ impl App {
         Task::batch([moved, task])
     }
 
-    fn submit_address(&mut self) {
+    fn submit_address(&mut self) -> Task<Message> {
+        // The address of the report page opens a report about the browser (rule NR1): nothing is
+        // loaded, and there is no tab behind it to report on.
+        if self
+            .tabs
+            .active()
+            .address
+            .trim()
+            .eq_ignore_ascii_case(REPORT_ADDRESS)
+        {
+            return self.open_report(report_rules::Kind::Browser);
+        }
         let tab = self.tabs.active_mut();
         match parse_address(&tab.address) {
             Ok(url) => {
@@ -1975,24 +2281,29 @@ impl App {
                 tab.address = url.to_string();
                 tab.address_edited = false;
                 tab.content = Content::Web;
+                tab.report = None;
                 if let Some(engine) = &self.engine {
                     engine.load(url);
                 }
             },
             Err(error) => tab.notice = Some(error.to_string()),
         }
+        Task::none()
     }
 
     /// The stops of the page the window is showing itself, if it is.
     fn page_stops(&self) -> Vec<Stop> {
         match self.tabs.active().content {
             Content::Start(page) => start_page::stops(page, self.pinned.len()),
-            Content::Web => Vec::new(),
+            Content::Web | Content::Report => Vec::new(),
         }
     }
 
     /// Presses the stop of the window's own page with this number (Space or Enter on it).
     fn activate(&mut self, index: usize) -> Task<Message> {
+        if self.tabs.active().content == Content::Report {
+            return self.report_press(index);
+        }
         if self.ours().is_some() {
             return self.notice_press(index);
         }
@@ -2057,6 +2368,7 @@ impl App {
                 tab.notice = None;
                 self.set_focus(Focus::Address)
             },
+            NoticePressed::Report => self.open_report(report_rules::Kind::Site),
             NoticePressed::Load(url) => {
                 let tab = self.tabs.active_mut();
                 tab.address = url.to_string();
@@ -2086,7 +2398,7 @@ impl App {
     fn open_site(&mut self, index: usize) -> Task<Message> {
         if let Some(site) = self.pinned.get(index) {
             self.tabs.active_mut().address = site.address.clone();
-            self.submit_address();
+            return self.submit_address();
         }
         Task::none()
     }
@@ -2163,6 +2475,210 @@ impl App {
             self.stats_printed = true;
             print!("{}", self.stats.report());
         }
+    }
+}
+
+/// The report page: what opens it, what its controls do, and where the keyboard goes on it
+/// (`report_page.rs` has the rules, `report_view.rs` the drawing).
+impl App {
+    /// The report page, if the tab shows it.
+    fn report_screen(&self) -> Option<report_page::Screen> {
+        let tab = self.tabs.active();
+        if tab.content == Content::Report {
+            tab.report.as_ref().map(ReportPage::screen)
+        } else {
+            None
+        }
+    }
+
+    /// The stop of the report page with this number.
+    fn report_stop_at(&self, index: usize) -> Option<ReportStop> {
+        self.report_screen()?.stops.get(index).copied()
+    }
+
+    /// The number of this stop on the report page, if it has it.
+    fn report_stop_index(&self, stop: ReportStop) -> Option<usize> {
+        self.report_screen()?
+            .stops
+            .iter()
+            .position(|other| *other == stop)
+    }
+
+    /// Puts the report's text in the field that shows it again. It is done when the report
+    /// changes, and not otherwise, so that a selection stays while it is read (rule NR5).
+    fn refresh_report_text(&mut self) {
+        let text = self
+            .tabs
+            .active()
+            .report
+            .as_ref()
+            .map(ReportPage::text)
+            .unwrap_or_default();
+        self.report_text = text_editor::Content::with_text(&text);
+    }
+
+    /// What the report says about the browser and the tab it was opened from, taken once (rule
+    /// NR3). The protection line is what the browser does: its settings do not exist yet (#79,
+    /// #129), so they are the ones of the mode that opens first, and nothing here can change them.
+    fn report_facts(&self, kind: report_rules::Kind) -> report_rules::Facts {
+        let platform = report_rules::platform();
+        let version = report_rules::version();
+        if kind == report_rules::Kind::Browser {
+            return report_rules::Facts::browser(version, &platform);
+        }
+        let tab = self.tabs.active();
+        let address = tab
+            .page
+            .url
+            .clone()
+            .filter(|url| url != "about:blank")
+            .unwrap_or_default();
+        let host = line::host_of(&address).unwrap_or_default();
+        let mut facts = report_rules::Facts::site(&host, &address, version, &platform);
+        let ours = self.ours();
+        // What was on screen in the tab: the heading of a page of ours, or the line (NR4).
+        facts.shown = match &ours {
+            Some(screen) => Some(screen.heading.clone()),
+            None => self.notice.row(&host).map(|row| row.sentence),
+        };
+        facts.engine_said = ours
+            .as_ref()
+            .and(tab.page.failure.as_ref())
+            .map(|failure| failure.reason.clone());
+        facts.blocking = match self.site.blocking_for_report(&address) {
+            crate::site_button::Blocking::On => report_rules::Blocking::On,
+            crate::site_button::Blocking::OffHere => report_rules::Blocking::OffForThisSite,
+            crate::site_button::Blocking::OffEverywhere => report_rules::Blocking::OffForAllSites,
+            crate::site_button::Blocking::NotWorking => report_rules::Blocking::NotWorking,
+        };
+        facts.blocked = self.site.blocked_addresses();
+        facts.window = notice::WINDOW;
+        facts
+    }
+
+    /// Opens the report page in this tab, in the place of the page, which stays behind it (the
+    /// window has one tab, so the page cannot open beside it as rule NR1 says). The keyboard goes
+    /// to its first stop (rule NK2). Nothing is asked of the engine.
+    fn open_report(&mut self, kind: report_rules::Kind) -> Task<Message> {
+        let facts = self.report_facts(kind);
+        self.site.close_panel();
+        let tab = self.tabs.active_mut();
+        if tab.content != Content::Report {
+            tab.return_to = tab.content;
+        }
+        tab.content = Content::Report;
+        tab.report = Some(ReportPage::new(facts));
+        tab.address = REPORT_ADDRESS.to_owned();
+        tab.address_edited = false;
+        tab.notice = None;
+        self.refresh_report_text();
+        self.set_focus(Focus::Stop(0))
+    }
+
+    /// Leaves the report page for the page it was opened from, which was there all the time (rule
+    /// NR13: the report is gone).
+    fn close_report(&mut self) -> Task<Message> {
+        let tab = self.tabs.active_mut();
+        let back = match tab.return_to {
+            Content::Report => Content::default(),
+            other => other,
+        };
+        tab.content = back;
+        tab.report = None;
+        tab.restore_address();
+        self.refresh_report_text();
+        self.set_focus(match back {
+            Content::Start(StartPage::NewTab) => Focus::Address,
+            _ => Focus::Page,
+        })
+    }
+
+    /// Presses the stop of the report page with this number: a choice, a tick, "Copy the report"
+    /// or a button that opens a page. Copying puts the text of the page, and nothing else, on the
+    /// clipboard (NR5); opening a page asks for the one address of the button, with nothing of
+    /// the report in it (NW3), in this tab, in the place of the report.
+    fn report_press(&mut self, index: usize) -> Task<Message> {
+        let Some(report) = self.tabs.active_mut().report.as_mut() else {
+            return Task::none();
+        };
+        let pressed = report.press(index);
+        self.refresh_report_text();
+        match pressed {
+            ReportPressed::Nothing => Task::none(),
+            ReportPressed::Copy(text) => iced::clipboard::write(text),
+            ReportPressed::Open(address) => {
+                let Ok(url) = Url::parse(address) else {
+                    return Task::none();
+                };
+                self.notice.document_started(false);
+                let tab = self.tabs.active_mut();
+                tab.content = Content::Web;
+                tab.report = None;
+                tab.address = url.to_string();
+                tab.address_edited = false;
+                tab.notice = None;
+                if let Some(engine) = &self.engine {
+                    engine.load(url);
+                }
+                self.set_focus(Focus::Page)
+            },
+        }
+    }
+
+    /// Arrow keys on the group of choices of the report page choose, as in any group of choices:
+    /// Left and Up the one before, Right and Down the one after, and the first where none was
+    /// chosen (rule NR8: the page never chooses). `None` for any other key or place.
+    fn report_arrow(&mut self, shortcut: Shortcut) -> Option<Task<Message>> {
+        if shortcut.ctrl || shortcut.alt || shortcut.shift {
+            return None;
+        }
+        let by = match shortcut.key {
+            Key::Left | Key::Up => -1,
+            Key::Right | Key::Down => 1,
+            _ => return None,
+        };
+        let state = self.access_state();
+        let screen = state.report.as_ref()?;
+        match state.focus {
+            Focus::Stop(index) if screen.stops.get(index) == Some(&ReportStop::Problems) => {},
+            _ => return None,
+        }
+        if let Some(report) = self.tabs.active_mut().report.as_mut() {
+            report.step_problem(by);
+        }
+        self.refresh_report_text();
+        Some(Task::none())
+    }
+
+    /// What Iced has to do when the keyboard goes to a stop of the report page: the description
+    /// and the report's text are Iced's own fields and are given the keyboard, so that a person
+    /// can write and select in them; any other stop takes it from them. The page is scrolled to
+    /// the stop, so that the ring is in sight. `None` where the report page has nothing to say
+    /// about it.
+    fn report_focus_task(&self, focus: Focus) -> Option<Task<Message>> {
+        let Focus::Stop(index) = focus else {
+            return None;
+        };
+        let screen = self.report_screen()?;
+        let stop = *screen.stops.get(index)?;
+        let ratio = if screen.stops.len() > 1 {
+            index as f32 / (screen.stops.len() - 1) as f32
+        } else {
+            0.0
+        };
+        let scroll = operation::snap_to(
+            report_view::scroll_id(),
+            scrollable::RelativeOffset {
+                x: None,
+                y: Some(ratio),
+            },
+        );
+        let keyboard = match stop {
+            ReportStop::Describe => operation::focus(report_view::describe_id()),
+            ReportStop::Text => operation::focus(report_view::text_id()),
+            _ => widget::operate(widget::operation::focusable::unfocus::<Message>()),
+        };
+        Some(Task::batch([keyboard, scroll]))
     }
 }
 

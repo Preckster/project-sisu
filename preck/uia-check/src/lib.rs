@@ -662,7 +662,7 @@ Window "Preck"
         assert_eq!(
             line,
             [
-                "Text \"This browser cannot open `ftp` addresses.\"",
+                "Text \"This browser cannot open ftp addresses.\"",
                 "Button \"Copy the address\"",
                 "Button \"Close this message\""
             ]

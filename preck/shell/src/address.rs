@@ -204,7 +204,7 @@ mod tests {
             assert_eq!(error, AddressError::CannotOpen(kind.to_owned()), "{typed}");
             assert_eq!(
                 error.to_string(),
-                format!("This browser cannot open `{kind}` addresses.")
+                format!("This browser cannot open {kind} addresses.")
             );
         }
         // The other refusals keep their own words.

@@ -54,6 +54,10 @@ pub enum Key {
     Char(char),
     Left,
     Right,
+    /// The arrow keys that move up and down. They are no command of the window: the page of its own
+    /// that has a group of choices (the report page) reads them, as any group does.
+    Up,
+    Down,
     Enter,
     Escape,
     Tab,
@@ -214,6 +218,8 @@ impl Shortcut {
             Key::Char(letter) => letter.to_ascii_uppercase().to_string(),
             Key::Left => "Left".to_string(),
             Key::Right => "Right".to_string(),
+            Key::Up => "Up".to_string(),
+            Key::Down => "Down".to_string(),
             Key::Enter => "Enter".to_string(),
             Key::Escape => "Escape".to_string(),
             Key::Tab => "Tab".to_string(),

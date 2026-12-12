@@ -16,13 +16,13 @@
 
 use iced::advanced::widget;
 use iced::font::Weight;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Element, Fill, Font};
 
 use crate::access::{Part, State};
-use crate::look;
 use crate::notice::{Row, Screen};
 use crate::paint::Paint;
+use crate::{loading, look};
 
 const BOLD: Font = Font {
     weight: Weight::Bold,
@@ -124,6 +124,29 @@ pub fn page<M: Clone + 'static>(
     .width(Fill)
     .height(Fill)
     .into()
+}
+
+/// The line that moves along the lower edge of the toolbar while a page loads (section 8.1, NG1
+/// and NG2): a thin bar of one colour, as long as `loading::BAR` of the toolbar's width, that
+/// shows that something is happening and not how much is left. With less motion it stands still.
+/// It is drawn over the toolbar's lower edge and takes no room, so nothing moves when it comes
+/// and goes.
+pub fn loading_bar<'a, M: 'a>(paint: Paint, phase: f32, less_motion: bool) -> Element<'a, M> {
+    let [before, line, after] = loading::portions(phase, less_motion);
+    let share = |part: u16| iced::Length::FillPortion(part);
+    let bar = row![
+        Space::new().width(share(before)).height(look::RING_WIDTH),
+        container(Space::new())
+            .width(share(line))
+            .height(look::RING_WIDTH)
+            .style(paint.loading()),
+        Space::new().width(share(after)).height(look::RING_WIDTH),
+    ];
+    container(bar)
+        .width(Fill)
+        .height(Fill)
+        .align_y(iced::alignment::Vertical::Bottom)
+        .into()
 }
 
 /// The line under the toolbar: its sentence, and its buttons at the right, in a row of their
