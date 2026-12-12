@@ -385,7 +385,7 @@ Eighteen, in the order they can be done. "Depends on" names issues of this list.
 
 **Order.** 1, 2, 4 and 5 can start together. 3 follows 2, 6 follows 5. 7 waits for 1 to 3. Then 8, 9, 10, in that order (9 and 10 can overlap once 8 has landed), then 11, 12 and 13 together, 14, 15, 16, 17, and 18 if it is needed.
 
-**What milestone 4's check gains.** Two items, which the plan's check for it does not have: the measurement of issue 17 repeated with the real `Node` (section 3, item 2), and the assertions of `tests/unit/script/size_of.rs` for the Boa build, with the sizes that `Dom<T>` and the `Reflector` give there.
+**What milestone 4's check gains.** Two items, which the plan's check for it does not have: the measurement of issue 17 repeated with the real `Node` (section 3, item 2), and the assertions of `tests/unit/script/size_of.rs` for the Boa build, with the sizes that `Dom<T>` and the `Reflector` give there. Issue 17's figures, for the model, and the sizes to compare with (the model's `Node` is 184 bytes and its `Reflector` 72, against 136 and 16 on SpiderMonkey) are in [`milestone-2-check.md`](milestone-2-check.md), section 7.
 
 **What milestone 3 gets from this.** The names that `script_bindings`' memory files need and that now exist (D1, issues 5 and 6), the rule for hand-written trace impls, and the list of files that take a pointer to a box before reflecting. Milestone 3's check, `cargo check -p servo-script-bindings --features boa`, includes the thin versions of those files over `js::dom`.
 
