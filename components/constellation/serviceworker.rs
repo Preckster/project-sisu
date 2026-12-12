@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::thread::JoinHandle;
+
 #[cfg(feature = "multiprocess")]
 use ipc_channel::IpcError;
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,24 @@ pub struct ServiceWorkerUnprivilegedContent {
     lifeline_sender: Option<GenericSender<()>>,
 }
 
+/// A service worker manager that has been started, and the lifeline that tells the
+/// constellation that its process is alive.
+pub struct RunningServiceWorkerManager {
+    thread: Option<JoinHandle<()>>,
+    _lifeline: Option<GenericSender<()>>,
+}
+
+impl RunningServiceWorkerManager {
+    /// Wait until the manager has ended, then close the lifeline. Returns at once if the thread
+    /// of the manager could not be started.
+    pub fn join(self) -> std::thread::Result<()> {
+        match self.thread {
+            Some(thread) => thread.join(),
+            None => Ok(()),
+        }
+    }
+}
+
 impl ServiceWorkerUnprivilegedContent {
     pub fn new(
         senders: SWManagerSenders,
@@ -50,12 +70,17 @@ impl ServiceWorkerUnprivilegedContent {
         }
     }
 
-    /// Start the agent-cluster.
-    pub fn start<SWF>(self)
+    /// Start the agent-cluster. In a process of its own, the caller waits for the manager with
+    /// [`RunningServiceWorkerManager::join`]; until it has ended, the lifeline stays open, so
+    /// the constellation can tell that the process is alive.
+    pub fn start<SWF>(self) -> RunningServiceWorkerManager
     where
         SWF: ServiceWorkerManagerFactory,
     {
-        SWF::create(self.senders, self.origin);
+        RunningServiceWorkerManager {
+            thread: SWF::create(self.senders, self.origin),
+            _lifeline: self.lifeline_sender,
+        }
     }
 
     /// Start the agent-cluster in it's own process.

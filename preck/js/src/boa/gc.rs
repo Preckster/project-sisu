@@ -25,7 +25,8 @@ use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 
-use boa_gc::Gc;
+use boa_engine::JsString;
+use boa_engine::object::JsObject;
 pub use boa_gc::Trace;
 // What `js::custom_trace!` and `js::impl_finalize!` name through `$crate::gc`. Not for other code.
 #[doc(hidden)]
@@ -57,7 +58,7 @@ pub use super::collections::{RootableVec, RootedTraceableBox, RootedVec};
 use super::context::{NoGC, RawJSContext};
 use super::jsapi::{JSObject, JSString};
 use super::jsval::JSVal;
-use super::object::{ObjBox, StrBox, object_from_raw, string_from_raw};
+use super::object::{object_from_raw, string_from_raw};
 use super::roots;
 
 /// The counted handle that a rooting slot holds for the value in it. Dropping it gives the count
@@ -69,8 +70,8 @@ pub struct Keep {
 
 enum KeepInner {
     Nothing,
-    Object { held: Gc<ObjBox> },
-    String { held: Gc<StrBox> },
+    Object { held: JsObject },
+    String { held: JsString },
 }
 
 impl Keep {

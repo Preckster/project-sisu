@@ -37,8 +37,8 @@
 //!   called first. SpiderMonkey's finalizer must call `drop_memory`; forgetting it there leaves
 //!   a count that is too high for good. Here forgetting costs nothing, because the reflector
 //!   knows what it has counted.
-//! - **There is no `set_jsobject` that takes any pointer.** The wrapper is found again through
-//!   the table of boxes that the stand-in keeps (`object.rs`); the slot holds the pointer.
+//! - **There is no `set_jsobject` that takes any pointer.** The pointer is the wrapper's own
+//!   address, so nothing has to find it again; the slot holds the pointer and a counted handle.
 
 use std::cell::Cell;
 

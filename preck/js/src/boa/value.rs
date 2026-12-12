@@ -15,9 +15,7 @@ use super::jsval::{
     BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, ObjectValue, StringValue,
     UndefinedValue,
 };
-use super::object::{
-    object_box, object_from_raw, object_to_raw, string_box, string_from_raw, string_to_raw,
-};
+use super::object::{object_from_raw, object_to_raw, string_from_raw, string_to_raw};
 
 /// Stores `error` as the exception that is pending on the context.
 pub(crate) fn set_pending(cx: &mut JSContext, error: JsError) {
@@ -32,7 +30,7 @@ pub(crate) fn set_pending_type_error(cx: &mut JSContext, message: &str) {
     );
 }
 
-/// The `JSVal` for a Boa value. Strings and objects get a box (see `object.rs`) that nothing
+/// The `JSVal` for a Boa value. A string or an object is a pointer (see `object.rs`) that nothing
 /// keeps alive yet: store the result in a rooting slot before anything else can allocate.
 ///
 /// Boa has no `JSVal` for symbols and big integers in this slice, so for those it sets a
@@ -49,12 +47,12 @@ pub(crate) fn to_jsval(cx: &mut JSContext, value: &JsValue) -> Option<JSVal> {
     } else if let Some(d) = value.as_number() {
         Some(DoubleValue(d))
     } else if let Some(s) = value.as_string() {
-        let raw = string_to_raw(&string_box(s));
-        // SAFETY: the box is alive: the caller roots the result before anything else allocates.
+        let raw = string_to_raw(s);
+        // SAFETY: the pointer stays valid until the next collection: the caller roots the result
+        // before anything else can allocate.
         Some(StringValue(unsafe { &*raw }))
     } else if let Some(o) = value.as_object() {
-        let realm = cx.state().ctx.realm().clone();
-        Some(ObjectValue(object_to_raw(&object_box(&o, &realm))))
+        Some(ObjectValue(object_to_raw(&o)))
     } else {
         set_pending_type_error(
             cx,
@@ -82,10 +80,10 @@ pub(crate) unsafe fn from_jsval(value: JSVal) -> JsValue {
     } else if value.is_string() {
         let string = NonNull::new(value.to_string()).expect("a string value has a string");
         // SAFETY: the caller promises that the string is alive.
-        JsValue::from(unsafe { string_from_raw(string) }.string.clone())
+        JsValue::from(unsafe { string_from_raw(string) })
     } else {
         let object = NonNull::new(value.to_object()).expect("an object value has an object");
         // SAFETY: the caller promises that the object is alive.
-        JsValue::from(unsafe { object_from_raw(object) }.obj.clone())
+        JsValue::from(unsafe { object_from_raw(object) })
     }
 }

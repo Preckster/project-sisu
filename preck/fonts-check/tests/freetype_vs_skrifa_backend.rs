@@ -32,6 +32,7 @@ use app_units::Au;
 use fonts::platform::freetype::font::PlatformFont as FreeType;
 use fonts::platform::skrifa::font::PlatformFont as Skrifa;
 use fonts::{FontData, FontIdentifier, PlatformFontMethods};
+use preck_fonts_check::reader::Reader;
 use skrifa::Tag;
 use skrifa::font::Variation;
 use uuid::Uuid;
@@ -131,10 +132,26 @@ mod limits {
     /// Glyph indices: the two give the same answer for every character.
     pub const GLYPH_INDEX_MISMATCHES: usize = 0;
 
-    /// An advance, in pixels: the same number, to the last bit. Both backends return a whole
-    /// number of pixels (with the hinting of Linux) plus, for synthetic bold, a multiple of
-    /// 1/64.
+    /// An advance, in pixels, of a font with outlines (step 5 of the plan): FreeType's is the
+    /// backend's rounded to a whole pixel, halves up, to the last bit; with synthetic bold, a
+    /// multiple of 1/64 is added after the rounding in both. For a font of bitmaps the two are
+    /// the same number, to the last bit.
     pub const ADVANCE: f64 = 0.0;
+
+    /// How far apart FreeType's whole-pixel advance and the backend's advance are, in pixels:
+    /// half a pixel at most, which is what rounding does (the backend's advance is a whole
+    /// number of 1/64 of a pixel, so there is no 1/128 beyond it).
+    pub const ADVANCE_APART: f64 = 0.5;
+
+    /// How far the backend's advance is from the font's own figure scaled to the size, with no
+    /// rounding of any kind, in pixels: the backend scales as FreeType does, with a 16.16
+    /// factor, and keeps 1/64 of a pixel.
+    pub const ADVANCE_FROM_FONT: f64 = 1.0 / 64.0;
+
+    /// A font-wide measurement that is the advance of a glyph (the space, the zero, the
+    /// ideograph, or the average that falls back to one), for a font with outlines, in pixels:
+    /// the rounding's half pixel and what `Au`, which holds 1/60 of a pixel, takes from each.
+    pub const METRICS_ADVANCE: f64 = 0.5 + 2.0 / 60.0;
 
     /// A side of a glyph's ink box, in pixels. FreeType's own precision is 1/64 of a pixel, and
     /// the backend scales the way FreeType does.
@@ -170,10 +187,23 @@ impl Worst {
 #[derive(Default)]
 struct Row {
     index_mismatches: usize,
+    /// The advance: how far FreeType's is from the backend's advance rounded to a whole pixel
+    /// (outline fonts), or from the backend's own (fonts of bitmaps).
     advance: Worst,
     advance_bold: Worst,
+    /// How far apart the two advances are, unrounded (outline fonts only).
+    apart: Worst,
+    /// How far the backend's advance is from the font's own figure, from `Reader` (outline
+    /// fonts at their default location only).
+    from_font: Worst,
+    /// How many glyphs have an advance that is not a whole number of pixels in the backend.
+    fractional: usize,
     bounds: Worst,
     metrics: Worst,
+    /// The font-wide measurements that are the advance of a glyph (the space, the zero, the
+    /// ideograph) or fall back to one, for outline fonts, where they differ by what the
+    /// rounding of the advance did.
+    metrics_advance: Worst,
     glyphs: usize,
 }
 
@@ -198,9 +228,9 @@ fn load<Backend: PlatformFontMethods>(
     }
 }
 
-fn compare(directory: &str, file: &str, characters: &[char], size: f64) -> Row {
+fn compare(directory: &str, file: &str, characters: &[char], size: f64, outlines: bool) -> Row {
     let bytes = std::fs::read(format!("{directory}/{file}")).expect("a test font");
-    compare_bytes(file, &bytes, characters, size, &[])
+    compare_bytes(file, &bytes, characters, size, &[], outlines)
 }
 
 fn compare_bytes(
@@ -209,7 +239,12 @@ fn compare_bytes(
     characters: &[char],
     size: f64,
     variations: &[Variation],
+    outlines: bool,
 ) -> Row {
+    // What the font itself says, with no rounding and no variations, for the check that the
+    // backend's advance is the font's.
+    let reader = (outlines && variations.is_empty())
+        .then(|| Reader::new(bytes.to_vec(), 0).expect("Skrifa reads the test font"));
     let (freetype, skrifa) = (
         load::<FreeType>(bytes, size, variations),
         load::<Skrifa>(bytes, size, variations),
@@ -243,18 +278,37 @@ fn compare_bytes(
         row.glyphs += 1;
         let at = || format!("U+{:04X}", character as u32);
 
-        for (worst, freetype, skrifa) in [
-            (&mut row.advance, &freetype, &skrifa),
-            (&mut row.advance_bold, &freetype_bold, &skrifa_bold),
-        ] {
-            let (from_freetype, from_skrifa) = (
-                freetype.glyph_h_advance(glyph),
-                skrifa.glyph_h_advance(glyph),
-            );
-            match (from_freetype, from_skrifa) {
-                (Some(freetype), Some(skrifa)) => worst.see((freetype - skrifa).abs(), at),
-                _ => worst.see(f64::INFINITY, at),
+        let advances = (
+            freetype.glyph_h_advance(glyph),
+            skrifa.glyph_h_advance(glyph),
+            freetype_bold.glyph_h_advance(glyph),
+            skrifa_bold.glyph_h_advance(glyph),
+        );
+        let (Some(ft), Some(sk), Some(ft_bold), Some(sk_bold)) = advances else {
+            row.advance.see(f64::INFINITY, at);
+            row.advance_bold.see(f64::INFINITY, at);
+            continue;
+        };
+        if outlines {
+            // Step 5: the backend returns the font's advance, and FreeType's is that advance
+            // rounded to a whole pixel (halves up), with synthetic bold's strength, which is
+            // the same in both, added after the rounding. So what is measured is how far
+            // FreeType's advance is from the backend's, rounded in that way: it has to be 0.
+            row.advance.see((ft - (sk + 0.5).floor()).abs(), at);
+            let strength = sk_bold - sk;
+            row.advance_bold
+                .see((ft_bold - ((sk + 0.5).floor() + strength)).abs(), at);
+            // And how far the two are apart, for the table: half a pixel at most.
+            row.apart.see((ft - sk).abs(), at);
+            row.fractional += usize::from(sk.fract() != 0.0);
+            if let Some(reader) = &reader {
+                row.from_font
+                    .see((sk - reader.h_advance(glyph, size)).abs(), at);
             }
+        } else {
+            // A font of bitmaps: the strike's own advance, which no hinting rounds.
+            row.advance.see((ft - sk).abs(), at);
+            row.advance_bold.see((ft_bold - sk_bold).abs(), at);
         }
 
         let (from_freetype, from_skrifa) = (
@@ -275,8 +329,17 @@ fn compare_bytes(
 
     let (from_freetype, from_skrifa) = (freetype.metrics(), skrifa.metrics());
     let mut see = |name: &str, freetype: Au, skrifa: Au| {
-        row.metrics
-            .see((freetype - skrifa).to_f64_px().abs(), || name.to_string());
+        let advance_based = outlines &&
+            matches!(
+                name,
+                "average_advance" | "space_advance" | "zero_advance" | "ic_advance"
+            );
+        let worst = if advance_based {
+            &mut row.metrics_advance
+        } else {
+            &mut row.metrics
+        };
+        worst.see((freetype - skrifa).to_f64_px().abs(), || name.to_string());
     };
     see("em_size", from_freetype.em_size, from_skrifa.em_size);
     see("ascent", from_freetype.ascent, from_skrifa.ascent);
@@ -345,11 +408,83 @@ fn compare_bytes(
     row
 }
 
+/// What step 5 adds to the comparison for fonts with outlines, over all the rows of a test: the
+/// advances are no longer rounded, so the two backends are no longer equal and are compared in
+/// other ways.
+#[derive(Default)]
+struct Extra {
+    apart: Worst,
+    from_font: Worst,
+    metrics_advance: Worst,
+    fractional: usize,
+    glyphs: usize,
+}
+
+impl Extra {
+    fn see(&mut self, row: &Row, label: &dyn Fn(&str) -> String) {
+        self.apart.see(row.apart.value, || label(&row.apart.at));
+        self.from_font
+            .see(row.from_font.value, || label(&row.from_font.at));
+        self.metrics_advance
+            .see(row.metrics_advance.value, || label(&row.metrics_advance.at));
+        self.fractional += row.fractional;
+        self.glyphs += row.glyphs;
+    }
+
+    fn print_and_assert(&self, with_reader: bool) {
+        println!(
+            "\nthe advance of FreeType (whole pixels) from the backend's (the font's): {:.4} px ({})",
+            self.apart.value, self.apart.at
+        );
+        println!(
+            "the backend's advance from the font's own figure: {:.4} px ({})",
+            self.from_font.value, self.from_font.at
+        );
+        println!(
+            "the font-wide measurements that are an advance, FreeType from the backend: {:.4} px ({})",
+            self.metrics_advance.value, self.metrics_advance.at
+        );
+        println!(
+            "glyphs whose advance is not a whole number of pixels: {} of {}",
+            self.fractional, self.glyphs
+        );
+        assert!(
+            self.apart.value <= limits::ADVANCE_APART,
+            "FreeType's advance is {} px from the backend's at {}",
+            self.apart.value,
+            self.apart.at
+        );
+        if with_reader {
+            assert!(
+                self.from_font.value <= limits::ADVANCE_FROM_FONT,
+                "an advance is {} px from the font's figure at {}",
+                self.from_font.value,
+                self.from_font.at
+            );
+        }
+        assert!(
+            self.metrics_advance.value <= limits::METRICS_ADVANCE,
+            "a measurement that is an advance differs by {} px at {}",
+            self.metrics_advance.value,
+            self.metrics_advance.at
+        );
+        // Without this, a backend that went on rounding would pass every other check here.
+        assert!(
+            self.fractional * 2 > self.glyphs,
+            "only {} of {} advances are not whole pixels: the backend rounds them",
+            self.fractional,
+            self.glyphs
+        );
+    }
+}
+
 /// Sets the two backends beside each other for each font at each size, prints the table, and
 /// fails if any figure is further apart than its limit. Returns the number of glyphs compared
-/// (so that a test of a font that found none can say so).
-fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64]) -> usize {
+/// (so that a test of a font that found none can say so). `outlines` is false for the fonts of
+/// bitmaps, whose advances are the strikes' and never rounded.
+fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64], outlines: bool) -> usize {
     let mut compared = 0;
+    let mut extra = Extra::default();
     let mut worst_advance = Worst::default();
     let mut worst_advance_bold = Worst::default();
     let mut worst_bounds = Worst::default();
@@ -361,7 +496,7 @@ fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64]) -> usize {
     );
     for (file, characters) in fonts {
         for &size in sizes {
-            let row = compare(directory, file, characters, size);
+            let row = compare(directory, file, characters, size, outlines);
             compared += row.glyphs;
             println!(
                 "{file:<22} {size:>5} {:>6} {:>9.4} {:>9.4} {:>9.4} {:>9.4}",
@@ -373,6 +508,7 @@ fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64]) -> usize {
             );
             mismatches += row.index_mismatches;
             let label = |at: &str| format!("{file} at {size} px, {at}");
+            extra.see(&row, &label);
             worst_advance.see(row.advance.value, || label(&row.advance.at));
             worst_advance_bold.see(row.advance_bold.value, || label(&row.advance_bold.at));
             worst_bounds.see(row.bounds.value, || label(&row.bounds.at));
@@ -421,13 +557,16 @@ fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64]) -> usize {
         worst_metrics.value,
         worst_metrics.at
     );
+    if outlines {
+        extra.print_and_assert(true);
+    }
     compared
 }
 
 #[test]
 fn freetype_and_the_skrifa_backend_agree_on_the_test_fonts() {
     let fonts: Vec<_> = FONTS.iter().map(|file| (*file, characters())).collect();
-    check(FONT_DIRECTORY, &fonts, SIZES);
+    check(FONT_DIRECTORY, &fonts, SIZES, true);
 }
 
 fn variations(wght: Option<f32>, wdth: Option<f32>) -> Vec<Variation> {
@@ -455,6 +594,7 @@ fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings(
     const TEXT: &str = "Hamburgefonstiv 0123456789";
     let bytes = std::fs::read(VARIABLE_FONT).expect("the variable test font");
 
+    let mut extra = Extra::default();
     let mut worst_advance = Worst::default();
     let mut worst_advance_bold = Worst::default();
     let mut worst_bounds = Worst::default();
@@ -469,7 +609,7 @@ fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings(
     for &(name, wght, wdth) in SETTINGS {
         let variations = variations(wght, wdth);
         for &size in VARIABLE_SIZES {
-            let row = compare_bytes(name, &bytes, &characters(), size, &variations);
+            let row = compare_bytes(name, &bytes, &characters(), size, &variations, true);
             let (freetype, skrifa) = (
                 text_width(&load::<FreeType>(&bytes, size, &variations), TEXT),
                 text_width(&load::<Skrifa>(&bytes, size, &variations), TEXT),
@@ -487,6 +627,7 @@ fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings(
             }
             mismatches += row.index_mismatches;
             let label = |at: &str| format!("{name} at {size} px, {at}");
+            extra.see(&row, &label);
             worst_advance.see(row.advance.value, || label(&row.advance.at));
             worst_advance_bold.see(row.advance_bold.value, || label(&row.advance_bold.at));
             worst_bounds.see(row.bounds.value, || label(&row.bounds.at));
@@ -535,6 +676,9 @@ fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings(
         worst_metrics.value,
         worst_metrics.at
     );
+    // The variable font's glyphs are not read by `Reader` (it has no variations), so the
+    // check against the font's own figure is left to the test of the five faces.
+    extra.print_and_assert(false);
 
     // The variations must do something, in both backends, or agreeing would prove nothing: a
     // heavier face is wider and a narrower one is narrower than the default, whichever backend
@@ -580,7 +724,7 @@ fn freetype_and_the_skrifa_backend_agree_on_fonts_of_bitmaps() {
         .iter()
         .map(|(file, characters)| (*file, characters.to_vec()))
         .collect();
-    let compared = check(BITMAP_FONT_DIRECTORY, &fonts, BITMAP_SIZES);
+    let compared = check(BITMAP_FONT_DIRECTORY, &fonts, BITMAP_SIZES, false);
     // Without this, two backends that both found nothing would agree.
     assert!(
         compared >= 3 * BITMAP_SIZES.len() * 3,

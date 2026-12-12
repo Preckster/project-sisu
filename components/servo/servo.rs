@@ -1493,7 +1493,12 @@ pub fn run_content_process(token: String) {
             FetchThread::exit();
         },
         UnprivilegedContent::ServiceWorker(content) => {
-            content.start::<ServiceWorkerManager>();
+            // Without the join, this process would end as soon as the manager's thread started.
+            content
+                .start::<ServiceWorkerManager>()
+                .join()
+                .expect("Failed to join on the service worker manager thread.");
+            FetchThread::exit();
         },
         UnprivilegedContent::SharedWorker(content) => {
             media_platform::init();

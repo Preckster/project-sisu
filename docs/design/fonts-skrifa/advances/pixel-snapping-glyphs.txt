@@ -1,0 +1,22 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# /_mozilla/css/pixel-snapping-glyphs.html and its reference, rendered at 200 by 60 with the before build and the
+# after build (servoshell --headless --window-size 200x60 --exit --output), compared with compare-pages.py.
+#
+# test, before   vs reference, before : 0 of 12000 pixels differ; largest difference in a channel: 0
+# test, after    vs reference, after  : 159 of 12000 pixels differ; largest difference in a channel: 230
+# reference, before vs reference, after : 129 of 12000 pixels differ; largest difference in a channel: 230
+# test, before   vs test, after       : 30 of 12000 pixels differ; largest difference in a channel: 191
+# Ink on every page: 140 pixel-equivalents, colour fringing 0.
+#
+# Ink of each pixel column of the first 55 columns (green channel, 255 minus the value, summed over the rows and divided by 10, read from the PNG files). A glyph is a run
+# of non-zero columns. Test, after: the first i starts at column 8, the reference's at column 9; the s at 25, the
+# reference's at 26; the second l at 44, the reference's at 45; the e at 48, the reference's at 49.
+test, before   :   0   0   0   0   0   0   0   0   0  18 112 156  14  21 145 176  13  21 145 176  13  18 112 156  14  14  98  67  63  86  74   0  18 112 156  14  21 145 196  41  40  59 133  36  21 145 176  13  18 121  89  56  53  89  71
+ref, before    :   0   0   0   0   0   0   0   0   0  18 112 156  14  21 145 176  13  21 145 176  13  18 112 156  14  14  98  67  63  86  74   0  18 112 156  14  21 145 196  41  40  59 133  36  21 145 176  13  18 121  89  56  53  89  71
+test, after    :   0   0   0   0   0   0   0   0  18 112 156  14   0  21 145 176  13  21 145 176  13  18 112 156  14  14  98  67  63  86  74   0  18 112 156  14  21 145 196  41  40  59 133  36  21 145 176  13  18 121  89  56  53  89  71
+ref, after     :   0   0   0   0   0   0   0   0   0  18 112 156  14  21 145 176  13  21 145 176  13  18 112 156  14   0  14  98  67  63  86  74  18 112 156  14  21 145 196  41  40  59 133  36   0  21 145 176  13  18 121  89  56  53  89  71

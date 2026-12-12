@@ -20,39 +20,37 @@ use boa_engine::object::JsObject;
 
 use super::context::JSContext;
 use super::jsapi::JSObject;
-use super::object::{object_box, object_from_raw, object_to_raw};
+use super::object::{object_from_raw, object_to_raw};
 
-/// The pointer for `object`, in the realm that `cx` is in.
+/// The pointer for `object`.
 ///
 /// As for every function of SpiderMonkey that returns an object that is not rooted yet, the
 /// pointer keeps nothing alive: the caller roots it (a `rooted!` slot, a `Heap`) before anything
-/// can collect, and keeps `object` until then. Asking twice for one object gives one pointer
-/// while something holds it.
-pub fn object_to_pointer(cx: &mut JSContext, object: &JsObject) -> *mut JSObject {
-    let realm = cx.state().ctx.realm().clone();
-    object_to_raw(&object_box(object, &realm))
+/// can collect, and keeps `object` until then. Asking twice for one object gives one pointer,
+/// for as long as the object lives: the pointer is the object's own address.
+pub fn object_to_pointer(_cx: &mut JSContext, object: &JsObject) -> *mut JSObject {
+    object_to_raw(object)
 }
 
 /// The same as [`object_to_pointer`], for a native function of Boa, which has Boa's own
 /// context and no `JSContext` (the one behind it is borrowed by the call that is running the
-/// script). The realm is the context's current one.
+/// script).
 ///
 /// Script that registers a function with a DOM object (`addEventListener`) reaches the object's
 /// `Heap` through a native function, so this is the step that the native function takes.
-pub fn object_to_pointer_in(context: &mut Context, object: &JsObject) -> *mut JSObject {
-    let realm = context.realm().clone();
-    object_to_raw(&object_box(object, &realm))
+pub fn object_to_pointer_in(_context: &mut Context, object: &JsObject) -> *mut JSObject {
+    object_to_raw(object)
 }
 
 /// The object of the engine that `pointer` points at.
 ///
 /// # Safety
-/// `pointer` must point at a live object that this crate made (`object_to_pointer`, a function
-/// of `wrappers2` that returns an object, or a wrapper of `js::dom`), and something must keep
-/// the object alive (a root, a `Heap`) until this call returns.
+/// `pointer` must point at a live object (`object_to_pointer`, a function of `wrappers2` that
+/// returns an object, or a wrapper of `js::dom`), and something must keep the object alive (a
+/// root, a `Heap`) until this call returns.
 pub unsafe fn pointer_to_object(pointer: NonNull<JSObject>) -> JsObject {
     // SAFETY: as for the caller.
-    unsafe { object_from_raw(pointer) }.obj.clone()
+    unsafe { object_from_raw(pointer) }
 }
 
 /// Boa's own context, behind a `JSContext`.
