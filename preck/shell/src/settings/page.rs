@@ -1243,8 +1243,8 @@ impl Page {
     }
 }
 
-/// an address that starts with a scheme and has a path after the name, gives `example.org`.
-/// `https://www.example.org/a`, gives `example.org`.
+/// Reads a site name or an address as the name of its site (rule EP5): `example.org`, or an
+/// address that starts with a scheme and has a path after the name, gives `example.org`.
 pub fn site_name(text: &str) -> Option<String> {
     let text = text.trim();
     if text.is_empty() || text.chars().any(char::is_whitespace) {
