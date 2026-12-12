@@ -1,0 +1,54 @@
+An empty page under --sandbox on Windows, the two earlier runs of the engine for issue #270.
+Extracts of the logs of the jobs "The engine under --sandbox (as it is)", cut out with a script that is not kept.
+Each ran `servoshell --headless --multiprocess --sandbox --exit about:blank` ten times, as the runner's
+administrator, and printed the first 40 lines of servoshell's log of each run. Of the first run, the lines of
+the one run that did not end with exit code 0 are here as they were printed: the step cut the log off in the
+middle of the stack. -1073740791 is 0xC0000409.
+
+== run https://github.com/Preckster/project-sisu/actions/runs/48891198107, commit 6e4679b0e3302757f80e0298ab47d894a3e82f34
+engine-log|run 7|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread router-proxy, at C:\Users\runneradmin\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627)
+engine-log|run 7|   0: backtrace::backtrace::win64::trace
+engine-log|run 7|             at C:\Users\runneradmin\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\backtrace-0.3.76\src\backtrace\win64.rs:85
+engine-log|run 7|      backtrace::backtrace::trace_unsynchronized<servoshell::backtrace::impl$0::fmt::closure_env$1>
+engine-log|run 7|             at C:\Users\runneradmin\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\backtrace-0.3.76\src\backtrace\mod.rs:66
+engine-log|run 7|   1: servoshell::backtrace::impl$0::fmt
+engine-log|run 7|             at D:\a\project-sisu\project-sisu\ports\servoshell\backtrace.rs:66
+engine-log|run 7|   2: core::fmt::write
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\core\src\fmt\mod.rs:0
+engine-log|run 7|   3: core::io::write::default_write_fmt<std::io::stdio::StderrLock>
+engine-log|run 7|             at C:\Users\runneradmin\.rustup\toolchains\1.99.1-x86_64-pc-windows-msvc\lib\rustlib\src\rust\library\core\src\io\write.rs:402
+engine-log|run 7|   4: core::io::write::Write::write_fmt<std::io::stdio::StderrLock>
+engine-log|run 7|             at C:\Users\runneradmin\.rustup\toolchains\1.99.1-x86_64-pc-windows-msvc\lib\rustlib\src\rust\library\core\src\io\write.rs:335
+engine-log|run 7|   5: servoshell::backtrace::print
+engine-log|run 7|             at D:\a\project-sisu\project-sisu\ports\servoshell\backtrace.rs:18
+engine-log|run 7|   6: servoshell::panic_hook::panic_hook
+engine-log|run 7|             at D:\a\project-sisu\project-sisu\ports\servoshell\panic_hook.rs:40
+engine-log|run 7|   7: core::ops::function::Fn::call<void (*)(ref$<std::panic::PanicHookInfo>),tuple$<ref$<std::panic::PanicHookInfo> > >
+engine-log|run 7|             at C:\Users\runneradmin\.rustup\toolchains\1.99.1-x86_64-pc-windows-msvc\lib\rustlib\src\rust\library\core\src\ops\function.rs:79
+engine-log|run 7|   8: std::panicking::panic_with_hook
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\panicking.rs:823
+engine-log|run 7|   9: std::panicking::panic_handler::closure$0
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\panicking.rs:688
+engine-log|run 7|  10: std::sys::backtrace::__rust_end_short_backtrace<std::panicking::panic_handler::closure_env$0,never$>
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\sys\backtrace.rs:182
+engine-log|run 7|  11: std::panicking::panic_handler
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\panicking.rs:679
+engine-log|run 7|  12: core::panicking::panic_fmt
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\core\src\panicking.rs:80
+engine-log|run 7|  13: core::panicking::panic_display
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\core\src\panicking.rs:259
+engine-log|run 7|      core::option::expect_failed
+engine-log|run 7|             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\core\src\option.rs:2257
+engine-log|run 7|  14: core::option::Option::expect<tuple$<usize,ref$<ipc_channel::platform::windows::MessageReader> > >
+engine-log|run 7|             at C:\Users\runneradmin\.rustup\toolchains\1.99.1-x86_64-pc-windows-msvc\lib\rustlib\src\rust\library\core\src\option.rs:969
+engine-log|run 7|  15: ipc_channel::platform::windows::OsIpcReceiverSet::fetch_iocp_result
+engine-log|run 7|             at C:\Users\runneradmin\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1627
+engine-log|run 7|  16: ipc_channel::platform::windows::impl$25::drop
+engine-log|run 7|             at C:\Users\runneradmin\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\ddc6922\src\platform\windows\mod.rs:1504
+engine-log|run 7|  17: core::ptr::drop_glue<ipc_channel::platform::windows::OsIpcReceiverSet>
+engine|as it is|administrator|an empty page, 10 times|exit codes: 0 0 0 0 0 0 -1073740791 0 0 0
+engine|as it is|administrator|lines about a receiver that the set does not know, in 10 runs|4
+
+== run https://github.com/Preckster/project-sisu/actions/runs/48894590871, commit b568780b44b
+engine|as it is|administrator|an empty page, 10 times|exit codes: 0 0 0 0 0 0 0 0 0 0
+engine|as it is|administrator|lines about a receiver that the set does not know, in 10 runs|4

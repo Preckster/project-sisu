@@ -9,8 +9,10 @@
 //!
 //! **Nothing here is a security boundary yet, and nothing here has been audited.** The pieces
 //! exist so that each can be tried on a child, alone and together, and so that the work that a
-//! real lockdown still needs can be found by running the engine under them. `--sandbox` does not
-//! use them unless the environment variable [`WindowsLockdown::VARIABLE`] says which.
+//! real lockdown still needs can be found by running the engine under them. `--sandbox` uses
+//! the ones that today's engine runs under ([`WindowsLockdown::TURNED_ON`], issue #270), which
+//! are not the ones that the design proposes; the environment variable
+//! [`WindowsLockdown::VARIABLE`] names others.
 //!
 //! A [`WindowsLockdown`] is one token and any of the other pieces:
 //!
@@ -327,10 +329,29 @@ pub struct WindowsLockdown {
 impl WindowsLockdown {
     /// The environment variable that names the pieces: a token and any of the other pieces,
     /// with commas between them, as in `lockdown,job,policies,no-new-code`. servoshell reads it
-    /// when `--sandbox` is given; without it `--sandbox` is the test token of issue #91. The
-    /// first process passes it on to each child, so that the child knows what to find itself
-    /// under.
+    /// when `--sandbox` is given; without it `--sandbox` is the pieces of
+    /// [`TURNED_ON`](WindowsLockdown::TURNED_ON). The first process passes it on to each child,
+    /// so that the child knows what to find itself under.
     pub const VARIABLE: &'static str = "PRECK_WINDOWS_LOCKDOWN";
+
+    /// The pieces that are turned on (issue #270): what `--sandbox` puts on a content process
+    /// when the environment names nothing else. They are the ones that today's engine was run
+    /// under and passed its smoke test (`docs/design/process-lockdown-windows.md`, section
+    /// 5.7): the token at low integrity, a job of the child's own with its limits on the window
+    /// system, the general policies, the system's fonts only, no child processes and strict
+    /// handle checks.
+    ///
+    /// **This is not the lockdown that the design proposes, and it is no security boundary.**
+    /// A child under it can still read the user's files and registry and open the user's other
+    /// programs, as section 5.1 of that note shows for `low`. The restricted token, untrusted
+    /// integrity and the three policies that wait are the rest of that note's work list.
+    ///
+    /// The probe (`tests/windows_lockdown.rs`) starts a child as `--sandbox` does and requires
+    /// of each of these pieces what only that piece gives, so a name that is taken out of this
+    /// list fails there. `preck-headless smoke --sandbox` has its own copy of the list, and
+    /// reads from outside what Windows says of servoshell's content processes.
+    pub const TURNED_ON: &'static str =
+        "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
 
     /// The lockdown that `description` names: the names of pieces with commas between them, in
     /// any order. At most one may be a token; with none it is `low`. A name that is not a
@@ -711,12 +732,18 @@ impl Lockdown for WindowsLockdown {
 }
 
 /// What `--sandbox` gets on Windows: the pieces that the environment names, or, with the
-/// variable unset, the test token of issue #91 as before. A value that cannot be read gives a
-/// lockdown that refuses every start with the reason, so that a mistyped name cannot end in a
-/// child that is confined less than was asked for.
+/// variable unset, the pieces that are turned on ([`WindowsLockdown::TURNED_ON`]; until issue
+/// #270 it was the test token of issue #91). A value that cannot be read gives a lockdown that
+/// refuses every start with the reason, so that a mistyped name cannot end in a child that is
+/// confined less than was asked for.
 pub(crate) fn for_this_process() -> Arc<dyn Lockdown> {
     match WindowsLockdown::from_environment() {
-        None => Arc::new(WindowsTestToken),
+        None => match WindowsLockdown::from_description(WindowsLockdown::TURNED_ON) {
+            Ok(lockdown) => Arc::new(lockdown),
+            Err(error) => Arc::new(Unusable(format!(
+                "the pieces that are turned on cannot be used: {error}"
+            ))),
+        },
         Some(Ok(lockdown)) => Arc::new(lockdown),
         Some(Err(error)) => Arc::new(Unusable(format!(
             "the environment variable {} cannot be used: {error}",
@@ -1512,6 +1539,14 @@ mod tests {
         // No token is the low one, and the order of the names is the crate's.
         let lockdown = WindowsLockdown::from_description("policies, job").unwrap();
         assert_eq!(lockdown.description(), "low,job,policies");
+    }
+
+    /// What `--sandbox` puts on a child is written as a description is, in the crate's order,
+    /// so that the child, which is told it through the environment, reads the same pieces.
+    #[test]
+    fn the_pieces_that_are_turned_on_are_a_description() {
+        let lockdown = WindowsLockdown::from_description(WindowsLockdown::TURNED_ON).unwrap();
+        assert_eq!(lockdown.description(), WindowsLockdown::TURNED_ON);
     }
 
     #[test]

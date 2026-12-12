@@ -1,0 +1,122 @@
+servoshell under --sandbox on Windows (issue #270), built as the Windows check builds it.
+Run https://github.com/Preckster/project-sisu/actions/runs/48894836805, the two jobs "The engine under --sandbox", commit bc23f517089c6669284e6b77f32c11237e128302.
+`as it is` is the code of the commit; `with system-fonts taken out` is the same with that one name taken
+out of the list of the pieces that are turned on in preck-process (and not out of the smoke test's own
+copy of the list). Lines that begin `engine|` are outcomes; lines that begin `engine-smoke|` are what
+`preck-headless smoke` printed, as the runner's administrator and as a user who is no administrator. Lines
+that begin `engine-log|` are the first lines of servoshell's log in a run of an empty page that did not end
+with exit code 0, 120 of each at most, without the empty ones. Numbers of processes are
+replaced by N.
+
+== as it is
+engine-smoke|administrator|ok    fetch.html
+engine-smoke|administrator|ok    hello.html
+engine-smoke|administrator|ok    layout.html
+engine-smoke|administrator|ok    text.html
+engine-smoke|administrator|ok    a page that cannot be loaded is reported as an error
+engine-smoke|administrator|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|administrator|        content processes before the kill: [5720, 8012]
+engine-smoke|administrator|        no content process left 0.2 s after servoshell was killed
+engine-smoke|administrator|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|administrator|        pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles
+engine-smoke|administrator|        integrity levels: servoshell 0x3000, content processes [0x1000, 0x1000]
+engine-smoke|administrator|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+engine-smoke|administrator|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+engine-smoke|administrator|ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|administrator|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|administrator|smoke: 9 passed, 0 failed
+engine|as it is|administrator|smoke --sandbox|exit code 0
+engine-smoke|other user, none|user: precksmoke; profile: C:\Users\U\Users\precksmoke\AppData\Local\Temp (there: True)
+engine-smoke|other user, none|Mandatory Label\Medium Mandatory Level Label            S-1-16-8192
+engine-smoke|other user, none|ok    fetch.html
+engine-smoke|other user, none|ok    hello.html
+engine-smoke|other user, none|ok    layout.html
+engine-smoke|other user, none|ok    text.html
+engine-smoke|other user, none|ok    a page that cannot be loaded is reported as an error
+engine-smoke|other user, none|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|other user, none|        content processes before the kill: [2912, 7352]
+engine-smoke|other user, none|        no content process left 0.2 s after servoshell was killed
+engine-smoke|other user, none|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|other user, none|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|other user, none|smoke: 8 passed, 0 failed
+engine|as it is|other user|smoke, option: none|exit code 0
+engine-smoke|other user, sandbox|user: precksmoke; profile: C:\Users\U\Users\precksmoke\AppData\Local\Temp (there: True)
+engine-smoke|other user, sandbox|Mandatory Label\Medium Mandatory Level Label            S-1-16-8192
+engine-smoke|other user, sandbox|ok    fetch.html
+engine-smoke|other user, sandbox|ok    hello.html
+engine-smoke|other user, sandbox|ok    layout.html
+engine-smoke|other user, sandbox|ok    text.html
+engine-smoke|other user, sandbox|ok    a page that cannot be loaded is reported as an error
+engine-smoke|other user, sandbox|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|other user, sandbox|        content processes before the kill: [988, 4216]
+engine-smoke|other user, sandbox|        no content process left 0.2 s after servoshell was killed
+engine-smoke|other user, sandbox|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|other user, sandbox|        pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles
+engine-smoke|other user, sandbox|        integrity levels: servoshell 0x2000, content processes [0x1000, 0x1000]
+engine-smoke|other user, sandbox|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+engine-smoke|other user, sandbox|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+engine-smoke|other user, sandbox|ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|other user, sandbox|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|other user, sandbox|smoke: 9 passed, 0 failed
+engine|as it is|other user|smoke, option: sandbox|exit code 0
+engine|as it is|administrator|an empty page, 30 times, option: sandbox|exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+engine|as it is|administrator|lines about a receiver that the set does not know, in those 30 runs, option: sandbox|5
+engine|as it is|administrator|an empty page, 30 times, option: none|exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+engine|as it is|administrator|lines about a receiver that the set does not know, in those 30 runs, option: none|7
+
+== with system-fonts taken out
+engine-smoke|administrator|ok    fetch.html
+engine-smoke|administrator|ok    hello.html
+engine-smoke|administrator|ok    layout.html
+engine-smoke|administrator|ok    text.html
+engine-smoke|administrator|ok    a page that cannot be loaded is reported as an error
+engine-smoke|administrator|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|administrator|        content processes before the kill: [7192, 2132]
+engine-smoke|administrator|        no content process left 0.3 s after servoshell was killed
+engine-smoke|administrator|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|administrator|        pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles
+engine-smoke|administrator|        integrity levels: servoshell 0x3000, content processes [0x1000, 0x1000]
+engine-smoke|administrator|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; no child processes; strict handle checks
+engine-smoke|administrator|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; no child processes; strict handle checks
+engine-smoke|administrator|FAIL  lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|administrator|        Windows does not report the policy "system fonts only" as on for content process N, and a piece of "low,job,job-ui,policies,system-fonts,no-child,strict-handles" turns it on
+engine-smoke|administrator|        Windows does not report the policy "system fonts only" as on for content process N, and a piece of "low,job,job-ui,policies,system-fonts,no-child,strict-handles" turns it on
+engine-smoke|administrator|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|administrator|smoke: 8 passed, 1 failed
+engine|with system-fonts taken out|administrator|smoke --sandbox|exit code 1
+engine-smoke|other user, none|user: precksmoke; profile: C:\Users\U\Users\precksmoke\AppData\Local\Temp (there: True)
+engine-smoke|other user, none|Mandatory Label\Medium Mandatory Level Label            S-1-16-8192
+engine-smoke|other user, none|ok    fetch.html
+engine-smoke|other user, none|ok    hello.html
+engine-smoke|other user, none|ok    layout.html
+engine-smoke|other user, none|ok    text.html
+engine-smoke|other user, none|ok    a page that cannot be loaded is reported as an error
+engine-smoke|other user, none|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|other user, none|        content processes before the kill: [1792, 6040]
+engine-smoke|other user, none|        no content process left 0.3 s after servoshell was killed
+engine-smoke|other user, none|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|other user, none|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|other user, none|smoke: 8 passed, 0 failed
+engine|with system-fonts taken out|other user|smoke, option: none|exit code 0
+engine-smoke|other user, sandbox|user: precksmoke; profile: C:\Users\U\Users\precksmoke\AppData\Local\Temp (there: True)
+engine-smoke|other user, sandbox|Mandatory Label\Medium Mandatory Level Label            S-1-16-8192
+engine-smoke|other user, sandbox|ok    fetch.html
+engine-smoke|other user, sandbox|ok    hello.html
+engine-smoke|other user, sandbox|ok    layout.html
+engine-smoke|other user, sandbox|ok    text.html
+engine-smoke|other user, sandbox|ok    a page that cannot be loaded is reported as an error
+engine-smoke|other user, sandbox|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|other user, sandbox|        content processes before the kill: [5772, 5280]
+engine-smoke|other user, sandbox|        no content process left 0.3 s after servoshell was killed
+engine-smoke|other user, sandbox|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|other user, sandbox|        pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles
+engine-smoke|other user, sandbox|        integrity levels: servoshell 0x2000, content processes [0x1000, 0x1000]
+engine-smoke|other user, sandbox|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; no child processes; strict handle checks
+engine-smoke|other user, sandbox|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; no child processes; strict handle checks
+engine-smoke|other user, sandbox|FAIL  lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|other user, sandbox|        Windows does not report the policy "system fonts only" as on for content process N, and a piece of "low,job,job-ui,policies,system-fonts,no-child,strict-handles" turns it on
+engine-smoke|other user, sandbox|        Windows does not report the policy "system fonts only" as on for content process N, and a piece of "low,job,job-ui,policies,system-fonts,no-child,strict-handles" turns it on
+engine-smoke|other user, sandbox|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|other user, sandbox|smoke: 8 passed, 1 failed
+engine|with system-fonts taken out|other user|smoke, option: sandbox|exit code 1
+

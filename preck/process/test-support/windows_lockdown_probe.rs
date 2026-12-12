@@ -48,6 +48,9 @@ pub struct Targets {
     pub file_of_the_user: String,
     /// A port of this computer on which the test listens.
     pub port: u16,
+    /// A copy of a library of Windows, in a folder of the user, that was given a low label
+    /// (issue #270): what a file has that a process at low integrity wrote.
+    pub library_with_a_low_label: String,
 }
 
 /// What the child is sent when the launcher starts it.

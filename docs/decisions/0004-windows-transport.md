@@ -84,7 +84,7 @@ On the other systems nothing changes: the token is still the name of a connectio
 
 ### The test token
 
-`WindowsTestToken` in `preck/process/src/windows.rs` is the `Lockdown` that the build has for Windows. **It is a test tool and not a security boundary.**
+`WindowsTestToken` in `preck/process/src/windows.rs` is the `Lockdown` that the build has for Windows. **It is a test tool and not a security boundary.** (Since issue #270 it is no longer what `--sandbox` uses: that is now pieces of the Windows lockdown of #96, whose `low` gives a child the same level with a token that is made low before the child exists ([process-lockdown-windows.md](../design/process-lockdown-windows.md#510-what---sandbox-is-since-270)). The test token is kept, with its tests, which are the tests of this transport; the rest of this section is as it was written.)
 
 - `prepare`, in the first process: the first process puts a label on itself (below), and the child is started suspended. A first process that itself runs at low integrity fails the start, because the token would mean nothing there.
 - `adopt`: the launcher lowers the integrity level of the child's token to low, reads it back, and only then lets the child's first thread run. The child never runs a single instruction under the first process's token.
