@@ -95,6 +95,63 @@ TIME_HERE = "a channel that the first process makes itself, in microseconds (the
 
 # What the engine was run under, in the order of its table.
 TURNED_ON = "(the pieces that are turned on)"
+# The sets of pieces of the engine's run that hold the token of the design.
+UNDER_THE_TOKEN = (
+    "lockdown",
+    "lockdown,untrusted",
+    "lockdown,untrusted,job,job-ui,policies,no-child,strict-handles",
+    "lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles",
+)
+# The lines of the smoke test that are kept.
+SMOKE_LINES = r"\|(smoke: |FAIL |ok  |\s+(could not|expected |run \d|pieces: |integrity levels: |policies that are on))"
+# How the log of a page with text under `lockdown` begins: the library of Windows for text was not loaded.
+NO_DWRITE = "assertion failed: !dwrite_dll.is_null() (thread Script#1, at "
+# What the smoke test says of a page that was not loaded in time.
+LATE = "Load timed out"
+# The line of item 11 of the work list.
+THE_LINE = "got notification for a receiver it doesn't know about"
+# What section 5.12 says of single broken versions: a part of the version's name, how many lines of the probe there
+# are under it (where the prose says how many), and what a line of them says.
+SAID_OF_BROKEN_VERSIONS: list[tuple[str, int | None, list[str]]] = [
+    (
+        "a child makes its channels itself",
+        None,
+        [
+            'launcher, under `low`, the answer is Some("2") and not "0"',
+            'launcher, under `--sandbox`, the answer is Some("2") and not "0"',
+            '(the first process is asked for it)|launcher, under `lockdown`, the answer is Some("refused (error 0x80070005)")',
+        ],
+    ),
+    (
+        "a child makes the channel for the data of a large message itself",
+        None,
+        [
+            'launcher, under `low`, the answer is Some("1") and not "0"',
+            'launcher, under `--sandbox`, the answer is Some("1") and not "0"',
+            'handles from the child to the first process|launcher, under `lockdown`, the answer is None and not "ok"',
+            'in all|launcher, under `lockdown`, the answer is None and not "0"',
+        ],
+    ),
+    (
+        "the child makes one channel more in step 2",
+        2,
+        [
+            'under `restricted` the answer is Some("made itself: 0, asked the first process for: 1")',
+            'under `lockdown, step 2 without the starting token` the answer is Some("made itself: 0, asked the first process for: 1")',
+        ],
+    ),
+    (
+        "the child makes the channel of step 2 itself",
+        2,
+        [
+            'under `restricted` the answer is Some("made itself: 0, asked the first process for: 1")',
+            'under `lockdown, step 2 without the starting token` the answer is Some("made itself: 0, asked the first process for: 1")',
+        ],
+    ),
+    ("does step 2 with the starting token still on its thread", 1, ["the thread's own token when step 2 was done"]),
+]
+# The three counts of an empty page.
+EMPTY_PAGES = ("an empty page, option: sandbox", "an empty page, option: none", "an empty page, under lockdown")
 
 Row = tuple[str, str, str, str, str]
 
@@ -224,17 +281,17 @@ def broken_file(log: str, run: str, commit: str) -> str:
 
 
 def engine_file(log: str, run: str, commit: str) -> str:
-    """The lines of the two jobs `engine`: how each run of servoshell ended, what the smoke test said, the lines of
-    servoshell's log that say why a run did not end with 0, and the count."""
+    """The lines of the two jobs `engine`: how each run of servoshell ended, what the smoke test said, what the step
+    kept of servoshell's log, and the count."""
     kept = ["== as it is"]
     for line in step_lines(log, "(as it is)", "The engine under"):
         line = line.rstrip()
         if line.startswith("engine|"):
             kept.append(line)
-        elif line.startswith("engine-smoke|") and re.search(r"\|(smoke: |FAIL |ok  )", line):
-            kept.append(plain(line))
-        elif line.startswith("engine-log|") and re.search(r"panicked at|0x8007|Failed to|ended with|exit code", line):
-            kept.append(re.sub(r"\(\d+\) panicked", "(N) panicked", plain(line))[:400])
+        elif line.startswith("engine-smoke|") and re.search(SMOKE_LINES, line):
+            kept.append(re.sub(r"/session/[0-9a-f-]+/", "/session/S/", plain(line)))
+        elif line.startswith("engine-log|") and not re.search(r"\|\s*\d+: <unknown>$", line):
+            kept.append(plain(line)[:400])
     kept += ["", "== counting"]
     for line in step_lines(log, "(counting)", "The channels that each"):
         line = line.rstrip()
@@ -249,10 +306,14 @@ def engine_file(log: str, run: str, commit: str) -> str:
         "(trial/channel_count.py); it differs from the commit in that and in nothing else.",
         "",
         "As it is: for each set of pieces, `servoshell --headless --multiprocess --sandbox --exit about:blank`, with",
-        "the pieces named in PRECK_WINDOWS_LOCKDOWN (not set for the first), and how each run ended; the lines of the",
-        "log of a run that say why it did not end with 0; and, where every run ended with 0, what",
-        "`preck-headless smoke --sandbox` said. Counting: for each content process, the requests that it had made when",
-        "it last asked for a channel, and what they come to. Numbers of processes are replaced by N.",
+        "the pieces named in PRECK_WINDOWS_LOCKDOWN (not set for the first), and how each run ended; where every run",
+        "ended with 0, what `preck-headless smoke --sandbox` said; and, under the pieces that are turned on and under",
+        "`lockdown`, the same with a page with text from a file in place of the empty page. Of servoshell's log the",
+        "step kept the first 5 lines of a run of an empty page that ended with 0, the first 120 of one that did not,",
+        "and the first 60 of a run of a page with text, before which it says how many lines the log had. The lines",
+        "of a stack that hold no name (`N: <unknown>`) are left out here. Counting: for each content process, the",
+        "requests that it had made when it last asked for a channel, and what they come to; the last two are under",
+        "the token `lockdown`. Numbers of processes are replaced by N, and those of sessions by S.",
         "",
     ]
     return "\n".join(head + kept) + "\n"
@@ -269,13 +330,38 @@ def times(rows: list[Row], who: str) -> tuple[list[int], int | None]:
 
 
 def engine_rows(engine: str) -> dict[tuple[str, str], str]:
-    """What the job `as it is` says of each set of pieces: how the runs of an empty page ended, and the smoke test."""
+    """What the job `as it is` says of each set of pieces: how the runs of an empty page and of a page with text
+    ended, and how the smoke test ended."""
     said = {}
-    for line in engine.splitlines():
+    for line in engine.split("== counting")[0].splitlines():
         parts = line.split("|")
-        if len(parts) == 4 and parts[0] == "engine" and parts[1] != "counting":
-            said[(parts[1], "the smoke test" if parts[2] == "the smoke test" else "an empty page")] = parts[3]
+        if len(parts) == 4 and parts[0] == "engine":
+            said[(parts[1], parts[2].split(",")[0])] = parts[3]
     return said
+
+
+def smoke_said(engine: str) -> dict[str, str]:
+    """What the smoke test of the job `as it is` came to under each set of pieces."""
+    said = {}
+    for line in engine.split("== counting")[0].splitlines():
+        parts = line.split("|", 2)
+        if parts[0] == "engine-smoke" and len(parts) == 3 and parts[2].startswith("smoke: "):
+            said[parts[1]] = parts[2].removeprefix("smoke: ")
+    return said
+
+
+def log_lines(engine: str, what: str) -> dict[str, list[str]]:
+    """The lines that the step kept of servoshell's log, for each run of `what` (pieces, then the run)."""
+    lines: dict[str, list[str]] = {}
+    for line in engine.split("== counting")[0].splitlines():
+        parts = line.split("|", 3)
+        if parts[0] == "engine-log" and len(parts) == 4 and parts[1] == what:
+            lines.setdefault(parts[2], []).append(parts[3])
+    return lines
+
+
+def codes_of(said: str) -> list[str]:
+    return said.removeprefix("exit codes: ").split(" ") if said.startswith("exit codes: ") else []
 
 
 def count_rows(engine: str) -> list[tuple[str, dict[str, str]]]:
@@ -283,11 +369,12 @@ def count_rows(engine: str) -> list[tuple[str, dict[str, str]]]:
     rows = []
     for line in engine.splitlines():
         parts = line.split("|")
-        if parts[0] != "engine-count-summary" or len(parts) != 5:
+        if parts[0] != "engine-count-summary" or len(parts) not in (3, 5):
             continue
-        numbers = dict(re.findall(r"(least|median|most|together): ([\d.]+)", parts[4]))
-        numbers["content processes"] = parts[2].removeprefix("content processes: ")
-        numbers["first processes"] = parts[3].removeprefix("first processes: ")
+        numbers = {"content processes": parts[2].removeprefix("content processes: ")}
+        if len(parts) == 5:
+            numbers.update(re.findall(r"(least|median|most|together): ([\d.]+)", parts[4]))
+            numbers["first processes"] = parts[3].removeprefix("first processes: ")
         rows.append((parts[1], numbers))
     return rows
 
@@ -334,18 +421,106 @@ def problems_with(rows: list[Row], unmet: list[str], broken: str, engine: str) -
         if versions and versions[0][1] not in ("as it is", "restored"):
             problems.append(f"the first row of `{kind}` is not the code as it is")
 
-    # The engine: under the pieces that are turned on every run of an empty page ended with 0 and the smoke test
-    # passed; and the count has the smoke test in it, with and without --sandbox.
+    # What the prose says of single broken versions: the lines of the probe under each.
+    lines_under: dict[str, list[str]] = {}
+    version = ""
+    for line in broken.splitlines():
+        if line.startswith("===== "):
+            version = line.removeprefix("===== ")
+        elif line.startswith("probe-requirement|"):
+            lines_under.setdefault(version, []).append(line.strip())
+    for part_of_version, count, texts in SAID_OF_BROKEN_VERSIONS:
+        found = [lines for version, lines in lines_under.items() if part_of_version in version]
+        if len(found) != 1 or (count is not None and len(found[0]) != count):
+            problems.append(f"the probe's lines under the broken version {part_of_version!r}: {found}"[:300])
+            continue
+        for text in texts:
+            if not any(text in line for line in found[0]):
+                problems.append(f"under the broken version {part_of_version!r} no line says: {text}")
+
+    # As the other user one child fewer says what a channel cost: the one under `low,no-win32k`.
+    timed = {
+        who: [row[2] for row in rows if row[:2] == (who, "time") and row[3] == TIME_OF_A_CHILD and row[2]]
+        for who in STEPS
+    }
+    missing = list(timed["administrator"])
+    for description in timed["other user"]:
+        if description in missing:
+            missing.remove(description)
+    if missing != ["low,no-win32k"]:
+        problems.append(f"the children that said what a channel cost as the administrator only: {missing}")
+    # What a channel costs: more for a child than for the first process, and under a millisecond for every child.
+    dearest = 0
+    for who in STEPS:
+        of_children, here = times(rows, who)
+        if of_children and here is not None:
+            dearest = max(dearest, *of_children)
+            if min(of_children) <= here or max(of_children) >= 1000:
+                problems.append(f"{who}: a channel cost a child {min(of_children)} to {max(of_children)}, and {here}")
+
+    # The engine.
     said = engine_rows(engine)
-    pages = said.get((TURNED_ON, "an empty page"), "")
-    if not re.fullmatch(r"exit codes:( 0)+", pages):
-        problems.append(f"the engine under the pieces that are turned on: an empty page: {pages!r}")
-    if said.get((TURNED_ON, "the smoke test")) != "exit code 0":
-        problems.append(f"the engine under the pieces that are turned on: {said.get((TURNED_ON, 'the smoke test'))!r}")
+    smoke = smoke_said(engine)
+
+    def all_ended_with(pieces: str, what: str, code: str) -> None:
+        codes = codes_of(said.get((pieces, what), ""))
+        if not codes or set(codes) != {code}:
+            problems.append(f"the engine under {pieces}: {what}: {said.get((pieces, what))!r}, not all {code}")
+
+    # Under the pieces that are turned on, and under two tokens that are not the design's, everything passes.
+    for pieces in (TURNED_ON, "low,untrusted", "restricted"):
+        all_ended_with(pieces, "an empty page", "0")
+        if said.get((pieces, "the smoke test")) != "exit code 0" or not smoke.get(pieces, "").endswith(" 0 failed"):
+            problems.append(f"the engine under {pieces}: the smoke test: {smoke.get(pieces)!r}")
+    all_ended_with(TURNED_ON, "a page with text", "0")
+    # Under the token of the design an empty page opens, and no check of the smoke test passes.
+    for pieces in UNDER_THE_TOKEN:
+        all_ended_with(pieces, "an empty page", "0")
+        if not smoke.get(pieces, "").startswith("0 passed, "):
+            problems.append(f"the engine under {pieces}: the smoke test: {smoke.get(pieces)!r}")
+    # A page with text under `lockdown`: exit code 1, and the log begins with the library that was not loaded.
+    all_ended_with("lockdown", "a page with text", "1")
+    logs = log_lines(engine, "lockdown, a page with text")
+    for run, lines in logs.items():
+        if len(lines) < 2 or not lines[0].startswith("lines in the log: ") or not lines[1].startswith(NO_DWRITE):
+            problems.append(f"a page with text under lockdown, {run}: the log begins {lines[:2]!r}")
+    if len(logs) != 3 or {lines[0] for lines in logs.values()} != {"lines in the log: 168"}:
+        problems.append(f"a page with text under lockdown: the logs are {[lines[:1] for lines in logs.values()]}")
+    # The same page under the pieces that are turned on left nothing in the log.
+    logs = log_lines(engine, f"{TURNED_ON}, a page with text")
+    if len(logs) != 3 or {tuple(lines) for lines in logs.values()} != {("lines in the log: 0",)}:
+        problems.append(f"a page with text under the pieces that are turned on: the logs are {logs}")
+    # Under the token every check of the smoke test says that the page was not loaded in time.
+    for pieces in UNDER_THE_TOKEN:
+        late = sum(1 for line in engine.splitlines() if line.startswith(f"engine-smoke|{pieces}|") and LATE in line)
+        if late != 9:
+            problems.append(f"the smoke test under {pieces}: {late} lines say {LATE!r}")
+    # The line about a receiver came with the token of the design and without it.
+    with_the_line = {
+        pieces: sum(1 for lines in log_lines(engine, pieces).values() if any(THE_LINE in line for line in lines))
+        for pieces in (TURNED_ON, *UNDER_THE_TOKEN)
+    }
+    if not with_the_line[TURNED_ON] or not any(with_the_line[pieces] for pieces in UNDER_THE_TOKEN):
+        problems.append(f"the line about a receiver came: {with_the_line}")
+
+    # The count: an empty page is the same number of channels with --sandbox, without it and under `lockdown`; the
+    # smoke test has content processes with and without --sandbox; a page with text under `lockdown` asked for some.
     counted = dict(count_rows(engine))
-    for name in ("the smoke test, option: sandbox", "the smoke test, option: none"):
-        if int(counted.get(name, {}).get("content processes", "0")) < 1:
+    empty = [counted.get(name, {}) for name in EMPTY_PAGES]
+    numbers = {(row.get("least"), row.get("most")) for row in empty}
+    if len(numbers) != 1 or None in next(iter(numbers)) or len({*next(iter(numbers))}) != 1:
+        problems.append(f"the count of an empty page differs: {empty}")
+    for name in ("the smoke test, option: sandbox", "the smoke test, option: none", "a page with text, under lockdown"):
+        if int(counted.get(name, {}).get("content processes", "0")) < 1 or "least" not in counted.get(name, {}):
             problems.append(f"the count has no content process of: {name}")
+    text = counted.get("a page with text, under lockdown", {})
+    if not int(text.get("most", "0")) < int(empty[0].get("least", "0")):
+        problems.append(f"a page with text under lockdown asked for {text}, an empty page for {empty[0]}")
+    # The most channels of one content process, at the most that a channel cost a child of the probe: under a
+    # hundredth of a second.
+    most = max((int(row.get("most", "0")) for row in counted.values()), default=0)
+    if not 0 < most * dearest < 10_000:
+        problems.append(f"{most} channels at {dearest} microseconds are not under a hundredth of a second")
     return problems
 
 
@@ -402,36 +577,42 @@ def table_of_count(engine: str) -> list[str]:
         "an empty page, option: none": "an empty page, three times, without it",
         "the smoke test, option: sandbox": "`preck-headless smoke --sandbox`",
         "the smoke test, option: none": "`preck-headless smoke`",
+        "an empty page, under lockdown": "an empty page, three times, with `--sandbox` under the token `lockdown`",
+        "a page with text, under lockdown": "a page with text, three times, with `--sandbox` under the token `lockdown`",
     }
     for name, numbers in count_rows(engine):
         out.append(
-            f"| {names.get(name, name)} | {numbers['content processes']} | {numbers.get('least', '')},"
+            f"| {names[name]} | {numbers['content processes']} | {numbers.get('least', '')},"
             f" {numbers.get('median', '')}, {numbers.get('most', '')} | {numbers.get('together', '')} |"
         )
     return out
 
 
+def ended(said: str | None) -> str:
+    """How the runs of a page ended, in words."""
+    codes = codes_of(said or "")
+    if not codes:
+        return "not run"
+    return ", ".join(f"exit code {code}, {codes.count(code)} times of {len(codes)}" for code in sorted(set(codes)))
+
+
 def table_of_engine(engine: str) -> list[str]:
     said = engine_rows(engine)
-    out = ["| The pieces | An empty page | The smoke test |", "| --- | --- | --- |"]
-    smoke = {}
-    for line in engine.splitlines():
-        parts = line.split("|", 2)
-        if parts[0] == "engine-smoke" and len(parts) == 3 and parts[2].startswith("smoke: "):
-            smoke[parts[1]] = parts[2].removeprefix("smoke: ")
+    smoke = smoke_said(engine)
+    out = [
+        "| The pieces | An empty page | Of those runs, with the line about a receiver | The smoke test"
+        " | A page with text |",
+        "| --- | --- | --- | --- | --- |",
+    ]
     for pieces in dict.fromkeys(pieces for pieces, _ in said):
-        codes = said.get((pieces, "an empty page"), "").removeprefix("exit codes: ").split(" ")
-        if set(codes) == {"0"}:
-            pages = f"exit code 0, {len(codes)} times of {len(codes)}"
-        else:
-            pages = ", ".join(
-                f"exit code {code}, {codes.count(code)} times of {len(codes)}" for code in sorted(set(codes))
-            )
-        test = said.get((pieces, "the smoke test"), "not run")
-        if pieces in smoke:
-            test = smoke[pieces]
+        with_the_line = sum(
+            1 for lines in log_lines(engine, pieces).values() if any(THE_LINE in line for line in lines)
+        )
         name = "the pieces that are turned on (the variable not set)" if pieces == TURNED_ON else f"`{pieces}`"
-        out.append(f"| {name} | {pages} | {test} |")
+        out.append(
+            f"| {name} | {ended(said.get((pieces, 'an empty page')))} | {with_the_line}"
+            f" | {smoke.get(pieces, 'not run')} | {ended(said.get((pieces, 'a page with text')))} |"
+        )
     return out
 
 

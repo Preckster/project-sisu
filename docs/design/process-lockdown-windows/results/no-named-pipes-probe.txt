@@ -1,0 +1,272 @@
+The probe of the Windows lockdown: the channels of a child that the launcher starts (issue #272).
+Run https://github.com/Preckster/project-sisu/actions/runs/48935272682, job "The probe, as two users", commit 06db31db85b7752b08d2bc943634e6ccb76b5479.
+Answers kept: 131 as the runner's administrator, 130 as a user who is no administrator.
+
+One answer to a line: who ran the probe | how the child was started | the pieces | what was asked or tried |
+the answer. Of each child of the first table of section 5.12, and of the child under lockdown that did step
+2 of the start without the starting token: what the table shows of the child that the launcher started, and
+whether the same child, started alone, could make a channel by itself. Where the second field is `time`, the
+answer is what a channel cost, in microseconds; it differs from run to run. The log of the run has every
+answer of every description.
+
+administrator|alone|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|time|low|a channel that the child asks the first process for, in microseconds (the mean of 100)|69
+administrator|launcher|low|the launcher starts the child|yes
+administrator|launcher|low|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|low|make a channel (the first process is asked for it)|works
+administrator|launcher|low|make a pipe with a name|works
+administrator|launcher|low|handles from the child to the first process|ok
+administrator|launcher|low|the child hears on a channel that it made|ok
+administrator|launcher|low|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|low|channels that the child asked the first process for, in all|3
+administrator|alone|restricted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|restricted|a channel that the child asks the first process for, in microseconds (the mean of 100)|79
+administrator|launcher|restricted|the launcher starts the child|yes
+administrator|launcher|restricted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|restricted|make a channel (the first process is asked for it)|works
+administrator|launcher|restricted|make a pipe with a name|works
+administrator|launcher|restricted|handles from the child to the first process|ok
+administrator|launcher|restricted|the child hears on a channel that it made|ok
+administrator|launcher|restricted|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|restricted|channels that the child asked the first process for, in all|3
+administrator|alone|restricted,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|restricted,untrusted|a channel that the child asks the first process for, in microseconds (the mean of 100)|77
+administrator|launcher|restricted,untrusted|the launcher starts the child|yes
+administrator|launcher|restricted,untrusted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|restricted,untrusted|make a channel (the first process is asked for it)|works
+administrator|launcher|restricted,untrusted|make a pipe with a name|refused (error 5)
+administrator|launcher|restricted,untrusted|handles from the child to the first process|ok
+administrator|launcher|restricted,untrusted|the child hears on a channel that it made|ok
+administrator|launcher|restricted,untrusted|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|restricted,untrusted|channels that the child asked the first process for, in all|3
+administrator|alone|lockdown|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|lockdown|a channel that the child asks the first process for, in microseconds (the mean of 100)|88
+administrator|launcher|lockdown|the launcher starts the child|yes
+administrator|launcher|lockdown|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|lockdown|make a channel (the first process is asked for it)|works
+administrator|launcher|lockdown|make a pipe with a name|refused (error 5)
+administrator|launcher|lockdown|handles from the child to the first process|ok
+administrator|launcher|lockdown|the child hears on a channel that it made|ok
+administrator|launcher|lockdown|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|lockdown|channels that the child asked the first process for, in all|3
+administrator|alone|lockdown,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|lockdown,untrusted|a channel that the child asks the first process for, in microseconds (the mean of 100)|77
+administrator|launcher|lockdown,untrusted|the launcher starts the child|yes
+administrator|launcher|lockdown,untrusted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|lockdown,untrusted|make a channel (the first process is asked for it)|works
+administrator|launcher|lockdown,untrusted|make a pipe with a name|refused (error 5)
+administrator|launcher|lockdown,untrusted|handles from the child to the first process|ok
+administrator|launcher|lockdown,untrusted|the child hears on a channel that it made|ok
+administrator|launcher|lockdown,untrusted|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|lockdown,untrusted|channels that the child asked the first process for, in all|3
+administrator|alone|appcontainer,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|appcontainer,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|88
+administrator|launcher|appcontainer,profile|the launcher starts the child|yes
+administrator|launcher|appcontainer,profile|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|appcontainer,profile|make a channel (the first process is asked for it)|works
+administrator|launcher|appcontainer,profile|make a pipe with a name|refused (error 5)
+administrator|launcher|appcontainer,profile|handles from the child to the first process|ok
+administrator|launcher|appcontainer,profile|the child hears on a channel that it made|ok
+administrator|launcher|appcontainer,profile|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|appcontainer,profile|channels that the child asked the first process for, in all|3
+administrator|time|appcontainer,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|87
+administrator|alone|lpac,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|lpac,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|88
+administrator|launcher|lpac,profile|the launcher starts the child|yes
+administrator|launcher|lpac,profile|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|lpac,profile|make a channel (the first process is asked for it)|works
+administrator|launcher|lpac,profile|make a pipe with a name|refused (error 5)
+administrator|launcher|lpac,profile|handles from the child to the first process|ok
+administrator|launcher|lpac,profile|the child hears on a channel that it made|ok
+administrator|launcher|lpac,profile|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|lpac,profile|channels that the child asked the first process for, in all|3
+administrator|time|lpac,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|78
+administrator|alone|low,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|low,untrusted|a channel that the child asks the first process for, in microseconds (the mean of 100)|74
+administrator|launcher|low,untrusted|the launcher starts the child|yes
+administrator|launcher|low,untrusted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|low,untrusted|make a channel (the first process is asked for it)|works
+administrator|launcher|low,untrusted|make a pipe with a name|refused (error 5)
+administrator|launcher|low,untrusted|handles from the child to the first process|ok
+administrator|launcher|low,untrusted|the child hears on a channel that it made|ok
+administrator|launcher|low,untrusted|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|low,untrusted|channels that the child asked the first process for, in all|3
+administrator|time|low,job|a channel that the child asks the first process for, in microseconds (the mean of 100)|79
+administrator|time|low,job,job-ui|a channel that the child asks the first process for, in microseconds (the mean of 100)|74
+administrator|time|low,policies|a channel that the child asks the first process for, in microseconds (the mean of 100)|64
+administrator|time|low,no-new-code|a channel that the child asks the first process for, in microseconds (the mean of 100)|64
+administrator|time|low,no-win32k|a channel that the child asks the first process for, in microseconds (the mean of 100)|80
+administrator|time|low,microsoft-only|a channel that the child asks the first process for, in microseconds (the mean of 100)|66
+administrator|time|low,system-fonts|a channel that the child asks the first process for, in microseconds (the mean of 100)|75
+administrator|time|low,no-child|a channel that the child asks the first process for, in microseconds (the mean of 100)|75
+administrator|time|low,strict-handles|a channel that the child asks the first process for, in microseconds (the mean of 100)|73
+administrator|alone|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|a channel that the child asks the first process for, in microseconds (the mean of 100)|92
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|the launcher starts the child|yes
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|make a channel (the first process is asked for it)|works
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|make a pipe with a name|refused (error 5)
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|handles from the child to the first process|ok
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|the child hears on a channel that it made|ok
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|channels that the child asked the first process for, in all|3
+administrator|alone|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|time|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|a channel that the child asks the first process for, in microseconds (the mean of 100)|86
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|the launcher starts the child|yes
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|make a channel (the first process is asked for it)|works
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|make a pipe with a name|refused (error 5)
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|handles from the child to the first process|ok
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|the child hears on a channel that it made|ok
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|channels that the child asked the first process for, in all|3
+administrator|alone|--sandbox|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|time|--sandbox|a channel that the child asks the first process for, in microseconds (the mean of 100)|77
+administrator|launcher|--sandbox|the launcher starts the child|yes
+administrator|launcher|--sandbox|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|--sandbox|make a channel (the first process is asked for it)|works
+administrator|launcher|--sandbox|make a pipe with a name|works
+administrator|launcher|--sandbox|handles from the child to the first process|ok
+administrator|launcher|--sandbox|the child hears on a channel that it made|ok
+administrator|launcher|--sandbox|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|--sandbox|channels that the child asked the first process for, in all|3
+administrator|time||a channel that the first process makes itself, in microseconds (the mean of 100)|16
+administrator|time|lockdown, step 2 without the starting token|a channel that the child asks the first process for, in microseconds (the mean of 100)|81
+administrator|launcher|lockdown, step 2 without the starting token|the launcher starts the child|yes
+administrator|launcher|lockdown, step 2 without the starting token|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+administrator|launcher|lockdown, step 2 without the starting token|make a channel (the first process is asked for it)|works
+administrator|launcher|lockdown, step 2 without the starting token|make a pipe with a name|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|handles from the child to the first process|ok
+administrator|launcher|lockdown, step 2 without the starting token|the child hears on a channel that it made|ok
+administrator|launcher|lockdown, step 2 without the starting token|channels that the child made itself, each a pipe with a name, in all|0
+administrator|launcher|lockdown, step 2 without the starting token|channels that the child asked the first process for, in all|3
+other user|alone|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|time|low|a channel that the child asks the first process for, in microseconds (the mean of 100)|76
+other user|launcher|low|the launcher starts the child|yes
+other user|launcher|low|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|low|make a channel (the first process is asked for it)|works
+other user|launcher|low|make a pipe with a name|works
+other user|launcher|low|handles from the child to the first process|ok
+other user|launcher|low|the child hears on a channel that it made|ok
+other user|launcher|low|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|low|channels that the child asked the first process for, in all|3
+other user|alone|restricted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|restricted|a channel that the child asks the first process for, in microseconds (the mean of 100)|74
+other user|launcher|restricted|the launcher starts the child|yes
+other user|launcher|restricted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|restricted|make a channel (the first process is asked for it)|works
+other user|launcher|restricted|make a pipe with a name|works
+other user|launcher|restricted|handles from the child to the first process|ok
+other user|launcher|restricted|the child hears on a channel that it made|ok
+other user|launcher|restricted|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|restricted|channels that the child asked the first process for, in all|3
+other user|alone|restricted,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|restricted,untrusted|a channel that the child asks the first process for, in microseconds (the mean of 100)|92
+other user|launcher|restricted,untrusted|the launcher starts the child|yes
+other user|launcher|restricted,untrusted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|restricted,untrusted|make a channel (the first process is asked for it)|works
+other user|launcher|restricted,untrusted|make a pipe with a name|refused (error 5)
+other user|launcher|restricted,untrusted|handles from the child to the first process|ok
+other user|launcher|restricted,untrusted|the child hears on a channel that it made|ok
+other user|launcher|restricted,untrusted|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|restricted,untrusted|channels that the child asked the first process for, in all|3
+other user|alone|lockdown|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|lockdown|a channel that the child asks the first process for, in microseconds (the mean of 100)|72
+other user|launcher|lockdown|the launcher starts the child|yes
+other user|launcher|lockdown|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|lockdown|make a channel (the first process is asked for it)|works
+other user|launcher|lockdown|make a pipe with a name|refused (error 5)
+other user|launcher|lockdown|handles from the child to the first process|ok
+other user|launcher|lockdown|the child hears on a channel that it made|ok
+other user|launcher|lockdown|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|lockdown|channels that the child asked the first process for, in all|3
+other user|alone|lockdown,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|lockdown,untrusted|a channel that the child asks the first process for, in microseconds (the mean of 100)|91
+other user|launcher|lockdown,untrusted|the launcher starts the child|yes
+other user|launcher|lockdown,untrusted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|lockdown,untrusted|make a channel (the first process is asked for it)|works
+other user|launcher|lockdown,untrusted|make a pipe with a name|refused (error 5)
+other user|launcher|lockdown,untrusted|handles from the child to the first process|ok
+other user|launcher|lockdown,untrusted|the child hears on a channel that it made|ok
+other user|launcher|lockdown,untrusted|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|lockdown,untrusted|channels that the child asked the first process for, in all|3
+other user|alone|appcontainer,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|appcontainer,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|85
+other user|launcher|appcontainer,profile|the launcher starts the child|yes
+other user|launcher|appcontainer,profile|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|appcontainer,profile|make a channel (the first process is asked for it)|works
+other user|launcher|appcontainer,profile|make a pipe with a name|refused (error 5)
+other user|launcher|appcontainer,profile|handles from the child to the first process|ok
+other user|launcher|appcontainer,profile|the child hears on a channel that it made|ok
+other user|launcher|appcontainer,profile|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|appcontainer,profile|channels that the child asked the first process for, in all|3
+other user|time|appcontainer,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|85
+other user|alone|lpac,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|lpac,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|89
+other user|launcher|lpac,profile|the launcher starts the child|yes
+other user|launcher|lpac,profile|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|lpac,profile|make a channel (the first process is asked for it)|works
+other user|launcher|lpac,profile|make a pipe with a name|refused (error 5)
+other user|launcher|lpac,profile|handles from the child to the first process|ok
+other user|launcher|lpac,profile|the child hears on a channel that it made|ok
+other user|launcher|lpac,profile|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|lpac,profile|channels that the child asked the first process for, in all|3
+other user|time|lpac,profile|a channel that the child asks the first process for, in microseconds (the mean of 100)|67
+other user|alone|low,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|low,untrusted|a channel that the child asks the first process for, in microseconds (the mean of 100)|78
+other user|launcher|low,untrusted|the launcher starts the child|yes
+other user|launcher|low,untrusted|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|low,untrusted|make a channel (the first process is asked for it)|works
+other user|launcher|low,untrusted|make a pipe with a name|refused (error 5)
+other user|launcher|low,untrusted|handles from the child to the first process|ok
+other user|launcher|low,untrusted|the child hears on a channel that it made|ok
+other user|launcher|low,untrusted|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|low,untrusted|channels that the child asked the first process for, in all|3
+other user|time|low,job|a channel that the child asks the first process for, in microseconds (the mean of 100)|69
+other user|time|low,job,job-ui|a channel that the child asks the first process for, in microseconds (the mean of 100)|82
+other user|time|low,policies|a channel that the child asks the first process for, in microseconds (the mean of 100)|73
+other user|time|low,no-new-code|a channel that the child asks the first process for, in microseconds (the mean of 100)|67
+other user|time|low,microsoft-only|a channel that the child asks the first process for, in microseconds (the mean of 100)|77
+other user|time|low,system-fonts|a channel that the child asks the first process for, in microseconds (the mean of 100)|73
+other user|time|low,no-child|a channel that the child asks the first process for, in microseconds (the mean of 100)|82
+other user|time|low,strict-handles|a channel that the child asks the first process for, in microseconds (the mean of 100)|84
+other user|alone|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|a channel that the child asks the first process for, in microseconds (the mean of 100)|70
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|the launcher starts the child|yes
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|make a channel (the first process is asked for it)|works
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|make a pipe with a name|refused (error 5)
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|handles from the child to the first process|ok
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|the child hears on a channel that it made|ok
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|channels that the child asked the first process for, in all|3
+other user|alone|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|time|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|a channel that the child asks the first process for, in microseconds (the mean of 100)|93
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|the launcher starts the child|yes
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|make a channel (the first process is asked for it)|works
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|make a pipe with a name|refused (error 5)
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|handles from the child to the first process|ok
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|the child hears on a channel that it made|ok
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,strict-handles|channels that the child asked the first process for, in all|3
+other user|alone|--sandbox|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|time|--sandbox|a channel that the child asks the first process for, in microseconds (the mean of 100)|94
+other user|launcher|--sandbox|the launcher starts the child|yes
+other user|launcher|--sandbox|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|--sandbox|make a channel (the first process is asked for it)|works
+other user|launcher|--sandbox|make a pipe with a name|works
+other user|launcher|--sandbox|handles from the child to the first process|ok
+other user|launcher|--sandbox|the child hears on a channel that it made|ok
+other user|launcher|--sandbox|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|--sandbox|channels that the child asked the first process for, in all|3
+other user|time||a channel that the first process makes itself, in microseconds (the mean of 100)|18
+other user|time|lockdown, step 2 without the starting token|a channel that the child asks the first process for, in microseconds (the mean of 100)|86
+other user|launcher|lockdown, step 2 without the starting token|the launcher starts the child|yes
+other user|launcher|lockdown, step 2 without the starting token|the start: channels that the child had made when step 2 was done|made itself: 0, asked the first process for: 0
+other user|launcher|lockdown, step 2 without the starting token|make a channel (the first process is asked for it)|works
+other user|launcher|lockdown, step 2 without the starting token|make a pipe with a name|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|handles from the child to the first process|ok
+other user|launcher|lockdown, step 2 without the starting token|the child hears on a channel that it made|ok
+other user|launcher|lockdown, step 2 without the starting token|channels that the child made itself, each a pipe with a name, in all|0
+other user|launcher|lockdown, step 2 without the starting token|channels that the child asked the first process for, in all|3
