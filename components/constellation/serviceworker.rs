@@ -41,9 +41,9 @@ impl ServiceWorkerUnprivilegedContent {
     ) -> ServiceWorkerUnprivilegedContent {
         ServiceWorkerUnprivilegedContent {
             #[cfg(feature = "multiprocess")]
-            opts: (*opts::get()).clone(),
+            opts: opts::get().for_content_process(),
             #[cfg(feature = "multiprocess")]
-            prefs: Box::new(prefs::get().clone()),
+            prefs: Box::new(prefs::get().for_content_process()),
             senders,
             origin,
             lifeline_sender,

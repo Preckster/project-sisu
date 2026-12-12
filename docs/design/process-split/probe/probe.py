@@ -398,6 +398,7 @@ def snapshot(shell: Shell, title: str, log: Log, details: bool = False) -> list[
         return []
     describe(shell, shell.pid, "main process", log, details)
     content = []
+    started_by_content = []
     for pid in descendants(shell.pid):
         if not alive(pid):
             log(
@@ -413,7 +414,11 @@ def snapshot(shell: Shell, title: str, log: Log, details: bool = False) -> list[
             # A program that servoshell or a content process started. Always in full: it may be
             # gone by the next look.
             describe(shell, pid, "other process", log, pid not in shell.threads)
+            parent = parent_of(pid)
+            if parent is not None and parent != shell.pid:
+                started_by_content.append(pid)
     log(f"  => {len(content)} content process(es)")
+    log(f"  => {len(started_by_content)} program(s) started by a content process or by another child")
     return content
 
 

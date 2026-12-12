@@ -1006,6 +1006,18 @@ impl Servo {
             media_platform::init();
         }
 
+        // With `--sandbox` a content process has no media library and no debugging aids that
+        // touch the disk (issue #94, `docs/design/process-other-files.md`). Say so once, here, on
+        // standard error: the default log level shows errors only, and this is not one.
+        if opts.multiprocess && opts.sandbox {
+            let mut off = opts.off_in_locked_down_content_processes();
+            off.push("media (no audio or video is decoded in a content process)");
+            eprintln!(
+                "--sandbox: these are off in content processes: {}",
+                off.join(", ")
+            );
+        }
+
         // Reserving a namespace to create WebViewId.
         PipelineNamespace::install(EMBEDDER_PIPELINE_NAMESPACE_ID);
 
@@ -1430,6 +1442,24 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
     log::set_max_level(filter);
 }
 
+/// Start the media library in a content process, unless the process is locked down.
+///
+/// The media library (GStreamer) scans directories for plug-ins, reads and writes its registry,
+/// starts `gst-plugin-scanner` and reads glib's character set tables, all of which a locked-down
+/// process may not do (gap G6 of `docs/design/process-split.md`). With `--sandbox` the process gets
+/// the backend that decodes nothing, the one that a build without GStreamer has, so that a page
+/// that asks for a player or `canPlayType` gets the answer "no" and does not wait for a library
+/// that is not there. Upstream Servo starts the library in every content process; where media
+/// decoding should live is in `docs/design/process-other-files.md`.
+#[cfg(feature = "multiprocess")]
+fn init_media_in_content_process() {
+    if opts::get().sandbox {
+        ServoMedia::init::<servo_media_dummy::DummyBackend>();
+    } else {
+        media_platform::init();
+    }
+}
+
 /// Content process entry point.
 ///
 /// The first thing it does is [`preck_process::enter`], which connects to the process that started
@@ -1452,7 +1482,7 @@ pub fn run_content_process(token: String) {
 
     match unprivileged_content {
         UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
-            media_platform::init();
+            init_media_in_content_process();
 
             set_logger(
                 new_event_loop_info
@@ -1496,7 +1526,7 @@ pub fn run_content_process(token: String) {
             content.start::<ServiceWorkerManager>();
         },
         UnprivilegedContent::SharedWorker(content) => {
-            media_platform::init();
+            init_media_in_content_process();
             content
                 .start::<script::ScriptThread>(Arc::new(ImageCacheFactoryImpl::new(
                     resources::read_bytes(resources::Resource::BrokenImageIcon),

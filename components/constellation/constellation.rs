@@ -160,6 +160,7 @@ use servo_bluetooth_traits::BluetoothRequest;
 use servo_canvas::canvas_paint_thread::CanvasPaintThread;
 use servo_canvas_traits::ConstellationCanvasMsg;
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
+use servo_config::prefs::Preferences;
 use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
@@ -1543,17 +1544,22 @@ where
                 }
             },
             EmbedderToConstellationMessage::PreferencesUpdated(updates) => {
-                let event_loops = self
-                    .pipelines
-                    .values()
-                    .map(|pipeline| pipeline.event_loop.clone());
-                for event_loop in event_loops {
-                    let _ = event_loop.send(ScriptThreadMessage::PreferencesUpdated(
-                        updates
-                            .iter()
-                            .map(|(name, value)| (String::from(*name), value.clone()))
-                            .collect(),
-                    ));
+                // Only the preferences that a content process is given at its start
+                // (`Preferences::for_content_process`, issue #94) are passed on when they change.
+                let updates: Vec<_> = updates
+                    .iter()
+                    .filter(|(name, _)| Preferences::is_given_to_content_processes(name))
+                    .map(|(name, value)| (String::from(*name), value.clone()))
+                    .collect();
+                if !updates.is_empty() {
+                    let event_loops = self
+                        .pipelines
+                        .values()
+                        .map(|pipeline| pipeline.event_loop.clone());
+                    for event_loop in event_loops {
+                        let _ = event_loop
+                            .send(ScriptThreadMessage::PreferencesUpdated(updates.clone()));
+                    }
                 }
             },
             EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id) => {

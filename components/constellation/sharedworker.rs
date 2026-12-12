@@ -79,9 +79,9 @@ impl SharedWorkerUnprivilegedContent {
         })?;
         let content = Self {
             #[cfg(feature = "multiprocess")]
-            opts: (*opts::get()).clone(),
+            opts: opts::get().for_content_process(),
             #[cfg(feature = "multiprocess")]
-            prefs: Box::new(prefs::get().clone()),
+            prefs: Box::new(prefs::get().for_content_process()),
             senders: SharedWorkerManagerSenders {
                 resource_threads,
                 paint_api: constellation.paint_proxy.cross_process_paint_api.clone(),

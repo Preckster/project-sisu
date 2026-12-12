@@ -72,6 +72,7 @@ A filter that answered `SECCOMP_RET_ERRNO` would refuse silently: the kernel giv
 - A program that blocks `SIGSYS` gets the kernel's default for the signal, which kills the process. Servo and SpiderMonkey do not. A call that *sets* the action of `SIGSYS` is answered with success and does nothing ([2.3](#23-starting-programs-and-the-library-that-does-it)), so a program cannot lose the handler that way.
 - A call made by `int 0x80` or in the x32 interface is the wrong architecture for the filter, and `seccompiler` ends the process for it. Nothing in the engine makes one.
 - The list is not complete as a ban on the disk or the network: `connect` to a socket that already exists, `bind`, `mkdir`, `unlink`, `rename`, `chdir`, `inotify_init` and `memfd_create` all work. They are not what #93 and #94 fix, and a lockdown that is a security boundary needs an allow list instead.
+- Since #94 a short list of read-only files that describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and a few more) is opened for the child by the handler, not refused: [section 2.6](#26-the-files-that-describe-the-machine).
 - `socketpair` is allowed and `socket(AF_UNIX)` is not. The channels between processes are `socketpair`s, so a content process that makes a new channel works; it cannot connect to a name, which is how it first connected, before it was locked down.
 
 ### 2.3 Starting programs, and the library that does it
@@ -99,6 +100,10 @@ The cost is that a program under the lockdown cannot change what happens at `SIG
 - The line that the child writes when it locks down says which it is: `new machine code is banned`, `new machine code is not banned (this engine makes machine code)`, or `new machine code is NOT banned, because the kernel refused PR_SET_MDWE (...)` on a kernel older than 6.3, which does not fail the start: the rest of the lockdown is in place.
 
 When the Boa swap has landed, the feature is the one thing to take out of `js_jit`'s list, and every locked-down content process bans new machine code. [Section 5](#5-the-work-list-for-93-and-94) says what a SpiderMonkey build without its JIT does under the ban.
+
+### 2.6 The files that describe the machine
+
+Added by #94 ([process-other-files.md, section 5](process-other-files.md#5-the-files-that-describe-the-machine)). The C library, the JavaScript engine and Rust's standard library read a few files of `/proc` and `/sys` in every content process, in code that Servo does not own, so the lockdown does not refuse them: `MACHINE_INFORMATION` in `preck/process/src/linux.rs` is a list of exact paths, with the time zone database's directories and three patterns (the `stat` file of a thread of the process, a control group's `cpu.max`, a core's `cpu_capacity`), and the handler opens a path on it, to read only, itself. Before the filter is applied the lockdown holds a descriptor of `/` (`O_PATH`, numbered 512 or above); the filter lets an `openat` through whose directory is that descriptor and traps every other, and the handler calls `openat(root, "proc/stat", O_RDONLY)`. Everything else, and any open that writes, is refused and logged as before. A path with `..` or `//` is never on the list.
 
 ## 3. The crate
 
@@ -152,6 +157,8 @@ What #93 must do is what [process-split.md, G4](process-split.md#4-what-the-sand
 
 ### #94: no media library, and no other files or programs in a content process (G5, G6, G13)
 
+**Done in #94 ([process-other-files.md](process-other-files.md)): the smoke test with `--sandbox` has no refusal left. The media library is not started in a locked-down content process (the dummy backend), the files that libraries read to describe the machine are opened by the lockdown itself ([section 2.6](#26-the-files-that-describe-the-machine)), and the other items of G5 and G13 are done there. What follows is the list as it was, before.**
+
 **The media library (G6).** `ServoMedia::init` (`components/media/servo-media/lib.rs:100`) calls `GStreamerBackend::init_with_plugins` (`components/media/backends/gstreamer/lib.rs`), which calls `gstreamer::init` (the `gstreamer` crate 0.25.4), and that is where every line of the next table comes from. It runs in every content process, on a thread of its own, whether or not the page has any media.
 
 | Refused | Where it comes from | Of 18 |
@@ -201,7 +208,7 @@ Nothing was refused that is not on one of the three lists above. In particular *
 | The launcher's side (namespaces, a control group, no new privileges for the launcher) | The hook has `prepare` and `adopt` for it, and `LinuxLockdown` leaves them as they are. |
 | Windows | #96. |
 | macOS and other Unix systems | The crate has no lockdown there, and `--sandbox` is refused with a message ([process-launch.md, 5](process-launch.md#5-what---sandbox-does)). |
-| A check in the automated checks that runs the smoke test with `--sandbox` | It fails until #93 and #94 are done. The tests of `cargo test -p preck-process` run on every pull request and hold what this issue promises. When #93 and #94 are done, adding `preck-headless smoke --sandbox` to the Linux job is their last step. |
+| A check in the automated checks that runs the smoke test with `--sandbox` | Done: #93 added it to the Linux job, and #94 made it end with a check that fails on any refusal. |
 | The ban on machine code in a servoshell that has the JIT | It cannot run under it. [Section 2.4](#24-the-ban-on-new-machine-code). |
 | `clone3` and a new action for `SIGSYS` | Both are unavailable in a locked-down process. [Section 2.3](#23-starting-programs-and-the-library-that-does-it). A program that needs `clone3` (a newer glibc than 2.41 that does not fall back, a runtime that makes its own threads) fails to start a thread or a program there, with `ENOSYS`; none of the runs of section 5 did. |
 

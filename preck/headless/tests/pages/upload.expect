@@ -1,0 +1,12 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+contains: Upload works: read back: title Käse, file hello.txt (43 bytes, text/plain)
+contains: content read back: same
+contains: server received: file name yes, content whole
+not-contains: Upload failed
+not-contains: DIFFERENT
+not-contains: NOT whole
