@@ -30,9 +30,6 @@ if TYPE_CHECKING:
 
 def main() -> None:
     args = parse_arguments()
-    if args.engine == "boa":
-        # Issue 4 of docs/design/boa-swap/milestone-3.md (#298) writes the Boa back end.
-        sys.exit("error: --engine boa is not available yet: the Boa back end is issue 4 of milestone 3 (#298)")
 
     os.chdir(os.path.join(os.path.dirname(__file__)))
     sys.path.insert(0, os.path.join(SCRIPT_BINDINGS_ROOT, "third_party", "WebIDL", "parser"))
@@ -207,7 +204,9 @@ def filter_conditional_blocks(contents: str) -> str:
 
 def generate(config: Configuration, name: str, filename: str) -> None:
     from codegen import GlobalGenRoots
-    root = getattr(GlobalGenRoots, name)(config)
+    root = config.backend.global_root(name, config)
+    if root is None:
+        root = getattr(GlobalGenRoots, name)(config)
     code = root.define()
     with open(filename, "wb") as f:
         f.write(code.encode("utf-8"))

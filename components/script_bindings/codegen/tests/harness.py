@@ -20,6 +20,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CODEGEN = os.path.dirname(HERE)
+SCRIPT_BINDINGS = os.path.dirname(CODEGEN)
 RUN_PY = os.path.join(CODEGEN, "run.py")
 GOLDEN = os.path.join(HERE, "golden")
 SUFFIX = ".golden"
@@ -28,8 +29,21 @@ _temporary = tempfile.TemporaryDirectory(prefix="generator-tests-")
 atexit.register(_temporary.cleanup)
 _runs: dict[str, dict[str, str]] = {}
 
+# The Cargo features of `script_bindings` that the WebIDL files are cut by (`// skip-unless`). A build of the
+# browser with all of them has all the files of `webidls/`.
+CARGO_FEATURES = (
+    "BLUETOOTH",
+    "DEVTOOLS",
+    "GAMEPAD",
+    "SUBTLECRYPTO",
+    "TESTBINDING",
+    "WEBGL",
+    "WEBGPU",
+    "WEBXR",
+)
 
-def generate(engine: str, label: str, webidls: str, conf: str) -> dict[str, str]:
+
+def generate(engine: str, label: str, webidls: str, conf: str, all_features: bool = False) -> dict[str, str]:
     """Runs the generator and returns the text of each file, by path below the output directory.
 
     A run is made once for each label. The page of supported APIs, which `run.py` writes four directories above
@@ -47,6 +61,9 @@ def generate(engine: str, label: str, webidls: str, conf: str) -> dict[str, str]
     for name in list(environment):
         if name.startswith("CARGO_FEATURE_"):
             del environment[name]
+    if all_features:
+        for feature in CARGO_FEATURES:
+            environment[f"CARGO_FEATURE_{feature}"] = "1"
     command = [
         sys.executable,
         RUN_PY,
@@ -81,6 +98,20 @@ def generate(engine: str, label: str, webidls: str, conf: str) -> dict[str, str]
 def generate_small_set(engine: str, label: str | None = None) -> dict[str, str]:
     """The output of a back end on the small set of `webidls/`, with `Bindings.conf` of this directory."""
     return generate(engine, label or engine, os.path.join(HERE, "webidls"), os.path.join(HERE, "Bindings.conf"))
+
+
+def generate_real_set(engine: str) -> dict[str, str]:
+    """The output of a back end on the 589 WebIDL files of `script_bindings`, with every Cargo feature on.
+
+    The attributes that the build adds to `CSSStyleProperties` from Stylo's `css-properties.json` are left out.
+    """
+    return generate(
+        engine,
+        f"real-{engine}",
+        os.path.join(SCRIPT_BINDINGS, "webidls"),
+        os.path.join(CODEGEN, "Bindings.conf"),
+        all_features=True,
+    )
 
 
 def golden_files(engine: str) -> dict[str, str]:

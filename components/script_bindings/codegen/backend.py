@@ -56,6 +56,18 @@ class Backend:
         """What `GlobalGenRoots.RegisterBindings` writes: the one-time set-up of the whole crate."""
         raise NotImplementedError
 
+    def shared(self, kind: str, name: str, thing: CGThing) -> CGThing:
+        """What `CGBindingRoot` (and the union types) write for something that both engines have as a Rust type
+        and that carries conversions to and from JavaScript: an `enum`, a `dictionary`, a `union`, a
+        `callback function` or a `callback interface`. `name` is its name in the WebIDL file. The back end may
+        change the conversions of `thing` and must leave the type as it is."""
+        return thing
+
+    def global_root(self, name: str, config: Configuration) -> CGThing | None:
+        """A root of `GlobalGenRoots` (`name` is its method) that the engine writes differently, or `None`
+        for the one that `GlobalGenRoots` writes."""
+        return None
+
 
 class SpiderMonkeyBackend(Backend):
     """SpiderMonkey's glue: classes, hooks, JIT information, property tables and proxy handlers."""
@@ -81,4 +93,8 @@ def for_engine(name: str) -> Backend:
     """The back end for a value of `--engine`."""
     if name == "spidermonkey":
         return SpiderMonkeyBackend()
+    if name == "boa":
+        from boa import BoaBackend
+
+        return BoaBackend()
     raise ValueError(f"no back end for the engine {name!r}")
