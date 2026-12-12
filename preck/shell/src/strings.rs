@@ -10,6 +10,8 @@
 //! The command-line help and the lines the self-check prints are for the person who runs the
 //! program, not for the window, and are in `cli.rs` and `check.rs`.
 
+pub mod broken;
+
 /// The name of the application, as the window title and nothing else shows it.
 pub const APP_NAME: &str = "Preck";
 
@@ -41,6 +43,9 @@ pub const NO_TITLE: &str = "New tab";
 pub const LOADING: &str = "Loading...";
 pub const PAGE: &str = "Page";
 pub const STATUS: &str = "Status";
+/// The name of the line under the toolbar, which is a status of its own: the other is the panel
+/// over the page's corner.
+pub const LINE_REGION: &str = "Message";
 pub const TAB: &str = "Tab";
 /// The names of the groups the controls are in, for whatever reads the interface to a person.
 pub const TABS: &str = "Tabs";
