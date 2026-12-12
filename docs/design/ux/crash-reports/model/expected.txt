@@ -1,0 +1,521 @@
+
+== Section 4.2: paths, cleaned ==
+
+| A path, as the program holds it | In a report |
+| --- | --- |
+| `components/script/dom/node.rs` | `components/script/dom/node.rs` |
+| `components\script\dom\node.rs` | `components/script/dom/node.rs` |
+| `preck\process\tests\windows_lockdown.rs` | `preck/process/tests/windows_lockdown.rs` |
+| `ports/servoshell/desktop/app.rs` | `ports/servoshell/desktop/app.rs` |
+| `support/android/build.rs` | `support/android/build.rs` |
+| `third_party/wpt/tools/x.rs` | `third_party/wpt/tools/x.rs` |
+| `./components/./script/dom/node.rs` | `components/script/dom/node.rs` |
+| `/home/ana/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.38.0/src/runtime/task/harness.rs` | `tokio-1.38.0/src/runtime/task/harness.rs` |
+| `C:\Users\ana\.cargo\registry\src\index.crates.io-6f17d22bba15001f\tokio-1.38.0\src\lib.rs` | `tokio-1.38.0/src/lib.rs` |
+| `/home/ana/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.38.0/src/components/x.rs` | `tokio-1.38.0/src/components/x.rs` |
+| `/home/ana/.cargo/git/checkouts/boa-1a2b3c4d5e6f7a8b/4d5e6f7/core/engine/src/vm/mod.rs` | `boa-1a2b3c4d5e6f7a8b/4d5e6f7/core/engine/src/vm/mod.rs` |
+| `/rustc/9fc6b43126469e3858e2fe86cafb4f0fd5068869/library/core/src/panicking.rs` | `library/core/src/panicking.rs` |
+| `/build/ws/components/script/dom/node.rs` | (a file outside the browser's source) |
+| `/home/ana/src/browser/components/layout/flow.rs` | (a file outside the browser's source) |
+| `C:\Users\ana\browser\preck\shell\src\app.rs` | (a file outside the browser's source) |
+| `/home/support/ana/forks/mylib/src/lib.rs` | (a file outside the browser's source) |
+| `C:\Users\preck\Documents\patched\src\lib.rs` | (a file outside the browser's source) |
+| `/builds/preck/browser/target/release/build/script-0a1b2c3d4e5f6a7b/out/Bindings/NodeBinding.rs` | (a file outside the browser's source) |
+| `/home/ana/registry/src/notes-0123456789abcdef/diary-2024.1.2/january/monday.txt` | (a file outside the browser's source) |
+| `/home/ana/.cargo/registry/src/index.crates.io-6f17d22bba15001f/tokio-1.38.1/src/lib.rs` | (a file outside the browser's source) |
+| `/home/ana/.cargo/registry/src/index.crates.io-6f17d22bba15001f/README.md` | (a file outside the browser's source) |
+| `/home/ana/.cargo/git/checkouts/notes-1a2b3c4d5e6f7a8b/4d5e6f7/private/x.rs` | (a file outside the browser's source) |
+| `/home/ana/.cargo/git/checkouts/boa-1a2b3c4d5e6f7a8b/notes.txt` | (a file outside the browser's source) |
+| `/home/ana/rustc/9fc6b43126469e3858e2fe86cafb4f0fd5068869/library/core/x.rs` | (a file outside the browser's source) |
+| `/rustc/8fc6b43126469e3858e2fe86cafb4f0fd5068869/library/core/src/panicking.rs` | (a file outside the browser's source) |
+| `/rustc/9fc6b43126469e3858e2fe86cafb4f0fd5068869/library` | (a file outside the browser's source) |
+| `/home/ana/notes/crash.rs` | (a file outside the browser's source) |
+| `components` | (a file outside the browser's source) |
+| `Components/secret/x.rs` | (a file outside the browser's source) |
+| `components/../../home/ana/secret.rs` | (a file outside the browser's source) |
+| `components/script/..` | (a file outside the browser's source) |
+| `components/script/my file.rs` | (a file outside the browser's source) |
+| `D:\guard\hook.cpp` | (a file outside the browser's source) |
+
+== Section 4.3: threads, by kind ==
+
+| The name the engine gives a thread | In a report |
+| --- | --- |
+| `Script#3` | script |
+| `StyleThread#2` | style |
+| `WW:https://www.example.org/worker.js` | worker |
+| `SWW:https://www.example.org/shared.js` | worker |
+| `SharedWorkerManager` | worker |
+| `ResourceManager` | network |
+| `FetchThread` | network |
+| `WebStorageManager` | storage |
+| `IndexedDBManager` | storage |
+| `ClientStorageThread` | storage |
+| `CacheStorageThread` | storage |
+| `WRRenderBackend` | painting |
+| `WRSceneBuilder#1` | painting |
+| `WRWorker#1` | painting |
+| `PaintTimerThread` | painting |
+| `WebGL` | canvas |
+| `Canvas` | canvas |
+| `SystemFontService` | fonts |
+| `GStreamerBackend` | media |
+| `Constellation` | tabs and frames |
+| `main` | the window |
+| `Script#3 https://www.example.org/` | another |
+| `BackgroundHangMonitor` | another |
+| `anything else` | another |
+
+== Section 4.4: crashes, worked ==
+
+| # | What stops | Where | A crash record? | Kept | The person is asked |
+| --- | --- | --- | --- | --- | --- |
+| 1 | The part that shows a page stops at a fault it found | a tab of an ordinary window | yes | in memory, with the tab | at once, in that tab |
+| 2 | The part that shows a page is ended by the system, or cannot be reached | a tab of an ordinary window | yes: it says that the part was lost, and no more | in memory, with the tab | at once, in that tab |
+| 3 | The part that shows a page stops, either way | a tab of a private window | none | nothing | no |
+| 4 | One part that was showing pages in two tabs stops | two tabs of an ordinary window | yes: one | in memory, with the two tabs | at once, in both tabs; one answer answers for both |
+| 5 | One part that was showing pages in two tabs stops | a tab of an ordinary window and a tab of a private one | none | nothing | no |
+| 6 | The part that shows a page could not be started | a tab of an ordinary window | none: nothing has stopped | nothing | no |
+| 7 | A part that was showing no tab stops | none | none: the window is told of no tab | nothing | no |
+| 8 | The browser itself stops at a fault it found | ordinary windows only | yes | one file in the profile, until the start that asks | at the next start that is use by a person |
+| 9 | The browser itself stops at a fault it found | a private window is open as well | yes: it says nothing of any window | one file in the profile, until the start that asks | at the next start that is use by a person |
+| 10 | The browser itself is ended by the system, or the power goes | any | none | nothing | no |
+| 11 | Any part stops | before the first-run screen is finished | none | nothing | no |
+| 12 | Any part stops | while step 1 of the first-run screen is shown again | none | nothing | no |
+| 13 | Any part stops | the window's self-check, or an automated test | none | nothing | no |
+| 14 | Any part stops | the headless program | none | nothing | no |
+| 15 | Any part stops | a build whose reports have nowhere to go | none | nothing | no |
+
+== Section 5.1: the parts of a report ==
+
+| Part | In the report | Its line | Where the browser has it from |
+| --- | --- | --- | --- |
+| What kind of report it is | always | A crash of the browser | That the page was opened from a crash line |
+| Which part of the browser stopped | always | What stopped: {part} | Which process stopped: the one that the engine named, or the first process itself |
+| How it stopped | always | How it stopped: {how} | Whether the stopping process left a trace |
+| What the person was doing | only if the person writes one | Description: {description} | What the person types, as one line of at most 1,000 characters |
+| The browser's version and the kind of computer | always | Browser: version {version}, {platform} | The running browser. The kind of computer is the one a download of an update names (own requests, request O3) |
+| The kind of thread that stopped | only for a fault that the program found | Thread: {thread} | The kind of the thread that stopped, from the list of section 4.3 |
+| The place in the program's source | only where the place is known and can be named | Where: {file}, line {line} | The file and the line of the program's source at which it stopped, cleaned as section 4.2 shows |
+| The steps before it | only for a fault that the program found | Steps before it: {count} | The functions of the program that were at work, the newest first, one line for each or for a run of them outside the browser's code: sixty lines at most, and then how many more there were |
+
+== Section 5.2: report A ==
+
+A crash of the browser
+What stopped: the part that shows a page
+How it stopped: by itself, at a fault it found
+Browser: version 1.4.2, windows-x86_64
+Thread: script
+Where: components/script/dom/node.rs, line 2231
+Steps before it: 7
+  core::panicking::panic_bounds_check (library/core/src/panicking.rs:280)
+  script::dom::node::Node::insert (components/script/dom/node.rs:2231)
+  script::dom::servoparser::ServoParser::do_parse_sync (components/script/dom/servoparser/mod.rs:512)
+  (outside this browser's own code)
+  tokio::runtime::task::harness::Harness<T,S>::poll (tokio-1.38.0/src/runtime/task/harness.rs:153)
+  script::script_thread::ScriptThread::handle_msgs (components/script/script_thread.rs:1407)
+  (outside this browser's own code)
+
+== Section 5.2: report B ==
+
+A crash of the browser
+What stopped: the part that shows a page
+How it stopped: it was ended or lost, and no more is known
+Browser: version 1.4.2, windows-x86_64
+
+== Section 5.2: report C ==
+
+A crash of the browser
+What stopped: the browser itself
+How it stopped: by itself, at a fault it found
+Description: I had a video running in one tab and opened Settings.
+Browser: version 1.4.2, windows-x86_64
+Thread: painting
+Steps before it: 5
+  (preck-shell, at 1715772)
+  (preck-shell, at 1716004)
+  (outside this browser's own code)
+  (preck-shell, at 88120)
+  (outside this browser's own code)
+
+== Section 5.2: a step, by what is known of it ==
+
+| What is known of a step | Its line in the report |
+| --- | --- |
+| It is in a file of the browser's package, and its name, its file and its line are known | `script::dom::node::Node::insert (components/script/dom/node.rs:2231)` |
+| The same, and its file cannot be named or its line is not known | `script::dom::node::Node::insert` |
+| It is in a file of the browser's package and has no name there, and where it is in that file is known | `(preck-shell, at 1715772)` |
+| It is in a file of the browser's package, and neither is known | `(a step of this browser that has no name)` |
+| It is in any other file | `(outside this browser's own code)` |
+
+== Section 5.2: the end of a long report ==
+
+  layout::flow::Flow::place_59 (components/layout/flow.rs:158)
+  layout::flow::Flow::place_60 (components/layout/flow.rs:159)
+  and 3 more that are not listed
+
+== Section 5.3: never in a report ==
+
+| Never in a report | Where the browser could have had it from | Planted in the model as | What keeps it out | In any of the 1620 reports and records built |
+| --- | --- | --- | --- | --- |
+| The engine's own words about the fault | The engine hands them to the window with every crash | words | The window does not keep them and no record has a place for them (CR3) | no |
+| The address of the page, of any other tab, or of anything in the history | The window knows the address of every tab | address, otherTabs, history | A record is made from the trace alone (CR2) | no |
+| The title of the page, and anything of its content | The window knows the title; the content is in the memory of the part that stopped | title, memory | No memory is read (CR7) | no |
+| What was typed into the address field or into a page, and what a form held | They are in memory at the moment of the crash | typed, form, password | No memory is read (CR7) | no |
+| Cookies and other site data | They are in the profile, and in memory | cookies | The same | no |
+| An image of memory, and what the processor held | The reporter of another browser collects them[2] | memory, registers | None is made (CR7), and the system is asked to make none (CR12) | no |
+| The name the engine gave the thread | The name of a worker's thread holds the address of the worker's file | thread | A thread is named by its kind (CR4) | no |
+| A folder or a name of the computer the program was built on | The program holds the paths of its source as they were when it was built | place, frames | A path is named only where it begins at a place that the build knows (CR5) | no |
+| Other programs on the computer | A step of the trace can be in another program's file | frames, programs | Such a step is not named (CR6) | no |
+| The profile's folder, the computer's name, the person's name on the computer | The running program knows them | profile, computer, user | A record is made from the trace alone (CR2) | no |
+| A number of the copy, of the person or of the computer; the day of installing | The reports of another browser hold a field by which the crashes of one user can be told[3] | copy, installed | There is none to send (CR2) | no |
+| When the crash was, and for how long the browser had run | The clock | crashed, running | A record holds no time (CR2) | no |
+| The language, the graphics card, the settings, the protection mode | The running program knows them | language, graphics, settings | A record is made from the trace alone (CR2) | no |
+| How many crashes there have been | It would have to be counted | crashes | No count is kept (CR11) | no |
+| Anything from a private window | A part that shows a page of a private window can stop like any other | (the whole record) | No record is made (CR8) | no |
+
+== Section 6.2: the crash line, for a part that shows a page ==
+
++------------------------------------------------------------------------------+
+| A part of this browser stopped while it was        [ See the report ] [ No ] |
+| showing a page in this tab. Do you want to see a                             |
+| report of the crash? Looking at it sends nothing.                            |
++------------------------------------------------------------------------------+
+
+== Section 6.2: the crash line, at the next start ==
+
++------------------------------------------------------------------------------+
+| Before this start, this browser stopped by         [ See the report ] [ No ] |
+| itself. Do you want to see a report of the crash?                            |
+| Looking at it sends nothing.                                                 |
++------------------------------------------------------------------------------+
+
+== Section 6.3: crash lines, worked ==
+
+| # | What happens, in order | Tabs that show a crash line afterwards | Crash records in memory | A crash record in the profile | Sent |
+| --- | --- | --- | --- | --- | --- |
+| 1 | The part that shows tab a stops | a | 1 | no | nothing |
+| 2 | The same, and then "Try again" on the page | a | 1 | no | nothing |
+| 3 | The same, and then "No" | none | 0 | no | nothing |
+| 4 | The same, and then "See the report" | none | 0 | no | nothing |
+| 5 | One part that shows tabs a and b stops | a, b | 1 | no | nothing |
+| 6 | The same, and then "No" in tab b | none | 0 | no | nothing |
+| 7 | The same, and then tab b is closed | a | 1 | no | nothing |
+| 8 | The part that shows tab a stops, and stops again after "Try again" | a | 1 | no | nothing |
+| 9 | The part that shows tab a stops, and tab a is closed | none | 0 | no | nothing |
+| 10 | The part that shows tab a stops; the browser is closed and started again | none | 0 | no | nothing |
+| 11 | The part that shows tab p, in a private window, stops | none | 0 | no | nothing |
+| 12 | The browser itself stops | none | 0 | yes | nothing |
+| 13 | The same, and the browser is started again | a | 1 | no | nothing |
+| 14 | The same, and then "No" | none | 0 | no | nothing |
+| 15 | The browser itself stops; it is started, the line is left unanswered, and it is closed and started again | none | 0 | no | nothing |
+| 16 | The browser itself stops; at the next start step 1 of the first-run screen is shown again | none | 0 | yes | nothing |
+| 17 | The same, and the step is finished | a | 1 | no | nothing |
+| 18 | The same as row 16, and the browser is closed at that step and started again | a | 1 | no | nothing |
+| 19 | The browser itself stops; the next start is the window's self-check | none | 0 | yes | nothing |
+| 20 | The browser itself stops, is started, and stops again before the line is answered | none | 0 | yes | nothing |
+| 21 | The part that shows tab a stops; then the browser itself is ended by the system, and is started again | none | 0 | no | nothing |
+| 22 | The browser itself stops and is started again; then the part that shows tab a stops | a | 1 | no | nothing |
+
+== Section 7.2: the page, as it opens ==
+
++------------------------------------------------------------------------------+
+| A report of a crash                                                          |
+|                                                                              |
+| Nothing on this page is sent anywhere. This is what this browser kept of the |
+| crash. You can copy it and post it yourself in a public form.                |
+| The report names the part of this browser's own program that stopped. This   |
+| browser puts no address into it, nothing of any page, and nothing that tells |
+| you or this computer from anyone else.                                       |
+|                                                                              |
+| Say what you were doing, if you like                                         |
+|   [                                                                        ] |
+|   Leave out passwords, names and anything else that is private: the form is  |
+|   public.                                                                    |
+|                                                                              |
+| The report, in full                                                          |
+|   : A crash of the browser                                                   |
+|   : What stopped: the part that shows a page                                 |
+|   : How it stopped: by itself, at a fault it found                           |
+|   : Browser: version 1.4.2, windows-x86_64                                   |
+|   : Thread: script                                                           |
+|   : Where: components/script/dom/node.rs, line 2231                          |
+|   : Steps before it: 7                                                       |
+|   :   core::panicking::panic_bounds_check                                    |
+|   :   (library/core/src/panicking.rs:280)                                    |
+|   :   script::dom::node::Node::insert (components/script/dom/node.rs:2231)   |
+|   :   script::dom::servoparser::ServoParser::do_parse_sync                   |
+|   :   (components/script/dom/servoparser/mod.rs:512)                         |
+|   :   (outside this browser's own code)                                      |
+|   :   tokio::runtime::task::harness::Harness<T,S>::poll                      |
+|   :   (tokio-1.38.0/src/runtime/task/harness.rs:153)                         |
+|   :   script::script_thread::ScriptThread::handle_msgs                       |
+|   :   (components/script/script_thread.rs:1407)                              |
+|   :   (outside this browser's own code)                                      |
+|   This is everything. Nothing is added when you copy it, and this browser    |
+|   keeps no copy.                                                             |
+| [ Copy the report ]                                                          |
+|   This opens a page of code.example in a new tab, and sends it nothing of    |
+|   the report. To post there you need an account with it. What you post can   |
+|   be read by everyone, under your account's name.                            |
+|   A post stays in the public form until it is deleted. If you want yours     |
+|   deleted, say so in a comment under it, and the makers delete it.           |
+| [ Open the public form ]                                                     |
+|   If the crash comes back every time you open a certain page, it may be a    |
+|   security problem. Then do not post the report in the public form, where    |
+|   everyone can read it. Report it in the private form. That form is another  |
+|   page of code.example: it opens in a new tab, and it needs an account with  |
+|   it too.                                                                    |
+| [ Open the private form ]                                                    |
++------------------------------------------------------------------------------+
+
+== Section 7.2: the page, for a part that was lost, with a description ==
+
++------------------------------------------------------------------------------+
+| A report of a crash                                                          |
+|                                                                              |
+| Nothing on this page is sent anywhere. This is what this browser kept of the |
+| crash. You can copy it and post it yourself in a public form.                |
+| The report names the part of this browser's own program that stopped. This   |
+| browser puts no address into it, nothing of any page, and nothing that tells |
+| you or this computer from anyone else.                                       |
+|                                                                              |
+| Say what you were doing, if you like                                         |
+|   [ I had just opened a long page.                                         ] |
+|   Leave out passwords, names and anything else that is private: the form is  |
+|   public.                                                                    |
+|                                                                              |
+| The report, in full                                                          |
+|   : A crash of the browser                                                   |
+|   : What stopped: the part that shows a page                                 |
+|   : How it stopped: it was ended or lost, and no more is known               |
+|   : Description: I had just opened a long page.                              |
+|   : Browser: version 1.4.2, windows-x86_64                                   |
+|   This is everything. Nothing is added when you copy it, and this browser    |
+|   keeps no copy.                                                             |
+| [ Copy the report ]                                                          |
+|   This opens a page of code.example in a new tab, and sends it nothing of    |
+|   the report. To post there you need an account with it. What you post can   |
+|   be read by everyone, under your account's name.                            |
+|   A post stays in the public form until it is deleted. If you want yours     |
+|   deleted, say so in a comment under it, and the makers delete it.           |
+| [ Open the public form ]                                                     |
+|   If the crash comes back every time you open a certain page, it may be a    |
+|   security problem. Then do not post the report in the public form, where    |
+|   everyone can read it. Report it in the private form. That form is another  |
+|   page of code.example: it opens in a new tab, and it needs an account with  |
+|   it too.                                                                    |
+| [ Open the private form ]                                                    |
++------------------------------------------------------------------------------+
+
+== Section 7.2: the same page, after "Copy the report" ==
+
++------------------------------------------------------------------------------+
+| A report of a crash                                                          |
+|                                                                              |
+| Nothing on this page is sent anywhere. This is what this browser kept of the |
+| crash. You can copy it and post it yourself in a public form.                |
+| The report names the part of this browser's own program that stopped. This   |
+| browser puts no address into it, nothing of any page, and nothing that tells |
+| you or this computer from anyone else.                                       |
+|                                                                              |
+| Say what you were doing, if you like                                         |
+|   [ I had just opened a long page.                                         ] |
+|   Leave out passwords, names and anything else that is private: the form is  |
+|   public.                                                                    |
+|                                                                              |
+| The report, in full                                                          |
+|   : A crash of the browser                                                   |
+|   : What stopped: the part that shows a page                                 |
+|   : How it stopped: it was ended or lost, and no more is known               |
+|   : Description: I had just opened a long page.                              |
+|   : Browser: version 1.4.2, windows-x86_64                                   |
+|   This is everything. Nothing is added when you copy it, and this browser    |
+|   keeps no copy.                                                             |
+| [ Copy the report ]                                                          |
+|   Copied. Nothing was sent.                                                  |
+|   This opens a page of code.example in a new tab, and sends it nothing of    |
+|   the report. To post there you need an account with it. What you post can   |
+|   be read by everyone, under your account's name.                            |
+|   A post stays in the public form until it is deleted. If you want yours     |
+|   deleted, say so in a comment under it, and the makers delete it.           |
+| [ Open the public form ]                                                     |
+|   If the crash comes back every time you open a certain page, it may be a    |
+|   security problem. Then do not post the report in the public form, where    |
+|   everyone can read it. Report it in the private form. That form is another  |
+|   page of code.example: it opens in a new tab, and it needs an account with  |
+|   it too.                                                                    |
+| [ Open the private form ]                                                    |
++------------------------------------------------------------------------------+
+
+== Section 7.2: the page, opened by its address ==
+
++------------------------------------------------------------------------------+
+| There is no crash to report here                                             |
+|                                                                              |
+| After a crash, this browser asks whether you want to see a report of it. It  |
+| keeps no list of crashes.                                                    |
++------------------------------------------------------------------------------+
+
+== Section 8.2: what each act sends ==
+
+| Act | A request? | To | The address | What of the report is in it |
+| --- | --- | --- | --- | --- |
+| A part of the browser stops | none. The crash record is made and kept as section 4 says |  |  |  |
+| The crash line is shown | none |  |  |  |
+| Press "No" | none. The crash record is dropped |  |  |  |
+| Press "See the report" | none. The crash report page opens in a new tab |  |  |  |
+| Write what you were doing | none |  |  |  |
+| Select text of the report | none |  |  |  |
+| Press "Copy the report" | none. The report's text is put on the clipboard of this computer |  |  |  |
+| Press "Open the public form" | yes | `code.example` | `https://code.example/browser/reports/new` | nothing |
+| Press "Open the private form" | yes | `code.example` | `https://code.example/browser/security/report` | nothing |
+| Close the crash report page | none. Nothing of the crash is kept |  |  |  |
+| Start the browser after it stopped by itself | none. The crash line is shown, if a crash record was kept |  |  |  |
+| The next check for updates or for the blocker's lists | as ever. The same requests as before the crash: a crash changes no byte of them and sets off none |  |  |  |
+
+== Section 9.2: builds, worked ==
+
+| # | A build with | Goes out? | Why not |
+| --- | --- | --- | --- |
+| 1 | No crash line: the browser of today | yes |  |
+| 2 | The crash line; the public form; the private form; someone named who deletes posts; nothing of the engine's words on the page of a stopped tab; tests CT1 and CT2 passed; no private windows; tried on each system that it keeps no image of memory | yes |  |
+| 3 | The same, and the public form does not exist | no | the crash line is shown, and a report has nowhere to go (CV2) |
+| 4 | The same as row 2, and the private form does not exist | no | the page names a private form, and there is none (CV1) |
+| 5 | The same as row 2, and nobody is named who deletes posts | no | the page says that the makers delete a post, and nobody is named who does (CW5) |
+| 6 | The same as row 2, and the page of a stopped tab still shows the engine's words | no | the page for a stopped tab shows the engine's words, or it was not looked at (CR3) |
+| 7 | The same as row 2, and tests CT1 and CT2 have not passed | no | tests CT1 and CT2 have not passed (CV1) |
+| 8 | The same as row 2, and the system has been asked, and it was not tried whether that holds | no | it has not been tried on each system that the system keeps no image of memory (CR12) |
+| 9 | The same as row 2, and the build has private windows | no | the build has private windows, and test CT3 has not passed (CR8) |
+| 10 | The same, and test CT3 has passed | yes |  |
+| 11 | The same as row 2, and a setting "Send crash reports" | no | a setting for crash reports (CQ2) |
+| 12 | The same as row 2, and a tick "Do not ask me again" | no | an answer is remembered (CQ5) |
+| 13 | The same as row 2, and a button that sends a report | no | a button that sends: that is a change to the document first (CH1) |
+| 14 | The crash line, and nothing else of row 2 | no | the crash line is shown, and a report has nowhere to go (CV2); the page names a private form, and there is none (CV1); the page says that the makers delete a post, and nobody is named who does (CW5); the page for a stopped tab shows the engine's words, or it was not looked at (CR3); tests CT1 and CT2 have not passed (CV1); the build has private windows, and test CT3 has not passed (CR8); it has not been tried on each system that the system keeps no image of memory (CR12) |
+
+== Section 11.2: where Tab stops ==
+
+| Screen | Stops, in order |
+| --- | --- |
+| The crash line | "See the report", "No" |
+| The crash report page | "Say what you were doing, if you like", "The report, in full", "Copy the report", "Open the public form", "Open the private form" |
+| The same, after "Copy the report" | "Say what you were doing, if you like", "The report, in full", "Copy the report", "Open the public form", "Open the private form" |
+| The crash report page, opened by its address | none: the page has no control, and focus is on the page itself |
+
+== Section 11.3: runs of keys, worked ==
+
+| # | Screen | Keys, from where focus is when the screen appears | Focus ends on | Pressed |
+| --- | --- | --- | --- | --- |
+| 1 | The crash line | Enter | the page of the tab | nothing |
+| 2 | The crash line | Space | the page of the tab | nothing |
+| 3 | The crash line | Escape | the page of the tab | nothing |
+| 4 | The crash line | Tab, Enter | the page of the tab | nothing |
+| 5 | The crash line | F6 | "See the report" | nothing |
+| 6 | The crash line | F6, Tab | "No" | nothing |
+| 7 | The crash line | F6, Shift+Tab | "No" | nothing |
+| 8 | The crash line | F6, Tab, Tab | "See the report" | nothing |
+| 9 | The crash line | F6, F6 | the page of the tab | nothing |
+| 10 | The crash line | F6, Tab, F6 | the page of the tab | nothing |
+| 11 | The crash line | F6, F6, Enter | the page of the tab | nothing |
+| 12 | The crash line | F6, Enter | the new tab: its first stop | "See the report" |
+| 13 | The crash line | F6, Space | the new tab: its first stop | "See the report" |
+| 14 | The crash line | F6, Tab, Enter | the page of the tab | "No" |
+| 15 | The crash line | F6, Tab, Space | the page of the tab | "No" |
+| 16 | The crash line | F6, Escape | the page of the tab | nothing |
+| 17 | The crash line | F6, Tab, Escape | the page of the tab | nothing |
+| 18 | The crash line | F6, Tab, Escape, F6 | "See the report" | nothing |
+| 19 | The crash report page | none | "Say what you were doing, if you like" | nothing |
+| 20 | The crash report page | Enter | "Say what you were doing, if you like" | nothing |
+| 21 | The crash report page | Tab | "The report, in full" | nothing |
+| 22 | The crash report page | Tab, Enter | "The report, in full" | nothing |
+| 23 | The crash report page | Tab, Tab | "Copy the report" | nothing |
+| 24 | The crash report page | Tab, Tab, Enter | "Copy the report" | "Copy the report" |
+| 25 | The crash report page | Tab, Tab, Tab, Space | "Open the public form" | "Open the public form" |
+| 26 | The crash report page | Shift+Tab | "Open the private form" | nothing |
+| 27 | The crash report page | Shift+Tab, Enter | "Open the private form" | "Open the private form" |
+| 28 | The crash report page | Tab, Tab, Tab, Tab, Tab | "Say what you were doing, if you like" | nothing |
+| 29 | The crash report page | Tab, Tab, Escape | "Copy the report" | nothing |
+| 30 | The crash report page, opened by its address | Tab, Enter, Escape | the page itself | nothing |
+
+== Section 12: what a screen reader is given ==
+
+| Thing | Type | Name | Description, or what is said |
+| --- | --- | --- | --- |
+| The crash line, when it appears | `Status` |  | "A part of this browser stopped while it was showing a page in this tab." "Do you want to see a report of the crash? Looking at it sends nothing." or "Before this start, this browser stopped by itself." "Do you want to see a report of the crash? Looking at it sends nothing." (the words of the line, whichever line it is; said once, and focus does not move) |
+| "See the report" | `Button` | "See the report" | "A part of this browser stopped while it was showing a page in this tab." "Do you want to see a report of the crash? Looking at it sends nothing." or "Before this start, this browser stopped by itself." "Do you want to see a report of the crash? Looking at it sends nothing." (the words of its line, whichever line it is) |
+| "No" | `Button` | "No, close this message" | "A part of this browser stopped while it was showing a page in this tab." "Do you want to see a report of the crash? Looking at it sends nothing." or "Before this start, this browser stopped by itself." "Do you want to see a report of the crash? Looking at it sends nothing." (the same words; its name is longer than its word) |
+| The crash report page | `Document` | "A report of a crash" | "Nothing on this page is sent anywhere. This is what this browser kept of the crash. You can copy it and post it yourself in a public form." "The report names the part of this browser's own program that stopped. This browser puts no address into it, nothing of any page, and nothing that tells you or this computer from anyone else." |
+| The text field | `TextInput` | "Say what you were doing, if you like" | "Leave out passwords, names and anything else that is private: the form is public." |
+| The report's text | `MultilineTextInput` | "The report, in full" | "This is everything. Nothing is added when you copy it, and this browser keeps no copy." (read-only; its value is the report, and it changes without being said) |
+| "Copy the report" | `Button` | "Copy the report" |  |
+| After it is pressed | `Status` |  | "Copied. Nothing was sent." |
+| "Open the public form" | `Button` | "Open the public form" | "This opens a page of code.example in a new tab, and sends it nothing of the report. To post there you need an account with it. What you post can be read by everyone, under your account's name." "A post stays in the public form until it is deleted. If you want yours deleted, say so in a comment under it, and the makers delete it." |
+| "Open the private form" | `Button` | "Open the private form" | "If the crash comes back every time you open a certain page, it may be a security problem. Then do not post the report in the public form, where everyone can read it. Report it in the private form. That form is another page of code.example: it opens in a new tab, and it needs an account with it too." |
+| The page, opened by its address | `Document` | "There is no crash to report here" | "After a crash, this browser asks whether you want to see a report of it. It keeps no list of crashes." |
+
+== Section 13.1: every word ==
+
+| Name | Words | Where | What it is |
+| --- | --- | --- | --- |
+| `ask_page` | A part of this browser stopped while it was showing a page in this tab. | The crash line, in each tab whose page stopped | text |
+| `ask_browser` | Before this start, this browser stopped by itself. | The crash line, at a start after the browser itself stopped | text |
+| `ask_look` | Do you want to see a report of the crash? Looking at it sends nothing. | The crash line, after its first sentence | text |
+| `ask_see` | See the report | Button of the crash line | button |
+| `ask_no` | No | Button of the crash line | button |
+| `ask_no_name` | No, close this message | That button's name for assistive tools, and its tooltip | label |
+| `page_title` | A report of a crash | Heading of the crash report page | heading |
+| `page_intro` | Nothing on this page is sent anywhere. This is what this browser kept of the crash. You can copy it and post it yourself in a public form. | First paragraph of the crash report page | text |
+| `page_holds` | The report names the part of this browser's own program that stopped. This browser puts no address into it, nothing of any page, and nothing that tells you or this computer from anyone else. | Second paragraph | text |
+| `page_describe` | Say what you were doing, if you like | Label of the text field | label |
+| `page_delete` | A post stays in the public form until it is deleted. If you want yours deleted, say so in a comment under it, and the makers delete it. | Above the button that opens the public form, after the sentence taken from the broken-site flow | text |
+| `page_security` | If the crash comes back every time you open a certain page, it may be a security problem. Then do not post the report in the public form, where everyone can read it. Report it in the private form. That form is another page of {form_host}: it opens in a new tab, and it needs an account with it too. | Above the button that opens the private form | text |
+| `page_none` | There is no crash to report here | Heading of the page when it is opened by its address | heading |
+| `page_none_how` | After a crash, this browser asks whether you want to see a report of it. It keeps no list of crashes. | Under that heading | text |
+| `r_kind` | A crash of the browser | A report: its first line | report |
+| `r_part` | What stopped: {part} | A report | report |
+| `r_how` | How it stopped: {how} | A report | report |
+| `r_description` | Description: {description} | A report, if the person wrote one | report |
+| `r_browser` | Browser: version {version}, {platform} | A report | report |
+| `r_thread` | Thread: {thread} | A report, for a fault that the program found | report |
+| `r_where` | Where: {file}, line {line} | A report, where the place is known | report |
+| `r_steps` | Steps before it: {count} | A report, for a fault that the program found; the lines of the steps follow, set in, and the number is the number of those lines before any are left out | report |
+| `r_more` | and {n} more that are not listed | A report, after the sixtieth line of steps | report |
+| `w_part_page` | the part that shows a page | Filled into "What stopped" | word |
+| `w_part_browser` | the browser itself | Filled into "What stopped" | word |
+| `w_how_fault` | by itself, at a fault it found | Filled into "How it stopped" | word |
+| `w_how_lost` | it was ended or lost, and no more is known | Filled into "How it stopped" | word |
+| `w_outside` | (outside this browser's own code) | A step that is not in a file of the browser's package | word |
+| `w_unnamed` | (a step of this browser that has no name) | A step in a file of the browser's package of which neither a name nor a place is known | word |
+| `w_no_file` | (a file outside the browser's source) | A path that cannot be named | word |
+| `w_at` | ({program}, at {number}) | A step in a build that holds no names | word |
+| `w_t_script` | script | Kind of thread | word |
+| `w_t_style` | style | Kind of thread | word |
+| `w_t_worker` | worker | Kind of thread | word |
+| `w_t_network` | network | Kind of thread | word |
+| `w_t_storage` | storage | Kind of thread | word |
+| `w_t_painting` | painting | Kind of thread | word |
+| `w_t_canvas` | canvas | Kind of thread | word |
+| `w_t_fonts` | fonts | Kind of thread | word |
+| `w_t_media` | media | Kind of thread | word |
+| `w_t_tabs` | tabs and frames | Kind of thread | word |
+| `w_t_window` | the window | Kind of thread | word |
+| `w_t_another` | another | Kind of thread, for every name that is not on the list | word |
+
+== Section 13.2: words taken from the broken-site flow ==
+
+| Its name there | Words | Where it stands here | What it is |
+| --- | --- | --- | --- |
+| `rep_describe_note` | Leave out passwords, names and anything else that is private: the form is public. | Under the text field | text |
+| `rep_text` | The report, in full | Label of the report's text | label |
+| `rep_text_note` | This is everything. Nothing is added when you copy it, and this browser keeps no copy. | Under the report's text | text |
+| `rep_copy` | Copy the report | Button | button |
+| `rep_copied` | Copied. Nothing was sent. | Said, and shown under the button, after it is pressed | status |
+| `rep_form_note` | This opens a page of {form_host} in a new tab, and sends it nothing of the report. To post there you need an account with it. What you post can be read by everyone, under your account's name. | Above the button that opens the public form | text |
+| `rep_form` | Open the public form | Button | button |
+| `rep_private` | Open the private form | Button | button |
+
+== Check ==
+
+43 strings of this document's own and 8 taken from the broken-site flow; 33 paths, and 108000 more that were put together from their pieces; 24 names of threads; 15 crashes worked; 1620 reports and records built with planted words, the shortest of 4 lines and the longest of 15; 22 runs of crash lines, and 230406 steps walked in runs of up to four events from five states in two kinds of build; 12 acts; 14 builds; 30 runs of keys; 11 rows for a screen reader.
+The model of the broken-site flow: 8 strings, 6 values and 21 of 21 written texts agree.
+All checks passed.
