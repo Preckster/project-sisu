@@ -23,8 +23,10 @@
 //!
 //! The Cargo feature `gc-stress` of `preck-js` makes the mode the default of the tests: a thread
 //! that [`testing::on_a_thread_of_its_own`](super::testing::on_a_thread_of_its_own) starts
-//! begins in it (through [`start_thread`]), so every test that uses that helper, which is every
-//! test of `js::dom`, runs in it with no change. The command is
+//! begins in it (through [`start_thread`]), and so does a thread that makes a `Runtime`. A test
+//! that makes a thread in another way (`thread::spawn`) calls `start_thread` first in it, or its
+//! objects are made outside the mode. The tests that are deliberately outside the mode are
+//! listed in `docs/design/boa-swap/gc-stress.md`. The command is
 //!
 //! ```sh
 //! cargo test -p preck-js --no-default-features --features boa,gc-stress

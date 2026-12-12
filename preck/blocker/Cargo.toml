@@ -46,7 +46,6 @@ servo = { workspace = true, optional = true, features = [
     "geolocation",
     "harfrust",
     "js_jit",
-    "media-gstreamer",
     "multiprocess",
     "skrifa_backend",
     "testbinding",

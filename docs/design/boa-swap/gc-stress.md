@@ -17,7 +17,7 @@ A collector that runs when a threshold is passed finds a bug in the code above i
 
 **The function.** `js::dom::collect_at_every_allocation(on)` switches the mode on or off for the calling thread, in any build. Off puts back the threshold and the rule that the thread had when it was switched on. `js::dom::collecting_at_every_allocation()` says whether it is on, and `without_collecting_at_every_allocation(f)` runs `f` outside it. The code is `preck/js/src/boa/dom/stress.rs`, which says what the mode finds, what it does not, and what it costs.
 
-**The feature.** `gc-stress` of `preck-js` (handed on by the same feature of `preck-js-check`, `preck-dom-check` and `preck-dom-trial`) makes the mode the default of the tests: a thread that `js::dom::testing::on_a_thread_of_its_own` starts begins in it, and so does a thread that makes a `Runtime` (once its context is made: Boa's own set-up of tens of thousands of objects is not what the mode is for). No test had to change to be run in it, except one (below).
+**The feature.** `gc-stress` of `preck-js` (handed on by the same feature of `preck-js-check`, `preck-dom-check` and `preck-dom-trial`) makes the mode the default of the tests: a thread that `js::dom::testing::on_a_thread_of_its_own` starts begins in it, and so does a thread that makes a `Runtime` (once its context is made: Boa's own set-up of tens of thousands of objects is not what the mode is for). Two kinds of test needed a change to be run in it (below, and the list that follows).
 
 ## How to run it
 
@@ -31,7 +31,14 @@ cargo test -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial -
 
 The second adds the packages that hold the other tests of the milestone: `preck-dom-check` (issues 10 and 11: the macros, the inheritance checks and the cells), `preck-dom-trial` (issue 16) and `preck-js-check` (the suite of #39, which has the tests of issues 5 and 6 for both engines). The tests of `preck-dom-check` that must not compile are left out under the feature, because their file is empty with it: they build programs with `rustc` against the crates as the normal command built them, and say nothing about the collector.
 
-Every test program of those four packages runs in the mode with no change to it, except `dom_wrappers` (below). The tests of `preck-js` get the mode through `testing::on_a_thread_of_its_own`, and those of `preck-js-check` through the context that `Runtime::new` makes.
+Every test program of those four packages is run in the mode, and the tests that make objects run in it, except those listed here as outside it. The tests of `preck-js` get the mode through `testing::on_a_thread_of_its_own`, or, where a test starts a thread of its own with `thread::spawn`, through a call of `js::dom::start_thread()` first in that thread (nine tests did not, and now do; the review found them by asserting the mode first in each). The tests of `preck-js-check` get it through the context that `Runtime::new` makes.
+
+**Deliberately outside the mode:**
+
+- the `compile_fail` programs of `preck-dom-check`: they build programs with `rustc` and run no collector (their file is empty with the feature);
+- in the tests of `preck-js-check`, what is done before `Runtime::new` returns: the creation of the context, with its tens of thousands of objects, which the mode is not for. The thread enters the mode when the context is made;
+- `dom_wrappers::raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect`: it is about Boa's own threshold, so it switches the mode off for its own duration (below);
+- `thread::spawn(|| assert_eq!(live_objects(), Some(0)))` in `dom_handles` and the other threads that only read a count or a flag and make no object: the mode would change nothing there.
 
 ## The proof that the mode is on
 
@@ -50,10 +57,10 @@ Measured on 12 December 2026 in the team's build container, debug build, tests o
 
 | Package (tests) | Without the mode, test time | With the mode, test time | Without, wall | With, wall |
 | --- | --- | --- | --- | --- |
-| `preck-js` (141 tests in 13 programs) | 0.90 s | 6.90 s | 4 s | 10 s |
-| `preck-js-check` (8) | 0.15 s | 4.39 s | 0 s | 5 s |
+| `preck-js` (141 tests in 13 programs) | 0.95 s | 6.85 s | 4 s | 10 s |
+| `preck-js-check` (8) | 0.14 s | 4.42 s | 0 s | 5 s |
 | `preck-dom-check` (27) | 0.00 s | 0.00 s | 1 s | 0 s |
-| `preck-dom-trial` (8) | 0.04 s | 1.28 s | 0 s | 2 s |
+| `preck-dom-trial` (8) | 0.04 s | 1.30 s | 0 s | 2 s |
 | **All** | **1.1 s** | **12.6 s** | **5 s** | **17 s** |
 
 So the mode costs a factor of about 11 in test time, and about 12 seconds of wall time in all. That is small enough for the Linux job: it has a step of its own, which compiles the four packages again for the new feature (Boa and Wasmtime do not change with it) and runs for under half a minute. It is not dropped, shortened or moved to a job of its own.
@@ -62,7 +69,7 @@ The cost grows with the size of the heap at each allocation, so a test with a la
 
 ## What it found
 
-**One failure, and it was a test.** `dom_wrappers::raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect` says that, without the memory, an allocation does not collect, and that with it, the next one does. That is about Boa's own threshold; in the mode every allocation collects and the first half cannot be true. The test now switches the mode off for its own duration, with a comment saying why. Everything else passes in the mode, in every package listed above: no premature free, no crash, no panic of `Dom`'s debug assertions, and no object alive at the end of any test (the teardown count of issue 14 is zero in each).
+**No failure of the code under test, and two things found in the tests.** First, nine tests started a thread of their own with `thread::spawn` and made their objects there, outside the mode, so that they passed without being run in it; the review found them, and each now calls `js::dom::start_thread()` first in its thread (eight in `dom_teardown`, one in `dom_handles`); they pass in the mode. Second, `dom_wrappers::raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect` says that, without the memory, an allocation does not collect, and that with it, the next one does. That is about Boa's own threshold; in the mode every allocation collects and the first half cannot be true. The test now switches the mode off for its own duration, with a comment saying why. Everything else passes in the mode, in every package listed above: no premature free, no crash, no panic of `Dom`'s debug assertions, and no object alive at the end of any test (the teardown count of issue 14 is zero in each).
 
 ## Two broken versions
 

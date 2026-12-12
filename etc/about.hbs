@@ -40,10 +40,16 @@
         <div class="intro">
             <h1>Third Party Licenses</h1>
             <p>
-                This binary has been made available by the <a href="https://servo.org/">Servo Project</a>
-                under the terms of the <a href="https://www.mozilla.org/en-US/MPL/2.0/">Mozilla Public License Version 2.0 (MPL)</a>.
-                The source code of the Servo Project is licensed under MPL. The remaining third party components
-                are licensed by one or more of the enumerated free software licenses.
+                This build has been made available by Preck.Dev.
+                It is built on the <a href="https://servo.org/">Servo</a> engine, which is the work of the Servo project and its contributors.
+                It is not a product of the Servo project.
+                Its source code is licensed under the <a href="https://www.mozilla.org/en-US/MPL/2.0/">Mozilla Public License Version 2.0 (MPL)</a>
+                and is at <a href="https://github.com/Preckster/project-sisu">https://github.com/Preckster/project-sisu</a>,
+                at the tag or commit PLACEHOLDER: the tag or commit of this build.
+                In builds made with the <code>boa</code> feature, the JavaScript engine is a changed version of Boa.
+                The source of that version is at <a href="https://github.com/Preckster/boa">https://github.com/Preckster/boa</a>,
+                at the commit that the file <code>Cargo.lock</code> of the source code names.
+                The other parts are licensed as listed below.
             </p>
         </div>
 
@@ -232,7 +238,7 @@ Legal Terms
                 <h3 id="NATIVE">Libraries that are not Rust crates</h3>
                 <p>
                     These libraries are written in C or C++ and are compiled into the programs by the Rust crate
-                    named with each. Libraries that travel as separate <code>.dll</code> files, such as GStreamer
+                    named with each. Libraries that travel as separate <code>.dll</code> files, such as ANGLE
                     in the Windows download, are not listed here: their licence texts are in the folder
                     <code>licences</code> beside the programs, and <code>licences/index.txt</code> says which text covers
                     which file and where its source is. The list of both kinds, with versions, is
