@@ -14,7 +14,8 @@
 //! processes are, it reports over a channel, and then passes handles to the first process and
 //! back. Started through the hook alone (`--alone`), it writes its findings to a pipe that it
 //! inherited, so that a piece under which the launcher's transport does not work yet can still
-//! be looked at.
+//! be looked at. A third way (`--a-handle-that-is-not-one`, issue #270) is for the one thing
+//! that ends the process that tries it: under strict handle checks, a handle that is not one.
 //!
 //! The calls to `OpenProcess` here are the probe's questions. The check
 //! `etc/ci/check_no_openprocess.py` lists this file for that reason.
@@ -51,7 +52,8 @@ mod windows {
         lockdown_for_this_system,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, INVALID_HANDLE_VALUE, SetLastError,
+        CloseHandle, GetHandleInformation, GetLastError, INVALID_HANDLE_VALUE, SetLastError,
+        WAIT_FAILED,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
@@ -70,7 +72,7 @@ mod windows {
     };
     use windows_sys::Win32::System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_DUP_HANDLE,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, WaitForSingleObject,
     };
 
     use crate::windows_lockdown_probe::{
@@ -84,7 +86,12 @@ mod windows {
             Some(CONTENT_PROCESS_ARGUMENT) if arguments.len() == 2 => {
                 started_by_the_launcher(arguments[1].clone())
             },
-            Some("--alone") if arguments.len() == 7 => alone(&arguments[1..]),
+            Some("--alone") if arguments.len() == 8 => alone(&arguments[1..]),
+            // A child that uses a handle that is not one, in one way, and tries nothing else
+            // (issue #270).
+            Some("--a-handle-that-is-not-one") if arguments.len() == 3 => {
+                with_a_handle_that_is_not_one(&arguments[1], &arguments[2])
+            },
             // Another child under the same pieces, for a probe to try to open.
             Some("--sleep-under-the-lockdown") => {
                 if let Err(error) = the_lockdown().enter(ChildKind::Content) {
@@ -112,7 +119,7 @@ mod windows {
                 eprintln!(
                     "usage: preck-process-windows-lockdown-child {CONTENT_PROCESS_ARGUMENT} \
                      <token> | --alone <handle> <first process> <bystander> <sibling> <port> \
-                     <file>"
+                     <file> <library> | --a-handle-that-is-not-one <handle> <use>"
                 );
                 exit(2);
             },
@@ -139,17 +146,14 @@ mod windows {
     /// so that a child that is ended by what it tries has said what came before.
     fn alone(arguments: &[String]) {
         let number = |text: &String| u32::from_str_radix(text, 16).expect("a number");
-        let handle = usize::from_str_radix(&arguments[0], 16).expect("the number of a handle");
-        // SAFETY: the test made this pipe for this process, let it inherit it, and named it on
-        // the command line; nothing else in this process knows of it.
-        #[allow(unsafe_code)]
-        let mut pipe = unsafe { File::from_raw_handle(handle as RawHandle) };
+        let mut pipe = inherited_pipe(&arguments[0]);
         let targets = Targets {
             first_process: number(&arguments[1]),
             bystander: number(&arguments[2]),
             sibling: number(&arguments[3]),
             port: number(&arguments[4]) as u16,
             file_of_the_user: arguments[5].clone(),
+            library_with_a_low_label: arguments[6].clone(),
         };
 
         let mut write = |name: String, outcome: String| {
@@ -166,6 +170,104 @@ mod windows {
         // The end is a line of its own, with nothing after the word: the test reads up to it.
         let _ = writeln!(pipe, "{DONE}");
         let _ = pipe.flush();
+    }
+
+    /// The pipe that the test made for this process, by the number that it gave it on the
+    /// command line.
+    fn inherited_pipe(number: &str) -> File {
+        let handle = usize::from_str_radix(number, 16).expect("the number of a handle");
+        // SAFETY: the test made this pipe for this process, let it inherit it, and named it on
+        // the command line; nothing else in this process knows of it.
+        #[allow(unsafe_code)]
+        unsafe {
+            File::from_raw_handle(handle as RawHandle)
+        }
+    }
+
+    /// Through the hook alone: enter, then use a handle that is not one, in the way that
+    /// `which` names, and write what came of it to the pipe whose number is the first argument.
+    /// Under strict handle checks Windows ends a process that does some of this (which, the
+    /// probe finds), so that nothing is written after `enter`, and how the process ended is
+    /// the finding; without them the call fails and the process goes on.
+    fn with_a_handle_that_is_not_one(pipe: &str, which: &str) {
+        let mut pipe = inherited_pipe(pipe);
+        let mut write = |name: &str, outcome: String| {
+            let _ = writeln!(pipe, "{name}\t{outcome}");
+            let _ = pipe.flush();
+        };
+        match the_lockdown().enter(ChildKind::Content) {
+            Ok(()) => {
+                write("enter", "works".to_owned());
+                no_dialogue_when_this_process_is_ended();
+                write(
+                    "use a handle that is not one",
+                    outcome(use_what_is_no_handle(which)),
+                );
+            },
+            Err(error) => write("enter", format!("failed: {error}")),
+        }
+        let _ = writeln!(pipe, "{DONE}");
+        let _ = pipe.flush();
+    }
+
+    /// Use a handle that is not one, in one of four ways: close a number that never was a
+    /// handle of this process, close a handle a second time, ask Windows about the number, or
+    /// wait for it. The number is one that Windows gives no handle of a small program: handles
+    /// are small multiples of four.
+    fn use_what_is_no_handle(which: &str) -> io::Result<()> {
+        const NO_HANDLE: usize = 0x0BAD_F00C;
+        let no_handle = NO_HANDLE as RawHandle;
+        // SAFETY: plain calls. The number is no handle of this process, and the event's handle
+        // is none any more after it was closed, which is the point: each call fails, or
+        // Windows ends the process.
+        #[allow(unsafe_code)]
+        unsafe {
+            match which {
+                "close" => {
+                    if CloseHandle(no_handle) == 0 {
+                        return last_error();
+                    }
+                },
+                "close-again" => {
+                    let event = CreateEventW(ptr::null(), 1, 0, ptr::null());
+                    if event.is_null() || CloseHandle(event) == 0 {
+                        return Err(io::Error::other(
+                            "an event could not be made and closed once",
+                        ));
+                    }
+                    if CloseHandle(event) == 0 {
+                        return last_error();
+                    }
+                },
+                "ask" => {
+                    let mut flags = 0;
+                    if GetHandleInformation(no_handle, &mut flags) == 0 {
+                        return last_error();
+                    }
+                },
+                "wait" => {
+                    if WaitForSingleObject(no_handle, 0) == WAIT_FAILED {
+                        return last_error();
+                    }
+                },
+                _ => return Err(io::Error::other("there is no such use")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Tell Windows to show no dialogue, and to wait for nobody, when this process is ended
+    /// by an error (`SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`): a child without a job
+    /// of its own would otherwise wait for a person who is not there.
+    fn no_dialogue_when_this_process_is_ended() {
+        type SetErrorMode = unsafe extern "system" fn(u32) -> u32;
+        if let Ok(set) = of_a_library("kernel32.dll", c"SetErrorMode") {
+            // SAFETY: `SetErrorMode` has this signature, and takes flags.
+            #[allow(unsafe_code)]
+            unsafe {
+                mem::transmute::<Found, SetErrorMode>(set)(0x0001 | 0x0002);
+            }
+        }
     }
 
     /// As a content process is started: enter through the launcher's protocol, report the
@@ -475,6 +577,16 @@ mod windows {
             &set_a_system_setting,
         );
         tried("make a desktop", &make_a_desktop);
+
+        // What two of the pieces refuse that nothing above tries (issue #270). They come last,
+        // so that the answers above are those of a child that has not tried them.
+        tried("load a library that has a low label", &|| {
+            load(&targets.library_with_a_low_label).map(drop)
+        });
+        tried(
+            "give the window system a font that is not one of its own",
+            &|| a_font_from_memory(&system),
+        );
     }
 
     /// Try to open `process` with the rights of `access`.
@@ -634,17 +746,78 @@ mod windows {
 
     /// A function of the window system's library, by its name.
     fn of_the_window_system(name: &std::ffi::CStr) -> io::Result<Found> {
-        let Ok(user32) = load("user32.dll") else {
+        of_a_library("user32.dll", name)
+    }
+
+    /// A function of a library of Windows, by its name. The library is loaded if it was not.
+    fn of_a_library(library: &str, name: &std::ffi::CStr) -> io::Result<Found> {
+        let Ok(library) = load(library) else {
             return Err(io::Error::other("the library was not loaded"));
         };
-        // SAFETY: `user32` is a loaded library, and the name ends in a zero.
+        // SAFETY: `library` is a loaded library, and the name ends in a zero.
         #[allow(unsafe_code)]
-        let found = unsafe { GetProcAddress(user32, name.as_ptr().cast()) };
+        let found = unsafe { GetProcAddress(library, name.as_ptr().cast()) };
         found.ok_or_else(io::Error::last_os_error)
     }
 
     /// What `GetProcAddress` returns: a function of which only the address is known.
     type Found = unsafe extern "system" fn() -> isize;
+
+    /// Give the font code of the window system a font that is not one of the system's: the
+    /// bytes of a font file of Windows, from this process's memory. As we understand the
+    /// policy, a font counts as the system's by the folder that its file is in, and bytes in
+    /// memory have none; the answers of the probe are what shows whether that is so. The font
+    /// is for this process only, and is taken away again at once.
+    fn a_font_from_memory(system: &std::path::Path) -> io::Result<()> {
+        type Add =
+            unsafe extern "system" fn(*const c_void, u32, *const c_void, *mut u32) -> *mut c_void;
+        type Remove = unsafe extern "system" fn(*mut c_void) -> i32;
+        let Some(font) = bytes_of_a_font(system) else {
+            return Err(io::Error::other("no font file of Windows could be read"));
+        };
+        let add = of_a_library("gdi32.dll", c"AddFontMemResourceEx")?;
+        let remove = of_a_library("gdi32.dll", c"RemoveFontMemResourceEx")?;
+        // SAFETY: the two are functions of the library with these signatures.
+        // `AddFontMemResourceEx` takes the bytes of a font file and their number, nothing, and
+        // a place for the number of fonts that it found; it copies what it keeps.
+        #[allow(unsafe_code)]
+        unsafe {
+            let add = mem::transmute::<Found, Add>(add);
+            let remove = mem::transmute::<Found, Remove>(remove);
+            let mut fonts = 0u32;
+            SetLastError(0);
+            let added = add(
+                font.as_ptr().cast(),
+                font.len() as u32,
+                ptr::null(),
+                &mut fonts,
+            );
+            if added.is_null() {
+                return last_error();
+            }
+            remove(added);
+        }
+        Ok(())
+    }
+
+    /// The bytes of a font file of Windows: Arial, which every Windows has, or else the first
+    /// TrueType file of the folder by its name.
+    fn bytes_of_a_font(system: &std::path::Path) -> Option<Vec<u8>> {
+        let fonts = system.join("Fonts");
+        if let Ok(bytes) = std::fs::read(fonts.join("arial.ttf")) {
+            return Some(bytes);
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&fonts)
+            .ok()?
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"))
+            })
+            .collect();
+        files.sort();
+        std::fs::read(files.first()?).ok()
+    }
 
     /// Open the clipboard, ask for the text in it, and close it again. Nothing is changed. A
     /// clipboard with no text in it gives no text and no error, which counts as allowed.

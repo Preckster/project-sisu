@@ -45,7 +45,7 @@ fn main() {
         exit(2);
     }
 
-    // The build's own lockdown for Windows, as servoshell's content processes have it.
+    // The test token, which the test names as the launcher's lockdown too.
     let lockdown = WindowsTestToken;
     let bootstrap = match enter_with::<TokenProbe>(token.clone(), Some(&lockdown as &dyn Lockdown))
     {
