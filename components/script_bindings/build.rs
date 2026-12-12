@@ -21,6 +21,9 @@ fn main() {
 
     println!("cargo:out_dir={}", out_dir.display());
 
+    let engine = env::var("SCRIPT_BINDINGS_ENGINE").unwrap_or_else(|_| "spidermonkey".to_owned());
+
+    println!("cargo::rerun-if-env-changed=SCRIPT_BINDINGS_ENGINE");
     println!("cargo::rerun-if-changed=webidls");
     println!("cargo::rerun-if-changed=codegen");
     println!("cargo::rerun-if-changed={}", css_properties_json.display());
@@ -29,6 +32,8 @@ fn main() {
 
     let status = find_python()
         .arg("codegen/run.py")
+        .arg("--engine")
+        .arg(&engine)
         .arg(&css_properties_json)
         .arg(&out_dir)
         .env("PYTHONDONTWRITEBYTECODE", "1")

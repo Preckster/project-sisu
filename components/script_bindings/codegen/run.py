@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -16,6 +17,9 @@ from typing import TYPE_CHECKING
 SCRIPT_PATH = os.path.abspath(os.path.dirname(__file__))
 SCRIPT_BINDINGS_ROOT = os.path.abspath(os.path.join(SCRIPT_PATH, ".."))
 
+# The values of --engine; backend.py has the same list, which cannot be imported before the paths are set.
+ENGINES = ("spidermonkey", "boa")
+
 FILTER_PATTERN = re.compile("// skip-unless ([A-Z_]+)\n")
 CONDITIONAL_BLOCK_START_PATTERN = re.compile(r"\s*// skip-unless ([A-Z_]+) begin\n")
 CONDITIONAL_BLOCK_END_PATTERN = re.compile(r"\s*// skip-unless ([A-Z_]+) end\n")
@@ -25,11 +29,16 @@ if TYPE_CHECKING:
     from WebIDL import Parser
 
 def main() -> None:
+    args = parse_arguments()
+    if args.engine == "boa":
+        # Issue 4 of docs/design/boa-swap/milestone-3.md (#298) writes the Boa back end.
+        sys.exit("error: --engine boa is not available yet: the Boa back end is issue 4 of milestone 3 (#298)")
+
     os.chdir(os.path.join(os.path.dirname(__file__)))
     sys.path.insert(0, os.path.join(SCRIPT_BINDINGS_ROOT, "third_party", "WebIDL", "parser"))
     sys.path.insert(0, os.path.join(SCRIPT_BINDINGS_ROOT, "third_party", "ply"))
 
-    css_properties_json, out_dir = sys.argv[1:]
+    css_properties_json, out_dir = args.css_properties_json, args.out_dir
     # Four dotdots: /path/to/target(4)/debug(3)/build(2)/style-*(1)/out
     # Do not ascend above the target dir, because it may not be called target
     # or even have a parent (see CARGO_TARGET_DIR).
@@ -38,6 +47,7 @@ def main() -> None:
     config_file = "Bindings.conf"
 
     import WebIDL
+    from backend import for_engine
     from codegen import CGBindingRoot, CGConcreteBindingRoot
     from configuration import Configuration
 
@@ -58,7 +68,7 @@ def main() -> None:
 
     add_css_properties_attributes(css_properties_json, parser)
     parser_results = parser.finish()
-    config = Configuration(config_file, parser_results)
+    config = Configuration(config_file, parser_results, for_engine(args.engine))
     make_dir(os.path.join(out_dir, "Bindings"))
     make_dir(os.path.join(out_dir, "ConcreteBindings"))
     make_dir(os.path.join(out_dir, "WebCryptoConcreteBindings"))
@@ -140,6 +150,16 @@ def main() -> None:
         f.write(code.encode("utf-8"))
 
 
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Generates the DOM bindings of script_bindings.")
+    parser.add_argument("css_properties_json", help="css-properties.json from the build output of the stylo crate")
+    parser.add_argument("out_dir", help="the directory the generated files are written to")
+    parser.add_argument(
+        "--engine", choices=ENGINES, default="spidermonkey", help="the JavaScript engine the glue is written for"
+    )
+    return parser.parse_args()
+
+
 def make_dir(path: str)-> str:
     if not os.path.exists(path):
         os.makedirs(path)
@@ -168,7 +188,9 @@ def filter_conditional_blocks(contents: str) -> str:
 
 def generate(config: Configuration, name: str, filename: str) -> None:
     from codegen import GlobalGenRoots
-    root = getattr(GlobalGenRoots, name)(config)
+    root = config.backend.global_root(name, config)
+    if root is None:
+        root = getattr(GlobalGenRoots, name)(config)
     code = root.define()
     with open(filename, "wb") as f:
         f.write(code.encode("utf-8"))
