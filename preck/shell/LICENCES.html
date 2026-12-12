@@ -245,7 +245,7 @@ Legal Terms
                 <h3 id="NATIVE">Libraries that are not Rust crates</h3>
                 <p>
                     These libraries are written in C or C++ and are compiled into the programs by the Rust crate
-                    named with each. Libraries that travel as separate <code>.dll</code> files, such as GStreamer
+                    named with each. Libraries that travel as separate <code>.dll</code> files, such as ANGLE
                     in the Windows download, are not listed here: their licence texts are in the folder
                     <code>licences</code> beside the programs, and <code>licences/index.txt</code> says which text covers
                     which file and where its source is. The list of both kinds, with versions, is
@@ -1517,36 +1517,6 @@ AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</pre>
                 <h4>SQLite</h4>
                 <p>In every build: <code>libsqlite3-sys</code> 0.36.0 holds SQLite 3.51.1. SQLite is in the public domain. Its source files say: &ldquo;The author disclaims copyright to this source code. In place of a legal notice, here is a blessing: May you do good and not evil. May you find forgiveness for yourself and forgive others. May you share freely, never taking more than you give.&rdquo;</p>
-                <h4>jemalloc</h4>
-                <p>In Linux builds of <code>servoshell</code> only: <code>tikv-jemalloc-sys</code> 0.8.0 holds jemalloc 5.4.0.</p>
-                <h5>jemalloc</h5>
-                <pre class="license-text">Unless otherwise specified, files in the jemalloc source distribution are
-subject to the following license:
---------------------------------------------------------------------------------
-Copyright (C) 2002-present Jason Evans &lt;jasone@canonware.com&gt;.
-All rights reserved.
-Copyright (C) 2007-2012 Mozilla Foundation.  All rights reserved.
-Copyright (C) 2009-present Facebook, Inc.  All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-1. Redistributions of source code must retain the above copyright notice(s),
-   this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright notice(s),
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER(S) ``AS IS'' AND ANY EXPRESS
-OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
-MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO
-EVENT SHALL THE COPYRIGHT HOLDER(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
-OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
-ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
---------------------------------------------------------------------------------</pre>
                 <h4>libpng</h4>
                 <p>In Linux builds only: <code>freetype-sys</code> 0.23.0 holds FreeType 2.13.2 (its notice is the FTL entry above) and libpng 1.6.44.</p>
                 <h5>libpng</h5>
@@ -2982,7 +2952,6 @@ be appreciated.</pre>
                         <li><a href=" https://github.com/sunfishcode/linux-raw-sys ">linux-raw-sys 0.4.15</a></li>
                         <li><a href=" https://github.com/bytecodealliance/rustix ">rustix 0.38.44</a></li>
                         <li><a href=" https://github.com/bytecodealliance/rustix ">rustix 1.1.6</a></li>
-                        <li><a href=" https://github.com/bytecodealliance/target-lexicon ">target-lexicon 0.13.5</a></li>
                         <li><a href=" https://github.com/bytecodealliance/wasi ">wasi 0.11.1+wasi-snapshot-preview1</a></li>
                         <li><a href=" https://github.com/bytecodealliance/wit-bindgen ">wit-bindgen 0.51.0</a></li>
                     </ul>
@@ -5992,7 +5961,6 @@ Software.
                         <li><a href=" https://github.com/polyfill-rs/is_terminal_polyfill ">is_terminal_polyfill 1.70.2</a></li>
                         <li><a href=" https://github.com/jni-rs/jni-sys ">jni-sys 0.3.1</a></li>
                         <li><a href=" https://github.com/jni-rs/jni-sys ">jni-sys 0.4.1</a></li>
-                        <li><a href=" https://github.com/cobalt-org/kstring ">kstring 2.0.5</a></li>
                         <li><a href=" https://github.com/polyfill-rs/once_cell_polyfill ">once_cell_polyfill 1.70.2</a></li>
                         <li><a href=" http://github.com/tailhook/quick-error ">quick-error 2.0.1</a></li>
                         <li><a href=" https://github.com/toml-rs/toml ">toml 0.9.12+spec-1.1.0</a></li>
@@ -9424,15 +9392,6 @@ limitations under the License.</pre>
                         <li><a href=" https://github.com/servo/gleam ">gleam 0.15.1</a></li>
                         <li><a href=" https://github.com/rust-lang/glob ">glob 0.3.4</a></li>
                         <li><a href=" https://github.com/zkcrypto/group ">group 0.14.0</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-app 0.25.2</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-audio 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-base 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-gl-egl 0.25.0</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-gl 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-sdp 0.25.3</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-video 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-webrtc 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer 0.25.4</a></li>
                         <li><a href=" https://github.com/rust-lang/hashbrown ">hashbrown 0.15.5</a></li>
                         <li><a href=" https://github.com/rust-lang/hashbrown ">hashbrown 0.16.1</a></li>
                         <li><a href=" https://github.com/rust-lang/hashbrown ">hashbrown 0.17.2</a></li>
@@ -9463,13 +9422,11 @@ limitations under the License.</pre>
                         <li><a href=" https://github.com/rust-num/num-complex ">num-complex 0.4.6</a></li>
                         <li><a href=" https://github.com/rust-num/num-derive ">num-derive 0.4.2</a></li>
                         <li><a href=" https://github.com/rust-num/num-integer ">num-integer 0.1.47</a></li>
-                        <li><a href=" https://github.com/rust-num/num-rational ">num-rational 0.4.2</a></li>
                         <li><a href=" https://github.com/rust-num/num-traits ">num-traits 0.2.19</a></li>
                         <li><a href=" https://github.com/seanmonstar/num_cpus ">num_cpus 1.17.0</a></li>
                         <li><a href=" https://github.com/gimli-rs/object ">object 0.37.3</a></li>
                         <li><a href=" https://github.com/matklad/once_cell ">once_cell 1.21.4</a></li>
                         <li><a href=" https://github.com/rustls/openssl-probe ">openssl-probe 0.2.2</a></li>
-                        <li><a href=" https://github.com/fengalin/option-operations ">option-operations 0.6.1</a></li>
                         <li><a href=" https://github.com/danieldg/ordered-stream ">ordered-stream 0.2.0</a></li>
                         <li><a href=" https://github.com/smol-rs/parking ">parking 2.2.1</a></li>
                         <li><a href=" https://github.com/Amanieu/parking_lot ">parking_lot 0.12.5</a></li>
@@ -9517,7 +9474,6 @@ limitations under the License.</pre>
                         <li><a href=" https://github.com/servo/surfman ">surfman 0.14.0</a></li>
                         <li><a href=" https://github.com/linebender/svgtypes ">svgtypes 0.16.2</a></li>
                         <li><a href=" https://github.com/dfrg/swash ">swash 0.2.10</a></li>
-                        <li><a href=" https://github.com/gdesmott/system-deps ">system-deps 9.0.1</a></li>
                         <li><a href=" https://github.com/composefs/tar-rs ">tar 0.4.46</a></li>
                         <li><a href=" https://github.com/Stebalien/tempfile ">tempfile 3.23.0</a></li>
                         <li><a href=" https://github.com/servo/html5ever ">tendril 0.5.1</a></li>
@@ -10173,7 +10129,6 @@ limitations under the License.</pre>
                     <ul class="license-used-by">
                         <li><a href=" https://github.com/contain-rs/bit-vec ">bit-set 0.11.1</a></li>
                         <li><a href=" https://github.com/contain-rs/bit-vec ">bit-vec 0.10.2</a></li>
-                        <li><a href=" https://github.com/EmbarkStudios/cfg-expr ">cfg-expr 0.20.11</a></li>
                         <li><a href=" https://github.com/marcianx/downcast-rs ">downcast-rs 1.2.1</a></li>
                         <li><a href=" https://github.com/Alexhuszagh/minimal-lexical ">minimal-lexical 0.2.1</a></li>
                         <li><a href=" https://github.com/EmbarkStudios/presser ">presser 0.3.1</a></li>
@@ -14275,7 +14230,6 @@ limitations under the License.
                         <li><a href=" https://github.com/google/flatbuffers ">flatbuffers 25.12.19</a></li>
                         <li><a href=" https://github.com/brendanzab/gl-rs/ ">gl_generator 0.14.0</a></li>
                         <li><a href=" https://github.com/linebender/vello ">glifo 0.3.0</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-play 0.25.0</a></li>
                         <li><a href=" https://github.com/nical/guillotiere ">guillotiere 0.7.0</a></li>
                         <li><a href=" https://github.com/VoidStarKat/half-rs ">half 2.7.1</a></li>
                         <li><a href=" https://github.com/TedDriggs/ident_case ">ident_case 1.0.1</a></li>
@@ -14320,7 +14274,6 @@ limitations under the License.
                         <li><a href=" https://gitlab.com/kornelski/ordered-channel ">ordered-channel 1.2.0</a></li>
                         <li><a href=" https://github.com/alexheretic/owned-ttf-parser ">owned_ttf_parser 0.25.1</a></li>
                         <li><a href=" https://github.com/dtolnay/paste ">paste 1.0.15</a></li>
-                        <li><a href=" https://github.com/as1100k/pastey ">pastey 0.2.3</a></li>
                         <li><a href=" https://github.com/taiki-e/pin-project ">pin-project-internal 1.2.0</a></li>
                         <li><a href=" https://github.com/taiki-e/pin-project-lite ">pin-project-lite 0.2.18</a></li>
                         <li><a href=" https://github.com/taiki-e/pin-project ">pin-project 1.2.0</a></li>
@@ -18031,34 +17984,6 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
                 <h3 id="MIT">MIT License</h3>
                     <p>
                         Used by
-                            <a href=" https://gitlab.com/timvisee/version-compare ">version-compare 0.2.1</a>
-                    </p>
-                <pre class="license-text">Copyright (c) 2017 Tim Visée
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the &quot;Software&quot;), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-</pre>
-            </li>
-            <li class="license">
-                <h3 id="MIT">MIT License</h3>
-                    <p>
-                        Used by
                             <a href=" https://github.com/hyperium/h2 ">h2 0.4.21</a>
                     </p>
                 <pre class="license-text">Copyright (c) 2017 h2 authors
@@ -19527,7 +19452,6 @@ SOFTWARE.
                         <li><a href=" https://github.com/madsmtm/objc2 ">block2 0.6.2</a></li>
                         <li><a href=" http://github.com/SSheldon/rust-dispatch ">dispatch 0.2.0</a></li>
                         <li><a href=" https://github.com/rust-windowing/winit ">dpi 0.1.2</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-play-sys 0.25.4</a></li>
                         <li><a href=" https://github.com/rust-lang/compiler-builtins ">libm 0.2.16</a></li>
                         <li><a href=" https://github.com/SSheldon/malloc_buf ">malloc_buf 0.0.6</a></li>
                         <li><a href=" https://github.com/rust-bakery/nom ">nom-language 0.1.0</a></li>
@@ -19744,15 +19668,6 @@ OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
                     <h4>Used by:</h4>
                     <ul class="license-used-by">
                         <li><a href=" https://github.com/zeenix/endi ">endi 1.1.1</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-app-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-audio-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-base-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-gl-egl-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-gl-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-sdp-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-video-sys 0.25.4</a></li>
-                        <li><a href=" https://gitlab.freedesktop.org/gstreamer/gstreamer-rs ">gstreamer-webrtc-sys 0.25.4</a></li>
                         <li><a href=" https://github.com/AltF02/x11-rs.git ">x11-dl 2.21.0</a></li>
                         <li><a href=" https://github.com/dtolnay/zmij ">zmij 1.0.23</a></li>
                         <li><a href=" https://github.com/z-galaxy/zbus/ ">zvariant_utils 4.2.0</a></li>
@@ -19807,36 +19722,6 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-</pre>
-            </li>
-            <li class="license">
-                <h3 id="MIT">MIT License</h3>
-                    <h4>Used by:</h4>
-                    <ul class="license-used-by">
-                        <li><a href=" https://github.com/gtk-rs/gtk-rs-core ">gio-sys 0.22.11</a></li>
-                        <li><a href=" https://github.com/gtk-rs/gtk-rs-core ">glib-macros 0.22.11</a></li>
-                        <li><a href=" https://github.com/gtk-rs/gtk-rs-core ">glib-sys 0.22.11</a></li>
-                        <li><a href=" https://github.com/gtk-rs/gtk-rs-core ">glib 0.22.11</a></li>
-                        <li><a href=" https://github.com/gtk-rs/gtk-rs-core ">gobject-sys 0.22.9</a></li>
-                    </ul>
-                <pre class="license-text">Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the &quot;Software&quot;), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
 </pre>
             </li>
             <li class="license">
@@ -20270,11 +20155,10 @@ THE SOFTWARE.
             </li>
             <li class="license">
                 <h3 id="MIT">MIT License</h3>
-                    <h4>Used by:</h4>
-                    <ul class="license-used-by">
-                        <li><a href=" https://github.com/sdroege/bytes-num-slice-cast ">byte-slice-cast 1.2.3</a></li>
-                        <li><a href=" https://github.com/sdroege/rust-muldiv ">muldiv 1.0.1</a></li>
-                    </ul>
+                    <p>
+                        Used by
+                            <a href=" https://github.com/sdroege/bytes-num-slice-cast ">byte-slice-cast 1.2.3</a>
+                    </p>
                 <pre class="license-text">The MIT License (MIT)
 
 Copyright (c) 2017 Sebastian Dröge &lt;sebastian@centricular.com&gt;.
@@ -23371,10 +23255,6 @@ Exhibit B - &quot;Incompatible With Secondary Licenses&quot; Notice
                         <li><a href=" https://github.com/servo/servo ">servo-layout 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-media-audio 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-media-dummy 0.9.0</a></li>
-                        <li><a href=" https://github.com/servo/servo ">servo-media-gstreamer 0.9.0</a></li>
-                        <li><a href=" https://github.com/servo/servo ">servo-media-gstreamer-render 0.9.0</a></li>
-                        <li><a href=" https://github.com/servo/servo ">servo-media-gstreamer-render-android 0.9.0</a></li>
-                        <li><a href=" https://github.com/servo/servo ">servo-media-gstreamer-render-unix 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-media-ohos 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-media-thread 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-media-player 0.9.0</a></li>
@@ -23419,7 +23299,6 @@ Exhibit B - &quot;Incompatible With Secondary Licenses&quot; Notice
                         <li><a href=" https://github.com/servo/servo ">servo-wakelock 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-webgl 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-webgpu 0.9.0</a></li>
-                        <li><a href=" https://github.com/servo/servo ">servo-webrtc 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-webvtt 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-webxr 0.9.0</a></li>
                         <li><a href=" https://github.com/servo/servo ">servo-xpath 0.9.0</a></li>
