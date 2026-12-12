@@ -39,7 +39,6 @@ window = [
     "dep:preck-blocker",
     "dep:rustls",
     "dep:servo",
-    "dep:tempfile",
 ]
 
 # Passed on to the engine by `./mach build --use-crown`, as for servoshell.
@@ -94,7 +93,7 @@ servo = { workspace = true, optional = true, features = [
     "skrifa_backend",
     "testbinding",
 ] }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 # What counts as one character of the address field: Iced's text field counts grapheme clusters
 # with this crate, and the tree must count the same ones (`src/field.rs`).
 unicode-segmentation = { workspace = true }

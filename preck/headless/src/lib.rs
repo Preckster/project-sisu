@@ -20,6 +20,7 @@
 pub mod error;
 pub mod expect;
 pub mod http;
+pub mod licences;
 pub mod load;
 pub mod server;
 pub mod shell;

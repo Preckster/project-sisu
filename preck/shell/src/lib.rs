@@ -21,6 +21,7 @@
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
 //! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
+//! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`page`] is what the window knows about the page.
 //! * [`start_page`] is the new tab page and the welcome page, as data and rules.
@@ -46,6 +47,7 @@ pub mod cli;
 pub mod commands;
 pub mod field;
 pub mod focus;
+pub mod licences;
 pub mod look;
 pub mod page;
 pub mod page_tree;
