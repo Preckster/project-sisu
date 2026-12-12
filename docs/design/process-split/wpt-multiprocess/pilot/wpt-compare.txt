@@ -1,0 +1,43 @@
+$ python3 docs/design/process-split/probe/wpt_compare.py --only ids.txt 'one process, run 1' single-1.log 'several processes, run 1' multi-1.log
+one process, run 1: 631 tests finished, 559 passed completely, 16 timed out, 2 crashed; 4375 subtests, 4167 passed
+several processes, run 1: 631 tests finished, 545 passed completely, 30 timed out, 2 crashed; 4327 subtests, 4121 passed
+
+passed completely with one process, run 1 and not with several processes, run 1: 14
+  /webstorage/storage_local_setitem_quotaexceedederr.window.html  (several processes, run 1: TIMEOUT, 1 of 1 subtests passed)
+  /workers/Worker-base64.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/Worker-constructor-proto.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/Worker-custom-event.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/Worker-replace-event-handler.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/Worker-replace-global-constructor.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/Worker-replace-self.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/WorkerNavigator-hardware-concurrency.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/WorkerNavigator.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/examples/general.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/importscripts_mime.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/interfaces/WorkerGlobalScope/location/returns-same-object.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/interfaces/WorkerGlobalScope/self.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+  /workers/interfaces/WorkerUtils/importScripts/catch.sub.any.serviceworker.html  (several processes, run 1: TIMEOUT)
+
+passed completely with several processes, run 1 and not with one process, run 1: 0
+
+$ python3 docs/design/process-split/probe/wpt_compare.py --only ids.txt 'one process, run 2' single-2.log 'several processes, run 2' multi-2.log
+one process, run 2: 631 tests finished, 559 passed completely, 16 timed out, 2 crashed; 4375 subtests, 4167 passed
+several processes, run 2: 631 tests finished, 545 passed completely, 30 timed out, 2 crashed; 4327 subtests, 4121 passed
+
+passed completely with one process, run 2 and not with several processes, run 2: 14
+  /webstorage/storage_local_setitem_quotaexceedederr.window.html  (several processes, run 2: TIMEOUT, 1 of 1 subtests passed)
+  /workers/Worker-base64.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/Worker-constructor-proto.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/Worker-custom-event.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/Worker-replace-event-handler.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/Worker-replace-global-constructor.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/Worker-replace-self.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/WorkerNavigator-hardware-concurrency.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/WorkerNavigator.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/examples/general.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/importscripts_mime.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/interfaces/WorkerGlobalScope/location/returns-same-object.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/interfaces/WorkerGlobalScope/self.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+  /workers/interfaces/WorkerUtils/importScripts/catch.sub.any.serviceworker.html  (several processes, run 2: TIMEOUT)
+
+passed completely with several processes, run 2 and not with one process, run 2: 0
