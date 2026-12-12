@@ -26,10 +26,22 @@
 //! The handler reads the name of the path from the process's own memory with `process_vm_readv`,
 //! which answers `EFAULT` for a bad address and does not fault, and it builds its line in a buffer
 //! on the stack: it allocates nothing and takes no lock, as a signal handler must.
+//!
+//! **One exception, a short list of files that tell a program about the machine** (issue #94,
+//! `docs/design/process-other-files.md`): how many cores there are, how long the process has run,
+//! what the control group allows. The C library, the JavaScript engine and the Rust standard
+//! library read them (`/proc/stat`, `/sys/devices/system/cpu/online` and a few more, in
+//! [`MACHINE_INFORMATION`]), in code that Servo does not own, so that no change of Servo's can
+//! remove the read. The handler opens these, read-only, **itself**: before the filter is applied
+//! the lockdown holds a descriptor of `/` (`O_PATH`), the filter lets `openat` through when its
+//! directory is that descriptor, and the handler calls `openat(root, "proc/stat", ...)` for a path
+//! on the list. A path that is not on the list is refused as before, and so is any open that
+//! writes. This is how an allow list will look when the lockdown is one; today it is a list of
+//! exceptions to a list of refusals.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 
 use libc::{c_int, c_long, c_void};
 use seccompiler::{
@@ -56,6 +68,87 @@ const PATH_CAPACITY: usize = 512;
 
 /// The kind of the child that is locked down, for the handler to name it. Set before the filter.
 static CHILD_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// A descriptor of `/` (opened with `O_PATH`) that the handler opens the files of
+/// [`MACHINE_INFORMATION`] through, or -1 before the lockdown is entered. The filter lets an
+/// `openat` through whose directory is this descriptor.
+static ROOT_DIRECTORY: AtomicI32 = AtomicI32::new(-1);
+
+/// The files that a program reads to learn about the machine and that the handler opens for it,
+/// read-only (see the module documentation). Each was seen in the log of a run of the smoke test:
+/// the number of cores and the cores that are on (`/sys/devices/system/cpu/...`, `/proc/stat`) by
+/// SpiderMonkey, glibc's `malloc` and Servo's thread booster; the process's own start time
+/// (`/proc/self/stat` and the same for each thread) by SpiderMonkey's `mozglue`; and the limit of
+/// the control group (`/proc/self/cgroup`, `/proc/self/mountinfo` and a file `cpu.max`, below)
+/// by Rust's `available_parallelism`; from Servo's own thread booster, the capacity of each core
+/// (`/sys/devices/system/cpu/cpuN/cpu_capacity`, below); from the allocator, the kernel's setting
+/// for overcommitting memory; and from `jiff`, which a page's `Last-Modified` goes through, the
+/// time zone of the machine (`/etc/localtime` and the directories of [`TIME_ZONE_DATABASES`]).
+/// The paths are written out in `docs/design/process-other-files.md`.
+pub const MACHINE_INFORMATION: &[&str] = &[
+    "/etc/localtime",
+    "/proc/sys/vm/overcommit_memory",
+    "/proc/stat",
+    "/proc/self/stat",
+    "/proc/self/cgroup",
+    "/proc/self/mountinfo",
+    "/sys/devices/system/cpu/online",
+    "/sys/devices/system/cpu/possible",
+];
+
+/// The directories of the time zone database that `jiff` looks in, on the systems that it knows:
+/// the files in them are read to work out the local time. They are public data of the system, and
+/// a path under one of them is read as well as the directory itself (some of them do not exist on
+/// a given system, and then the answer is "not found", not a refusal).
+pub const TIME_ZONE_DATABASES: &[&str] = &[
+    "/usr/share/zoneinfo",
+    "/usr/share/lib/zoneinfo",
+    "/etc/zoneinfo",
+    "/system/usr/share/zoneinfo/tzdata",
+    "/data/misc/zoneinfo/current/tzdata",
+];
+
+/// Whether `path` is one of [`MACHINE_INFORMATION`], or in a directory of [`TIME_ZONE_DATABASES`];
+/// or the `stat` file of one of this process's
+/// threads (`/proc/self/task/<number>/stat`); or the file of a control group that says how much
+/// processor time it may use (`/sys/fs/cgroup/.../cpu.max`, and the older `cpu.cfs_quota_us` and
+/// `cpu.cfs_period_us`); or the capacity of one core (`/sys/devices/system/cpu/cpu<number>/
+/// cpu_capacity`). A path with `..` or `//` in it is none of them.
+fn is_machine_information(path: &[u8]) -> bool {
+    if path.windows(3).any(|part| part == b"/..") || path.windows(2).any(|part| part == b"//") {
+        return false;
+    }
+    if MACHINE_INFORMATION
+        .iter()
+        .any(|allowed| allowed.as_bytes() == path)
+    {
+        return true;
+    }
+    if TIME_ZONE_DATABASES.iter().any(|directory| {
+        path.strip_prefix(directory.as_bytes())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    }) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix(b"/proc/self/task/") &&
+        let Some(thread) = rest.strip_suffix(b"/stat")
+    {
+        return !thread.is_empty() && thread.iter().all(u8::is_ascii_digit);
+    }
+    if let Some(rest) = path.strip_prefix(b"/sys/devices/system/cpu/cpu") &&
+        let Some(core) = rest.strip_suffix(b"/cpu_capacity")
+    {
+        return !core.is_empty() && core.iter().all(u8::is_ascii_digit);
+    }
+    path.starts_with(b"/sys/fs/cgroup/") &&
+        [
+            &b"/cpu.max"[..],
+            b"/cpu.cfs_quota_us",
+            b"/cpu.cfs_period_us",
+        ]
+        .iter()
+        .any(|name| path.ends_with(name))
+}
 
 /// How many refusals have been seen, written or not.
 static REFUSALS: AtomicUsize = AtomicUsize::new(0);
@@ -127,13 +220,17 @@ impl Lockdown for LinuxLockdown {
             "not banned (this engine makes machine code)"
         };
 
-        for program in build_filters()? {
+        let root = open_root_directory()?;
+        ROOT_DIRECTORY.store(root, Ordering::Relaxed);
+
+        for program in build_filters(root)? {
             apply_filter_all_threads(&program).map_err(|error| {
                 io::Error::other(format!("the system call filter was refused: {error}"))
             })?;
         }
         eprintln!(
-            "preck-lockdown: {} {}: open, socket and exec are refused with EPERM and logged; new \
+            "preck-lockdown: {} {}: open, socket and exec are refused with EPERM and logged (a few files \
+             that describe the machine may be read); new \
              machine code is {machine_code}",
             kind.label(),
             std::process::id()
@@ -169,18 +266,30 @@ fn refused_calls() -> Vec<c_long> {
 
 /// The filters, which are applied one after the other. Where two give different answers to one
 /// call, the kernel takes the stricter, and these never overlap.
-fn build_filters() -> io::Result<Vec<BpfProgram>> {
+fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
     #[cfg(target_arch = "x86_64")]
     let arch = TargetArch::x86_64;
     #[cfg(target_arch = "aarch64")]
     let arch = TargetArch::aarch64;
 
     // The refused calls, which trap, so that the handler can say what was asked for.
-    let rules: BTreeMap<i64, Vec<SeccompRule>> = refused_calls()
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = refused_calls()
         .into_iter()
         // An empty list of rules matches every call to it.
         .map(|call| (call, Vec::new()))
         .collect();
+    // Except `openat` in the directory that the handler opens the machine's information through.
+    let not_the_root = SeccompRule::new(vec![
+        SeccompCondition::new(
+            0,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::Ne,
+            root as u32 as u64,
+        )
+        .map_err(invalid)?,
+    ])
+    .map_err(invalid)?;
+    rules.insert(libc::SYS_openat, vec![not_the_root]);
     let refusing = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Trap, arch)
         .map_err(invalid)?;
 
@@ -237,6 +346,30 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("the system call filter could not be made: {error}"))
 }
 
+/// A descriptor of `/` for the handler to open [`MACHINE_INFORMATION`] through. It is moved up to
+/// 512 or above, so that no descriptor that the process makes by itself is the same number, and
+/// it is closed on `exec`.
+fn open_root_directory() -> io::Result<c_int> {
+    // SAFETY: `open` is given a valid NUL-terminated path and flags; `fcntl` and `close` are given
+    // the descriptor that `open` just made.
+    unsafe {
+        let low = libc::open(
+            c"/".as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        );
+        if low < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let high = libc::fcntl(low, libc::F_DUPFD_CLOEXEC, 512);
+        if high < 0 {
+            // A limit on descriptors below 512: the low one will do.
+            return Ok(low);
+        }
+        libc::close(low);
+        Ok(high)
+    }
+}
+
 fn ban_new_machine_code() -> io::Result<()> {
     // SAFETY: `prctl` with these arguments reads nothing from memory.
     let result = unsafe { libc::prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0) };
@@ -273,10 +406,14 @@ extern "C" fn on_refused(_signal: c_int, _info: *mut libc::siginfo_t, context: *
     unsafe {
         let saved_errno = *libc::__errno_location();
         let call = Registers::read(context);
-        if write_line(&call) && WRITE_STACKS.load(Ordering::Relaxed) {
-            write_stack();
+        if let Some(result) = open_machine_information(&call) {
+            Registers::set_result(context, result);
+        } else {
+            if write_line(&call) && WRITE_STACKS.load(Ordering::Relaxed) {
+                write_stack();
+            }
+            Registers::set_result(context, -i64::from(libc::EPERM));
         }
-        Registers::refuse(context);
         *libc::__errno_location() = saved_errno;
     }
 }
@@ -286,6 +423,7 @@ struct Registers {
     number: c_long,
     first: u64,
     second: u64,
+    third: u64,
 }
 
 impl Registers {
@@ -298,6 +436,7 @@ impl Registers {
             number: registers[libc::REG_RAX as usize] as c_long,
             first: registers[libc::REG_RDI as usize] as u64,
             second: registers[libc::REG_RSI as usize] as u64,
+            third: registers[libc::REG_RDX as usize] as u64,
         }
     }
 
@@ -309,27 +448,86 @@ impl Registers {
             number: registers[8] as c_long,
             first: registers[0],
             second: registers[1],
+            third: registers[2],
         }
     }
 
-    /// Make the refused call return `-EPERM` when the handler returns.
+    /// Make the refused call return `result` (a descriptor, or `-EPERM`, or another `-errno`)
+    /// when the handler returns.
     #[cfg(target_arch = "x86_64")]
-    unsafe fn refuse(context: *mut c_void) {
+    unsafe fn set_result(context: *mut c_void, result: i64) {
         // SAFETY: the caller's.
         unsafe {
             (*(context as *mut libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RAX as usize] =
-                -(libc::EPERM as i64);
+                result;
         }
     }
 
     #[cfg(target_arch = "aarch64")]
-    unsafe fn refuse(context: *mut c_void) {
+    unsafe fn set_result(context: *mut c_void, result: i64) {
         // SAFETY: the caller's.
         unsafe {
-            (*(context as *mut libc::ucontext_t)).uc_mcontext.regs[0] =
-                -(libc::EPERM as i64) as u64;
+            (*(context as *mut libc::ucontext_t)).uc_mcontext.regs[0] = result as u64;
         }
     }
+}
+
+/// If the refused call is an `open` of one of the files of [`MACHINE_INFORMATION`] for reading,
+/// make it, through the directory that the filter lets through, and give its result (the
+/// descriptor, or `-errno`). `None` for any other call, which is refused. It runs in the handler,
+/// so it uses nothing that is not safe there: no allocation and no lock.
+fn open_machine_information(call: &Registers) -> Option<i64> {
+    let root = ROOT_DIRECTORY.load(Ordering::Relaxed);
+    if root < 0 {
+        return None;
+    }
+    let (path_address, flags) = if call.number == libc::SYS_openat {
+        (call.second, call.third)
+    } else {
+        #[cfg(target_arch = "x86_64")]
+        if call.number == libc::SYS_open {
+            // `open(path, flags, mode)`: the flags are the second argument.
+            return open_through_root(root, call.first, call.second);
+        }
+        return None;
+    };
+    open_through_root(root, path_address, flags)
+}
+
+/// See [`open_machine_information`].
+fn open_through_root(root: c_int, path_address: u64, flags: u64) -> Option<i64> {
+    let flags = flags as c_int;
+    // Only to read: not to write, create, truncate or fail if it exists.
+    if flags & libc::O_ACCMODE != libc::O_RDONLY ||
+        flags & (libc::O_CREAT | libc::O_TRUNC | libc::O_EXCL) != 0
+    {
+        return None;
+    }
+    let mut path = [0u8; PATH_CAPACITY];
+    let read = read_own_memory(path_address, &mut path)?;
+    let end = path[..read].iter().position(|&byte| byte == 0)?;
+    if !is_machine_information(&path[..end]) {
+        return None;
+    }
+    // The path is absolute (it is on the list), so it is made relative to the root directory by
+    // leaving off its first byte; the buffer's NUL ends it.
+    // SAFETY: `path` holds a NUL-terminated string at and after index 1 (`end` is at least the
+    // length of the shortest listed path); `root` is a descriptor of this process.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_openat,
+            root as c_long,
+            path.as_ptr().add(1),
+            flags as c_long,
+            0 as c_long,
+        )
+    };
+    Some(if result < 0 {
+        // SAFETY: `__errno_location` is always valid; the handler saves and restores it.
+        -i64::from(unsafe { *libc::__errno_location() })
+    } else {
+        result
+    })
 }
 
 /// A line that is built in a buffer of fixed size, with no allocation.
@@ -548,4 +746,81 @@ fn describe_family(line: &mut Line, family: c_int) {
         },
     };
     line.text(name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_machine_information;
+
+    #[test]
+    fn the_files_on_the_list_are_machine_information() {
+        for path in [
+            "/proc/stat",
+            "/proc/self/stat",
+            "/proc/self/cgroup",
+            "/proc/self/mountinfo",
+            "/sys/devices/system/cpu/online",
+            "/sys/devices/system/cpu/possible",
+            "/proc/self/task/12345/stat",
+            "/sys/fs/cgroup/user.slice/user-1000.slice/cpu.max",
+            "/sys/fs/cgroup/cpu.max",
+            "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+            "/sys/fs/cgroup/cpu,cpuacct/user.slice/cpu.cfs_period_us",
+            "/sys/devices/system/cpu/cpu0/cpu_capacity",
+            "/sys/devices/system/cpu/cpu127/cpu_capacity",
+            "/etc/localtime",
+            "/proc/sys/vm/overcommit_memory",
+            "/usr/share/zoneinfo",
+            "/usr/share/zoneinfo/Europe/Berlin",
+            "/usr/share/lib/zoneinfo/UTC",
+            "/etc/zoneinfo",
+            "/system/usr/share/zoneinfo/tzdata",
+            "/data/misc/zoneinfo/current/tzdata",
+        ] {
+            assert!(is_machine_information(path.as_bytes()), "{path}");
+        }
+    }
+
+    #[test]
+    fn nothing_else_is() {
+        for path in [
+            "",
+            "/",
+            "/proc",
+            "/proc/self/status",
+            "/proc/self/environ",
+            "/proc/self/maps",
+            "/proc/1/stat",
+            "/proc/self/task//stat",
+            "/proc/self/task/12a/stat",
+            "/proc/self/task/1/status",
+            "/proc/self/task/../../../etc/passwd/../stat",
+            "/proc/stat/",
+            "/proc/self/../stat",
+            "/proc//stat",
+            "/etc/passwd",
+            "proc/stat",
+            "/sys/fs/cgroup/cpu.max/..",
+            "/sys/fs/cgroup/../../../etc/shadow/cpu.max",
+            "/sys/fs/cgroup/cpu.stat",
+            "/sys/devices/system/cpu/cpu0/online",
+            "/sys/devices/system/cpu/cpu/cpu_capacity",
+            "/sys/devices/system/cpu/cpux/cpu_capacity",
+            "/sys/devices/system/cpu/cpu0/cpu_capacity/x",
+            "/sys/devices/system/cpu/cpu0/../cpu_capacity",
+            "/sys/fs/cgroup/memory.max",
+            "/etc/localtime/x",
+            "/etc/localtimes",
+            "/etc/passwd",
+            "/proc/sys/vm/overcommit_ratio",
+            "/proc/sys/kernel/random/uuid",
+            "/usr/share/zoneinfox",
+            "/usr/share/zoneinfo../shadow",
+            "/usr/share/zoneinfo/../../../etc/shadow",
+            "/usr/share",
+            "/etc/zoneinfo2/UTC",
+        ] {
+            assert!(!is_machine_information(path.as_bytes()), "{path:?}");
+        }
+    }
 }

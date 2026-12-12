@@ -32,6 +32,8 @@ use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page};
 use crate::server::Server;
+#[cfg(target_os = "linux")]
+use crate::shell::take_refusals;
 use crate::shell::{end_content_processes, find_servoshell, running_content_processes};
 
 /// How long a page is given to finish after its load event, before its rules are held against
@@ -96,7 +98,35 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         server.set_run(1_000);
         report(check_isolation(&server, options));
     }
+    // Every shell of the runs above has been dropped and has said what the lockdown refused.
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox {
+        report(check_no_refusals());
+    }
     Ok(results)
+}
+
+/// With the test lockdown on, no content process may have been refused anything in any run above:
+/// every file, program and socket that a page needs reaches it through the first process
+/// (issues #93 and #94, `docs/design/process-other-files.md`). The few files that describe the
+/// machine are opened for a content process by the lockdown itself and are not refusals. A refusal
+/// that is new fails this check and names what was asked for; the lines are in the log above, and
+/// `docs/design/process-split/probe/refusals.py` sorts them by kind.
+#[cfg(target_os = "linux")]
+fn check_no_refusals() -> CheckResult {
+    let refusals = take_refusals();
+    let mut result = CheckResult {
+        name: "lockdown: no content process was refused a file, a program or a socket".to_owned(),
+        problems: Vec::new(),
+    };
+    if !refusals.is_empty() {
+        result.problems.push(format!(
+            "the lockdown refused {} call(s); the first are:",
+            refusals.len()
+        ));
+        result.problems.extend(refusals.iter().take(5).cloned());
+    }
+    result
 }
 
 fn print_result(result: &CheckResult) {

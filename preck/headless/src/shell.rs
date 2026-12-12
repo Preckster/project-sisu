@@ -25,6 +25,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,21 @@ use crate::webdriver::Client;
 
 /// The environment variable that names the servoshell to run.
 pub const SERVOSHELL_ENV: &str = "PRECK_SERVOSHELL";
+
+/// The refusals of the test lockdown that the shells of this program have logged and that nobody
+/// has taken yet (see [`take_refusals`]).
+static REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Every refusal of the test lockdown (issue #92) that the runs of this program have logged since
+/// the last call, as the lines of servoshell's log that say them, and forget them. A shell logs
+/// them when it is dropped. The smoke test asks at its end, because with `--sandbox` it requires
+/// that there were none (issue #94, `docs/design/process-other-files.md`).
+pub fn take_refusals() -> Vec<String> {
+    REFUSALS
+        .lock()
+        .map(|mut refusals| std::mem::take(&mut *refusals))
+        .unwrap_or_default()
+}
 
 /// How the shell is started.
 #[derive(Clone, Debug)]
@@ -352,6 +368,12 @@ impl Shell {
                 (stacks && line.contains(" [0x"))
         }) {
             eprintln!("servoshell log: {line}");
+            if line.starts_with("preck-lockdown:") &&
+                (line.contains("was refused") || line.contains("that is enough")) &&
+                let Ok(mut refusals) = REFUSALS.lock()
+            {
+                refusals.push(line.to_owned());
+            }
         }
     }
 }

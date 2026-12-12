@@ -35,7 +35,6 @@ mod error {
         EofBeforeFirstBoundary,
         NoCrLfAfterBoundary,
         EofInPartHeaders,
-        EofInFile,
         EofInPart,
         InvalidHeaderNameOrValue,
         HeaderValueNotMime,
@@ -71,7 +70,6 @@ mod error {
                 Error::EofBeforeFirstBoundary => "EofBeforeFirstBoundary".to_string().fmt(f),
                 Error::NoCrLfAfterBoundary => "NoCrLfAfterBoundary".to_string().fmt(f),
                 Error::EofInPartHeaders => "EofInPartHeaders".to_string().fmt(f),
-                Error::EofInFile => "EofInFile".to_string().fmt(f),
                 Error::EofInPart => "EofInPart".to_string().fmt(f),
                 Error::InvalidHeaderNameOrValue => "InvalidHeaderNameOrValue".to_string().fmt(f),
                 Error::HeaderValueNotMime => "HeaderValueNotMime".to_string().fmt(f),
@@ -109,9 +107,6 @@ mod error {
                 Error::EofInPartHeaders => {
                     "The request body ended prematurely while parsing headers of a multipart part."
                 },
-                Error::EofInFile => {
-                    "The request body ended prematurely while streaming a file part."
-                },
                 Error::EofInPart => {
                     "The request body ended prematurely while reading a multipart part."
                 },
@@ -127,10 +122,7 @@ mod error {
     }
 }
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
-use std::ops::Drop;
-use std::path::PathBuf;
 use std::str::FromStr;
 
 use buf_read_ext::BufReadExt;
@@ -138,95 +130,41 @@ pub use error::Error;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use mime::Mime;
 
-/// A multipart part which is not a file (stored in memory)
+/// A multipart part, stored in memory (a file part too: see [`read_multipart_body`])
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub headers: HeaderMap,
     pub body: Vec<u8>,
 }
 
-/// A file that is to be inserted into a `multipart/*` or alternatively an uploaded file that
-/// was received as part of `multipart/*` parsing.
-#[derive(Debug, PartialEq)]
-pub struct FilePart {
-    /// The headers of the part
-    pub headers: HeaderMap,
-    /// A temporary file containing the file content
-    pub path: PathBuf,
-    /// Optionally, the size of the file.  This is filled when multiparts are parsed, but is
-    /// not necessary when they are generated.
-    pub size: Option<usize>,
-    // The temporary directory the upload was put into, saved for the Drop trait
-    tempdir: Option<PathBuf>,
-}
-impl FilePart {
-    /// Create a new temporary FilePart (when created this way, the file will be
-    /// deleted once the FilePart object goes out of scope).
-    pub fn create(headers: HeaderMap) -> Result<FilePart, Error> {
-        // TODO: Do we really need a dir with only one file in it?
-        // Perhaps we just just do a tempfile, then we also have
-        // one cleanup step less!
-        // Setup a file to capture the contents.
-        let mut path = tempfile::Builder::new()
-            .prefix("mime_multipart")
-            .tempdir()?
-            .keep();
-        let tempdir = Some(path.clone());
-        // The directory name is already guaranteed to be unique.
-        path.push("part");
-        Ok(FilePart {
-            headers,
-            path,
-            size: None,
-            tempdir,
-        })
-    }
-}
-impl Drop for FilePart {
-    fn drop(&mut self) {
-        if let Some(tempdir) = &self.tempdir {
-            let _ = std::fs::remove_file(&self.path);
-            let _ = std::fs::remove_dir(tempdir);
-        }
-    }
-}
-
-/// A multipart part which could be either a file, in memory, or another multipart
-/// container containing nested parts.
+/// A multipart part in memory, or another multipart container containing nested parts.
 #[derive(Debug)]
 pub enum Node {
     /// A part in memory
     Part(Part),
-    /// A part streamed to a file
-    File(FilePart),
     /// A container of nested multipart parts
     Multipart((HeaderMap, Vec<Node>)),
 }
 
-/// Parse a MIME `multipart/*` from a `Read`able stream into a `Vec` of `Node`s, streaming
-/// files to disk and keeping the rest in memory.  Recursive `multipart/*` parts will are
-/// parsed as well and returned within a `Node::Multipart` variant.
+/// Parse a MIME `multipart/*` from a `Read`able stream into a `Vec` of `Node`s, keeping every
+/// part in memory.  Recursive `multipart/*` parts will are parsed as well and returned within a
+/// `Node::Multipart` variant.
 ///
-/// If `always_use_files` is true, all parts will be streamed to files.  If false, only parts
-/// with a `ContentDisposition` header set to `Attachment` or otherwise containing a `Filename`
-/// parameter will be streamed to files.
+/// This differs from the crate this file comes from, which streams the parts that have a file name
+/// to temporary files. The body that is parsed here is in memory already, and a content process
+/// that is locked down may not make files (issue #94, `docs/design/process-other-files.md`).
 ///
 /// It is presumed that you have the `Headers` already and the stream starts at the body.
 /// If the headers are still in the stream, use `read_multipart()` instead.
 pub fn read_multipart_body<S: Read>(
     stream: &mut S,
     headers: &HeaderMap,
-    always_use_files: bool,
 ) -> Result<Vec<Node>, Error> {
     let mut reader = BufReader::with_capacity(4096, stream);
-    inner(&mut reader, headers, always_use_files)
+    inner(&mut reader, headers)
 }
 
-fn inner<R: BufRead>(
-    reader: &mut R,
-    headers: &HeaderMap,
-    always_use_files: bool,
-) -> Result<Vec<Node>, Error> {
+fn inner<R: BufRead>(reader: &mut R, headers: &HeaderMap) -> Result<Vec<Node>, Error> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
 
@@ -335,49 +273,22 @@ fn inner<R: BufRead>(
         };
         if nested {
             // Recurse:
-            let inner_nodes = inner(reader, &part_headers, always_use_files)?;
+            let inner_nodes = inner(reader, &part_headers)?;
             nodes.push(Node::Multipart((part_headers, inner_nodes)));
             continue;
         }
 
-        let is_file = always_use_files || {
-            match part_headers.get("content-disposition") {
-                Some(content) => match content.to_str() {
-                    Ok(value) => value.contains("attachment") || value.contains("filename"),
-                    Err(err) => return Err(Error::ToStr(err)),
-                },
-                None => false,
-            }
-        };
-        if is_file {
-            // Setup a file to capture the contents.
-            let mut filepart = FilePart::create(part_headers)?;
-            let mut file = File::create(&filepart.path)?;
-
-            // Stream out the file.
-            let (read, found) = reader.stream_until_token(&lt_boundary, &mut file)?;
-            if !found {
-                return Err(Error::EofInFile);
-            }
-            filepart.size = Some(read);
-
-            // TODO: Handle Content-Transfer-Encoding.  RFC 7578 section 4.7 deprecated
-            // this, and the authors state "Currently, no deployed implementations that
-            // send such bodies have been discovered", so this is very low priority.
-
-            nodes.push(Node::File(filepart));
-        } else {
-            buf.clear(); // start fresh
-            let (_, found) = reader.stream_until_token(&lt_boundary, &mut buf)?;
-            if !found {
-                return Err(Error::EofInPart);
-            }
-
-            nodes.push(Node::Part(Part {
-                headers: part_headers,
-                body: std::mem::take(&mut buf),
-            }));
+        // A part with a file name is kept in memory like any other.
+        buf.clear(); // start fresh
+        let (_, found) = reader.stream_until_token(&lt_boundary, &mut buf)?;
+        if !found {
+            return Err(Error::EofInPart);
         }
+
+        nodes.push(Node::Part(Part {
+            headers: part_headers,
+            body: std::mem::take(&mut buf),
+        }));
     }
 }
 
