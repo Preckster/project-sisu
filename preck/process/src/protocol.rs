@@ -7,8 +7,11 @@
 //! What the launcher and a child say to each other, in the order in which they say it.
 //!
 //! The child makes the connection, so that it needs no name for the launcher but the one on its
-//! command line; the launcher's messages to the child travel on a channel that the child made and
-//! sent in its first message.
+//! command line. The launcher's messages to the child travel on a second channel. On Windows
+//! the launcher makes that one too, before it starts the child, and the child inherits its
+//! receiving end (issue #271): a child that is locked down can make no channel. Elsewhere the
+//! child makes it and sends its sending end in its first message. The module `first_channel`
+//! is where the systems differ.
 
 use ipc_channel::ipc::IpcSender;
 use serde::{Deserialize, Serialize};
@@ -32,8 +35,10 @@ pub(crate) enum ToChild<P> {
 #[derive(Deserialize, Serialize)]
 #[serde(bound = "P: Serialize + for<'a> Deserialize<'a>")]
 pub(crate) enum FromChild<P> {
-    /// The first message: the child is there, and this is where to send what it is to run.
-    Connected(IpcSender<ToChild<P>>),
+    /// The first message: the child is there. Where the child made the channel on which it is
+    /// to be told things, this is its sending end; where the child inherited that channel from
+    /// the launcher (Windows), there is nothing to send.
+    Connected(Option<IpcSender<ToChild<P>>>),
     /// The child has entered its lockdown. Sent only when the child was to be locked down.
     LockedDown,
     /// The last message: the child has set itself up and is about to run its payload.
