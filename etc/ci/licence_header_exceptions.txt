@@ -29,6 +29,7 @@ docs/design/accessibility-page-content/census/expected-tree.txt | expected outpu
 preck/shell/uia-expected-tree.txt | expected output that the `uia-dump` check is compared with
 preck/shell/uia-expected-tree-failed.txt | expected output that the `uia-dump` check is compared with, for the window that shows a page of its own for a failed load
 preck/shell/uia-expected-tree-line.txt | expected output that the `uia-dump` check is compared with, for the window that shows the line under the toolbar
+preck/shell/uia-expected-tree-report.txt | expected output that the `uia-dump` check is compared with, for the window that shows the report page
 preck/shaping-check/golden/* | golden file: what HarfBuzz gave, which the shaping tests compare with
 components/script_bindings/codegen/tests/golden/* | golden file: what the binding generator wrote for the small test set, which the generator's tests compare with
 docs/design/shaping-harfrust/measure/*.patch | the diff that a measurement ran with, kept beside the document that reports it; a header would not be part of the patch
