@@ -116,7 +116,7 @@ Each item says what the plan says, what was found, the evidence, and what change
 | e | buffer sources | 35 | 173 |
 | f | indexed or named properties (37 proxies, and `Window`, a global that is not one) | 38 | 38 |
 | g | `[Global]`; namespaces | 8; 6 | 8; 10 |
-| h | iterable; maplike or setlike | 17; 8 | 23; 9 |
+| h | `iterable<>` declarations; maplike or setlike declarations; iterator interfaces (made by the generator for both kinds, so not declarations in a WebIDL file; the unlock tables below do not change, as all three are step h) | 9; 8; 13 | 9; 9; 14 |
 | i | `[LegacyUnforgeable]` | 69 | 87 |
 | j | members that other origins may reach | 3 | 3 |
 | x | observable arrays; `[Inline]`; `[Serializable]` or `[Transferable]` (markers only) | 2; 1; 20 | 4; 1; 21 |
@@ -387,7 +387,7 @@ Twenty-three, in the order they can be done. "Depends on" names issues of this l
 
 ### Issue 15: Step b, sequences, records, `any`, `object` and unions
 
-**Goal.** The rest of step b: sequences (86 files), records (6), `object` (51), `any` (95) and the 107 unions (118 types, 70 files).
+**Goal.** The rest of step b: sequences (86 files), records (6), `object` (51), `any` (95) and the unions: 70 files use them, 381 times (`generator_features.py`, table 4.1), and the generator writes 118 union types into `GenericUnionTypes.rs` (`generator_output.py`). The plan's figure of 107 distinct union types comes from `webidl_stats.py`; this document does not use it, and the two counts are not reconciled here.
 
 **Acceptance criteria.**
 
@@ -427,7 +427,7 @@ Twenty-three, in the order they can be done. "Depends on" names issues of this l
 
 ### Issue 18: Step d, promises
 
-**Goal.** 64 files whose members return or take a `Promise`, 180 uses.
+**Goal.** 64 files whose members return or take a `Promise`, 189 uses (`generator_features.py`, table 4.1; the plan's 180 is from `webidl_stats.py`, which counts the signatures of attributes, operations and dictionary members only).
 
 **Acceptance criteria.**
 
@@ -453,7 +453,7 @@ Twenty-three, in the order they can be done. "Depends on" names issues of this l
 
 ### Issue 20: Step f, indexed and named properties through `JsProxyBuilder`
 
-**Goal.** The 37 descriptors that are proxies today (31 declare indexed or named operations, 6 inherit them or are cross-origin; `Location` is the cross-origin one and waits for 6e), and the two observable arrays (section 3, item 6; D6).
+**Goal.** The 37 descriptors that are proxies today (31 declare indexed or named operations, 6 inherit them or are cross-origin; `Location` is the cross-origin one and waits for 6e), and the two observable arrays (section 3, item 6; D6). This is the largest issue: if the pull request would pass about 2,000 lines, the observable arrays (`observablearray.rs`, 666 lines; 2 files, 4 uses) go to a follow-up pull request of their own, after the proxies, and the pull request says so.
 
 **Acceptance criteria.**
 
@@ -468,7 +468,7 @@ Twenty-three, in the order they can be done. "Depends on" names issues of this l
 
 ### Issue 21: Step h, iterable, maplike and setlike
 
-**Goal.** 23 iterable declarations in 17 files, and 9 maplike or setlike declarations in 8 files (the iterator interfaces that the generator makes for them are included).
+**Goal.** 9 `iterable<>` declarations in 9 files, 9 maplike or setlike declarations in 8 files, and the 14 iterator interfaces (in 13 files) that the generator makes for them: 5 for the pair iterables and 9 for the maplike and setlike declarations. The 17 files are the 9 and the 8 together.
 
 **Acceptance criteria.**
 

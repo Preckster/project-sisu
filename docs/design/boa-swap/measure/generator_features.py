@@ -65,6 +65,7 @@ STEP_OF = {
     "[Global]": "g",
     "namespace": "g",
     "iterable": "h",
+    "iterator interface (generated)": "h",
     "maplike or setlike": "h",
     "[LegacyUnforgeable]": "i",
     "cross-origin members": "j",
@@ -220,7 +221,7 @@ def needs_of_file(config: Any, filename: str) -> Needs:  # noqa: ANN401
         if interface.isNamespace():
             needs.add("namespace")
         elif interface.isIteratorInterface():
-            needs.add("iterable")
+            needs.add("iterator interface (generated)")
         else:
             needs.add("interface")
         if interface.parent is not None:
