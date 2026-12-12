@@ -152,6 +152,11 @@ impl Runtime {
             ctx: Context::default(),
             pending_exception: None,
         });
+        // With the feature `gc-stress`, the thread is in the mode that collects at every
+        // allocation from here on (`js::dom::start_thread`). Not before: the thousands of objects
+        // that Boa makes for its built-ins are not what the mode is for.
+        #[cfg(target_pointer_width = "64")]
+        super::dom::start_thread();
         // SAFETY: the box is alive as long as the runtime, and this is its only `JSContext`.
         let cx = unsafe { JSContext::from_ptr(NonNull::from(&mut *state)) };
         Runtime {

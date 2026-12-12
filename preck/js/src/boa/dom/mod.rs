@@ -112,11 +112,19 @@
 //! `teardown.rs` has the order, the crash that it prevents, and what the caller must have
 //! dropped.
 //!
+//! # Collecting at every allocation (issue 15)
+//!
+//! [`collect_at_every_allocation`] puts the calling thread in the mode in which every allocation
+//! runs a full collection first (a threshold of 0 and the growth rule off), and the Cargo
+//! feature `gc-stress` makes it the default of every thread that [`testing`] starts. The command
+//! that runs every test of this module in it is
+//! `cargo test -p preck-js --no-default-features --features boa,gc-stress`. `stress.rs` says
+//! what the mode finds, what it does not, and what it costs.
+//!
 //! # What is not here yet
 //!
-//! Nothing of milestone 2's DOM model is left but collecting at every allocation (issue 15).
-//! (`#[dom_struct]` and `JSTraceable` on Boa's `Trace`, issue 10, are in `macros.rs` and in
-//! `js::custom_trace!`.)
+//! Nothing of milestone 2's DOM model is left. (`#[dom_struct]` and `JSTraceable` on Boa's
+//! `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
 
 mod cell;
 mod handle;
@@ -126,6 +134,7 @@ mod macros;
 mod mutable;
 mod reflector;
 mod slice;
+mod stress;
 mod teardown;
 mod trusted;
 mod weak;
@@ -142,6 +151,10 @@ pub use self::reflector::{
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
 };
 pub use self::slice::{DomSlice, RefSlice};
+pub use self::stress::{
+    collect_at_every_allocation, collecting_at_every_allocation, gc_stress_feature, start_thread,
+    without_collecting_at_every_allocation,
+};
 pub use self::teardown::{
     LiveType, Teardown, set_test_mode, shut_down_thread, test_mode, testing, thread_is_alive,
 };
