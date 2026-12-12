@@ -349,8 +349,21 @@ jobs:
 
       # The pictures the self-check took (one at each stop of the keyboard, and one with the site
       # button's panel open), kept for 14 days so that what the window looked like on Windows can
-      # be seen, as the page `docs/checks.md` says. They are made by the step above, and are not
-      # a check of their own.
+      # be seen, as the page `docs/checks.md` says. They are made by the step above, and by the
+      # step below that takes two more (the page for a failed load and the line under the
+      # toolbar, issue #291), and are not a check of their own.
+      - name: Pictures of a page for a failed load and of the line (preck-shell --screenshot)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          # Port 25 is one that browsers do not connect to: the engine refuses the address by
+          # itself, with no network involved, so the window's page "This address cannot be
+          # opened" appears whatever the runner's network is. An address of a kind that the
+          # browser cannot open gives the new tab page and the line.
+          target\debug\preck-shell.exe http://127.0.0.1:25/ --screenshot "$env:RUNNER_TEMP\preck-shell-check-failed.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell http://127.0.0.1:25/ --screenshot failed' }
+          target\debug\preck-shell.exe ftp://files.example/a.zip --screenshot "$env:RUNNER_TEMP\preck-shell-check-line.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell ftp://files.example/a.zip --screenshot failed' }
+
       - name: Keep the pictures of the self-check (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -471,6 +484,43 @@ jobs:
             'expect', 'Window', 'Site information',
             'expect-heading', 'Page of the browser',
             'expect', 'Group', 'Connection',
+            'dump'
+          )
+
+          # The window opened on an address on a port that browsers do not connect to (issue
+          # #291, docs/design/ux/broken-site.md section 5): the engine refuses it by itself, with
+          # no network involved, so the page "This address cannot be opened" appears whatever
+          # the runner's network is. The window shows a page of its own in the place of the
+          # engine's: a Document named by its heading (which is also the tab's name and the
+          # window's title), with its sentences as text, and one button, "Details", because the
+          # engine said something. The comparison with the expected tree names the Document and
+          # its place; the keyboard is on the button (rule NK2); and "Details", opened through UI
+          # Automation, as a screen reader's user opens it, holds the engine's own words as text.
+          Read-Window 'failed' 'http://127.0.0.1:25/' @(
+            'check-tree', 'preck\shell\uia-expected-tree-failed.txt',
+            'expect', 'Document', 'This address cannot be opened',
+            'expect', 'Button', 'Details',
+            'expect-focused', 'Button', 'Details',
+            'expand', 'Details', 'sleep', '1500',
+            'expect', 'Text', 'Request attempted on bad port',
+            'dump'
+          )
+
+          # The window opened on an address of a kind that the browser cannot open (rule NM8):
+          # it shows the new tab page, and the line under the toolbar says so, with the buttons
+          # "Copy the address" and "Close this message" (the name that says what it closes, rule
+          # NA1). The line does not take the keyboard (rule NK6): it stays in the address field,
+          # where the new tab page puts it. The button that copies, pressed through UI Automation,
+          # makes the line say "Copied.".
+          Read-Window 'line' 'ftp://files.example/a.zip' @(
+            'check-tree', 'preck\shell\uia-expected-tree-line.txt',
+            'expect', 'StatusBar', 'Message',
+            'expect', 'Text', 'This browser cannot open `ftp` addresses.',
+            'expect', 'Button', 'Copy the address',
+            'expect', 'Button', 'Close this message',
+            'expect-focused', 'Edit', 'Address',
+            'invoke', 'Copy the address', 'sleep', '1500',
+            'expect', 'Text', 'Copied.',
             'dump'
           )
 

@@ -1,0 +1,983 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window says when a site does not work: a page of its own for a load that failed, the
+//! certificate warning, the page that asks before a page is opened without encryption, and the
+//! line under the toolbar (sections 4 to 7 and 12 of `docs/design/ux/broken-site.md`).
+//!
+//! The rules themselves are in `broken/`. This file puts them to use for one tab: it says which
+//! page of ours the engine's page for a failed load is replaced by, what is on it and in what
+//! order Tab visits it, what a press of each button does, and which line is under the toolbar.
+//! It is plain data with no window and no engine in it (`notice_view.rs` draws it, `access.rs`
+//! describes it, `app.rs` carries out what a press asks), so its tests need neither.
+//!
+//! **What is left out, and why.** The report page does not exist yet (the second pull request of
+//! issue #291), so no "Report this site" button is offered anywhere, nor the sentence that
+//! introduces one ([`REPORT_PAGE_EXISTS`]). The engine offers the window no way to add an
+//! exception for one host (section 16), so the certificate warning has no button that goes on
+//! ([`GO_ON_POSSIBLE`]). `connections.https_only` and the ten seconds of NH2 do not exist, so a
+//! page that asks is shown only for a name typed with no scheme, after a load that failed.
+
+use url::Url;
+
+use crate::broken::failure::{self, Facts, Kind, kind_from_words, port_of};
+use crate::broken::line::{self, Event};
+use crate::broken::memory::{Memory, WindowKind};
+use crate::broken::report::REPORT_PAGE_EXISTS;
+use crate::broken::warning::{
+    self, CertificateInput, HostClass, Item, Met, Reason, Why, certificate_warning, host_class,
+};
+use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::strings::broken as words;
+
+/// The kind of window this one is. There are no private windows yet.
+pub const WINDOW: WindowKind = WindowKind::Ordinary;
+
+/// Whether the certificate warning can offer to go on. It cannot: Servo's embedding API gives the
+/// window no way to accept the certificate of one host for the length of a run (section 16 of the
+/// specification), and the engine's own button for it, "Allow certificate temporarily", is
+/// hidden behind the window's page and reached by no key. So the warning has no button that goes
+/// on, and not the sentence that introduces one (NC4's safe side).
+pub const GO_ON_POSSIBLE: bool = false;
+
+/// What a button of a page of ours does.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Action {
+    /// "Try again": asks for the same address again, as Reload does (NP3).
+    TryAgain,
+    /// "Go back": returns to the page before; in a tab with none, shows the new tab page.
+    GoBack,
+    /// "Details": opens and closes the engine's own words, in place (NK3).
+    Details,
+    /// "More": opens and closes the rest of the certificate warning, in place (NK3).
+    More,
+    /// "Open http://{host} without encryption", on the page that asks.
+    OpenWithoutEncryption(String),
+    /// "Open {host} anyway", on the certificate warning. Never offered while
+    /// [`GO_ON_POSSIBLE`] is false; a press does nothing.
+    OpenAnyway(String),
+    /// "Report this site". Never offered while [`REPORT_PAGE_EXISTS`] is false; a press does
+    /// nothing until the report page is built.
+    Report,
+}
+
+impl Action {
+    /// The words on the button, which are also its name for an assistive tool (NA1).
+    pub fn words(&self) -> String {
+        match self {
+            Action::TryAgain => words::FAIL_TRY.to_owned(),
+            Action::GoBack => words::CERT_BACK.to_owned(),
+            Action::Details => words::FAIL_DETAILS.to_owned(),
+            Action::More => words::CERT_MORE.to_owned(),
+            Action::OpenWithoutEncryption(host) => {
+                warning::Button::GoOnWithoutEncryption(host.clone()).words()
+            },
+            Action::OpenAnyway(host) => warning::Button::GoOn(host.clone()).words(),
+            Action::Report => words::FAIL_REPORT.to_owned(),
+        }
+    }
+
+    /// Whether the button opens and closes what is under the buttons.
+    pub fn is_toggle(&self) -> bool {
+        matches!(self, Action::Details | Action::More)
+    }
+}
+
+/// Which of the three pages of ours it is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Which {
+    /// A page for a load that failed (section 5).
+    Failure(Kind),
+    /// The certificate warning (section 6).
+    Certificate,
+    /// The page that asks before a page is opened without encryption (section 7).
+    Ask,
+}
+
+/// A page of ours, as the window shows it and describes it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Screen {
+    pub which: Which,
+    /// Names the trouble and the host. It is also the tab's title and the window's (NA5).
+    pub heading: String,
+    /// The sentences above the buttons, in order: what happened and what to try, or the lines of
+    /// a warning.
+    pub sentences: Vec<String>,
+    /// Every button, in the order of Tab (NK2). The first has the keyboard when the page appears.
+    pub buttons: Vec<Action>,
+    /// What stands under the buttons while "Details" or "More" is open: the engine's own words
+    /// and the rest of the warning, as plain text that can be read and selected (NP5).
+    pub under: Vec<String>,
+    /// Whether "Details" or "More" is open.
+    pub open: bool,
+}
+
+impl Screen {
+    /// Every sentence of the page, for the description that a screen reader is given (NA2).
+    pub fn description(&self) -> String {
+        self.sentences.join(" ")
+    }
+
+    /// The description of the button that opens and closes what is under the buttons: what is
+    /// under them, once they are open (NA, table of section 13).
+    pub fn toggle_description(&self) -> Option<String> {
+        (self.open && !self.under.is_empty()).then(|| self.under.join(" "))
+    }
+
+    /// Where the keyboard is when the page appears (NK2): the first button, and the page itself
+    /// where there is none.
+    pub fn first_stop(&self) -> Option<usize> {
+        (!self.buttons.is_empty()).then_some(0)
+    }
+}
+
+/// The page of ours that stands in the place of the engine's page for this failure, if the
+/// failure is of the page that is on screen.
+///
+/// `typed_bare` says that the address was typed with no scheme, so that the window added
+/// `https://` itself (NH2); `memory` is what the person agreed to; `open` is whether "Details" or
+/// "More" is open.
+pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open: bool) -> Screen {
+    let url = Url::parse(&failure.address).ok();
+    let host = url
+        .as_ref()
+        .and_then(Url::host_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let scheme = url.as_ref().map_or("", Url::scheme);
+    match failure.kind {
+        LoadFailureKind::Error => {
+            let asked = typed_bare &&
+                scheme == "https" &&
+                !host.is_empty() &&
+                host_class(&host) == HostClass::Public &&
+                !memory.has_agreed(WINDOW, &host);
+            if asked {
+                // NH2, NH6: a name typed with no scheme, tried with encryption first, that no
+                // one answered. The ten seconds of NH2 are not here (the engine's own time-out
+                // stands in for them).
+                let page = warning::ask_page(&host, Why::Typed, Met::NoAnswer, WINDOW);
+                return from_warning(Which::Ask, &page, &page, false);
+            }
+            let page = failure::page(
+                kind_from_words(&failure.reason, scheme),
+                &Facts {
+                    host,
+                    port: port_of(&failure.address),
+                    engine_said: Some(failure.reason.clone()),
+                    status: None,
+                },
+            );
+            let buttons: Vec<Action> = page
+                .buttons
+                .iter()
+                .filter_map(|button| match button {
+                    failure::Button::TryAgain => Some(Action::TryAgain),
+                    failure::Button::Report => REPORT_PAGE_EXISTS.then_some(Action::Report),
+                    failure::Button::Details => Some(Action::Details),
+                })
+                .collect();
+            Screen {
+                which: Which::Failure(page.kind),
+                heading: page.heading.clone(),
+                sentences: vec![page.happened.clone(), page.to_try.clone()],
+                under: if open {
+                    page.details.clone()
+                } else {
+                    Vec::new()
+                },
+                // "Details" is there only where the engine said something, and it is then the
+                // only button that opens anything.
+                open: open && buttons.contains(&Action::Details),
+                buttons,
+            }
+        },
+        LoadFailureKind::Certificate => {
+            // The engine says nothing of what was wrong with the certificate but its own words,
+            // so the reason is "other" and there is no certificate to describe (NC6, section 16).
+            let input = |open| CertificateInput {
+                host: host.clone(),
+                reason: Reason::Other,
+                certificate: None,
+                today: String::new(),
+                always_encrypted: false,
+                open,
+                engine_said: Some(failure.reason.clone()),
+                window: WINDOW,
+            };
+            let closed = certificate_warning(&input(false));
+            let full = certificate_warning(&input(true));
+            from_warning(Which::Certificate, &closed, &full, open)
+        },
+    }
+}
+
+/// The page of ours for a warning. `closed` is the warning as it opens, `full` the same with
+/// "More" open: what stands under "More" is taken from the second, and "More" is left out when
+/// there is nothing under it.
+fn from_warning(
+    which: Which,
+    closed: &warning::Warning,
+    full: &warning::Warning,
+    open: bool,
+) -> Screen {
+    let kept = |button: &warning::Button| -> Option<Action> {
+        match button {
+            warning::Button::GoBack => Some(Action::GoBack),
+            warning::Button::TryAgain => Some(Action::TryAgain),
+            warning::Button::More => Some(Action::More),
+            warning::Button::Report => REPORT_PAGE_EXISTS.then_some(Action::Report),
+            warning::Button::GoOn(host) => GO_ON_POSSIBLE.then(|| Action::OpenAnyway(host.clone())),
+            warning::Button::GoOnWithoutEncryption(host) => {
+                Some(Action::OpenWithoutEncryption(host.clone()))
+            },
+        }
+    };
+    // A sentence that introduces a button stands in front of it, and goes with it when the
+    // button is not offered.
+    let mut under: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    for item in &full.items {
+        match item {
+            Item::Line(line) => under.extend(pending.replace(line.clone())),
+            Item::Button(button) => {
+                let introduction = pending.take();
+                if kept(button).is_some() {
+                    under.extend(introduction);
+                }
+            },
+        }
+    }
+    under.extend(pending);
+    // The buttons that do not stand under "More" are the ones of the closed warning; the ones
+    // that do, `kept` found none of, so far.
+    let buttons: Vec<Action> = full
+        .buttons
+        .iter()
+        .filter_map(kept)
+        .filter(|action| *action != Action::More || !under.is_empty() || which == Which::Ask)
+        .collect();
+    let toggles = buttons.contains(&Action::More);
+    Screen {
+        which,
+        heading: closed.heading.clone(),
+        sentences: closed.lines.clone(),
+        buttons,
+        under: if open && toggles { under } else { Vec::new() },
+        open: open && toggles,
+    }
+}
+
+/// The address with `https:` in front of it, as the window made it from a name typed with no
+/// scheme (rule S8 of the address field): the typed text had no scheme of its own, and the
+/// address is `https:`.
+pub fn is_typed_bare(typed: &str, url: &Url) -> bool {
+    url.scheme() == "https" && !typed.trim().to_ascii_lowercase().starts_with("https:")
+}
+
+/// The address with `http:` in the place of `https:`, with its host, port, path and query as
+/// they were (NH4: `http://{host}` and the path).
+fn without_encryption(url: &Url) -> Url {
+    let mut plain = url.clone();
+    // Both schemes are special, so the change is allowed.
+    let _ = plain.set_scheme("http");
+    plain
+}
+
+/// The line under the toolbar, as the window draws and describes it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Row {
+    pub sentence: String,
+    pub buttons: Vec<line::Button>,
+    /// Whether "Copy the address" was pressed: the line then says "Copied." (NM9).
+    pub copied: bool,
+}
+
+impl Row {
+    /// What the line says as a status text after "Copy the address" was pressed.
+    pub fn status(&self) -> Option<&'static str> {
+        self.copied.then_some(words::LINE_COPIED)
+    }
+}
+
+/// What a press asks the window to do.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Pressed {
+    Nothing,
+    /// Ask the engine for the same address again.
+    TryAgain,
+    /// Go back, or show the new tab page where there is nowhere to go.
+    GoBack,
+    /// Load this address.
+    Load(Url),
+}
+
+/// What a press of a button of the line asks the window to do.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LinePressed {
+    Nothing,
+    /// Put this address on the clipboard.
+    Copy(String),
+    /// The line was closed: the keyboard goes to the page (NK5).
+    Closed,
+}
+
+/// What the window keeps for the tab about this: what the engine told of the document, whether
+/// "Details" or "More" is open, what was closed and agreed to (in memory only, never written).
+#[derive(Debug, Default)]
+pub struct State {
+    memory: Memory,
+    /// What the engine said of the document on screen, for the line (NM7, NM8). Cleared when the
+    /// tab shows another document (NM5).
+    events: Vec<Event>,
+    /// "Details" or "More" is open (NK3). Nothing opens by itself.
+    open: bool,
+    /// "Copy the address" was pressed on the line that is shown.
+    copied: bool,
+    /// The address, as the window made it, of a name that was typed with no scheme.
+    bare: Option<String>,
+}
+
+impl State {
+    /// The tab was sent to an address that the browser cannot open (NM8).
+    pub fn sent_to(&mut self, address: String) {
+        self.events.push(Event::SentTo(address));
+    }
+
+    /// The tab shows another document (NM5): what the engine said of the last one is forgotten,
+    /// and nothing is open. `on_start_page` is for a tab that shows one of the window's own
+    /// pages, whose events (the address the window was started with, NM8) were not caused by a
+    /// document.
+    pub fn document_started(&mut self, on_start_page: bool) {
+        self.open = false;
+        self.copied = false;
+        if !on_start_page {
+            self.events.clear();
+        }
+    }
+
+    /// Takes an address typed in the field, as parsed. Says whether it was typed with no
+    /// scheme, for the page that asks, and loads `http:` straight away for a host that the
+    /// person agreed to open without encryption in this kind of window (NH4). Returns the
+    /// address to load.
+    pub fn typed(&mut self, typed: &str, url: Url) -> Url {
+        self.events.clear();
+        self.document_started(false);
+        self.bare = None;
+        if !is_typed_bare(typed, &url) {
+            return url;
+        }
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        if host_class(&host) != HostClass::Public {
+            return url;
+        }
+        if self.memory.has_agreed(WINDOW, &host) {
+            return without_encryption(&url);
+        }
+        self.bare = Some(url.to_string());
+        url
+    }
+
+    /// The page of ours for the engine's page, if the engine's page is one for a failed load of
+    /// the address that is on screen.
+    pub fn screen(&self, page: &PageState) -> Option<Screen> {
+        let failure = page.failure.as_ref()?;
+        if page.url.as_deref() != Some(failure.address.as_str()) {
+            return None;
+        }
+        let typed_bare = self.bare.as_deref() == Some(failure.address.as_str());
+        Some(screen_for(failure, typed_bare, &self.memory, self.open))
+    }
+
+    /// Presses the button with this number on `screen`, whose failed address is `address`.
+    pub fn press(&mut self, screen: &Screen, index: usize, address: &str) -> Pressed {
+        let Some(action) = screen.buttons.get(index) else {
+            return Pressed::Nothing;
+        };
+        match action {
+            Action::TryAgain => Pressed::TryAgain,
+            Action::GoBack => Pressed::GoBack,
+            Action::Details | Action::More => {
+                self.open = !self.open;
+                Pressed::Nothing
+            },
+            Action::OpenWithoutEncryption(host) => {
+                let Ok(url) = Url::parse(address) else {
+                    return Pressed::Nothing;
+                };
+                self.memory.agree_without_encryption(WINDOW, host);
+                self.bare = None;
+                self.document_started(false);
+                Pressed::Load(without_encryption(&url))
+            },
+            Action::OpenAnyway(_) | Action::Report => Pressed::Nothing,
+        }
+    }
+
+    /// The line that is shown for a page of the site `host`, if there is one (NM4).
+    fn line(&self, host: &str) -> Option<line::Line> {
+        line::line_shown(
+            host,
+            &self.events,
+            &line::copy_of(&line::LIST_COPY),
+            &self.memory,
+            WINDOW,
+        )
+    }
+
+    /// What the line under the toolbar says and offers.
+    pub fn row(&self, host: &str) -> Option<Row> {
+        self.line(host).map(|line| Row {
+            sentence: line.sentence,
+            buttons: line.buttons,
+            copied: self.copied,
+        })
+    }
+
+    /// Presses the button with this number on the line.
+    pub fn press_line(&mut self, host: &str, index: usize) -> LinePressed {
+        let Some(line) = self.line(host) else {
+            return LinePressed::Nothing;
+        };
+        match line.buttons.get(index) {
+            Some(line::Button::Copy) => match line.copies {
+                Some(address) => {
+                    self.copied = true;
+                    LinePressed::Copy(address)
+                },
+                None => LinePressed::Nothing,
+            },
+            Some(line::Button::Close) => {
+                line::close_line(&mut self.memory, WINDOW, host, &line);
+                self.copied = false;
+                LinePressed::Closed
+            },
+            None => LinePressed::Nothing,
+        }
+    }
+
+    /// Closes the line that is shown, as Escape does while the keyboard is in it (NK5).
+    pub fn close_line(&mut self, host: &str) -> bool {
+        let Some(line) = self.line(host) else {
+            return false;
+        };
+        line::close_line(&mut self.memory, WINDOW, host, &line);
+        self.copied = false;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broken::keys::{self, Screen as Keys};
+
+    fn error(address: &str, reason: &str) -> LoadFailure {
+        LoadFailure {
+            kind: LoadFailureKind::Error,
+            reason: reason.to_owned(),
+            address: address.to_owned(),
+        }
+    }
+
+    fn certificate(address: &str) -> LoadFailure {
+        LoadFailure {
+            kind: LoadFailureKind::Certificate,
+            reason: "invalid peer certificate: Expired".to_owned(),
+            address: address.to_owned(),
+        }
+    }
+
+    const CONNECT: &str = "client error (Connect)";
+
+    fn words_of(screen: &Screen) -> Vec<String> {
+        screen.buttons.iter().map(Action::words).collect()
+    }
+
+    fn page_at(address: &str, failure: Option<LoadFailure>) -> PageState {
+        PageState {
+            url: Some(address.to_owned()),
+            title: Some("Error loading page".to_owned()),
+            failure,
+            ..PageState::default()
+        }
+    }
+
+    #[test]
+    fn a_failed_load_of_an_unknown_kind_has_try_again_and_details() {
+        let screen = screen_for(
+            &error("https://example.org/", CONNECT),
+            false,
+            &Memory::default(),
+            false,
+        );
+        assert_eq!(screen.which, Which::Failure(Kind::Unknown));
+        assert_eq!(screen.heading, "This page could not be loaded");
+        // "Report this site" is not offered while there is no report page (NP4 waits).
+        assert_eq!(words_of(&screen), ["Try again", "Details"]);
+        assert_eq!(screen.sentences.len(), 2);
+        assert!(screen.under.is_empty());
+        assert_eq!(screen.first_stop(), Some(0));
+    }
+
+    #[test]
+    fn details_shows_the_engines_own_words_under_the_buttons() {
+        let failure = error("https://example.org/", CONNECT);
+        let closed = screen_for(&failure, false, &Memory::default(), false);
+        let open = screen_for(&failure, false, &Memory::default(), true);
+        assert!(closed.under.is_empty());
+        assert!(!closed.open);
+        assert!(open.open);
+        assert_eq!(
+            open.under,
+            [
+                "What the browser's engine reported, in its own words:".to_owned(),
+                CONNECT.to_owned()
+            ]
+        );
+        // The buttons stay where they were, so that focus stays on "Details" (NK3).
+        assert_eq!(words_of(&closed), words_of(&open));
+        assert_eq!(
+            open.toggle_description().as_deref(),
+            Some("What the browser's engine reported, in its own words: client error (Connect)")
+        );
+        assert_eq!(closed.toggle_description(), None);
+    }
+
+    #[test]
+    fn the_page_for_a_port_has_no_try_again() {
+        let screen = screen_for(
+            &error("http://127.0.0.1:25/", "Request attempted on bad port"),
+            false,
+            &Memory::default(),
+            false,
+        );
+        assert_eq!(screen.which, Which::Failure(Kind::Port));
+        assert_eq!(screen.heading, "This address cannot be opened");
+        assert!(screen.sentences[0].contains(":25"));
+        assert_eq!(words_of(&screen), ["Details"]);
+    }
+
+    #[test]
+    fn a_page_with_no_button_has_the_keyboard_itself() {
+        // A reason of spaces says nothing, so "Details" is not there (NP5); the page for a
+        // port then has no button at all.
+        let screen = screen_for(
+            &error("http://127.0.0.1:25/", "Request attempted on bad port"),
+            false,
+            &Memory::default(),
+            false,
+        );
+        let mut empty = screen.clone();
+        empty.buttons.clear();
+        assert_eq!(empty.first_stop(), None);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_offers_try_again_only() {
+        let screen = screen_for(
+            &error(
+                "file:///no/such.html",
+                "No such file or directory (os error 2)",
+            ),
+            false,
+            &Memory::default(),
+            false,
+        );
+        assert_eq!(screen.which, Which::Failure(Kind::File));
+        assert_eq!(words_of(&screen)[0], "Try again");
+    }
+
+    #[test]
+    fn no_page_offers_a_report_or_a_way_past_a_certificate() {
+        let memory = Memory::default();
+        let mut screens = Vec::new();
+        for reason in [
+            CONNECT,
+            "Too many redirects",
+            "Decompression error",
+            "Request attempted on bad port",
+            "something the engine made up",
+        ] {
+            for open in [false, true] {
+                for bare in [false, true] {
+                    screens.push(screen_for(
+                        &error("https://example.org/", reason),
+                        bare,
+                        &memory,
+                        open,
+                    ));
+                }
+            }
+        }
+        for open in [false, true] {
+            for address in ["https://example.org/", "https://127.0.0.1:8443/"] {
+                screens.push(screen_for(&certificate(address), false, &memory, open));
+                screens.push(screen_for(&certificate(address), true, &memory, open));
+            }
+        }
+        assert!(screens.len() > 20);
+        for screen in screens {
+            for button in &screen.buttons {
+                assert!(
+                    !matches!(button, Action::Report | Action::OpenAnyway(_)),
+                    "{screen:?}"
+                );
+                assert!(!button.words().contains("Report this site"), "{screen:?}");
+                assert!(!button.words().contains("anyway"), "{screen:?}");
+            }
+            for sentence in screen.under.iter().chain(&screen.sentences) {
+                // The sentences of a page's own "what to try" name the report as the
+                // specification has them; what stands under "More" and under the buttons of a
+                // warning does not.
+                if matches!(screen.which, Which::Certificate | Which::Ask) {
+                    assert!(!sentence.contains("report the site"), "{sentence}");
+                    assert!(!sentence.contains("accepts this certificate"), "{sentence}");
+                }
+            }
+            assert_eq!(screen.open, !screen.under.is_empty(), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn the_certificate_warning_opens_with_go_back_and_more_opens_the_engines_words() {
+        let failure = certificate("https://expired.example/");
+        let closed = screen_for(&failure, false, &Memory::default(), false);
+        assert_eq!(closed.which, Which::Certificate);
+        assert_eq!(
+            closed.heading,
+            "This browser could not check that this is really expired.example"
+        );
+        assert_eq!(closed.sentences.len(), 3);
+        assert_eq!(closed.sentences[1], "Its certificate was refused.");
+        assert_eq!(words_of(&closed), ["Go back", "Try again", "More"]);
+        assert!(closed.under.is_empty());
+        let open = screen_for(&failure, false, &Memory::default(), true);
+        assert_eq!(words_of(&open), ["Go back", "Try again", "More"]);
+        assert!(open.open);
+        assert_eq!(
+            open.under,
+            [
+                "What the browser's engine reported, in its own words:".to_owned(),
+                "invalid peer certificate: Expired".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_certificate_failure_after_a_bare_name_stays_the_certificate_warning() {
+        let screen = screen_for(
+            &certificate("https://expired.example/"),
+            true,
+            &Memory::default(),
+            false,
+        );
+        assert_eq!(screen.which, Which::Certificate);
+    }
+
+    #[test]
+    fn a_bare_name_that_nobody_answered_gets_the_page_that_asks() {
+        let failure = error("https://nothing.example/", CONNECT);
+        let screen = screen_for(&failure, true, &Memory::default(), false);
+        assert_eq!(screen.which, Which::Ask);
+        assert_eq!(
+            screen.heading,
+            "nothing.example could not be reached with encryption"
+        );
+        assert_eq!(
+            words_of(&screen),
+            [
+                "Go back",
+                "Try again",
+                "Open http://nothing.example without encryption"
+            ]
+        );
+        assert_eq!(screen.sentences.len(), 4);
+        assert!(screen.sentences[1].contains("You typed no http:// or https://"));
+        assert!(screen.under.is_empty());
+        // Typed with a scheme, it is the page for a load that failed.
+        let not_bare = screen_for(&failure, false, &Memory::default(), false);
+        assert_eq!(not_bare.which, Which::Failure(Kind::Unknown));
+    }
+
+    #[test]
+    fn a_host_that_was_agreed_to_is_not_asked_about_again() {
+        let mut memory = Memory::default();
+        memory.agree_without_encryption(WINDOW, "nothing.example");
+        let screen = screen_for(
+            &error("https://nothing.example/", CONNECT),
+            true,
+            &memory,
+            false,
+        );
+        assert_eq!(screen.which, Which::Failure(Kind::Unknown));
+    }
+
+    #[test]
+    fn a_local_host_is_never_asked_about() {
+        for address in [
+            "https://localhost:8443/",
+            "https://192.168.1.2/",
+            "https://printer/",
+        ] {
+            let screen = screen_for(&error(address, CONNECT), true, &Memory::default(), false);
+            assert_eq!(screen.which, Which::Failure(Kind::Unknown), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_name_typed_with_no_scheme_is_told_from_one_typed_with_it() {
+        let https = Url::parse("https://example.org/").unwrap();
+        assert!(is_typed_bare("example.org", &https));
+        assert!(is_typed_bare(" www.example.org/a/b ", &https));
+        assert!(is_typed_bare("example.org:8443/x", &https));
+        assert!(!is_typed_bare("https://example.org/", &https));
+        assert!(!is_typed_bare("HTTPS://example.org", &https));
+        let http = Url::parse("http://localhost:3000/").unwrap();
+        assert!(!is_typed_bare("localhost:3000", &http));
+        assert!(!is_typed_bare("http://example.org", &http));
+    }
+
+    /// The page that is shown comes from the engine's page for a failure of the address that is
+    /// on screen, and from no other.
+    #[test]
+    fn the_page_is_shown_only_for_the_address_on_screen() {
+        let state = State::default();
+        let failure = error("https://example.org/", CONNECT);
+        assert!(
+            state
+                .screen(&page_at("https://example.org/", Some(failure.clone())))
+                .is_some()
+        );
+        // The engine has moved on to another address: the failure is of the old document.
+        assert!(
+            state
+                .screen(&page_at("https://example.com/", Some(failure)))
+                .is_none()
+        );
+        assert!(
+            state
+                .screen(&page_at("https://example.org/", None))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_name_typed_bare_is_asked_about_and_agreed_to() {
+        let mut state = State::default();
+        let url = Url::parse("https://nothing.example/a/b?c=d").unwrap();
+        let loaded = state.typed("nothing.example/a/b?c=d", url.clone());
+        assert_eq!(loaded, url);
+        let failure = error(url.as_str(), CONNECT);
+        let page = page_at(url.as_str(), Some(failure));
+        let screen = state.screen(&page).expect("a page");
+        assert_eq!(screen.which, Which::Ask);
+        // Pressing the third button loads http:// with the path, and remembers the answer.
+        let pressed = state.press(&screen, 2, url.as_str());
+        assert_eq!(
+            pressed,
+            Pressed::Load(Url::parse("http://nothing.example/a/b?c=d").unwrap())
+        );
+        // A later bare name for the host is loaded with http: straight away (NH4).
+        let again = state.typed(
+            "nothing.example",
+            Url::parse("https://nothing.example/").unwrap(),
+        );
+        assert_eq!(again.as_str(), "http://nothing.example/");
+        // Another host is still tried with encryption.
+        let other = state.typed(
+            "other.example",
+            Url::parse("https://other.example/").unwrap(),
+        );
+        assert_eq!(other.as_str(), "https://other.example/");
+    }
+
+    #[test]
+    fn a_local_name_typed_bare_is_not_marked() {
+        let mut state = State::default();
+        let url = Url::parse("http://localhost:3000/").unwrap();
+        assert_eq!(state.typed("localhost:3000", url.clone()), url);
+        assert!(state.bare.is_none());
+        let https = Url::parse("https://printer/").unwrap();
+        assert_eq!(state.typed("printer", https.clone()), https);
+        assert!(state.bare.is_none());
+    }
+
+    #[test]
+    fn the_buttons_do_what_they_say() {
+        let mut state = State::default();
+        let failure = error("https://example.org/", CONNECT);
+        let page = page_at("https://example.org/", Some(failure));
+        let screen = state.screen(&page).expect("a page");
+        assert_eq!(
+            state.press(&screen, 0, "https://example.org/"),
+            Pressed::TryAgain
+        );
+        // "Details" opens and closes in place: nothing is asked of the window.
+        assert_eq!(
+            state.press(&screen, 1, "https://example.org/"),
+            Pressed::Nothing
+        );
+        assert!(state.screen(&page).expect("a page").open);
+        assert_eq!(
+            state.press(&screen, 1, "https://example.org/"),
+            Pressed::Nothing
+        );
+        assert!(!state.screen(&page).expect("a page").open);
+        // A button that is not there does nothing.
+        assert_eq!(
+            state.press(&screen, 7, "https://example.org/"),
+            Pressed::Nothing
+        );
+
+        let warning = certificate("https://expired.example/");
+        let page = page_at("https://expired.example/", Some(warning));
+        let screen = state.screen(&page).expect("a page");
+        assert_eq!(
+            state.press(&screen, 0, "https://expired.example/"),
+            Pressed::GoBack
+        );
+        assert_eq!(
+            state.press(&screen, 1, "https://expired.example/"),
+            Pressed::TryAgain
+        );
+        assert_eq!(
+            state.press(&screen, 2, "https://expired.example/"),
+            Pressed::Nothing
+        );
+        assert!(state.screen(&page).expect("a page").open);
+    }
+
+    #[test]
+    fn a_new_document_closes_what_was_open_and_forgets_what_the_engine_said() {
+        let mut state = State::default();
+        let failure = error("https://example.org/", CONNECT);
+        let page = page_at("https://example.org/", Some(failure));
+        let screen = state.screen(&page).expect("a page");
+        state.press(&screen, 1, "https://example.org/");
+        state.sent_to("mailto:ana@example.org".to_owned());
+        assert!(state.row("example.org").is_some());
+        state.document_started(false);
+        assert!(!state.screen(&page).expect("a page").open);
+        assert!(state.row("example.org").is_none());
+    }
+
+    #[test]
+    fn the_stops_are_the_ones_of_section_12_2() {
+        // "A page for a load that failed" and the warnings, the buttons that exist today.
+        let failure = screen_for(
+            &error("https://example.org/", "Decompression error"),
+            false,
+            &Memory::default(),
+            false,
+        );
+        let model = Keys::Failure(failure::page(
+            Kind::Unreadable,
+            &Facts {
+                host: "example.org".to_owned(),
+                engine_said: Some("Decompression error".to_owned()),
+                ..Facts::default()
+            },
+        ));
+        let expected: Vec<String> = keys::Screen::stops(&model, false)
+            .into_iter()
+            .filter(|stop| stop != "Report this site")
+            .collect();
+        assert_eq!(words_of(&failure), expected);
+
+        let certificate = screen_for(
+            &certificate("https://example.org/"),
+            false,
+            &Memory::default(),
+            true,
+        );
+        let model = Keys::Certificate {
+            host: "example.org".to_owned(),
+            always_encrypted: false,
+        };
+        let expected: Vec<String> = model
+            .stops(true)
+            .into_iter()
+            .filter(|stop| stop != "Report this site" && !stop.ends_with("anyway"))
+            .collect();
+        assert_eq!(words_of(&certificate), expected);
+
+        let ask = screen_for(
+            &error("https://example.org/", CONNECT),
+            true,
+            &Memory::default(),
+            false,
+        );
+        let model = Keys::Ask {
+            host: "example.org".to_owned(),
+        };
+        let expected: Vec<String> = model
+            .stops(false)
+            .into_iter()
+            .filter(|stop| stop != "Report this site")
+            .collect();
+        assert_eq!(words_of(&ask), expected);
+    }
+
+    #[test]
+    fn the_line_for_a_kind_of_address_copies_and_closes() {
+        let mut state = State::default();
+        state.sent_to("mailto:ana@example.org".to_owned());
+        let row = state.row("example.org").expect("a line");
+        assert_eq!(row.sentence, "This browser cannot open `mailto` addresses.");
+        assert_eq!(row.buttons, [line::Button::Copy, line::Button::Close]);
+        assert_eq!(row.status(), None);
+        assert_eq!(
+            state.press_line("example.org", 0),
+            LinePressed::Copy("mailto:ana@example.org".to_owned())
+        );
+        let row = state.row("example.org").expect("a line");
+        assert_eq!(row.status(), Some("Copied."));
+        // Closing shows the next line, and a closed line stays closed on that site (NM6).
+        state.sent_to("tel:112".to_owned());
+        assert_eq!(state.press_line("example.org", 1), LinePressed::Closed);
+        let row = state.row("example.org").expect("the next line");
+        assert_eq!(row.sentence, "This browser cannot open `tel` addresses.");
+        assert_eq!(row.status(), None);
+        assert!(state.close_line("example.org"));
+        assert!(state.row("example.org").is_none());
+        assert!(!state.close_line("example.org"));
+        // The same kind of address sent to again, on that site, does not bring the line back.
+        state.sent_to("mailto:other@example.org".to_owned());
+        assert!(state.row("example.org").is_none());
+        // Another site has it.
+        assert!(state.row("example.com").is_some());
+    }
+
+    #[test]
+    fn the_line_for_the_address_the_window_started_with_stays_on_the_new_tab_page() {
+        let mut state = State::default();
+        state.sent_to("ftp://files.example/a.zip".to_owned());
+        // The engine's blank page starts a document under the new tab page: nothing is lost.
+        state.document_started(true);
+        let row = state.row("").expect("a line");
+        assert_eq!(row.sentence, "This browser cannot open `ftp` addresses.");
+        assert_eq!(
+            state.press_line("", 0),
+            LinePressed::Copy("ftp://files.example/a.zip".to_owned())
+        );
+        // An address typed (or a page shown) is another document.
+        state.document_started(false);
+        assert!(state.row("").is_none());
+    }
+
+    #[test]
+    fn no_line_without_an_event_and_no_press_of_a_button_that_is_not_there() {
+        let mut state = State::default();
+        assert!(state.row("example.org").is_none());
+        assert_eq!(state.press_line("example.org", 0), LinePressed::Nothing);
+        state.sent_to("https://example.org/".to_owned());
+        // An address that the browser can open is not an event for a line.
+        assert!(state.row("example.org").is_none());
+        state.sent_to("mailto:ana@example.org".to_owned());
+        assert_eq!(state.press_line("example.org", 5), LinePressed::Nothing);
+    }
+}
