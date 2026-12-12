@@ -109,6 +109,29 @@ impl SiteState {
         self.settings.blocker = blocker;
     }
 
+    /// Blocking is on for all sites, or off for all sites (the switch `blocking.enabled` of the
+    /// settings page). Where the blocker could not start, the button goes on saying so.
+    pub fn set_blocking_on(&mut self, on: bool) {
+        self.shared.set_all_off(!on);
+        if self.settings.blocker != Blocker::Unavailable {
+            self.settings.blocker = if on { Blocker::On } else { Blocker::Off };
+        }
+    }
+
+    /// The list of sites where blocking is off was changed on the settings page: the engine's
+    /// thread is told, and the list in the profile is written.
+    pub fn set_off_sites(&mut self, sites: std::collections::BTreeSet<String>) {
+        self.settings.off_sites = sites;
+        self.shared.replace(&self.settings.off_sites);
+        if let Some(profile) = &self.profile &&
+            let Err(error) = profile.write(&self.settings.off_sites)
+        {
+            eprintln!(
+                "preck-shell: the list of sites where blocking is off could not be written: {error}"
+            );
+        }
+    }
+
     /// The sites where blocking is off, in ordinary windows.
     pub fn off_sites(&self) -> &std::collections::BTreeSet<String> {
         &self.settings.off_sites

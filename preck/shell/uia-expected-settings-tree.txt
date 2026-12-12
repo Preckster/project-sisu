@@ -1,0 +1,52 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The accessibility tree of the browser window as Windows' UI Automation reports it, for the
+# window as the step "Read the window through UI Automation" of `Windows build and test` starts it
+# on the page of settings (`preck-shell.exe --profile FOLDER about:settings`, issue #285): the
+# names and types of its controls, and nothing about where they are. The group `Page` holds the
+# window's own page of settings (a document named "Settings"); what is below the group for a page
+# of the web is the engine's tree, and is not compared (`preck/shell/uia-expected-tree.txt`).
+#
+# The format is that of `uia-expected-tree.txt`: a control type, a space and the name in double
+# quotes; two spaces of indentation put a control inside the one above it. A line of text is a
+# `Text` named by its words. The unit test `the_page_of_settings_is_a_document_in_the_page_group_
+# with_its_categories_and_controls` (`preck/shell/src/access.rs`) builds the same tree from the
+# window's own code and fails if this file differs from it, so that the file and the code cannot
+# drift before the Windows run.
+#
+# Change this file in the same pull request as a change to what the page of settings holds in its
+# first category, "General" (`preck/shell/src/settings/`), and say why in the description.
+Window "Settings - Preck"
+  Tab "Tabs"
+    TabItem "Settings"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="about:settings"
+  Group "Page"
+    Document "Settings"
+      Text "Settings"
+      Text "This browser was started without the blocking lists, so it blocks nothing, whatever the switch says."
+      Edit "Search settings"
+      Button "Show the settings that can send something from this computer"
+      List "Categories"
+        ListItem "General"
+        ListItem "Privacy and protection"
+        ListItem "Search"
+        ListItem "Appearance"
+        ListItem "Keyboard"
+        ListItem "Accessibility"
+        ListItem "About"
+      Button "Put all settings back"
+      Text "General"
+      Text "When the browser starts"
+      ComboBox "When the browser starts, open"
+        Text "Sets what the browser opens when you start it; with the tabs of last time, their pages are loaded again, so those sites are contacted at every start."
+        Text "After an update or a crash your tabs come back, whichever is chosen."
+  StatusBar "Status"

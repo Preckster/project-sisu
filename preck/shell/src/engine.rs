@@ -328,6 +328,11 @@ impl Engine {
         self.webview.set_accessibility_active(true)
     }
 
+    /// Opens every page larger or smaller by this factor (the setting `accessibility.zoom`).
+    pub fn set_zoom(&self, zoom: f32) {
+        self.webview.set_page_zoom(zoom);
+    }
+
     /// The id of the page's tree, if it is being built.
     pub fn page_tree_id(&self) -> Option<TreeId> {
         self.webview.accesskit_tree_id()

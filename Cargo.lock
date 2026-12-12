@@ -8028,6 +8028,8 @@ dependencies = [
  "preck-blocker",
  "psl",
  "rustls",
+ "serde",
+ "serde_json",
  "servo",
  "tempfile",
  "unicode-segmentation",

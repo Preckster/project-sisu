@@ -10,6 +10,8 @@
 //! The command-line help and the lines the self-check prints are for the person who runs the
 //! program, not for the window, and are in `cli.rs` and `check.rs`.
 
+pub mod settings;
+
 /// The name of the application, as the window title and nothing else shows it.
 pub const APP_NAME: &str = "Preck";
 
@@ -33,6 +35,7 @@ pub const SWITCH_PANE: &str = "Switch between the interface and the page";
 pub const PRESS_FOCUSED: &str = "Press the button that has the keyboard";
 pub const SHOW_SITE_INFORMATION: &str = "Show site information";
 pub const TOGGLE_BLOCKING: &str = "Turn blocking off (or on) for this site";
+pub const OPEN_SETTINGS: &str = "Settings";
 
 pub const ADDRESS: &str = "Address";
 pub const ADDRESS_PLACEHOLDER: &str = "Type an address, then press Enter";
