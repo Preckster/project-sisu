@@ -5,23 +5,33 @@
 use std::{ffi, ptr, slice};
 
 use js::context::JSContext;
-use js::conversions::{
-    ConversionResult, FromJSValConvertible, ToJSValConvertible, jsstr_to_string,
-};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use js::conversions::jsstr_to_string;
+use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
 use js::error::throw_type_error;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::glue::{
     GetProxyHandlerExtra, GetProxyReservedSlot, IsProxyHandlerFamily, IsWrapper, JS_GetReservedSlot,
 };
-use js::jsapi::{Heap, IsWindowProxy, JS_DeprecatedStringHasLatin1Chars, JSObject};
+use js::jsapi::{Heap, JSObject};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::{IsWindowProxy, JS_DeprecatedStringHasLatin1Chars};
 use js::jsval::{ObjectValue, StringValue, UndefinedValue};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     IsArrayObject, JS_GetLatin1StringCharsAndLength, JS_GetTwoByteStringCharsAndLength,
     JS_NewStringCopyN, UnwrapObjectDynamic,
 };
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::rust::{
-    HandleId, HandleObject, HandleValue, MutableHandleValue, ToString, get_object_class,
-    is_dom_class, is_dom_object, maybe_wrap_value,
+    HandleId, ToString, get_object_class, is_dom_class, is_dom_object, maybe_wrap_value,
 };
+use js::rust::{HandleObject, HandleValue, MutableHandleValue};
 use keyboard_types::Modifiers;
 use num_traits::Float;
 
@@ -36,7 +46,10 @@ use crate::reflector::{DomObject, Reflector};
 use crate::root::{Dom, DomRoot};
 use crate::str::{ByteString, DOMString, USVString};
 use crate::trace::RootedTraceableBox;
-use crate::utils::{DOMClass, DOMJSClass};
+use crate::utils::DOMClass;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use crate::utils::DOMJSClass;
 
 /// A trait to check whether a given `JSObject` implements an IDL interface.
 pub trait IDLInterface {
@@ -71,6 +84,8 @@ pub enum StringificationBehavior {
     Empty,
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 // https://heycam.github.io/webidl/#es-DOMString
 impl FromJSValConvertible for DOMString {
     type Config = StringificationBehavior;
@@ -91,6 +106,8 @@ impl FromJSValConvertible for DOMString {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 // http://heycam.github.io/webidl/#es-USVString
 impl FromJSValConvertible for USVString {
     type Config = ();
@@ -112,6 +129,8 @@ impl FromJSValConvertible for USVString {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 // http://heycam.github.io/webidl/#es-ByteString
 impl ToJSValConvertible for ByteString {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
@@ -129,6 +148,8 @@ impl ToJSValConvertible for ByteString {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 // http://heycam.github.io/webidl/#es-ByteString
 impl FromJSValConvertible for ByteString {
     type Config = ();
@@ -173,6 +194,8 @@ impl FromJSValConvertible for ByteString {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl<T> ToJSValConvertible for Reflector<T> {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
         let obj = self.get_jsobject().get();
@@ -182,6 +205,8 @@ impl<T> ToJSValConvertible for Reflector<T> {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
     type Config = ();
 
@@ -197,12 +222,16 @@ impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ToJSValConvertible for DomRoot<T> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
         self.reflector().to_jsval(cx, rval);
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ToJSValConvertible for Dom<T> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
         let root = self.as_rooted();
@@ -210,6 +239,8 @@ impl<T: DomObject> ToJSValConvertible for Dom<T> {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get the `DOMClass` from `obj`, or `Err(())` if `obj` is not a DOM object.
 ///
 /// # Safety
@@ -236,6 +267,8 @@ pub unsafe fn get_dom_class(obj: *mut JSObject) -> Result<&'static DOMClass, ()>
     Err(())
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Returns whether `obj` is a DOM object implemented as a proxy.
 ///
 /// # Safety
@@ -253,6 +286,8 @@ pub unsafe fn is_dom_proxy(obj: *mut JSObject) -> bool {
 // globals and non-globals.
 pub const DOM_OBJECT_SLOT: u32 = 0;
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get the private pointer of a DOM object from a given reflector.
 ///
 /// # Safety
@@ -279,6 +314,8 @@ pub enum PrototypeCheck {
     Depth { depth: usize, proto_id: u16 },
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const libc::c_void` for the given DOM object, unwrapping any
 /// wrapper around it first, and checking if the object is of the correct type.
 ///
@@ -332,6 +369,8 @@ pub unsafe fn private_from_proto_check(
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const T` for a DOM object accessible from a `JSObject`.
 ///
 /// # Safety
@@ -348,6 +387,8 @@ where
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for the given DOM object, unwrapping any wrapper
 /// around it first, and checking if the object is of the correct type.
 ///
@@ -366,6 +407,8 @@ where
     unsafe { native_from_object(cx, obj).map(|ptr| DomRoot::from_ref(&*ptr)) }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for a DOM object accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
 ///
@@ -385,6 +428,8 @@ where
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Convert `id` to a `DOMString`. Returns `None` if `id` is not a string or
 /// integer.
 ///
@@ -442,6 +487,8 @@ impl<T: Float + FromJSValConvertible<Config = ()>> FromJSValConvertible for Fini
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const libc::c_void` for the given DOM object, unless it is a DOM
 /// wrapper, and checking if the object is of the correct type.
 ///
@@ -465,6 +512,8 @@ unsafe fn private_from_proto_check_static(
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const T` for a DOM object accessible from a `JSObject`, where the DOM object
 /// is guaranteed not to be a wrapper.
 ///
@@ -478,6 +527,8 @@ where
     unsafe { private_from_proto_check_static(obj, T::derives).map(|ptr| ptr as *const T) }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const T` for a DOM object accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
 ///
@@ -506,6 +557,8 @@ impl<T: ToJSValConvertible + JSTraceable> ToJSValConvertible for RootedTraceable
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl<T> FromJSValConvertible for RootedTraceableBox<Heap<T>>
 where
     T: FromJSValConvertible + js::rust::GCMethods + Copy,
@@ -527,6 +580,8 @@ where
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Returns whether `value` is an array-like object (Array, FileList,
 /// HTMLCollection, HTMLFormControlsCollection, HTMLOptionsCollection,
 /// NodeList, DOMTokenList).
@@ -567,6 +622,8 @@ pub fn is_array_like<D: crate::DomTypes>(cx: &mut JSContext, value: HandleValue)
     false
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for a WindowProxy accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
 pub(crate) unsafe fn windowproxy_from_handlevalue<D: crate::DomTypes>(
@@ -673,5 +730,89 @@ where
         Ok(ConversionResult::Success(value)) => Ok(Some(value)),
         Ok(ConversionResult::Failure(error)) => Err(Error::Type(error.into_owned())),
         Err(()) => Err(Error::JSFailed),
+    }
+}
+
+// What the generator's output for Boa names of this file's conversions: the types that the shared text
+// converts (strings, and the handles of DOM objects). Their conversions need the string and object functions of
+// the engine, which the stand-in does not have yet (the SpiderMonkey ones, above, are not ported: issue 9 for
+// strings, issue 15 for the handles that a union holds), so on Boa each is the signature and a stub. The
+// signature is the one that the trait asks for, which is what lets the unions that hold these types compile.
+#[cfg(not(feature = "spidermonkey"))]
+mod stubs {
+    use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
+
+    use super::*;
+
+    impl FromJSValConvertible for DOMString {
+        type Config = StringificationBehavior;
+
+        fn from_jsval(
+            _cx: &mut JSContext,
+            _value: HandleValue,
+            _option: StringificationBehavior,
+        ) -> Result<ConversionResult<DOMString>, ()> {
+            js::boa_stub!("DOMString from a JavaScript value", "issue 9")
+        }
+    }
+
+    impl FromJSValConvertible for USVString {
+        type Config = ();
+
+        fn from_jsval(
+            _cx: &mut JSContext,
+            _value: HandleValue,
+            _option: (),
+        ) -> Result<ConversionResult<USVString>, ()> {
+            js::boa_stub!("USVString from a JavaScript value", "issue 9")
+        }
+    }
+
+    impl ToJSValConvertible for ByteString {
+        fn to_jsval(&self, _cx: &mut JSContext, _rval: MutableHandleValue) {
+            js::boa_stub!("ByteString to a JavaScript value", "issue 9")
+        }
+    }
+
+    impl FromJSValConvertible for ByteString {
+        type Config = ();
+
+        fn from_jsval(
+            _cx: &mut JSContext,
+            _value: HandleValue,
+            _option: (),
+        ) -> Result<ConversionResult<ByteString>, ()> {
+            js::boa_stub!("ByteString from a JavaScript value", "issue 9")
+        }
+    }
+
+    impl<T> ToJSValConvertible for Reflector<T> {
+        fn to_jsval(&self, _cx: &mut JSContext, _rval: MutableHandleValue) {
+            js::boa_stub!("a Reflector to a JavaScript value", "issue 9")
+        }
+    }
+
+    impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
+        type Config = ();
+
+        fn from_jsval(
+            _cx: &mut JSContext,
+            _value: HandleValue,
+            _option: (),
+        ) -> Result<ConversionResult<DomRoot<T>>, ()> {
+            js::boa_stub!("a DOM object from a JavaScript value", "issue 9")
+        }
+    }
+
+    impl<T: DomObject> ToJSValConvertible for DomRoot<T> {
+        fn to_jsval(&self, _cx: &mut JSContext, _rval: MutableHandleValue) {
+            js::boa_stub!("a DOM object to a JavaScript value", "issue 9")
+        }
+    }
+
+    impl<T: DomObject> ToJSValConvertible for Dom<T> {
+        fn to_jsval(&self, _cx: &mut JSContext, _rval: MutableHandleValue) {
+            js::boa_stub!("a DOM object to a JavaScript value", "issue 9")
+        }
     }
 }

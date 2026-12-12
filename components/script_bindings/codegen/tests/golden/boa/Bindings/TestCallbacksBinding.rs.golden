@@ -55,8 +55,8 @@ impl<D: DomTypes> CallbackContainer for TestCallback<D> {
 
 impl<D: DomTypes> ToJSValConvertible for TestCallback<D> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
-        self.callback().to_jsval(cx, rval);
-    }
+    js::boa_stub!("callback function TestCallback: to_jsval", "issue 17")
+}
 }
 
 
@@ -127,8 +127,8 @@ impl<D: DomTypes> CallbackContainer for TestObserver<D> {
 
 impl<D: DomTypes> ToJSValConvertible for TestObserver<D> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
-        self.callback().to_jsval(cx, rval);
-    }
+    js::boa_stub!("callback interface TestObserver: to_jsval", "issue 17")
+}
 }
 
 

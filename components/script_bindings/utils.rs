@@ -9,47 +9,68 @@ use std::os::raw::{c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::slice;
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use js::JS_CALLEE;
 use js::context::{JSContext, RawJSContext};
 use js::conversions::ToJSValConvertible;
 use js::gc::Handle;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::glue::{JS_GetReservedSlot, RUST_FUNCTION_VALUE_TO_JITINFO};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     AtomToLinearString, CallArgs, ExceptionStackBehavior, GetLinearStringCharAt,
     GetLinearStringLength, GetNonCCWObjectGlobal, HandleId as RawHandleId,
-    HandleObject as RawHandleObject, Heap, JS_DeprecatedStringHasLatin1Chars,
+    HandleObject as RawHandleObject, JS_DeprecatedStringHasLatin1Chars,
     JS_GetLatin1StringCharsAndLength, JS_IsGlobalObject, JS_MayResolveStandardClass,
     JS_NewEnumerateStandardClasses, JS_ResolveStandardClass, JSAtom, JSAtomState, JSJitInfo,
-    JSObject, JSTracer, MutableHandleIdVector as RawMutableHandleIdVector,
-    MutableHandleValue as RawMutableHandleValue, PropertyKey, StringIsArrayIndex, jsid,
+    MutableHandleIdVector as RawMutableHandleIdVector, MutableHandleValue as RawMutableHandleValue,
+    PropertyKey, StringIsArrayIndex, jsid,
 };
+use js::jsapi::{Heap, JSObject, JSTracer};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::jsid::StringId;
 use js::jsval::{JSVal, UndefinedValue};
+use js::rooted;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     AppendToIdVector, CallJitGetterOp, CallJitMethodOp, CallJitSetterOp, CallOriginalPromiseReject,
-    JS_AtomizeStringN, JS_ClearPendingException, JS_ForwardGetPropertyTo, JS_FreezeObject,
-    JS_GetPendingException, JS_HasOwnProperty, JS_HasProperty, JS_HasPropertyById, JS_SetProperty,
+    JS_AtomizeStringN, JS_ForwardGetPropertyTo, JS_FreezeObject, JS_GetPendingException,
+    JS_HasOwnProperty, JS_HasProperty, JS_HasPropertyById,
 };
-use js::rust::{
-    HandleId, HandleObject, HandleValue, MutableHandleValue, Runtime, get_object_class,
-};
-use js::{JS_CALLEE, rooted};
+use js::rust::wrappers2::{JS_ClearPendingException, JS_SetProperty};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use js::rust::{HandleId, get_object_class};
+use js::rust::{HandleObject, HandleValue, MutableHandleValue, Runtime};
 use malloc_size_of::MallocSizeOfOps;
 
 use crate::DomTypes;
 use crate::codegen::Globals::Globals;
 use crate::codegen::InheritTypes::TopTypeId;
 use crate::codegen::PrototypeList::{self, MAX_PROTO_CHAIN_LENGTH, PROTO_OR_IFACE_LENGTH};
-use crate::conversions::{PrototypeCheck, private_from_proto_check};
+use crate::conversions::PrototypeCheck;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use crate::conversions::private_from_proto_check;
 use crate::error::throw_invalid_this;
 use crate::interfaces::DomHelpers;
-use crate::js::{
-    JS_DefineProperty, JS_GetProperty, JS_GetPrototype, JS_IsExceptionPending,
-    JS_SetPendingException, PropertyFlags,
-};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use crate::js::{JS_DefineProperty, JS_GetPrototype, JS_SetPendingException};
+use crate::js::{JS_GetProperty, JS_IsExceptionPending, PropertyFlags};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use crate::proxyhandler::{
     is_cross_origin_object, is_platform_object_same_origin, report_cross_origin_denial,
 };
 use crate::str::DOMString;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use crate::trace::trace_object;
 
 /// The struct that holds inheritance information for DOM object reflectors.
@@ -73,6 +94,8 @@ pub struct DOMClass {
 }
 unsafe impl Sync for DOMClass {}
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// The JSClass used for DOM object reflectors.
 #[derive(Copy)]
 #[repr(C)]
@@ -82,27 +105,37 @@ pub struct DOMJSClass {
     /// Associated data for DOM object reflectors.
     pub dom_class: DOMClass,
 }
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl Clone for DOMJSClass {
     fn clone(&self) -> DOMJSClass {
         *self
     }
 }
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 unsafe impl Sync for DOMJSClass {}
 
 /// The index of the slot where the object holder of that interface's
 /// unforgeable members are defined.
 pub(crate) const DOM_PROTO_UNFORGEABLE_HOLDER_SLOT: u32 = 0;
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// The index of the slot that contains a reference to the ProtoOrIfaceArray.
 // All DOM globals must have a slot at DOM_PROTOTYPE_SLOT.
 pub(crate) const DOM_PROTOTYPE_SLOT: u32 = js::JSCLASS_GLOBAL_SLOT_COUNT;
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// The flag set on the `JSClass`es for DOM global objects.
 // NOTE: This is baked into the Ion JIT as 0 in codegen for LGetDOMProperty and
 // LSetDOMProperty. Those constants need to be changed accordingly if this value
 // changes.
 pub(crate) const JSCLASS_DOM_GLOBAL: u32 = js::JSCLASS_USERBIT1;
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Returns the ProtoOrIfaceArray for the given global object.
 /// Fails if `global` is not a DOM global object.
 ///
@@ -120,6 +153,8 @@ pub(crate) unsafe fn get_proto_or_iface_array(global: *mut JSObject) -> *mut Pro
 /// An array of *mut JSObject of size PROTO_OR_IFACE_LENGTH.
 pub type ProtoOrIfaceArray = [*mut JSObject; PROTO_OR_IFACE_LENGTH];
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Gets the property `id` on  `proxy`'s prototype. If it exists, `*found` is
 /// set to true and `*vp` to the value, otherwise `*found` is set to false.
 ///
@@ -149,6 +184,8 @@ pub(crate) fn get_property_on_prototype(
     unsafe { JS_ForwardGetPropertyTo(cx, proto.handle(), id, receiver, vp) }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get an array index from the given `jsid`. Returns `None` if the given
 /// `jsid` is not an integer.
 pub fn get_array_index_from_id(id: HandleId) -> Option<u32> {
@@ -211,6 +248,8 @@ pub fn get_array_index_from_id(id: HandleId) -> Option<u32> {
     }*/
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Find the enum equivelent of a string given by `v` in `pairs`.
 /// Returns `Err(())` on JSAPI failure (there is a pending exception), and
 /// `Ok((None, value))` if there was no matching string.
@@ -230,6 +269,8 @@ pub(crate) fn find_enum_value<'a, T>(
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get the property with name `property` from `object`.
 /// Returns `Err(())` on JSAPI failure (there is a pending exception), and
 /// `Ok(false)` if there was no property with the given name.
@@ -280,6 +321,8 @@ pub fn set_dictionary_property(
     Ok(())
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Define an own enumerable data property with name `property` on `object`.
 /// Returns `Err(())` on JSAPI failure, or null object,
 /// and Ok(()) otherwise.
@@ -307,6 +350,8 @@ pub fn define_dictionary_property(
     Ok(())
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Checks whether `object` has an own property named `property`.
 /// Returns `Err(())` on JSAPI failure (there is a pending exception),
 /// and `Ok(false)` for null objects or when the property is not own.
@@ -328,6 +373,8 @@ pub fn has_own_property(
     Ok(found)
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Computes whether `proxy` has a property `id` on its prototype and stores
 /// the result in `found`.
 ///
@@ -420,6 +467,8 @@ pub struct CallPolicyInfo {
     pub needs_security_check_on_interface_match: bool,
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 unsafe fn generic_call<D: DomTypes, const EXCEPTION_TO_REJECTION: bool>(
     cx: &mut JSContext,
     argc: libc::c_uint,
@@ -595,6 +644,8 @@ unsafe fn generic_call<D: DomTypes, const EXCEPTION_TO_REJECTION: bool>(
     unsafe { call(info, cx, obj.handle(), this as *mut libc::c_void, argc, vp) }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Generic method of IDL interface.
 ///
 /// # Safety
@@ -618,6 +669,8 @@ pub(crate) unsafe extern "C" fn generic_method<
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Generic getter of IDL interface.
 ///
 /// # Safety
@@ -641,6 +694,8 @@ pub(crate) unsafe extern "C" fn generic_getter<
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 unsafe fn call_setter(
     info: *const JSJitInfo,
     cx: &mut JSContext,
@@ -658,6 +713,8 @@ unsafe fn call_setter(
     true
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Generic setter of IDL interface.
 ///
 /// # Safety
@@ -677,6 +734,8 @@ pub(crate) unsafe extern "C" fn generic_setter<D: DomTypes, Policy: CallPolicy>(
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// <https://searchfox.org/mozilla-central/rev/7279a1df13a819be254fd4649e07c4ff93e4bd45/dom/bindings/BindingUtils.cpp#3300>
 /// # Safety
 ///
@@ -706,6 +765,8 @@ pub(crate) unsafe extern "C" fn generic_static_promise_method(
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Coverts exception to promise rejection
 ///
 /// <https://searchfox.org/mozilla-central/rev/b220e40ff2ee3d10ce68e07d8a8a577d5558e2a2/dom/bindings/BindingUtils.cpp#3315>
@@ -727,6 +788,8 @@ pub(crate) fn exception_to_promise(cx: &mut JSContext, rval: RawMutableHandleVal
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Trace the resources held by reserved slots of a global object
 ///
 /// # Safety
@@ -747,6 +810,8 @@ pub(crate) unsafe fn trace_global(tracer: *mut JSTracer, obj: *mut JSObject) {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Enumerate lazy properties of a global object.
 /// Modeled after <https://github.com/mozilla/gecko-dev/blob/3fd619f47/dom/bindings/BindingUtils.cpp#L2814>
 pub(crate) unsafe extern "C" fn enumerate_global(
@@ -761,6 +826,8 @@ pub(crate) unsafe extern "C" fn enumerate_global(
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Enumerate lazy properties of a global object that is a Window.
 /// <https://github.com/mozilla/gecko-dev/blob/3fd619f47/dom/base/nsGlobalWindowInner.cpp#3297>
 pub(crate) unsafe extern "C" fn enumerate_window<D: DomTypes>(
@@ -796,6 +863,8 @@ pub(crate) unsafe extern "C" fn enumerate_window<D: DomTypes>(
     true
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Returns true if the resolve hook for this global may resolve the provided id.
 /// <https://searchfox.org/mozilla-central/rev/f3c8c63a097b61bb1f01e13629b9514e09395947/dom/bindings/BindingUtils.cpp#2809>
 /// <https://searchfox.org/mozilla-central/rev/f3c8c63a097b61bb1f01e13629b9514e09395947/js/public/Class.h#283-291>
@@ -807,6 +876,8 @@ pub(crate) unsafe extern "C" fn may_resolve_global(
     unsafe { JS_MayResolveStandardClass(names, id, maybe_obj) }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Returns true if the resolve hook for this window may resolve the provided id.
 /// <https://searchfox.org/mozilla-central/rev/f3c8c63a097b61bb1f01e13629b9514e09395947/dom/base/nsGlobalWindowInner.cpp#3275>
 /// <https://searchfox.org/mozilla-central/rev/f3c8c63a097b61bb1f01e13629b9514e09395947/js/public/Class.h#283-291>
@@ -829,6 +900,8 @@ pub(crate) unsafe extern "C" fn may_resolve_window<D: DomTypes>(
     <D as DomHelpers<D>>::interface_map().contains_key(bytes)
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Resolve a lazy global property, for interface objects and named constructors.
 pub(crate) unsafe extern "C" fn resolve_global(
     cx: *mut RawJSContext,
@@ -842,6 +915,8 @@ pub(crate) unsafe extern "C" fn resolve_global(
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Resolve a lazy global property for a Window global.
 pub(crate) unsafe extern "C" fn resolve_window<D: DomTypes>(
     cx: *mut RawJSContext,
@@ -873,6 +948,8 @@ pub(crate) unsafe extern "C" fn resolve_window<D: DomTypes>(
     true
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Returns a slice of bytes corresponding to the bytes in the provided string id.
 /// Returns an error if the id is not a string, or the string contains non-latin1 characters.
 /// # Safety
@@ -892,6 +969,8 @@ unsafe fn latin1_bytes_from_id(cx: *mut RawJSContext, id: jsid) -> Result<&'stat
     Ok(unsafe { slice::from_raw_parts(ptr, length) })
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Returns a JSVal representing the frozen JavaScript array
 pub fn to_frozen_array<T: ToJSValConvertible>(
     cx: &mut JSContext,

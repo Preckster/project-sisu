@@ -21,9 +21,8 @@ fn main() {
 
     println!("cargo:out_dir={}", out_dir.display());
 
-    let engine = env::var("SCRIPT_BINDINGS_ENGINE").unwrap_or_else(|_| "spidermonkey".to_owned());
+    let engine = engine();
 
-    println!("cargo::rerun-if-env-changed=SCRIPT_BINDINGS_ENGINE");
     println!("cargo::rerun-if-changed=webidls");
     println!("cargo::rerun-if-changed=codegen");
     println!("cargo::rerun-if-changed={}", css_properties_json.display());
@@ -67,6 +66,24 @@ fn main() {
         map.build(),
     )
     .unwrap();
+}
+
+/// The engine that the glue is written for, from the Cargo features of this crate, which `preck-js`
+/// also gets: `spidermonkey` wins when both are on, as it does in `preck-js` (its library offers
+/// only one engine, and this output must be written for that one).
+fn engine() -> &'static str {
+    // Cargo gives a build script the features of its package as `CARGO_FEATURE_*`.
+    let on = |feature: &str| env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    if on("SPIDERMONKEY") {
+        "spidermonkey"
+    } else if on("BOA") {
+        "boa"
+    } else {
+        panic!(
+            "servo-script-bindings needs an engine: the feature `spidermonkey` (the default) or \
+             `boa` (with `--no-default-features`)"
+        );
+    }
 }
 
 #[derive(Eq, Hash, PartialEq)]

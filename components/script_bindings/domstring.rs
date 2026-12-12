@@ -14,9 +14,15 @@ use std::{fmt, slice, str};
 
 use html5ever::{LocalName, Namespace};
 use js::context::{JSContext, NoGC};
-use js::conversions::{ToJSValConvertible, jsstr_to_string};
+use js::conversions::ToJSValConvertible;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use js::conversions::jsstr_to_string;
 use js::gc::{HandleValue, MutableHandleValue};
-use js::jsapi::{Heap, JS_GetLatin1StringCharsAndLength, JSString};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::JS_GetLatin1StringCharsAndLength;
+use js::jsapi::{Heap, JSString};
 use js::jsval::StringValue;
 use js::rust::{Runtime, Trace};
 use malloc_size_of::MallocSizeOfOps;
@@ -50,6 +56,8 @@ const ASCII_SPACE: u8 = 0x20;
 /// guaranteed to live as long as no garbage collection operation happens. Afterwards this
 /// pointer can  point to arbitrary memory. Callers should enforce this using `NoGC`. It is
 /// essential for callers that this function not trigger a garbage collection.
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 unsafe fn get_latin1_string_bytes(string: &Heap<*mut JSString>) -> &[u8] {
     debug_assert!(!string.get().is_null());
     let mut length = 0;
@@ -182,8 +190,14 @@ impl DOMStringType {
     unsafe fn as_raw_bytes(&self) -> &[u8] {
         match self {
             DOMStringType::Rust(s) => s.as_bytes(),
+            // not yet ported: issue 9
+            #[cfg(feature = "spidermonkey")]
             DOMStringType::JSString(rooted_traceable_box) => unsafe {
                 get_latin1_string_bytes(rooted_traceable_box)
+            },
+            #[cfg(not(feature = "spidermonkey"))]
+            DOMStringType::JSString(_) => {
+                js::boa_stub!("the bytes of a DOMString that holds a JSString", "issue 9")
             },
             #[cfg(test)]
             DOMStringType::Latin1Vec(items) => items,
@@ -195,10 +209,19 @@ impl DOMStringType {
     fn ensure_rust_string(&mut self) -> &mut String {
         let new_string = match self {
             DOMStringType::Rust(string) => return string,
+            // not yet ported: issue 9
+            #[cfg(feature = "spidermonkey")]
             DOMStringType::JSString(rooted_traceable_box) => {
                 let cx = unsafe { JSContext::get_from_thread() };
                 let cx = cx.as_ref().expect("JS runtime has shut down");
                 unsafe { jsstr_to_string(cx, NonNull::new(rooted_traceable_box.get()).unwrap()) }
+            },
+            #[cfg(not(feature = "spidermonkey"))]
+            DOMStringType::JSString(_) => {
+                js::boa_stub!(
+                    "a DOMString that holds a JSString, as a Rust string",
+                    "issue 9"
+                )
             },
             #[cfg(test)]
             DOMStringType::Latin1Vec(items) => {
@@ -372,7 +395,10 @@ impl std::fmt::Debug for DOMStringType {
 #[repr(transparent)]
 #[derive(Clone, Debug, Default, MallocSizeOf, JSTraceable)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
-pub struct TracedDOMString(RefCell<DOMStringType>);
+pub struct TracedDOMString(
+    // On Boa a string holds no JavaScript string yet (issue 9), so there is nothing in it for the collector.
+    #[cfg_attr(not(feature = "spidermonkey"), no_trace)] RefCell<DOMStringType>,
+);
 
 /// The storage of a [`DOMString`]. Only a string that holds a JS string needs to be rooted, so the
 /// others aren't registered as traceables.
@@ -431,6 +457,8 @@ impl DOMString {
     /// If the string can be encoded in latin1, just take the reference
     /// to the JSString. Otherwise do the conversion to utf8 now.
     /// <https://webidl.spec.whatwg.org/#js-DOMString>
+    // not yet ported: issue 9
+    #[cfg(feature = "spidermonkey")]
     pub fn from_js_string(
         cx: &mut JSContext,
         value: HandleValue,
@@ -455,6 +483,8 @@ impl DOMString {
     /// # Safety
     ///
     /// *mut JSString needs to point to a valid JSString.
+    // not yet ported: issue 9
+    #[cfg(feature = "spidermonkey")]
     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     pub unsafe fn from_raw_js_string(
         cx: &JSContext,
@@ -571,6 +601,8 @@ impl TracedDOMString {
     }
 
     /// Debug the current  state of the string without modifying it.
+    // not yet ported: issue 9
+    #[cfg(feature = "spidermonkey")]
     #[expect(unused)]
     fn debug_js(&self, cx: &JSContext) {
         match *self.0.borrow() {
