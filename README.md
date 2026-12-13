@@ -49,7 +49,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype.** On the `dev` branch today:
 
-- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has one tab, and the keyboard does not reach the page yet, so a form cannot be typed into ([docs/shell.md](docs/shell.md)).
+- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has one tab, and a page can be typed into, but not tabbed through ([docs/shell.md](docs/shell.md)).
 - **A headless program, `preck-headless`,** which loads real pages with no window, writes a screenshot and the page's text, and can be driven over WebDriver ([docs/headless.md](docs/headless.md)).
 - **Six automated checks on every pull request,** among them a build and the tests on Linux and on Windows ([docs/checks.md](docs/checks.md)).
 - **The first steps of the move to Rust:** the groundwork for replacing the JavaScript engine, and text shaping in Rust ([how it is built](#how-it-is-built)).

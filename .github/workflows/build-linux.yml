@@ -356,6 +356,15 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test site_button_page
 
+      # The page test of typing (issue #331, docs/checks.md): a page with a text field is typed
+      # into with the window's own code for key presses, and a key that the table of commands owns
+      # does not reach the page. It needs no display.
+      - name: Typing into a page with a text field (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test typing_page
+
       # The tests of generated glue (issue #301, docs/checks.md): a build of `servo-script-bindings`
       # with the small set of WebIDL files (the feature `generator-tests`), and a harness that
       # starts a runtime with a global and runs script in it. The same test runs with each engine,

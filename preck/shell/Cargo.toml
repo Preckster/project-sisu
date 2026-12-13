@@ -155,3 +155,10 @@ required-features = ["window"]
 [[test]]
 name = "permission_page"
 required-features = ["window"]
+
+# The page test of typing (issue #331): a page with a text field is typed into with the window's
+# own code for key presses; a key that the table of commands owns does not reach the page, and the
+# page's own count of keys that went down and came up is that of the keys it was given.
+[[test]]
+name = "typing_page"
+required-features = ["window"]
