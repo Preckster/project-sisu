@@ -27,8 +27,9 @@ use dpi::PhysicalSize;
 use euclid::Scale;
 use preck_blocker::hook::Hook;
 use servo::{
-    DeviceIntRect, DeviceIntSize, DevicePoint, EventLoopWaker, InputEvent, JSValue, LoadStatus,
-    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
+    DeviceIntRect, DeviceIntSize, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker,
+    ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
     PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo, ServoBuilder,
     SoftwareRenderingContext, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
     WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
@@ -115,6 +116,22 @@ struct Shared {
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
     permissions: RefCell<Vec<PermissionAsk>>,
+    /// Where the person is typing in the page, if a field of the page has the keyboard (the
+    /// engine's request for an input method), so that the system's input method can be put
+    /// beside it.
+    input_method: RefCell<Option<(EmbedderControlId, InputArea)>>,
+}
+
+/// The field of the page that has the keyboard, as the engine says where it is, in physical
+/// pixels from the page's top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputArea {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// A field that takes a password: the input method must not remember what is typed in it.
+    pub secret: bool,
 }
 
 /// A page's request for something that needs the person's leave (issue #322). The engine waits
@@ -196,6 +213,8 @@ impl WebViewDelegate for Delegate {
             // The engine's page for a failure belongs to the document that it replaced.
             self.0.document.set(self.0.document.get() + 1);
             *self.0.failure.borrow_mut() = None;
+            // The field of the old document has gone with it.
+            *self.0.input_method.borrow_mut() = None;
             // A new document replaces the one on screen (the site button's rule SN3).
             self.0.seen.borrow_mut().push(Seen::NewDocument);
         }
@@ -239,6 +258,33 @@ impl WebViewDelegate for Delegate {
 
     fn notify_history_changed(&self, _webview: WebView, _entries: Vec<Url>, _current: usize) {
         self.0.changed();
+    }
+
+    /// A field of the page took the keyboard and wants the system's input method beside it. The
+    /// other kinds of control (a list to choose from, a colour, a file, a dialog of the page, a
+    /// menu) are not drawn by the window yet and are left unanswered, which the engine takes as
+    /// no answer (`docs/shell.md`).
+    fn show_embedder_control(&self, _webview: WebView, control: EmbedderControl) {
+        if let EmbedderControl::InputMethod(method) = control {
+            let area = method.position();
+            let area = InputArea {
+                x: area.min.x as f32,
+                y: area.min.y as f32,
+                width: area.width() as f32,
+                height: area.height() as f32,
+                secret: method.input_method_type() == InputMethodType::Password,
+            };
+            *self.0.input_method.borrow_mut() = Some((method.id(), area));
+            self.0.changed();
+        }
+    }
+
+    fn hide_embedder_control(&self, _webview: WebView, control: EmbedderControlId) {
+        let mut shown = self.0.input_method.borrow_mut();
+        if shown.is_some_and(|(id, _)| id == control) {
+            *shown = None;
+            self.0.changed();
+        }
     }
 
     fn notify_traversal_complete(&self, _webview: WebView, _traversal_id: TraversalId) {
@@ -634,6 +680,30 @@ impl Engine {
         };
         let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
         let _ = self.webview.notify_input_event(InputEvent::Wheel(event));
+    }
+
+    /// A key was pressed or released with the keyboard on the page (`keys.rs` decides which keys
+    /// come here). The page may use it, or not.
+    pub fn key(&self, event: KeyboardEvent) {
+        let _ = self.webview.notify_input_event(InputEvent::Keyboard(event));
+    }
+
+    /// The system's input method composed or committed some text for the field of the page that
+    /// has the keyboard.
+    pub fn ime(&self, event: ImeEvent) {
+        let _ = self.webview.notify_input_event(InputEvent::Ime(event));
+    }
+
+    /// Where the field of the page that has the keyboard is, if one does and it takes text.
+    pub fn input_area(&self) -> Option<InputArea> {
+        self.shared.input_method.borrow().map(|(_, area)| area)
+    }
+
+    /// Whether the page has the keyboard: it is told when the keyboard goes into the window's own
+    /// controls and when it comes back, so that a field of the page stops showing its caret while
+    /// the person types an address. The engine starts with the keyboard on.
+    pub fn set_has_keyboard(&self, has: bool) {
+        self.webview.set_focused(has);
     }
 
     /// The next picture of the page, if the engine has drawn something new since the last call.

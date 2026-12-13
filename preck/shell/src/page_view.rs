@@ -12,6 +12,7 @@
 //! over it.
 
 use iced::advanced::image::{self, Handle};
+use iced::advanced::input_method::{InputMethod, Purpose};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Tree, tree};
@@ -38,10 +39,20 @@ pub enum PageEvent {
     },
 }
 
+/// The field of the page that has the keyboard, in logical pixels from the page's top left
+/// corner, where the system's input method is told to put its own window (issue #331).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputField {
+    pub area: Rectangle,
+    /// A field that takes a password.
+    pub secret: bool,
+}
+
 /// The page, as a widget.
 pub struct PageView<'a, Message> {
     frame: Option<&'a Handle>,
     on_event: Box<dyn Fn(PageEvent) -> Message + 'a>,
+    input: Option<InputField>,
 }
 
 impl<'a, Message> PageView<'a, Message> {
@@ -49,7 +60,15 @@ impl<'a, Message> PageView<'a, Message> {
         PageView {
             frame,
             on_event: Box::new(on_event),
+            input: None,
         }
+    }
+
+    /// The field of the page that has the keyboard, if a person is typing in one: the system's
+    /// input method (the window in which a composition is made) is put beside it.
+    pub fn input(mut self, input: Option<InputField>) -> Self {
+        self.input = input;
+        self
     }
 }
 
@@ -132,6 +151,24 @@ where
                 if state.size != Some(size) {
                     state.size = Some(size);
                     shell.publish((self.on_event)(PageEvent::Resized(size)));
+                }
+                // The system's input method is told where the person is typing, which is where
+                // it puts the window that shows a composition. Iced honours the request only in
+                // a redraw, and takes it back when a redraw does not repeat it.
+                if let Some(input) = self.input {
+                    shell.request_input_method(&InputMethod::<String>::Enabled {
+                        cursor: Rectangle {
+                            x: bounds.x + input.area.x,
+                            y: bounds.y + input.area.y,
+                            ..input.area
+                        },
+                        purpose: if input.secret {
+                            Purpose::Secure
+                        } else {
+                            Purpose::Normal
+                        },
+                        preedit: None,
+                    });
                 }
             },
             Event::Mouse(mouse::Event::CursorMoved { .. }) => match cursor.position_in(bounds) {

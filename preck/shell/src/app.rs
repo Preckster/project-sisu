@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use accesskit::{Action as AccessAction, ActionData, ActionRequest, Rect, TextSelection, TreeId};
 use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
+use iced::advanced::input_method;
 use iced::advanced::widget::operation::{Outcome, Scrollable, TextInput};
 use iced::advanced::widget::{self, Operation};
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -30,7 +31,8 @@ use iced::widget::{
 };
 use iced::window::{self, Screenshot};
 use iced::{
-    Element, Fill, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse, system, theme,
+    Element, Fill, Point, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse,
+    system, theme,
 };
 use preck_blocker::hook::Hook;
 use preck_blocker::{Blocker, Named, Source, State};
@@ -48,16 +50,18 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus, QuestionStop};
+use crate::keys::{self, Decision, Owner, PageKeys};
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, Pressed as NoticePressed};
 use crate::page_tree::{PageFacts, Reader};
-use crate::page_view::{PageEvent, PageView};
+use crate::page_view::{InputField, PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
 use crate::permission::{
     Answer as PermissionAnswer, Closed as PermissionClosed, Outcome as PermissionOutcome,
     Permissions, Pressed as AnswerPressed,
 };
+use crate::press_watch::watch;
 use crate::report_page::{self, Pressed as ReportPressed, ReportPage, Stop as ReportStop};
 use crate::settings::describe::{
     self as settings_describe, Act as SettingsAct, Item as SettingsItem,
@@ -314,94 +318,38 @@ fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) 
     let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return None;
     };
-    let key = match key.as_ref() {
-        keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => Key::Left,
-        keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Key::Right,
-        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => Key::Up,
-        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => Key::Down,
-        keyboard::Key::Named(keyboard::key::Named::Enter) => Key::Enter,
-        keyboard::Key::Named(keyboard::key::Named::Escape) => Key::Escape,
-        keyboard::Key::Named(keyboard::key::Named::Tab) => Key::Tab,
-        keyboard::Key::Named(keyboard::key::Named::Space) => Key::Space,
-        keyboard::Key::Named(keyboard::key::Named::F5) => Key::F5,
-        keyboard::Key::Named(keyboard::key::Named::F6) => Key::F6,
-        keyboard::Key::Character(text) => {
-            let mut letters = text.chars();
-            match (letters.next(), letters.next()) {
-                (Some(letter), None) => Key::Char(letter.to_ascii_lowercase()),
-                _ => return None,
-            }
-        },
-        _ => return None,
-    };
-    Some(Message::Key(Shortcut {
-        ctrl: modifiers.control(),
-        alt: modifiers.alt(),
-        shift: modifiers.shift(),
-        key,
-    }))
+    keys::shortcut(&key, modifiers).map(Message::Key)
 }
 
 /// Reads a key press as the table of commands writes keys (`Ctrl+,`, `Alt+Left`, `F9`), whatever
 /// the key is: the keys that a person gave a command, and the keys that the row of the settings
 /// page that waits for new keys takes (rule EK2).
 fn chord_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
-    use keyboard::key::Named;
     let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return None;
     };
-    let name = match key.as_ref() {
-        keyboard::Key::Named(named) => match named {
-            Named::ArrowLeft => "Left",
-            Named::ArrowRight => "Right",
-            Named::ArrowUp => "Up",
-            Named::ArrowDown => "Down",
-            Named::Enter => "Enter",
-            Named::Escape => "Escape",
-            Named::Tab => "Tab",
-            Named::Space => "Space",
-            Named::Backspace => "Backspace",
-            Named::Delete => "Delete",
-            Named::Home => "Home",
-            Named::End => "End",
-            Named::PageUp => "Page Up",
-            Named::PageDown => "Page Down",
-            Named::F1 => "F1",
-            Named::F2 => "F2",
-            Named::F3 => "F3",
-            Named::F4 => "F4",
-            Named::F5 => "F5",
-            Named::F6 => "F6",
-            Named::F7 => "F7",
-            Named::F8 => "F8",
-            Named::F9 => "F9",
-            Named::F10 => "F10",
-            Named::F11 => "F11",
-            Named::F12 => "F12",
-            _ => return None,
-        }
-        .to_owned(),
-        keyboard::Key::Character(text) => {
-            let mut letters = text.chars();
-            match (letters.next(), letters.next()) {
-                (Some(letter), None) => letter.to_ascii_uppercase().to_string(),
-                _ => return None,
-            }
-        },
-        keyboard::Key::Unidentified => return None,
-    };
-    let mut chord = String::new();
-    if modifiers.control() {
-        chord.push_str("Ctrl+");
+    keys::chord(&key, modifiers).map(Message::Chord)
+}
+
+/// Reads every press and release of a key, so that the window can give them to the page when the
+/// keyboard is on it (issue #331). Whether the page has the keyboard, and whether the key is the
+/// window's, is decided where the message is taken (`keys.rs`).
+fn page_key_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(
+            event @ (keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. }),
+        ) => Some(Message::PageKey(event)),
+        _ => None,
     }
-    if modifiers.alt() {
-        chord.push_str("Alt+");
+}
+
+/// Reads what the system's input method says, which is for the page when the keyboard is on it
+/// and a field of it takes text (issue #331).
+fn page_ime_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::InputMethod(event) => Some(Message::PageIme(event)),
+        _ => None,
     }
-    if modifiers.shift() {
-        chord.push_str("Shift+");
-    }
-    chord.push_str(&name);
-    Some(Message::Chord(chord))
 }
 
 /// Reads the keys that only the settings page uses: Up and Down, Alt+Down, Ctrl+F, Backspace,
@@ -548,6 +496,14 @@ enum Message {
     ClosePanel,
     /// A key was pressed that may be a shortcut.
     Key(Shortcut),
+    /// A key was pressed or released: the page has it if the keyboard is on the page and the key
+    /// is not the window's (issue #331).
+    PageKey(keyboard::Event),
+    /// The system's input method composed or committed some text.
+    PageIme(input_method::Event),
+    /// The left button was pressed on a part of the window that is not the question, such as the
+    /// toolbar: the question closes (rule PK9).
+    OutsideQuestion,
     /// The left mouse button was pressed somewhere in the window.
     MousePressed,
     /// Whether Iced's address field has the keyboard, which is its own doing when it is clicked.
@@ -713,6 +669,10 @@ struct App {
     /// Where the keyboard was before it went into the question, so that it can be put back
     /// (rule PK7).
     question_from: Focus,
+    /// The keys that the page was given the press of, so that it is given the release (`keys.rs`).
+    page_keys: PageKeys,
+    /// Whether the engine was last told that the page has the keyboard.
+    page_told: bool,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -835,6 +795,9 @@ impl App {
             held: Held::default(),
             new_document: false,
             question_from: Focus::Page,
+            page_keys: PageKeys::default(),
+            // The engine starts with the keyboard on its page.
+            page_told: true,
             options,
         };
         app.apply_permission_settings();
@@ -1710,6 +1673,8 @@ impl App {
         subscriptions.push(event::listen_with(settings_input_of));
         subscriptions.push(event::listen_with(left_press));
         subscriptions.push(event::listen_with(input_seen));
+        subscriptions.push(event::listen_with(page_key_of));
+        subscriptions.push(event::listen_with(page_ime_of));
         subscriptions.push(window::open_events().map(Message::Opened));
         if self.load != Load::Idle {
             subscriptions.push(Subscription::run(load_steps));
@@ -1738,6 +1703,9 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        // The engine is told when the page gains or loses the keyboard, so that a field of the
+        // page shows its caret only while the person can type into it.
+        self.tell_page_about_the_keyboard();
         // The connection of a page of ours is the one of a page that could not be loaded.
         self.site.set_failed(self.ours().is_some());
         self.refresh_shape();
@@ -1808,6 +1776,15 @@ impl App {
                 self.panel_closed_by_page = false;
                 self.key(shortcut)
             },
+            Message::PageKey(event) => {
+                self.page_key(&event);
+                Task::none()
+            },
+            Message::PageIme(event) => {
+                self.page_ime(&event);
+                Task::none()
+            },
+            Message::OutsideQuestion => self.press_outside_question(),
             Message::MousePressed => {
                 self.panel_closed_by_page = false;
                 // A click takes the keyboard from a stop of the window's own page, as it does
@@ -2039,8 +2016,12 @@ impl App {
         // The row where tabs will go. It is its own part of the layout, so that moving it into the
         // title bar later is a change to this one row. It shows the one tab there is.
         let focus = state.focus;
+        // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
+        // widgets are the same with or without the question, so that the address field keeps its
+        // state when the question appears.
+        let outside = state.question.is_some().then_some(Message::OutsideQuestion);
         let shape_key = site_view::shape_key(paint, state.site.shape, self.scale);
-        let tab_row =
+        let tab_row = watch(
             row(state
                 .tabs
                 .iter()
@@ -2056,26 +2037,37 @@ impl App {
                     )
                     .into()
                 }))
-            .spacing(look::GAP);
+            .spacing(look::GAP),
+            outside.clone(),
+        );
 
         let toolbar = row![
-            command_button(
-                paint,
-                Command::Back,
-                state.enabled(Command::Back),
-                focus == Focus::Button(Command::Back)
+            watch(
+                command_button(
+                    paint,
+                    Command::Back,
+                    state.enabled(Command::Back),
+                    focus == Focus::Button(Command::Back)
+                ),
+                outside.clone()
             ),
-            command_button(
-                paint,
-                Command::Forward,
-                state.enabled(Command::Forward),
-                focus == Focus::Button(Command::Forward)
+            watch(
+                command_button(
+                    paint,
+                    Command::Forward,
+                    state.enabled(Command::Forward),
+                    focus == Focus::Button(Command::Forward)
+                ),
+                outside.clone()
             ),
-            command_button(
-                paint,
-                Command::Reload,
-                state.enabled(Command::Reload),
-                focus == Focus::Button(Command::Reload)
+            watch(
+                command_button(
+                    paint,
+                    Command::Reload,
+                    state.enabled(Command::Reload),
+                    focus == Focus::Button(Command::Reload)
+                ),
+                outside.clone()
             ),
             {
                 // The site button, and beside it the question in a few words while one is open
@@ -2111,21 +2103,24 @@ impl App {
                 }
                 Element::from(group)
             },
-            ring(
-                paint,
-                watched(
-                    ADDRESS_ID,
-                    &tab.address,
-                    text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
-                        .on_input(Message::AddressEdited)
-                        .on_submit(Message::Command(Command::GoToAddress))
-                        .size(look::TEXT)
-                        .padding(look::GAP)
-                        .style(paint.field()),
-                ),
-                focus == Focus::Address
-            )
-            .width(Fill),
+            watch(
+                ring(
+                    paint,
+                    watched(
+                        ADDRESS_ID,
+                        &tab.address,
+                        text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                            .on_input(Message::AddressEdited)
+                            .on_submit(Message::Command(Command::GoToAddress))
+                            .size(look::TEXT)
+                            .padding(look::GAP)
+                            .style(paint.field()),
+                    ),
+                    focus == Focus::Address
+                )
+                .width(Fill),
+                outside.clone()
+            ),
         ]
         .spacing(look::GAP)
         .align_y(iced::Center);
@@ -2165,7 +2160,9 @@ impl App {
             // reaches it: its button "Allow certificate temporarily" cannot be pressed.
             Content::Web => match &state.ours {
                 Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
-                None => PageView::new(self.frame.as_ref(), Message::Page).into(),
+                None => PageView::new(self.frame.as_ref(), Message::Page)
+                    .input(self.page_input_field())
+                    .into(),
             },
             Content::Start(StartPage::NewTab) => {
                 start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
@@ -3596,6 +3593,102 @@ impl App {
             Some(closed) => self.question_closed(&closed, None, question.said_closed()),
             None => Task::none(),
         }
+    }
+
+    /// A press of the left button on a part of the window that is not the question (rule PK9): on
+    /// the toolbar, say. It closes the question, as a click on the page does, and goes on to what
+    /// was pressed. It is not a click on the page, so it does not count for the next request of
+    /// a page.
+    fn press_outside_question(&mut self) -> Task<Message> {
+        let Some(question) = self.permissions.question() else {
+            return Task::none();
+        };
+        match self.permissions.click_outside() {
+            Some(closed) => self.question_closed(&closed, None, question.said_closed()),
+            None => Task::none(),
+        }
+    }
+
+    // ---------- the keyboard on the page (issue #331) ----------
+
+    /// Whether key presses go to the page of the web that the engine draws: the keyboard is on
+    /// the page (focus rules of issue #117), and the tab shows that page and not one of the
+    /// window's own, nor the panel of the site button, which keeps Tab to itself.
+    fn page_has_keyboard(&self) -> bool {
+        self.engine.is_some() &&
+            self.focus == Focus::Page &&
+            self.tabs.active().content == Content::Web &&
+            self.ours().is_none() &&
+            !self.site.is_open()
+    }
+
+    /// A key was pressed or released. If the keyboard is on the page, and the key is not one that
+    /// the window keeps (the table of commands, and the keys that the person gave a command), the
+    /// page gets it. A press that counts for the permission questions is a click on the page for
+    /// them (rule PG1).
+    fn page_key(&mut self, event: &keyboard::Event) {
+        let on_page = self.page_has_keyboard();
+        let tab = self.tabs.active();
+        let owner = Owner {
+            profile: &self.loaded.profile,
+            // Escape puts the address back when the field was edited or a message is shown.
+            escape_has_work: tab.address_edited || tab.notice.is_some(),
+        };
+        let Decision::Deliver { event, activation } = self.page_keys.decide(event, &owner, on_page)
+        else {
+            return;
+        };
+        if let Some(engine) = &self.engine {
+            engine.key(event);
+        }
+        if activation {
+            self.permissions.click_on_page();
+        }
+    }
+
+    /// What the system's input method composed or committed goes to the field of the page that
+    /// takes text, if the keyboard is on the page and a field has asked for an input method.
+    fn page_ime(&mut self, event: &input_method::Event) {
+        if !self.page_has_keyboard() {
+            return;
+        }
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        if engine.input_area().is_none() {
+            return;
+        }
+        if let Some(ime) = keys::ime_event(event) {
+            engine.ime(ime);
+        }
+    }
+
+    /// Tells the engine that the page has the keyboard, or has not, when that changed.
+    fn tell_page_about_the_keyboard(&mut self) {
+        let has = self.page_has_keyboard();
+        if has != self.page_told {
+            self.page_told = has;
+            if let Some(engine) = &self.engine {
+                engine.set_has_keyboard(has);
+            }
+        }
+    }
+
+    /// Where the system's input method goes: beside the field of the page that takes text, while
+    /// the keyboard is on the page.
+    fn page_input_field(&self) -> Option<InputField> {
+        if !self.page_has_keyboard() {
+            return None;
+        }
+        let area = self.engine.as_ref()?.input_area()?;
+        let scale = self.pixel_scale();
+        Some(InputField {
+            area: Rectangle::new(
+                Point::new(area.x / scale, area.y / scale),
+                Size::new(area.width / scale, area.height / scale),
+            ),
+            secret: area.secret,
+        })
     }
 
     /// One of the three answers was pressed, with the pointer, a key or an assistive tool.

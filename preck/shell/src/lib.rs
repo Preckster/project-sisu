@@ -49,7 +49,11 @@
 //! The rest is built with the `window` feature, which is on by default:
 //!
 //! * [`engine`] is the only code that touches the embedding API.
+//! * [`keys`] decides which key presses go to the page and which are the window's, and makes the
+//!   engine's key from Iced's.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
+//! * [`press_watch`] says that the left button was pressed over a part of the window, whatever
+//!   that part did with it.
 //! * [`paint`] gives every widget its style, from the colours of [`look`].
 //! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
@@ -93,11 +97,15 @@ pub mod bridge;
 #[cfg(feature = "window")]
 pub mod engine;
 #[cfg(feature = "window")]
+pub mod keys;
+#[cfg(feature = "window")]
 pub mod notice_view;
 #[cfg(feature = "window")]
 pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod press_watch;
 #[cfg(feature = "window")]
 pub mod question_view;
 #[cfg(feature = "window")]

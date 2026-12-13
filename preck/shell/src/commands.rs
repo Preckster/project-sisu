@@ -213,6 +213,29 @@ impl Command {
             .find(|command| command.shortcuts().contains(&shortcut))
     }
 
+    /// Whether a key of this command is the window's when the keyboard is on the page of the web
+    /// (issue #331), and not the page's. Every key of the table is, except those that do nothing
+    /// from the page: Enter and Space belong to the page (Enter sends a form, Space types a space
+    /// or scrolls), and so does Escape, unless it has something to do (`escape_has_work`: the
+    /// address field was edited, or the window said something about the address, and Escape puts
+    /// the address back). A command that is added has to be placed here: there is no `_`.
+    pub fn kept_from_page(self, escape_has_work: bool) -> bool {
+        match self {
+            Command::GoToAddress | Command::PressFocused => false,
+            Command::Cancel => escape_has_work,
+            Command::Back |
+            Command::Forward |
+            Command::Reload |
+            Command::FocusAddress |
+            Command::NextControl |
+            Command::PreviousControl |
+            Command::SwitchPane |
+            Command::ShowSiteInformation |
+            Command::ToggleBlocking |
+            Command::OpenSettings => true,
+        }
+    }
+
     /// The label and the first key, for a tooltip: `Back (Alt+Left)`.
     pub fn hint(self) -> String {
         match self.shortcuts().first() {
@@ -574,5 +597,29 @@ mod tests {
             Command::PreviousControl.hint(),
             "Go to the previous control (Shift+Tab)"
         );
+    }
+
+    #[test]
+    fn the_page_gets_enter_space_and_escape_that_has_no_work() {
+        // With the keyboard on the page, Enter, Space and Escape are the page's (a form is sent
+        // with Enter, a space is typed with Space); every other key of the table is the window's.
+        let page_gets: Vec<&str> = Command::ALL
+            .into_iter()
+            .filter(|command| !command.kept_from_page(false))
+            .map(Command::name)
+            .collect();
+        assert_eq!(page_gets, ["address.go", "address.cancel", "focus.press"]);
+        // Escape has something to do when the address was edited or a message is shown.
+        assert!(Command::Cancel.kept_from_page(true));
+        // The other commands do not depend on it.
+        for command in Command::ALL {
+            if command != Command::Cancel {
+                assert_eq!(
+                    command.kept_from_page(true),
+                    command.kept_from_page(false),
+                    "{command:?}"
+                );
+            }
+        }
     }
 }
