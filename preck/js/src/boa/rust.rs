@@ -243,6 +243,8 @@ impl CompileOptionsWrapper {
 /// Boa gives the value of the last statement, as SpiderMonkey does. A symbol or a big integer is a
 /// `TypeError` (the stand-in has no `JSVal` for them). `rval` must be a rooted slot, as the result of
 /// `rooted!` is.
+// The error is the pending exception of the context, and the signature copies mozjs's `evaluate_script`.
+#[allow(clippy::result_unit_err)]
 pub fn evaluate_script(
     cx: &mut JSContext,
     glob: HandleObject,

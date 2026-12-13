@@ -161,11 +161,31 @@ macro_rules! interfaces {
         pub(crate) struct $name {
             reflector_: Reflector,
         }
+
+        impl $name {
+            /// A struct with nothing in it, for a test that needs an object of this interface.
+            #[allow(dead_code)]
+            pub(crate) fn for_a_test() -> $name {
+                $name {
+                    reflector_: Reflector::new(),
+                }
+            }
+        }
     };
     (@struct $name:ident : $parent:ident) => {
         #[dom_struct]
         pub(crate) struct $name {
             parent: $parent,
+        }
+
+        impl $name {
+            /// A struct with nothing in it but its parents, for a test that needs an object of this interface.
+            #[allow(dead_code)]
+            pub(crate) fn for_a_test() -> $name {
+                $name {
+                    parent: $parent::for_a_test(),
+                }
+            }
         }
     };
 }

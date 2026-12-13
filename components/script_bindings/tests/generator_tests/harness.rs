@@ -27,11 +27,32 @@ use std::sync::{Mutex, OnceLock, mpsc};
 
 use js::context::JSContext;
 use js::jsval::{JSVal, UndefinedValue};
+use js::realm::AutoRealm;
 use js::rooted;
 use js::rust::{
     CompileOptionsWrapper, HandleObject, JSEngine, JSEngineHandle, Runtime, evaluate_script,
 };
+#[cfg(not(feature = "spidermonkey"))]
 use script_bindings::js::JS_NewSimpleGlobal;
+#[cfg(feature = "spidermonkey")]
+use script_bindings::reflector::DomObject;
+#[cfg(feature = "spidermonkey")]
+use script_bindings::root::DomRoot;
+#[cfg(feature = "spidermonkey")]
+use servo_url::{ImmutableOrigin, MutableOrigin};
+#[cfg(feature = "spidermonkey")]
+use style::thread_state::{self, ThreadState};
+
+#[cfg(feature = "spidermonkey")]
+use crate::DomTypeHolder;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::codegen::GenericBindings::WindowBinding::Window_Binding::Wrap;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::codegen::InterfaceObjectMap;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::codegen::RegisterBindings;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::types::Window;
 
 /// What the thread that owns the engine is asked.
 enum Command {
@@ -51,6 +72,14 @@ fn engine() -> &'static Mutex<mpsc::Sender<Command>> {
         let (commands, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let engine = JSEngine::init().expect("the engine starts once in a process");
+            // What `script`'s `init` does once the engine is up: the tables that the generated classes and
+            // proxies keep in statics, which the generated `Wrap` of a global reads.
+            #[cfg(feature = "spidermonkey")]
+            {
+                script_bindings::proxyhandler::init();
+                RegisterBindings::RegisterProxyHandlers::<DomTypeHolder>();
+                RegisterBindings::InitAllStatics::<DomTypeHolder>();
+            }
             while let Ok(command) = receiver.recv() {
                 match command {
                     Command::Handle(reply) => {
@@ -113,17 +142,63 @@ pub struct Page<'a> {
     global: HandleObject<'a>,
 }
 
+/// The page's global on SpiderMonkey is what the generated `Wrap` of the test set's `Window` makes (a global of
+/// the DOM, with the table of the interface objects that `define` fills), from a `Window` that does nothing.
+#[cfg(feature = "spidermonkey")]
+fn new_window(cx: &mut JSContext) -> DomRoot<Window> {
+    let origin = MutableOrigin::new(ImmutableOrigin::new_opaque());
+    Wrap::<DomTypeHolder>(cx, &origin, Box::new(Window::for_a_test()))
+}
+
+/// Defines each interface object of the set that the page's global exposes, as `define_all_exposed_interfaces`
+/// of `script` does for a worker's global, so that script finds `EventTarget` and the others by name.
+#[cfg(feature = "spidermonkey")]
+fn define_the_interfaces(cx: &mut JSContext, global: HandleObject) {
+    for (_, interface) in &InterfaceObjectMap::MAP {
+        (interface.define)(cx, global);
+    }
+}
+
 /// Starts a runtime with a global on a thread of its own, runs `test` with it, drops the runtime and ends the
 /// thread. Every test of generated glue is written as the argument of this function.
+///
+/// The page's global is made as the engine's own tests make one, and the helper gives it what the browser's
+/// page has:
+///
+/// - **a world:** on Boa the global's realm is `PAGE_WORLD` (`js::dom::install_world`), as every wrapper of a DOM
+///   object needs, and a test asks it with [`Page::world_number`]. SpiderMonkey has no worlds.
+/// - **the interface objects:** the generated interface objects of the set are defined on the global, so script
+///   finds `EventTarget`, `Node` and the others. On Boa that waits for issue 10 (`DefineDOMInterface`).
 #[track_caller]
 pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
     on_a_thread_of_its_own(move || {
+        // The crate's own assertions of the thread (`assert_in_script`, which making a root asks) are about its
+        // state, as the script thread sets it. Boa's roots have no such assertions.
+        #[cfg(feature = "spidermonkey")]
+        thread_state::initialize(ThreadState::SCRIPT);
         let mut runtime = Runtime::new(engine_handle());
+        #[cfg(feature = "spidermonkey")]
+        script_bindings::js::JS_InitTestPrincipalsCallbacks(runtime.cx());
         {
             let cx = runtime.cx();
-            // The global is rooted at once, before anything else can allocate. It is dropped before the runtime.
-            rooted!(&in(cx) let global = JS_NewSimpleGlobal(cx));
+            // The global is rooted at once, before anything else can allocate. It is dropped before the runtime
+            // (and, on SpiderMonkey, before the `Window` that it is the reflector of).
+            #[cfg(feature = "spidermonkey")]
+            let window = new_window(cx);
+            #[cfg(feature = "spidermonkey")]
+            let global_object = window.reflector().get_jsobject().get();
+            #[cfg(not(feature = "spidermonkey"))]
+            let global_object = JS_NewSimpleGlobal(cx);
+            rooted!(&in(cx) let global = global_object);
             assert!(!global.get().is_null(), "the runtime has no global");
+            {
+                let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+                #[cfg(not(feature = "spidermonkey"))]
+                js::dom::install_world(&mut realm, js::dom::PAGE_WORLD);
+                // not yet ported: issue 10
+                #[cfg(feature = "spidermonkey")]
+                define_the_interfaces(&mut realm, global.handle());
+            }
             let mut page = Page {
                 cx,
                 global: global.handle(),
@@ -135,6 +210,13 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
 }
 
 impl Page<'_> {
+    /// The number of the world that the page's realm is, which is `PAGE_WORLD` for a page made by `with_page`.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn world_number(&mut self) -> Option<u32> {
+        let mut realm = AutoRealm::new_from_handle(&mut *self.cx, self.global);
+        js::dom::world_number(&mut realm)
+    }
+
     /// The context, for what the helper has no method for.
     pub fn cx(&mut self) -> &mut JSContext {
         self.cx

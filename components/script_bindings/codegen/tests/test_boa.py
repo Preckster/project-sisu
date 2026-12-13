@@ -317,8 +317,8 @@ class LibraryTests(unittest.TestCase):
                 "tests/generator_tests/main.rs": '// not yet ported: issue 6\n#[cfg(feature = "spidermonkey")]\nmod dom;\n',
                 "tests/generator_tests/h.rs": 'fn s() { js::boa_stub!("in a test", "issue 9") }\n',
                 # Not counted: not Rust, or not a file of the test build.
-                "tests/webidls/i.rs": '// not yet ported: issue 9\n',
-                "tests/j.rs": '// not yet ported: issue 9\n',
+                "tests/webidls/i.rs": "// not yet ported: issue 9\n",
+                "tests/j.rs": "// not yet ported: issue 9\n",
                 "a.rs": '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn f() {}\n'
                 '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn g() {}\n'
                 '// not yet ported: issue 20\n#[cfg(feature = "spidermonkey")]\nmod m;\n',

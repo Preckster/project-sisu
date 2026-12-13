@@ -50,6 +50,18 @@ pub(crate) fn unused() -> ! {
     )
 }
 
+/// The principals of the page's global (`Window::Wrap` makes them from an origin): not a system principal, not an
+/// add-on, and never written (no test of generated glue clones a structured value yet).
+static PRINCIPALS_CALLBACKS: PrincipalsCallbacks = PrincipalsCallbacks {
+    write: None,
+    isSystemPrincipal: Some(is_not_privileged),
+    isAddonPrincipal: Some(is_not_privileged),
+};
+
+unsafe extern "C" fn is_not_privileged(_principals: *mut js::jsapi::JSPrincipals) -> bool {
+    false
+}
+
 impl DomHelpers<DomTypeHolder> for DomTypeHolder {
     fn throw_dom_exception(_cx: &mut JSContext, _global: &GlobalScope, _result: Error) {
         unused()
@@ -73,7 +85,7 @@ impl DomHelpers<DomTypeHolder> for DomTypeHolder {
     }
 
     fn principals_callbacks() -> &'static PrincipalsCallbacks {
-        unused()
+        &PRINCIPALS_CALLBACKS
     }
 
     fn interface_map() -> &'static phf::Map<&'static [u8], Interface> {

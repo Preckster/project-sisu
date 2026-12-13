@@ -26,11 +26,20 @@
 mod harness;
 
 // The test `DomTypes`: DOM structs written with `#[dom_struct]`, the traits that `DomTypes` asks of them, and the
-// generated `DomTypeHolder` over them. Under SpiderMonkey only for now: on Boa a `#[dom_struct]` needs
-// `Reflector::get_jsobject` and `MutDomObject for Reflector`, which `script_bindings` has on Boa when its memory
-// files do (issue 6, #300). The marker is the one that `docs/design/boa-swap/measure/stub_count.py` counts, and
-// issue 6 removes it with the `cfg`s below it.
-// not yet ported: issue 6
+// generated `DomTypeHolder` over them. Under SpiderMonkey only for now. What it needs on Boa that the crate does
+// not have yet (found by taking the `cfg`s below away, which gives 117 errors on Boa):
+//
+// - issue 6 (the memory files): `Reflector::get_jsobject`, `init_reflector` and
+//   `init_reflector_without_associated_memory`, which a `#[dom_struct]` needs;
+// - issue 9: the concrete `Wrap` of each interface (`X_Binding::Wrap`), which the generated
+//   `ConcreteBindings/*Binding.rs` import;
+// - issue 19: `js::typedarray`, which the test methods of buffer sources use;
+// - issue 21: `DomObjectIteratorWrap::ITER_WRAP`, which `Headers`, `TestMaplike` and `TestSetOfNames` use.
+//
+// So the issue that removes this marker is issue 21, the last of them (the rule of the markers of issue 5: a
+// marker's issue is never earlier than the issue of any left-out item that it needs). The marker is the one that
+// `docs/design/boa-swap/measure/stub_count.py` counts, and that issue removes it with the `cfg`s below it.
+// not yet ported: issue 21
 #[cfg(feature = "spidermonkey")]
 #[macro_use]
 extern crate jstraceable_derive;
@@ -49,23 +58,23 @@ mod methods;
 // `lib.rs` gives them.
 #[cfg(feature = "spidermonkey")]
 pub(crate) use dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
+use harness::with_page;
 #[cfg(feature = "spidermonkey")]
 pub(crate) use js::gc::Traceable as JSTraceable;
 #[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::DomTypes;
+use script_bindings::codegen::PrototypeList::ID;
 #[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::inheritance::HasParent;
 #[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
 
-use harness::with_page;
-use script_bindings::codegen::PrototypeList::ID;
-
-/// The harness, with no glue: the crate has been built with the set (the interfaces that the crate's own code
-/// names are in the generated list of prototypes), a runtime starts, a global exists, script runs in it and
-/// an error that script throws is seen by script.
+/// The harness: the crate has been built with the set (the interfaces that the crate's own code names are in the
+/// generated list of prototypes), a runtime starts, a global exists in the page's world, the interface objects of
+/// the set are defined on it where the engine has them, script runs in it and an error that script throws is seen
+/// by script.
 #[test]
-fn the_harness_starts_a_runtime_with_a_global_and_runs_script_without_any_glue() {
+fn the_harness_starts_a_runtime_with_a_global_and_runs_script() {
     // The crate was built with the set: each of the 13 interfaces that its own code names has a prototype id, and
     // so has `Document`, which `callback.rs` reaches through the type of `Window::Document`.
     let names = <ID as strum::VariantNames>::VARIANTS;
@@ -97,8 +106,22 @@ fn the_harness_starts_a_runtime_with_a_global_and_runs_script_without_any_glue()
         page.check("return typeof globalThis === 'object' && globalThis === this;");
         assert_eq!(page.eval_number("1 + 2"), 3.0);
         page.check("return [1, 2, 3].map(n => n * 2).join() === '2,4,6';");
-        // A global has the language's own objects, and none of the interfaces yet: there is no glue.
+        // A global has the language's own objects.
         page.check("return typeof Object === 'function' && typeof Promise === 'function';");
+        // On Boa the page's realm is a world, the page's (`PAGE_WORLD`, 0), which `install_world` makes: every
+        // wrapper of a DOM object needs one. SpiderMonkey has no worlds.
+        #[cfg(not(feature = "spidermonkey"))]
+        assert_eq!(page.world_number(), Some(js::dom::PAGE_WORLD));
+        // The interface objects of the set are on the global where the engine defines them (`with_page`): the
+        // generated `DefineDOMInterface` is issue 10 on Boa (the marker in `harness.rs`), so there are none
+        // there yet. An interface that has `LegacyNoInterfaceObject` has none on either engine.
+        #[cfg(feature = "spidermonkey")]
+        page.check(
+            "return typeof EventTarget === 'function' && typeof Node === 'function' &&
+                typeof Element === 'function' && Element.prototype instanceof Node &&
+                Node.prototype instanceof EventTarget && typeof TestNoInterfaceObject === 'undefined';",
+        );
+        #[cfg(not(feature = "spidermonkey"))]
         page.check("return typeof EventTarget === 'undefined' && typeof Window === 'undefined';");
         assert!(page.throws("TypeError", "null.x;"));
         assert!(!page.throws("TypeError", "1 + 1;"));
