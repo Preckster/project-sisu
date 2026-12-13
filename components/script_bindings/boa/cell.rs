@@ -15,8 +15,9 @@
 //! | `CustomTraceable for DomRefCell<T>` | Here: the same rule, through `try_borrow` |
 //! | `MallocSizeOf`, `MallocConditionalSizeOf` | `servo-malloc-size-of`, feature `boa` |
 
-use crate::CustomTraceable;
 pub use js::dom::{DomRefCell, Ref, RefCell, RefMut};
+
+use crate::CustomTraceable;
 
 // SAFETY: as for `Trace` of `js::dom::DomRefCell`, which does the same for a `Trace` content: a cell that is
 // borrowed mutably while the collector looks at it is left out of all three methods, which keeps what it

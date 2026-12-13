@@ -64,14 +64,14 @@ mod memory;
 pub(crate) use dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
 use harness::with_page;
 pub(crate) use js::gc::Traceable as JSTraceable;
-// What the derive of `JSTraceable` reports a field to, on Boa: `script`'s `lib.rs` has it at its root as well.
-#[cfg(not(feature = "spidermonkey"))]
-pub(crate) use script_bindings::trace::CustomTraceable;
 #[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::DomTypes;
 use script_bindings::codegen::PrototypeList::ID;
 pub(crate) use script_bindings::inheritance::HasParent;
 pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
+// What the derive of `JSTraceable` reports a field to, on Boa: `script`'s `lib.rs` has it at its root as well.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) use script_bindings::trace::CustomTraceable;
 
 /// The harness: the crate has been built with the set (the interfaces that the crate's own code names are in the
 /// generated list of prototypes), a runtime starts, a global exists in the page's world, the interface objects of

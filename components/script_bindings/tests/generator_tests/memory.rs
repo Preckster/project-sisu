@@ -202,7 +202,11 @@ fn what_dom_struct_writes_is_bridged_to_js_dom() {
         let element_ = <Element as js::dom::DomObject>::derives;
         let document = <Document as js::dom::DomObject>::derives;
         for id in [ID::EventTarget, ID::Node, ID::Element, ID::Document] {
-            assert!(derives(event_target, id), "EventTarget derives {}", id as u16);
+            assert!(
+                derives(event_target, id),
+                "EventTarget derives {}",
+                id as u16
+            );
         }
         assert!(!derives(node, ID::EventTarget));
         assert!(derives(node, ID::Node));
@@ -249,7 +253,11 @@ fn cells_keep_what_they_hold_and_let_go_of_the_rest() {
         assert_eq!(alive(), 2);
 
         parent.node.first_child.set(Some(&child.node));
-        parent.node.children.borrow_mut().push(Dom::from_ref(&child.node));
+        parent
+            .node
+            .children
+            .borrow_mut()
+            .push(Dom::from_ref(&child.node));
         let held = parent.node.first_child.get().expect("a child");
         assert!(ptr::eq(&*held, &child.node));
         drop(held);
@@ -265,8 +273,16 @@ fn cells_keep_what_they_hold_and_let_go_of_the_rest() {
 
         // A cycle through two cells is collected: a handle in a traced field is not a root.
         let child = Element::new();
-        parent.node.children.borrow_mut().push(Dom::from_ref(&child.node));
-        child.node.children.borrow_mut().push(Dom::from_ref(&parent.node));
+        parent
+            .node
+            .children
+            .borrow_mut()
+            .push(Dom::from_ref(&child.node));
+        child
+            .node
+            .children
+            .borrow_mut()
+            .push(Dom::from_ref(&parent.node));
         assert_eq!(alive(), 2);
         drop(child);
         drop(parent);
@@ -380,11 +396,19 @@ fn a_permanent_root_keeps_a_wrapper_alive_until_it_is_dropped() {
         unsafe { root.init(page.cx(), wrapper, c"the wrapper of a test") };
         drop(element);
         // The DOM object and its wrapper hold each other, and nothing else holds either but the root.
-        assert_eq!(alive(), 1, "the root keeps the wrapper, which keeps the object");
+        assert_eq!(
+            alive(),
+            1,
+            "the root keeps the wrapper, which keeps the object"
+        );
         assert_eq!(live_wrappers(), Some(1));
 
         drop(root);
-        assert_eq!(alive(), 0, "the wrapper and the object are freed with the root");
+        assert_eq!(
+            alive(),
+            0,
+            "the wrapper and the object are freed with the root"
+        );
         assert_eq!(live_wrappers(), Some(0));
         drop(prototype);
     });
