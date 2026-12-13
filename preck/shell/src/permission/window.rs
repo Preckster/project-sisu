@@ -257,6 +257,11 @@ impl Permissions {
         }
     }
 
+    /// The host of the page that the tab shows, if it has one that the question can name.
+    pub fn page_host(&self) -> Option<String> {
+        self.world.page_host(TAB)
+    }
+
     /// A click on the page (rule PG1). A key press on the page counts the same, and the window
     /// does not pass those on yet (section 15 of the specification).
     pub fn click_on_page(&mut self) {

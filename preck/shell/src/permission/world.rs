@@ -208,6 +208,12 @@ pub enum Outcome {
     ClosedHere,
     /// Refused quietly: closed without an answer three times since the browser started (PG7).
     ClosedOften,
+    /// Refused quietly, and not counted: the request is of a document that is not the page on
+    /// screen any more, a new page having replaced it (rule PQ7). Nothing is shown for it.
+    NotThePage,
+    /// Refused without a question: a frame of another host asks, and the engine does not say
+    /// whether the page passed the kind on to it (rule PQ7).
+    FrameOfAnotherHost,
     /// Refused this once: a read needs a click or key press just before it (rule PG9).
     AllowedNoGesture,
     /// Refused this once: a page can start the camera or the microphone only in front (PA5).
@@ -247,6 +253,12 @@ impl Outcome {
             Outcome::ClosedOften => format!(
                 "Refused quietly: closed without an answer {DISMISSALS} times since the browser was started"
             ),
+            Outcome::NotThePage => {
+                "Refused quietly: the request is not of the page on screen".to_owned()
+            },
+            Outcome::FrameOfAnotherHost => {
+                "Refused without a question: a frame of another host".to_owned()
+            },
             Outcome::AllowedNoGesture => format!(
                 "Refused this once: a read needs a click or key press in the last {} seconds, also when it is allowed",
                 GESTURE_MS / 1000

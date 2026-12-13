@@ -66,11 +66,12 @@ struct Document {
 }
 
 // What `script_bindings::bridge!` writes, and what the binding generator writes for every concrete interface
-// (issue 8): the ids of the descendants of each struct.
-script_bindings::bridge!(EventTarget: Node, Element, Document);
-script_bindings::bridge!(Node: Element, Document);
-script_bindings::bridge!(Element);
-script_bindings::bridge!(Document);
+// (issue 8): the ids of the descendants of each struct. SAFETY of each call: the list is every struct that
+// starts with the first, as the declarations above say.
+script_bindings::bridge!(unsafe EventTarget: Node, Element, Document);
+script_bindings::bridge!(unsafe Node: Element, Document);
+script_bindings::bridge!(unsafe Element);
+script_bindings::bridge!(unsafe Document);
 
 impl WeakReferenceable for Element {}
 
@@ -318,6 +319,40 @@ fn a_cell_that_is_borrowed_while_a_collection_runs_keeps_what_it_holds() {
         assert_eq!(alive(), 1);
         drop(parent);
         assert_eq!(alive(), 0);
+    });
+}
+
+#[test]
+fn a_cycle_through_a_custom_traced_cell_is_collected() {
+    on_a_thread_of_its_own(|| {
+        // `cached` is `#[custom_trace]`: `DomRefCell<OnceCell<Dom<Node>>>` is traced by `CustomTraceable for
+        // DomRefCell`, which reports what the cell holds. Without that report the handles inside stay roots,
+        // and a cycle through them is never collected.
+        let parent = Element::new();
+        let child = Element::new();
+        parent
+            .node
+            .cached
+            .borrow()
+            .set(Dom::from_ref(&child.node))
+            .map_err(|_| ())
+            .expect("the cell was empty");
+        child
+            .node
+            .cached
+            .borrow()
+            .set(Dom::from_ref(&parent.node))
+            .map_err(|_| ())
+            .expect("the cell was empty");
+        assert_eq!(alive(), 2);
+        drop(child);
+        assert_eq!(alive(), 2, "the parent's cell keeps the child");
+        drop(parent);
+        assert_eq!(
+            alive(),
+            0,
+            "a cycle through a custom-traced cell is collected"
+        );
     });
 }
 
