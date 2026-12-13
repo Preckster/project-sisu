@@ -55,3 +55,50 @@ pub const fn proto_id_to_name(proto_id: u16) -> &'static str {
     ID::VARIANTS[proto_id as usize]
 }
 
+
+/// The interfaces that each interface derives from, and itself, root first and by id: `ANCESTORS[ID::Element as
+/// usize]` is `[ID::EventTarget, ID::Node, ID::Element]`. A struct that is `Inherits<P>` for a `P` is
+/// `ANCESTORS[its id]` with `P` in it.
+pub const ANCESTORS: [&[ID]; ID::Last as usize] = [
+    &[ID::CSSStyleProperties],
+    &[ID::DOMTokenList],
+    &[ID::Event],
+    &[ID::EventTarget],
+    &[ID::EventTarget, ID::Node],
+    &[ID::Headers],
+    &[ID::HeadersIterator],
+    &[ID::Storage],
+    &[ID::TestAttributeExtras],
+    &[ID::TestBuffers],
+    &[ID::TestCallbacks],
+    &[ID::TestDictionaries],
+    &[ID::TestEnums],
+    &[ID::TestLegacyAlias],
+    &[ID::TestMaplike],
+    &[ID::TestMaplikeMaplike],
+    &[ID::TestMemberExtras],
+    &[ID::TestNoInterfaceObject],
+    &[ID::TestOverloads],
+    &[ID::TestPromises],
+    &[ID::TestSequences],
+    &[ID::TestSetOfNames],
+    &[ID::TestSetOfNamesSetlike],
+    &[ID::TestUnions],
+    &[ID::URL],
+    &[ID::Window],
+];
+
+/// The last id that is an interface or derived from it, by id of the interface. The ids are in depth-first order,
+/// so the ids of an interface and of every interface derived from it are `id..=LAST_DESCENDANT[id]`; this is what
+/// `derives` and `IDLInterface::PROTO_LAST` say.
+pub const LAST_DESCENDANT: [u16; ID::Last as usize] = [0, 1, 2, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25];
+
+/// The interfaces that the interface with id `id` derives from, and itself.
+pub const fn ancestors(id: u16) -> &'static [ID] {
+    ANCESTORS[id as usize]
+}
+
+/// Whether an object with the prototype id `object` is the interface with the id `interface`, or derived from it.
+pub const fn derives(object: u16, interface: ID) -> bool {
+    object >= interface as u16 && object <= LAST_DESCENDANT[interface as usize]
+}
