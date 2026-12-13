@@ -524,11 +524,14 @@ pub enum EmbedderMsg {
         Vec<BluetoothDeviceDescription>,
         GenericSender<Option<String>>,
     ),
-    /// Open interface to request permission specified by prompt.
-    PromptPermission(WebViewId, PermissionFeature, GenericSender<AllowOrDeny>),
     /// Request permission without blocking the script thread. The callback is invoked with the user's
-    /// decision once it is known.
-    RequestPermission(WebViewId, PermissionFeature, GenericCallback<AllowOrDeny>),
+    /// decision once it is known. The [`PermissionSource`] says which document asked.
+    RequestPermission(
+        WebViewId,
+        PermissionFeature,
+        PermissionSource,
+        GenericCallback<PermissionAnswer>,
+    ),
     /// Request a single geographic position fix. The callback is invoked exactly once.
     RequestGeolocationPosition(
         WebViewId,
@@ -659,6 +662,25 @@ pub enum PermissionFeature {
     PersistentStorage,
     ScreenWakeLock(WakeLockType),
     Gamepad,
+}
+
+/// The document that asks for a permission: the origin it runs in, as the web serialises it
+/// (scheme, host and port, or `null` for an opaque origin), and whether it is a frame of the page
+/// in the view (an `iframe`) or the page itself.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PermissionSource {
+    pub origin: String,
+    pub is_frame: bool,
+}
+
+/// What the embedder answers to a request for a permission. `NotNow` refuses this one request
+/// and is not remembered: the document's state for the feature stays what it was, so that the
+/// page may ask again.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PermissionAnswer {
+    Allow,
+    Deny,
+    NotNow,
 }
 
 /// Used to specify the kind of input method editor appropriate to edit a field.
