@@ -309,7 +309,8 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(moved, interface_ranges(self.boa, "ConcreteInheritTypes.rs"))
         self.assertEqual({}, interface_ranges(self.boa, "ConcreteBindings/"))
         spidermonkey_asserts = sum(
-            text.count("fn __assert_parent_type") for path, text in self.spidermonkey.items()
+            text.count("fn __assert_parent_type")
+            for path, text in self.spidermonkey.items()
             if path.startswith("ConcreteBindings/")
         )
         self.assertGreater(spidermonkey_asserts, 400)

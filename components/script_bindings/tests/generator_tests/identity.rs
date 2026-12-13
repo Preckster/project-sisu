@@ -42,12 +42,12 @@ fn address<T>(object: &T) -> usize {
 }
 
 /// Whether a handle to a `T` is also one to a `C` that derives from it, by `DomRoot::downcast`.
-fn down<C, T>(root: &DomRoot<T>) -> bool
+fn down<C, T>(object: &T) -> bool
 where
     T: js::dom::DomStruct,
     C: js::dom::Inherits<T>,
 {
-    DomRoot::downcast::<C>(root.clone()).is_some()
+    DomRoot::downcast::<C>(DomRoot::from_ref(object)).is_some()
 }
 
 fn alive() -> usize {
@@ -221,31 +221,31 @@ fn a_downcast_to_a_sibling_or_to_a_derived_interface_that_the_object_is_not_is_r
 
         // A document is not an element, though both are nodes and both are event targets.
         let document_as_node: DomRoot<Node> = DomRoot::upcast(document.clone());
-        assert!(!down::<Element, _>(&document_as_node));
-        assert!(down::<Document, _>(&document_as_node));
+        assert!(!down::<Element, _>(&*document_as_node));
+        assert!(down::<Document, _>(&*document_as_node));
         let document_as_event_target: DomRoot<EventTarget> = DomRoot::upcast(document.clone());
-        assert!(!down::<Element, _>(&document_as_event_target));
-        assert!(down::<Node, _>(&document_as_event_target));
-        assert!(!down::<Window, _>(&document_as_event_target));
+        assert!(!down::<Element, _>(&*document_as_event_target));
+        assert!(down::<Node, _>(&*document_as_event_target));
+        assert!(!down::<Window, _>(&*document_as_event_target));
 
         let element_as_node: DomRoot<Node> = DomRoot::upcast(element.clone());
-        assert!(!down::<Document, _>(&element_as_node));
+        assert!(!down::<Document, _>(&*element_as_node));
 
         // An object that is only what it is made as: a node is not an element, and an event target is neither.
-        assert!(!down::<Element, _>(&node));
-        assert!(!down::<Document, _>(&node));
+        assert!(!down::<Element, _>(&*node));
+        assert!(!down::<Document, _>(&*node));
         let node_as_event_target: DomRoot<EventTarget> = DomRoot::upcast(node);
-        assert!(down::<Node, _>(&node_as_event_target));
-        assert!(!down::<Node, _>(&event_target));
-        assert!(!down::<Element, _>(&event_target));
+        assert!(down::<Node, _>(&*node_as_event_target));
+        assert!(!down::<Node, _>(&*event_target));
+        assert!(!down::<Element, _>(&*event_target));
 
         // The other chain: an event target that is not a global, and a global that is not a window.
         let window = made(Window::for_a_test());
         let window_as_global: DomRoot<GlobalScope> = DomRoot::upcast(window.clone());
-        assert!(down::<Window, _>(&window_as_global));
+        assert!(down::<Window, _>(&*window_as_global));
         let window_as_event_target: DomRoot<EventTarget> = DomRoot::upcast(window_as_global);
-        assert!(down::<GlobalScope, _>(&window_as_event_target));
-        assert!(!down::<Node, _>(&window_as_event_target));
+        assert!(down::<GlobalScope, _>(&*window_as_event_target));
+        assert!(!down::<Node, _>(&*window_as_event_target));
 
         drop((document, element, window));
     });
