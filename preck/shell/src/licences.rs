@@ -15,8 +15,9 @@
 //!
 //! Showing it in the window is `preck-shell --licences`: the page is written to a new folder with
 //! a random name in the system's temporary files (made only if it does not exist, readable only by
-//! the user), and the window opens that `file:` address. A menu entry
-//! comes with the interface (`docs/shell.md`, "The licences").
+//! the user), and the window opens that `file:` address. The button "Licences and notices" under
+//! About in the settings (issue #179) does the same from a running window, with the same folder
+//! (`Shown`), which goes away when the window closes.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -75,6 +76,11 @@ impl Shown {
     /// The file that was written.
     pub fn path(&self) -> PathBuf {
         self.directory.path().join(FILE_NAME)
+    }
+
+    /// The `file:` address of the page, which the window opens (nothing is fetched).
+    pub fn url(&self) -> Option<url::Url> {
+        url::Url::from_file_path(self.path()).ok()
     }
 }
 
@@ -140,6 +146,18 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&kept).unwrap(), PAGE);
         }
         assert!(!kept.exists());
+    }
+
+    #[test]
+    fn the_address_is_a_file_address_of_the_page_and_nothing_is_fetched() {
+        let shown = Shown::write().unwrap();
+        let url = shown.url().expect("a file address");
+        assert_eq!(url.scheme(), "file");
+        assert_eq!(url.to_file_path().unwrap(), shown.path());
+        assert_eq!(
+            std::fs::read_to_string(url.to_file_path().unwrap()).unwrap(),
+            PAGE
+        );
     }
 
     #[test]

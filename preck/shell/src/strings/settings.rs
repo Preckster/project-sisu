@@ -184,6 +184,7 @@ pub const G_LICENCES: &str = "Licences";
 pub const LICENCES_NAME: &str = "Licences and notices";
 pub const LICENCES_SAYS: &str =
     "The licences and notices of every part of this browser, and the address of its source code.";
+pub const LICENCES_NOT_OPENED: &str = "The licences could not be opened. Nothing else was changed. Start the browser with --licences to try again.";
 pub const G_REPORT: &str = "Problems";
 pub const REPORT_NAME: &str = "Report a problem";
 pub const REPORT_SAYS: &str = "Opens a report that you can read in full before anything is sent.";
