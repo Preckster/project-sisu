@@ -4,8 +4,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// A setlike declaration: https://webidl.spec.whatwg.org/#idl-setlike
+// A callback interface: https://webidl.spec.whatwg.org/#idl-callback-interface
 [Exposed=Window]
-interface TestSetlike {
-  setlike<DOMString>;
+callback interface TestObserver {
+  undefined handle(DOMString message);
 };

@@ -65,9 +65,9 @@
 
 <li><a href="#TestSequences">TestSequences</a></li>
 
-<li><a href="#TestSetlike">TestSetlike</a></li>
+<li><a href="#TestSetOfNames">TestSetOfNames</a></li>
 
-<li><a href="#TestSetlikeSetlike">TestSetlikeSetlike</a></li>
+<li><a href="#TestSetOfNamesSetlike">TestSetOfNamesSetlike</a></li>
 
 <li><a href="#TestUnions">TestUnions</a></li>
 
@@ -476,9 +476,9 @@
 
 </table>
 
-<table id="TestSetlike">
+<table id="TestSetOfNames">
 <tr>
-<th>TestSetlike</th>
+<th>TestSetOfNames</th>
 </tr>
 <tr>
   <td>__setlike</td>
@@ -522,9 +522,9 @@
 
 </table>
 
-<table id="TestSetlikeSetlike">
+<table id="TestSetOfNamesSetlike">
 <tr>
-<th>TestSetlikeSetlike</th>
+<th>TestSetOfNamesSetlike</th>
 </tr>
 <tr>
   <td>next()</td>

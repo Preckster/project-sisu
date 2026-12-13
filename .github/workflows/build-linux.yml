@@ -406,6 +406,29 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test typing_page
 
+      # The tests of generated glue (issue #301, docs/checks.md): a build of `servo-script-bindings`
+      # with the small set of WebIDL files (the feature `generator-tests`), and a harness that
+      # starts a runtime with a global and runs script in it. The same test runs with each engine,
+      # and with Boa also in the mode that collects at every allocation. Each step builds the
+      # crate again, with the features it names.
+      - name: Tests of generated glue with SpiderMonkey (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p servo-script-bindings --features generator-tests
+
+      - name: Tests of generated glue with Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests
+
+      - name: Tests of generated glue with Boa, collecting at every allocation (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true

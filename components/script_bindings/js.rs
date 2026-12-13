@@ -185,6 +185,57 @@ pub fn JS_GetOwnPropertyDescriptorById(
     unsafe { js::rust::wrappers2::JS_GetOwnPropertyDescriptorById(cx, obj, id, desc, is_none) }
 }
 
+/// For the test build (the feature `generator-tests`, issue 7 of `docs/design/boa-swap/milestone-3.md`): a new
+/// global object of the simple class, with the context's realm options, which is where every test of generated
+/// glue starts. A safe wrapper around [`js::rust::wrappers2::JS_NewGlobalObject`], so that the test files make
+/// no call of the engine's API of their own (`etc/ci/check_engine_calls.py`).
+///
+/// The result is not rooted: root it before anything else can allocate.
+#[cfg(feature = "generator-tests")]
+#[allow(non_snake_case)]
+pub fn JS_NewSimpleGlobal(cx: &mut JSContext) -> *mut JSObject {
+    let options = js::rust::RealmOptions::default();
+    unsafe {
+        js::rust::wrappers2::JS_NewGlobalObject(
+            cx,
+            &js::rust::SIMPLE_GLOBAL_CLASS,
+            ptr::null_mut(),
+            js::jsapi::OnNewGlobalHookOption::FireOnNewGlobalHook,
+            &*options,
+        )
+    }
+}
+
+/// The type of the principals' callbacks that `DomHelpers::principals_callbacks` gives, for the test build's
+/// `DomHelpers`, which cannot name `js::glue` without being on the list of `etc/ci/check_engine_calls.py`.
+#[cfg(all(feature = "generator-tests", feature = "spidermonkey"))]
+pub type PrincipalsCallbacks = js::glue::JSPrincipalsCallbacks;
+
+/// For the test build's runtime on SpiderMonkey, which makes a DOM global with the generated `Wrap` (its realm
+/// holds the principals that `ServoJSPrincipals` makes): the callback that frees those principals, which `script`'s
+/// `Runtime::new` sets and which the engine calls, through a null pointer if it is not set, when the last
+/// reference to them is dropped. A safe wrapper, like `JS_NewSimpleGlobal`.
+#[cfg(all(feature = "generator-tests", feature = "spidermonkey"))]
+#[allow(non_snake_case)]
+pub fn JS_InitTestPrincipalsCallbacks(cx: &mut JSContext) {
+    unsafe extern "C" fn destroy_principals(principals: *mut js::jsapi::JSPrincipals) {
+        // SAFETY: the engine gives the principals that `ServoJSPrincipals::new` made, whose private data is the
+        // `Box<MutableOrigin>` that it leaked.
+        unsafe {
+            drop(Box::from_raw(
+                js::glue::GetRustJSPrincipalsPrivate(principals) as *mut servo_url::MutableOrigin,
+            ));
+            js::glue::DestroyRustJSPrincipals(principals);
+        }
+    }
+    // SAFETY: `cx` is a context, and the callback is a function that lives as long as the process.
+    unsafe {
+        js::rust::wrappers2::JS_InitDestroyPrincipalsCallback(cx, Some(destroy_principals));
+    }
+}
+
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 #[cfg(test)]
 mod tests {
     use super::*;

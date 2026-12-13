@@ -4,28 +4,28 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::TestSetlike_Binding::{TestSetlikeMethods};
-pub mod TestSetlike_Binding {
+pub use self::TestSetOfNames_Binding::{TestSetOfNamesMethods};
+pub mod TestSetOfNames_Binding {
 pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables (issue 9)
 // boa: not yet written: Wrap (issue 9)
 // boa: not yet written: interface object and prototype object (issue 10)
 // boa: not yet written: iterable, maplike or setlike methods (issue 21)
-pub trait TestSetlikeMethods<D: DomTypes> {
+pub trait TestSetOfNamesMethods<D: DomTypes> {
     fn Size(&self, ) -> u32;
-}} // mod TestSetlike_Binding
+}} // mod TestSetOfNames_Binding
 
 
-pub use self::TestSetlikeSetlike_Binding::{TestSetlikeSetlikeMethods};
-pub mod TestSetlikeSetlike_Binding {
+pub use self::TestSetOfNamesSetlike_Binding::{TestSetOfNamesSetlikeMethods};
+pub mod TestSetOfNamesSetlike_Binding {
 pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables (issue 9)
 // boa: not yet written: Wrap (issue 9)
 // boa: not yet written: interface object and prototype object (issue 10)
-pub trait TestSetlikeSetlikeMethods<D: DomTypes> {
+pub trait TestSetOfNamesSetlikeMethods<D: DomTypes> {
     fn Next(&self, r#cx: &mut JSContext, r#rval: MutableHandle<*mut JSObject>) -> Fallible<()>;
-}} // mod TestSetlikeSetlike_Binding
+}} // mod TestSetOfNamesSetlike_Binding
 
 

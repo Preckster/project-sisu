@@ -1,0 +1,161 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Tests of generated glue, in a build of `script_bindings` made with the small set of WebIDL files
+//! (issue 7 of `docs/design/boa-swap/milestone-3.md`, decision D8, b).
+//!
+//! The crate is built with the feature `generator-tests`: `build.rs` then reads `codegen/tests/webidls/` (the
+//! set of the generator's own tests, issue 2) and `tests/webidls/` (the 13 interfaces that the crate's own code
+//! names, and what they need) with `tests/Bindings.conf`, and not the 589 files of `webidls/`. Run it with
+//!
+//! ```text
+//! cargo test -p servo-script-bindings --no-default-features --features boa,generator-tests
+//! cargo test -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
+//! cargo test -p servo-script-bindings --features generator-tests
+//! ```
+//!
+//! The first line is Boa, the second is Boa with a collection at every allocation, and the third is
+//! SpiderMonkey (the crate's default). `harness.rs` starts a runtime, runs script in it and ends the thread in
+//! order, under either engine; each later issue of the milestone adds its tests to this file.
+
+#![cfg(feature = "generator-tests")]
+
+mod harness;
+
+// The test `DomTypes`: DOM structs written with `#[dom_struct]`, the traits that `DomTypes` asks of them, and the
+// generated `DomTypeHolder` over them. Under SpiderMonkey only for now. What it needs on Boa that the crate does
+// not have yet (found by taking the `cfg`s below away, which gives 117 errors on Boa):
+//
+// - issue 6 (the memory files): `Reflector::get_jsobject`, `init_reflector` and
+//   `init_reflector_without_associated_memory`, which a `#[dom_struct]` needs;
+// - issue 9: the concrete `Wrap` of each interface (`X_Binding::Wrap`), which the generated
+//   `ConcreteBindings/*Binding.rs` import;
+// - issue 19: `js::typedarray`, which the test methods of buffer sources use;
+// - issue 21: `DomObjectIteratorWrap::ITER_WRAP`, which `Headers`, `TestMaplike` and `TestSetOfNames` use.
+//
+// So the issue that removes this marker is issue 21, the last of them (the rule of the markers of issue 5: a
+// marker's issue is never earlier than the issue of any left-out item that it needs). The marker is the one that
+// `docs/design/boa-swap/measure/stub_count.py` counts, and that issue removes it with the `cfg`s below it.
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
+#[macro_use]
+extern crate jstraceable_derive;
+#[cfg(feature = "spidermonkey")]
+#[macro_use]
+extern crate malloc_size_of_derive;
+
+#[cfg(feature = "spidermonkey")]
+mod dom;
+#[cfg(feature = "spidermonkey")]
+mod helpers;
+#[cfg(feature = "spidermonkey")]
+mod methods;
+
+// What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
+// `lib.rs` gives them.
+#[cfg(feature = "spidermonkey")]
+pub(crate) use dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
+use harness::with_page;
+#[cfg(feature = "spidermonkey")]
+pub(crate) use js::gc::Traceable as JSTraceable;
+#[cfg(feature = "spidermonkey")]
+pub(crate) use script_bindings::DomTypes;
+use script_bindings::codegen::PrototypeList::ID;
+#[cfg(feature = "spidermonkey")]
+pub(crate) use script_bindings::inheritance::HasParent;
+#[cfg(feature = "spidermonkey")]
+pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
+
+/// The harness: the crate has been built with the set (the interfaces that the crate's own code names are in the
+/// generated list of prototypes), a runtime starts, a global exists in the page's world, the interface objects of
+/// the set are defined on it where the engine has them, script runs in it and an error that script throws is seen
+/// by script.
+#[test]
+fn the_harness_starts_a_runtime_with_a_global_and_runs_script() {
+    // The crate was built with the set: each of the 13 interfaces that its own code names has a prototype id, and
+    // so has `Document`, which `callback.rs` reaches through the type of `Window::Document`.
+    let names = <ID as strum::VariantNames>::VARIANTS;
+    for interface in [
+        "Document",
+        "GlobalScope",
+        "Promise",
+        "WindowProxy",
+        "Window",
+        "NodeList",
+        "Location",
+        "HTMLOptionsCollection",
+        "HTMLFormControlsCollection",
+        "HTMLCollection",
+        "FileList",
+        "EventTarget",
+        "Element",
+        "DOMTokenList",
+    ] {
+        assert!(
+            names.contains(&interface),
+            "the test build has no interface {interface}"
+        );
+    }
+    // And not the 589 files of the browser: `HTMLElement` is not in the set.
+    assert!(!names.contains(&"HTMLElement"));
+
+    with_page(|page| {
+        page.check("return typeof globalThis === 'object' && globalThis === this;");
+        assert_eq!(page.eval_number("1 + 2"), 3.0);
+        page.check("return [1, 2, 3].map(n => n * 2).join() === '2,4,6';");
+        // A global has the language's own objects.
+        page.check("return typeof Object === 'function' && typeof Promise === 'function';");
+        // On Boa the page's realm is a world, the page's (`PAGE_WORLD`, 0), which `install_world` makes: every
+        // wrapper of a DOM object needs one. SpiderMonkey has no worlds.
+        #[cfg(not(feature = "spidermonkey"))]
+        assert_eq!(page.world_number(), Some(js::dom::PAGE_WORLD));
+        // The interface objects of the set are on the global where the engine defines them (`with_page`): the
+        // generated `DefineDOMInterface` is issue 10 on Boa (the marker in `harness.rs`), so there are none
+        // there yet. An interface that has `LegacyNoInterfaceObject` has none on either engine.
+        #[cfg(feature = "spidermonkey")]
+        page.check(
+            "return typeof EventTarget === 'function' && typeof Node === 'function' &&
+                typeof Element === 'function' && Element.prototype instanceof Node &&
+                Node.prototype instanceof EventTarget && typeof TestNoInterfaceObject === 'undefined';",
+        );
+        #[cfg(not(feature = "spidermonkey"))]
+        page.check("return typeof EventTarget === 'undefined' && typeof Window === 'undefined';");
+        assert!(page.throws("TypeError", "null.x;"));
+        assert!(!page.throws("TypeError", "1 + 1;"));
+        // The page is usable after an error.
+        assert_eq!(page.eval_number("6 * 7"), 42.0);
+    });
+}
+
+/// The test `DomTypes` has a type, written with `#[dom_struct]`, for each of the 13 interfaces that the crate's own
+/// code names. That `DomTypeHolder` is a `DomTypes` at all is checked by the compiler, which is the point of the
+/// build: every bound of every associated type is met, and the generated traits (`…Methods`, `IDLInterface`,
+/// `Castable`) are implementable by a type that is not Servo's.
+#[cfg(feature = "spidermonkey")]
+#[test]
+fn the_test_dom_types_has_a_dom_struct_for_each_interface_that_the_crate_names() {
+    fn is_named<T>(suffix: &str) {
+        let name = std::any::type_name::<T>();
+        assert!(name.ends_with(suffix), "{name} does not end with {suffix}");
+    }
+    is_named::<<DomTypeHolder as DomTypes>::GlobalScope>("globalscope::GlobalScope");
+    is_named::<<DomTypeHolder as DomTypes>::Promise>("promise::Promise");
+    is_named::<<DomTypeHolder as DomTypes>::WindowProxy>("windowproxy::WindowProxy");
+    is_named::<<DomTypeHolder as DomTypes>::Window>("window::Window");
+    is_named::<<DomTypeHolder as DomTypes>::NodeList>("nodelist::NodeList");
+    is_named::<<DomTypeHolder as DomTypes>::Location>("location::Location");
+    is_named::<<DomTypeHolder as DomTypes>::HTMLOptionsCollection>(
+        "htmloptionscollection::HTMLOptionsCollection",
+    );
+    is_named::<<DomTypeHolder as DomTypes>::HTMLFormControlsCollection>(
+        "htmlformcontrolscollection::HTMLFormControlsCollection",
+    );
+    is_named::<<DomTypeHolder as DomTypes>::HTMLCollection>("htmlcollection::HTMLCollection");
+    is_named::<<DomTypeHolder as DomTypes>::FileList>("filelist::FileList");
+    is_named::<<DomTypeHolder as DomTypes>::EventTarget>("eventtarget::EventTarget");
+    is_named::<<DomTypeHolder as DomTypes>::Element>("element::Element");
+    is_named::<<DomTypeHolder as DomTypes>::DOMTokenList>("domtokenlist::DOMTokenList");
+}

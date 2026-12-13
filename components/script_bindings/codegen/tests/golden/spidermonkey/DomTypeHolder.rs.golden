@@ -22,7 +22,7 @@ impl crate::DomTypes for DomTypeHolder {
     type TestOverloads = crate::dom::testoverloads::TestOverloads;
     type TestPromises = crate::dom::testpromises::TestPromises;
     type TestSequences = crate::dom::testsequences::TestSequences;
-    type TestSetlike = crate::dom::testsetlike::TestSetlike;
+    type TestSetOfNames = crate::dom::testsetofnames::TestSetOfNames;
     type TestUnions = crate::dom::testunions::TestUnions;
     type URL = crate::dom::url::URL;
     type Window = crate::dom::window::Window;

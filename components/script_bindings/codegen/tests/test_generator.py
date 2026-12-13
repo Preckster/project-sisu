@@ -83,7 +83,7 @@ class GoldenTests(unittest.TestCase):
             ("an iterable", "get_iterable_length"),
             ("a pair iterable", "IterableIterator"),
             ("a maplike", "TestMaplike"),
-            ("a setlike", "TestSetlike"),
+            ("a setlike", "TestSetOfNames"),
             ("an unforgeable member", "isTrusted"),
             ("a forwarding setter", "fn set_child<"),
             ("a replaceable attribute", "fn set_length<"),
