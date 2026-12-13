@@ -73,6 +73,7 @@ pub mod notice;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
+pub mod permission;
 pub mod report_page;
 pub mod settings;
 pub mod shapes;
@@ -97,6 +98,8 @@ pub mod notice_view;
 pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod question_view;
 #[cfg(feature = "window")]
 pub mod report_view;
 #[cfg(feature = "window")]

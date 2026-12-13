@@ -29,12 +29,14 @@ use preck_blocker::hook::Hook;
 use servo::{
     DeviceIntRect, DeviceIntSize, DevicePoint, EventLoopWaker, InputEvent, JSValue, LoadStatus,
     Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
-    PrefValue, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, TraversalId,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo, ServoBuilder,
+    SoftwareRenderingContext, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::permission::{Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
@@ -110,6 +112,54 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
+    /// The requests of the page for a permission that the window has not taken yet, in order
+    /// (`PermissionAsk`).
+    permissions: RefCell<Vec<PermissionAsk>>,
+}
+
+/// A page's request for something that needs the person's leave (issue #322). The engine waits
+/// for the answer. It says which kind (`feature`) and nothing more: not which document asked, nor
+/// from which host (`docs/design/ux/permission-prompts.md`, section 15). A request that is
+/// dropped without an answer is refused.
+pub struct PermissionAsk {
+    feature: Feature,
+    request: PermissionRequest,
+}
+
+impl PermissionAsk {
+    /// What the page asked for, as the component names it.
+    pub fn feature(&self) -> Feature {
+        self.feature
+    }
+
+    /// The page is given what it asked for.
+    pub fn allow(self) {
+        self.request.allow();
+    }
+
+    /// The page is told that it was refused.
+    pub fn deny(self) {
+        self.request.deny();
+    }
+}
+
+/// The engine's name of a kind, as the component names it.
+fn feature_of(feature: PermissionFeature) -> Feature {
+    match feature {
+        PermissionFeature::Geolocation => Feature::Geolocation,
+        PermissionFeature::Notifications => Feature::Notifications,
+        PermissionFeature::Push => Feature::Push,
+        PermissionFeature::Midi => Feature::Midi,
+        PermissionFeature::Camera => Feature::Camera,
+        PermissionFeature::Microphone => Feature::Microphone,
+        PermissionFeature::Speaker => Feature::Speaker,
+        PermissionFeature::DeviceInfo => Feature::DeviceInfo,
+        PermissionFeature::BackgroundSync => Feature::BackgroundSync,
+        PermissionFeature::Bluetooth => Feature::Bluetooth,
+        PermissionFeature::PersistentStorage => Feature::PersistentStorage,
+        PermissionFeature::ScreenWakeLock(_) => Feature::ScreenWakeLock,
+        PermissionFeature::Gamepad => Feature::Gamepad,
+    }
 }
 
 impl Shared {
@@ -174,6 +224,17 @@ impl WebViewDelegate for Delegate {
         } else {
             request.allow();
         }
+    }
+
+    /// A page asks for something that needs the person's leave. It is put in the queue that the
+    /// window takes (`Engine::take_permission_asks`); until it is answered, the engine waits.
+    fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
+        let feature = feature_of(request.feature());
+        self.0
+            .permissions
+            .borrow_mut()
+            .push(PermissionAsk { feature, request });
+        self.0.changed();
     }
 
     fn notify_history_changed(&self, _webview: WebView, _entries: Vec<Url>, _current: usize) {
@@ -377,6 +438,15 @@ impl Engine {
             .event_loop_waker(Box::new(Waker(Arc::new(wake))))
             .build();
         servo.setup_logging();
+        // The engine hands the window no request for a permission unless these are on (issue
+        // #322): the window takes each request (`PermissionAsk`) and asks the person.
+        for name in [
+            "dom_permissions_enabled",
+            "dom_notification_enabled",
+            "dom_geolocation_enabled",
+        ] {
+            servo.set_preference(name, PrefValue::Bool(true));
+        }
 
         let shared = Rc::new(Shared::default());
         shared.requested.borrow_mut().push(url.to_string());
@@ -404,6 +474,13 @@ impl Engine {
     /// and the blocker's answers to the page's requests.
     pub fn take_seen(&self) -> Vec<Seen> {
         self.shared.seen.take()
+    }
+
+    /// The requests of the page for a permission since the last call, in order. Each has to be
+    /// answered (`PermissionAsk::allow`, `deny`): the engine waits for it, and a request that is
+    /// dropped is refused.
+    pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
+        self.shared.permissions.take()
     }
 
     /// The addresses that a page sent the tab to and that were refused since the last call, in
@@ -592,4 +669,110 @@ impl Engine {
             },
         })
     }
+}
+
+/// What the engine asked of the window and the window has not yet answered: the page waits for
+/// it (rule PQ5 is about the page not being stopped, which the engine does not yet allow for
+/// every kind; section 15 of the specification). The window and its page test use the same
+/// code, so that what the test shows is what the window does.
+#[derive(Default)]
+pub struct Held {
+    asks: Vec<(Kind, PermissionAsk)>,
+}
+
+impl Held {
+    /// A page asked: the rules say what happens to it. A request that has a question, or waits
+    /// behind one, is held until the question is answered; every other is answered at once.
+    pub fn ask(&mut self, permissions: &mut Permissions, ask: PermissionAsk) -> Outcome {
+        let feature = ask.feature();
+        let outcome = permissions.request(feature);
+        let Route::Ask(kind) = feature.route() else {
+            if outcome.is_allowed() {
+                ask.allow();
+            } else {
+                ask.deny();
+            }
+            return outcome;
+        };
+        match outcome {
+            Outcome::Allowed => {
+                permissions.used(&[kind]);
+                ask.allow();
+            },
+            Outcome::Question(_) | Outcome::Joins | Outcome::Waits => {
+                self.asks.push((kind, ask));
+            },
+            _ => ask.deny(),
+        }
+        outcome
+    }
+
+    /// A question was answered or closed: what the page asked for it is given or refused.
+    pub fn answered(&mut self, permissions: &mut Permissions, closed: &Closed, allow: bool) {
+        for (kind, ask) in std::mem::take(&mut self.asks) {
+            if !closed.kinds.contains(&kind) {
+                self.asks.push((kind, ask));
+            } else if allow {
+                ask.allow();
+            } else {
+                ask.deny();
+            }
+        }
+        if allow {
+            permissions.used(&closed.kinds);
+        }
+    }
+
+    /// The document went: what it asked is refused, and nothing is remembered.
+    pub fn refuse_all(&mut self) {
+        for (_, ask) in std::mem::take(&mut self.asks) {
+            ask.deny();
+        }
+    }
+
+    /// One round of the window's work for permissions, in the order the rules need: the page
+    /// that is on screen (`address` is `None` unless it is a page of the web that the engine
+    /// drew), whether a new document began, and then what pages asked.
+    pub fn step(
+        &mut self,
+        permissions: &mut Permissions,
+        address: Option<&str>,
+        new_document: bool,
+        asks: Vec<PermissionAsk>,
+    ) -> Step {
+        let mut replaced = permissions.show(address);
+        if new_document {
+            let closed = permissions.document_replaced();
+            replaced = Some(closed.or(replaced.flatten()));
+        }
+        permissions.set_front(address.is_some());
+        if replaced.is_some() {
+            self.refuse_all();
+        }
+        let outcomes = asks
+            .into_iter()
+            .map(|ask| self.ask(permissions, ask))
+            .collect();
+        Step {
+            replaced: replaced.map(|closed| closed.is_some()),
+            outcomes,
+        }
+    }
+
+    /// How many requests are held.
+    pub fn len(&self) -> usize {
+        self.asks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.asks.is_empty()
+    }
+}
+
+/// What one round of [`Held::step`] came to.
+pub struct Step {
+    /// The document was replaced: whether a question was open and went with it (rule PQ9).
+    pub replaced: Option<bool>,
+    /// What happened to each request of the round, in order.
+    pub outcomes: Vec<Outcome>,
 }

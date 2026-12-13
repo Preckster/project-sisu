@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::profile::{Answer, Context, Lists, Made, Profile};
+use super::profile::{Answer, Context, Lists, Made, Profile, TakenBackNote};
 use super::tree::Mode;
 
 /// The name of the file in the profile.
@@ -141,7 +141,19 @@ fn text_of(profile: &Profile) -> String {
         .lists
         .answers
         .iter()
-        .map(|a| json!({"host": a.host, "what": a.what, "state": a.state}))
+        .map(|a| {
+            let mut row = json!({"host": a.host, "what": a.what, "state": a.state});
+            if let Some(day) = &a.last_use {
+                row["last_use"] = json!(day);
+            }
+            row
+        })
+        .collect();
+    let taken_back: Vec<Value> = profile
+        .lists
+        .taken_back
+        .iter()
+        .map(|n| json!({"host": n.host, "what": n.what, "day": n.day}))
         .collect();
     let value = json!({
         "form": FORM,
@@ -151,6 +163,7 @@ fn text_of(profile: &Profile) -> String {
         "lists": {
             "site_data.keep_for_sites": profile.lists.keep,
             "the answers": answers,
+            "taken back": taken_back,
         },
         "made": {
             "updates.automatic": profile.made.checks.0,
@@ -223,6 +236,29 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
                 host: field("host")?,
                 what: field("what")?,
                 state: field("state")?,
+                last_use: row
+                    .get("last_use")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            });
+        }
+    }
+    let mut taken_back = Vec::new();
+    if let Some(rows) = lists.get("taken back") {
+        for row in rows
+            .as_array()
+            .ok_or("the notes of what was taken back are not a list")?
+        {
+            let field = |name: &str| {
+                row.get(name)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a note of what was taken back has no {name}"))
+            };
+            taken_back.push(TakenBackNote {
+                host: field("host")?,
+                what: field("what")?,
+                day: field("day")?,
             });
         }
     }
@@ -239,6 +275,7 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
             keep: strings_of(lists.get("site_data.keep_for_sites"), "the sites to keep")?,
             off_sites: Vec::new(),
             answers,
+            taken_back,
         },
         keys,
         fixed: BTreeMap::new(),

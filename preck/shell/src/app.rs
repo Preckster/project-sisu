@@ -45,15 +45,19 @@ use crate::broken::report::{self as report_rules, Problem, Tick};
 use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
-use crate::engine::{Engine, PageButton, PageWheel};
+use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
 use crate::field::{self, Caret};
-use crate::focus::{self, Focus};
+use crate::focus::{self, Focus, QuestionStop};
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, Pressed as NoticePressed};
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
+use crate::permission::{
+    Answer as PermissionAnswer, Closed as PermissionClosed, Outcome as PermissionOutcome,
+    Permissions, Pressed as AnswerPressed,
+};
 use crate::report_page::{self, Pressed as ReportPressed, ReportPage, Stop as ReportStop};
 use crate::settings::describe::{
     self as settings_describe, Act as SettingsAct, Item as SettingsItem,
@@ -71,8 +75,8 @@ use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tabs};
 use crate::watch::watched;
 use crate::{
-    appearance, licences, look, notice_view, report_view, settings_view, site_view, start_view,
-    strings,
+    appearance, licences, look, notice_view, question_view, report_view, settings_view, site_view,
+    start_view, strings,
 };
 
 /// How long the self-check may take before it counts as failed.
@@ -574,6 +578,13 @@ enum Message {
     DescribeFocused(bool),
     /// A button of the line under the toolbar was pressed, by its number.
     LinePressed(usize),
+    /// An answer of the question that a site's request brought up was pressed.
+    QuestionAnswer(PermissionAnswer),
+    /// The label that stands beside the site button while a question is open was pressed: the
+    /// keyboard goes into the question (rule PK2).
+    QuestionLabel,
+    /// The label "Location blocked" was pressed: the panel opens, on the row of that kind.
+    BlockedLabel,
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
@@ -693,6 +704,15 @@ struct App {
     /// The page of licences, written for the window to open when About's button is pressed. It
     /// is kept until the window closes (`licences.rs`).
     licences: Option<licences::Shown>,
+    /// What sites may do: the question that is open, and what was answered (`permission/`).
+    permissions: Permissions,
+    /// What the engine asked of the window and has not been answered: the page waits for it.
+    held: Held,
+    /// Whether a new document began since the permissions looked at the page.
+    new_document: bool,
+    /// Where the keyboard was before it went into the question, so that it can be put back
+    /// (rule PK7).
+    question_from: Focus,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -811,8 +831,13 @@ impl App {
             context,
             text_scale,
             licences: None,
+            permissions: Permissions::new(),
+            held: Held::default(),
+            new_document: false,
+            question_from: Focus::Page,
             options,
         };
+        app.apply_permission_settings();
         app.apply_blocking();
 
         let start = app.choose_start_page();
@@ -1073,9 +1098,19 @@ impl App {
             address: tab.address.clone(),
             caret: self.access.caret,
             site: self.site.button(&self.page_address()),
-            panel: self.site.panel(&self.page_address()),
+            panel: self.site_panel(),
             status: self.status_text(),
             settings: self.settings_for_tree(),
+            question: if self.shows_a_site() {
+                self.permissions.question()
+            } else {
+                None
+            },
+            blocked: if self.shows_a_site() && self.permissions.question().is_none() {
+                self.permissions.blocked_label()
+            } else {
+                None
+            },
             line: self.notice.row(&self.line_host()),
             page_stops: match (&ours, &report) {
                 (Some(screen), _) => screen.buttons.len(),
@@ -1101,6 +1136,11 @@ impl App {
     /// caret moves when it takes the keyboard (everything is selected), so it is looked at again
     /// afterwards.
     fn set_focus(&mut self, focus: Focus) -> Task<Message> {
+        // Where the keyboard was before it went into the question comes back when the question
+        // closes (rule PK7).
+        if matches!(focus, Focus::Question(_)) && !matches!(self.focus, Focus::Question(_)) {
+            self.question_from = self.access_state().focus;
+        }
         self.focus = focus;
         let moved = self
             .report_focus_task(focus)
@@ -1182,6 +1222,8 @@ impl App {
                 Focus::Line(index) => self.line_press(index),
                 Focus::Site => self.toggle_site_panel(),
                 Focus::Panel(control) => self.panel_press(control),
+                Focus::Blocked => self.blocked_press(),
+                Focus::Question(QuestionStop::Answer(answer)) => self.answer_question(answer),
                 _ => Task::none(),
             },
             Some(command) => self.run(command),
@@ -1209,10 +1251,11 @@ impl App {
         self.access.surveyed = Some(self.surveyable_state());
         let mut wanted = surveyed_parts(
             self.tabs.len(),
-            self.site.panel(&self.page_address()).as_ref(),
+            self.site_panel().as_ref(),
             self.settings_items.len(),
         );
         wanted.extend(notice_view::wanted(&self.surveyable_state()));
+        wanted.extend(question_view::wanted(&self.surveyable_state()));
         wanted.extend(report_view::wanted(&self.surveyable_state()));
         widget::operate(Survey {
             wanted,
@@ -1418,6 +1461,23 @@ impl App {
             return self.settings_node_action(&request);
         }
         match request.action {
+            // The three answers and the label after a blocked request, as an assistive tool
+            // presses them (section 12 of the specification).
+            AccessAction::Click if access::answer_of(request.target_node).is_some() => {
+                match access::answer_of(request.target_node) {
+                    Some(answer) => {
+                        eprintln!("preck-shell: an assistive tool pressed the answer {answer:?}");
+                        self.answer_question(answer)
+                    },
+                    None => Task::none(),
+                }
+            },
+            AccessAction::Click if request.target_node == access::BLOCKED => {
+                eprintln!(
+                    "preck-shell: an assistive tool pressed the label after a blocked request"
+                );
+                self.blocked_press()
+            },
             AccessAction::Click if request.target_node == access::SITE_BUTTON => {
                 eprintln!("preck-shell: an assistive tool pressed the site button");
                 self.toggle_site_panel()
@@ -1568,7 +1628,11 @@ impl App {
                 match access::focus_of(request.target_node, state.tabs.len()) {
                     // A control that Tab would skip (a disabled button) cannot be given the
                     // keyboard from outside either.
-                    Some(focus) if Focus::order(&state).contains(&focus) => {
+                    Some(focus)
+                        if Focus::order(&state).contains(&focus) ||
+                            (matches!(focus, Focus::Question(_)) &&
+                                state.question.is_some()) =>
+                    {
                         eprintln!("preck-shell: an assistive tool moved the keyboard to {focus:?}");
                         self.set_focus(focus)
                     },
@@ -1731,6 +1795,9 @@ impl App {
                 Task::batch([moved, self.run(command)])
             },
             Message::SiteButton => self.toggle_site_panel(),
+            Message::QuestionAnswer(answer) => self.answer_question(answer),
+            Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
+            Message::BlockedLabel => self.blocked_press(),
             Message::PanelPressed(control) => self.panel_press(control),
             Message::ClosePanel => {
                 // A click outside the panel closes it and does nothing else (section 9.3).
@@ -2010,16 +2077,40 @@ impl App {
                 state.enabled(Command::Reload),
                 focus == Focus::Button(Command::Reload)
             ),
-            site_view::site_button(
-                paint,
-                &state.site,
-                match &self.shape {
-                    Some((cached, handle)) if *cached == shape_key => handle.clone(),
-                    _ => site_view::shape_handle(shape_key),
-                },
-                focus == Focus::Site,
-                Message::SiteButton,
-            ),
+            {
+                // The site button, and beside it the question in a few words while one is open
+                // (rule PQ5), or the label after a blocked request (rule PA6).
+                let mut group = row![site_view::site_button(
+                    paint,
+                    &state.site,
+                    match &self.shape {
+                        Some((cached, handle)) if *cached == shape_key => handle.clone(),
+                        _ => site_view::shape_handle(shape_key),
+                    },
+                    focus == Focus::Site,
+                    Message::SiteButton,
+                )]
+                .spacing(look::GAP)
+                .align_y(iced::Center);
+                if let Some(question) = &state.question {
+                    group = group.push(question_view::label(
+                        paint,
+                        question.label,
+                        false,
+                        question_view::QUESTION_LABEL_ID,
+                        Message::QuestionLabel,
+                    ));
+                } else if let Some(blocked) = &state.blocked {
+                    group = group.push(question_view::label(
+                        paint,
+                        blocked,
+                        focus == Focus::Blocked,
+                        question_view::BLOCKED_ID,
+                        Message::BlockedLabel,
+                    ));
+                }
+                Element::from(group)
+            },
             ring(
                 paint,
                 watched(
@@ -2121,6 +2212,21 @@ impl App {
                     .align_top(Fill),
             );
         }
+        if let Some(question) = &state.question {
+            // The question hangs from the site button, under the toolbar, and does not stop the
+            // page: a click outside it reaches the page (rule PK9).
+            page = page.push(
+                container(question_view::card(
+                    paint,
+                    question,
+                    focus,
+                    Message::QuestionAnswer,
+                ))
+                .padding(look::GAP)
+                .align_left(Fill)
+                .align_top(Fill),
+            );
+        }
         if let Some(status) = state.status {
             page = page.push(
                 container(
@@ -2182,6 +2288,8 @@ impl App {
             if matches!(seen, Seen::NewDocument) {
                 let on_start_page = self.tabs.active().content != Content::Web;
                 self.notice.document_started(on_start_page);
+                // What was asked of the old document is gone with it (rules PQ9 and PG6).
+                self.new_document = true;
             }
             self.site.see(seen);
         }
@@ -2208,6 +2316,8 @@ impl App {
         let Some(engine) = &self.engine else {
             return Task::none();
         };
+        // What pages asked for, which the window answers (`permission/`).
+        let asks = engine.take_permission_asks();
         if let Some(frame) = engine.take_frame() {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
@@ -2263,6 +2373,7 @@ impl App {
         if let Some(address) = remembered {
             self.loaded.remember_tab(&address);
         }
+        self.permissions_step(asks);
         // A page of another site replaces the one the panel was about: the panel closes and says
         // so (rule SP3).
         let url_now = self.tabs.active().page.url.clone();
@@ -2519,6 +2630,10 @@ impl App {
                 Focus::Line(index) => return self.line_press(index),
                 Focus::Site => return self.toggle_site_panel(),
                 Focus::Panel(control) => return self.panel_press(control),
+                Focus::Blocked => return self.blocked_press(),
+                Focus::Question(QuestionStop::Answer(answer)) => {
+                    return self.answer_question(answer);
+                },
                 _ => {},
             },
             Command::ShowSiteInformation => return self.toggle_site_panel(),
@@ -2531,6 +2646,11 @@ impl App {
                 }
             },
             Command::Cancel => {
+                // Escape in the question closes it without an answer (rule PK6); with the
+                // keyboard in the page it is the page's, and the question stays.
+                if matches!(self.access_state().focus, Focus::Question(_)) {
+                    return self.close_question();
+                }
                 // Escape: from the list of what was blocked to the panel, and from the panel
                 // out of it, with the keyboard on the control it came from (section 9.1).
                 if self.site.is_open() {
@@ -2840,6 +2960,7 @@ impl App {
             self.site.set_off_sites(sites);
         }
         self.loaded.keep(profile);
+        self.apply_permission_settings();
         // The tabs of last time are kept only while the setting asks for them.
         if !settings_window::opens_last_tabs(profile, &self.context) {
             self.loaded.forget_tabs();
@@ -2871,6 +2992,11 @@ impl App {
     /// Opens the panel of the site button, with the keyboard on its heading (rule SK1), or closes
     /// it if it is open, with the keyboard back on the button (rule SK3).
     fn toggle_site_panel(&mut self) -> Task<Message> {
+        // While a question is open the site button takes the keyboard into it and does not open
+        // the panel (rules SP9 and PL6).
+        if self.access_state().question.is_some() {
+            return self.set_focus(Focus::Question(QuestionStop::Sentence));
+        }
         if self.site.is_open() {
             self.site.close_panel();
             return self.set_focus(Focus::Site);
@@ -2899,6 +3025,10 @@ impl App {
 
     /// A control of the panel was pressed, with the mouse, a key or an assistive tool.
     fn panel_press(&mut self, control: Control) -> Task<Message> {
+        // The rows of what the site may do belong to the answers that the window keeps.
+        if let Some(task) = self.permission_row_pressed(control) {
+            return task;
+        }
         let address = self.page_address();
         let pressed = self.site.press(control, &address);
         // Where the keyboard goes: into the list, to its "Back"; out of it, to "Show" (section
@@ -3114,6 +3244,9 @@ impl App {
                     // A click on the page takes the keyboard to the page, out of the address
                     // field if it was there.
                     moved = self.set_focus(Focus::Page);
+                    // And it is a click for the next request of a page (rule PG1); it closes the
+                    // question that is open unless that has only just appeared (rule PK9).
+                    moved = Task::batch([moved, self.page_clicked()]);
                 }
                 let button = match button {
                     mouse::Button::Left => Some(PageButton::Left),
@@ -3375,6 +3508,176 @@ impl App {
     }
 }
 
+/// What sites may do: the questions, the answers and what is remembered (`permission/`, issue
+/// #322; the rules are in `docs/design/ux/permission-prompts.md`).
+impl App {
+    /// Takes the settings of the profile that decide what sites may ask for and how long an
+    /// allowance that is not used lasts (section 16), and the answers that the profile holds.
+    /// What has gone unused for long enough is taken back at once (rule PU4).
+    fn apply_permission_settings(&mut self) {
+        let _taken = self.permissions.start(&self.loaded.profile, &self.context);
+        self.keep_permissions();
+    }
+
+    /// Writes the answers into the profile if they changed (rule PA8). "Allow this time" changes
+    /// nothing that is written.
+    fn keep_permissions(&mut self) {
+        self.permissions.keep(&mut self.loaded);
+    }
+
+    /// The panel of the site button, with the rows of what the site may do (section 8).
+    fn site_panel(&self) -> Option<crate::panel::Panel> {
+        let panel = self.site.panel(&self.page_address())?;
+        Some(
+            if self.tabs.active().content == Content::Web && self.ours().is_none() {
+                panel.with_permissions(&self.permissions.rows(), self.permissions.weeks())
+            } else {
+                panel
+            },
+        )
+    }
+
+    /// Whether the tab shows a page of the web that the engine drew: the only page that can ask.
+    fn shows_a_site(&self) -> bool {
+        self.tabs.active().content == Content::Web && self.ours().is_none()
+    }
+
+    /// Looks at the page and at what the engine asked, once for each round of the pump.
+    fn permissions_step(&mut self, asks: Vec<PermissionAsk>) {
+        let address = self
+            .tabs
+            .active()
+            .page
+            .url
+            .clone()
+            .filter(|url| self.shows_a_site() && url != "about:blank");
+        let new_document = std::mem::take(&mut self.new_document);
+        let step = self.held.step(
+            &mut self.permissions,
+            address.as_deref(),
+            new_document,
+            asks,
+        );
+        if let Some(had_question) = step.replaced {
+            self.question_gone(had_question);
+        }
+        // The question hangs where the panel does (rule PQ5), so the panel gives way.
+        if step
+            .outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, PermissionOutcome::Question(_)))
+        {
+            self.site.close_panel();
+        }
+        let _taken = self.permissions.new_day_maybe();
+        self.keep_permissions();
+    }
+
+    /// The question closed because its document was replaced (rule PQ9): what the page asked is
+    /// refused, nothing is remembered, and the person is told.
+    fn question_gone(&mut self, had_question: bool) {
+        if had_question {
+            self.tabs.active_mut().notice = Some(strings::permission::SAID_GONE.to_owned());
+            if matches!(self.focus, Focus::Question(_)) {
+                self.focus = Focus::Page;
+            }
+        }
+    }
+
+    /// A click on the page, as the pointer meets it (rules PG1 and PK9): it counts as a click
+    /// for the next request, and it closes the question, unless the question has only just
+    /// appeared. The click reaches the page either way.
+    fn page_clicked(&mut self) -> Task<Message> {
+        let Some(question) = self.permissions.question() else {
+            self.permissions.click_on_page();
+            return Task::none();
+        };
+        match self.permissions.click_elsewhere() {
+            Some(closed) => self.question_closed(&closed, None, question.said_closed()),
+            None => Task::none(),
+        }
+    }
+
+    /// One of the three answers was pressed, with the pointer, a key or an assistive tool.
+    fn answer_question(&mut self, answer: PermissionAnswer) -> Task<Message> {
+        let Some(question) = self.permissions.question() else {
+            return Task::none();
+        };
+        match self.permissions.press(answer) {
+            (AnswerPressed::Answered(given), Some(closed)) => {
+                self.question_closed(&closed, Some(given), question.said_after(given))
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// Escape in the question: it closes without an answer, and nothing is remembered (rules PA7
+    /// and PK6).
+    fn close_question(&mut self) -> Task<Message> {
+        let Some(question) = self.permissions.question() else {
+            return Task::none();
+        };
+        match self.permissions.dismiss() {
+            Some(closed) => self.question_closed(&closed, None, question.said_closed()),
+            None => Task::none(),
+        }
+    }
+
+    /// What the window does when a question is over: what the engine asked is answered, the
+    /// keyboard goes back to where it was (rule PK7), and the person is told what was done
+    /// (rule PS4).
+    fn question_closed(
+        &mut self,
+        closed: &PermissionClosed,
+        answer: Option<PermissionAnswer>,
+        said: String,
+    ) -> Task<Message> {
+        let allow = answer.is_some_and(PermissionAnswer::allows);
+        self.held.answered(&mut self.permissions, closed, allow);
+        self.tabs.active_mut().notice = Some(said);
+        self.keep_permissions();
+        if matches!(self.focus, Focus::Question(_)) {
+            let back = self.question_from;
+            return self.set_focus(back);
+        }
+        Task::none()
+    }
+
+    /// The label "Location blocked" was pressed: the panel opens, with the keyboard on the row
+    /// of that kind (section 11.1).
+    fn blocked_press(&mut self) -> Task<Message> {
+        let kind = self
+            .permissions
+            .blocked_kinds()
+            .and_then(|kinds| kinds.first().copied());
+        self.site.open_panel();
+        self.panel_closed_by_page = false;
+        match kind {
+            Some(kind) => self.set_focus(Focus::Panel(Control::Remove(kind))),
+            None => self.set_focus(Focus::Heading),
+        }
+    }
+
+    /// "Remove" and "Show the question" in the panel (rules PL3 and PL4).
+    fn permission_row_pressed(&mut self, control: Control) -> Option<Task<Message>> {
+        match control {
+            Control::Remove(kind) => {
+                self.permissions.remove(kind);
+                self.keep_permissions();
+                self.tabs.active_mut().notice = None;
+                Some(self.set_focus(Focus::Heading))
+            },
+            Control::Ask(kind) => {
+                self.permissions.show_question(kind)?;
+                self.site.close_panel();
+                self.question_from = Focus::Page;
+                Some(self.set_focus(Focus::Question(QuestionStop::Sentence)))
+            },
+            _ => None,
+        }
+    }
+}
+
 /// A button that sends a command, with the command's label and key in its tooltip. The container
 /// around it has the id that the accessibility tree finds the button's place by: Iced's button
 /// passes none of its own on. A click sends [`Message::Pressed`], which also takes the keyboard
@@ -3432,6 +3735,8 @@ fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Panel(_) |
         Focus::Stop(_) |
         Focus::Line(_) |
+        Focus::Blocked |
+        Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
     }
 }
