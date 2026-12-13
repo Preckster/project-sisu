@@ -46,9 +46,9 @@ fn serve(listener: TcpListener) {
 
 /// The page: it asks for notifications 800 milliseconds after it loads (`/auto`), or 300
 /// milliseconds after a press of the pointer on it (`/click`), then makes a notification whether
-/// it was allowed or not, and writes into its title what it was told: `asked:granted` or
-/// `asked:denied`, then `shown` when the engine says the notification was shown, or `error` when
-/// it says it could not be.
+/// it was allowed or not, and writes into its title what it was told: `asked:granted`,
+/// `asked:denied` or, with no click first, `asked:default`; then `shown` when the engine says the
+/// notification was shown, or `error` when it says it could not be.
 fn page(when: &str) -> String {
     format!(
         "<!doctype html><html><head><title>ready</title></head>\
@@ -217,7 +217,7 @@ impl Window {
         let (pressed, closed) = self.permissions.press(answer);
         if let (Pressed::Answered(given), Some(closed)) = (pressed, closed) {
             self.held
-                .answered(&mut self.permissions, &closed, given.allows());
+                .answered(&mut self.permissions, &closed, Some(given));
             self.permissions.keep(&mut self.loaded);
         }
         pressed
@@ -252,11 +252,12 @@ fn a_page_that_was_allowed_shows_a_notification_with_its_origin_and_one_that_was
     window.until("the first page", |w| w.engine.page().loads >= 1);
     window.wait(500);
 
-    // 1. A page with no click first is refused quietly (rule PG3). It makes a notification all
-    // the same and is told that it could not: nothing reaches the window.
+    // 1. A page with no click first is refused quietly (rule PG3), and is told "default", as for a
+    // request that nobody answered (rule PQ5). It makes a notification all the same and is told
+    // that it could not: nothing reaches the window.
     window.load(&auto);
     window.until("the page's refusal", |w| {
-        w.title().contains("asked:denied") && w.title().contains("error")
+        w.title().contains("asked:default") && w.title().contains("error")
     });
     window.wait(500);
     assert!(window.received.is_empty(), "{:?}", window.received);
