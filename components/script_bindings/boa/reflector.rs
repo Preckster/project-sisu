@@ -112,9 +112,10 @@ impl<T: AssociatedMemorySize> MutDomObject for Reflector<T> {
 /// and `PrototypeInitializer`.
 ///
 /// ```ignore
-/// script_bindings::bridge!(EventTarget: Node, Element, Document);
-/// script_bindings::bridge!(Node: Element, Document);
-/// script_bindings::bridge!(Element);
+/// // SAFETY: `Node`, `Element` and `Document` are the structs that start with `EventTarget`, and so on.
+/// script_bindings::bridge!(unsafe EventTarget: Node, Element, Document);
+/// script_bindings::bridge!(unsafe Node: Element, Document);
+/// script_bindings::bridge!(unsafe Element);
 /// ```
 ///
 /// The type is the struct. The ones that follow the colon are every struct that starts with it, at any depth:
@@ -123,14 +124,23 @@ impl<T: AssociatedMemorySize> MutDomObject for Reflector<T> {
 /// `docs/design/boa-swap/milestone-3.md`), with the ids of the descendants as a range; the macro is for
 /// structs that are written by hand (the tests), and is the model of the generated text.
 ///
+/// # Safety
+///
+/// The list after the colon must be exactly the structs that start with the type (the type itself is added),
+/// at any depth, and the type must start with its reflector or with a parent that does (`#[dom_struct]`
+/// asserts that). `js::dom::Dom::downcast` and `unwrap_dom` read an object as the type that `derives` says it
+/// is, so an id that is listed for a struct that does not start with the type, or a sibling, makes them read an
+/// object as a type it is not. This is why the call needs the `unsafe` keyword: `bridge!(unsafe Type: …)`. The
+/// binding generator writes the list from the interface hierarchy; this macro is for what is written by hand.
+///
 /// The ids are the variants of the generated `PrototypeList::ID`, as `u16`, which is what `js::dom` keeps in
 /// a reflector. A struct needs `#[dom_struct]` (or the same impls by hand) before this.
 #[macro_export]
 macro_rules! bridge {
-    ($ty:ty $(: $($derived:ty),+ $(,)?)?) => {
+    (unsafe $ty:ty $(: $($derived:ty),+ $(,)?)?) => {
         // SAFETY: `#[dom_struct]` made the struct `#[repr(C)]` with its reflector, or the parent that has
         // one, first, and asserted it; `derives` lists the ids of the struct and of the structs that
-        // start with it, which is what the macro's caller says it is.
+        // start with it, which the caller vouches for with the `unsafe` of the call (`# Safety` of the macro).
         #[allow(unsafe_code)]
         unsafe impl $crate::reflector::js_dom::DomObject for $ty {
             type ReflectorType = <$ty as $crate::reflector::DomObject>::ReflectorType;
