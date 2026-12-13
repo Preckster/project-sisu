@@ -18,7 +18,7 @@ use storage_traits::StorageThreads;
 
 use crate::gate::gate;
 use crate::record::ProcessRecord;
-use crate::{embedder, resource, storage};
+use crate::{Refused, embedder, resource, storage};
 
 /// What a content process is given, and what the first process keeps to know it by.
 pub struct Admitted {
@@ -151,5 +151,36 @@ pub fn admit_worker(
     AdmittedWorker {
         record,
         resource_threads,
+    }
+}
+
+/// **Check 10, the origin of a worker.** A shared worker's manager is started for an origin that
+/// the requesting process names, and the manager's record holds that origin's site. A process may
+/// ask for a manager only for an origin whose site it holds itself, or it would get a process
+/// that holds any site it names (and that runs a script that it chooses). This is the rule;
+/// [`may_start_worker`] is what the constellation calls.
+pub fn worker_origin(requester: &ProcessRecord, origin: &ImmutableOrigin) -> Result<(), Refused> {
+    if requester.holds_site_of_origin(origin) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        "ConnectSharedWorker",
+        format!(
+            "it asked for a shared worker of {}, an origin whose site it does not hold (it holds {:?})",
+            origin.ascii_serialization(),
+            requester.sites()
+        ),
+    ))
+}
+
+/// Whether the process that `requester` stands for may ask for a shared worker of `origin`. A
+/// refusal is kept, counted and logged on the requester's record, and nothing is admitted.
+pub fn may_start_worker(requester: &ProcessRecord, origin: &ImmutableOrigin) -> bool {
+    match worker_origin(requester, origin) {
+        Ok(()) => true,
+        Err(refused) => {
+            requester.refuse("constellation", refused.message, refused.reason);
+            false
+        },
     }
 }

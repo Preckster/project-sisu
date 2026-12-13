@@ -145,6 +145,9 @@ fn first_part(asks: &Asks) -> Vec<String> {
             UrlWithBlobClaim::for_url(url).expect("not a blob address"),
             Referrer::NoReferrer,
         );
+        // Made for its own origin, as a page's requests are: a request whose origin is its
+        // client's, and that names no client, is refused (check 7).
+        let request = request.origin(own().origin());
         let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
         core.send(CoreResourceMsg::Fetch(
             request,
@@ -186,6 +189,7 @@ fn first_part(asks: &Asks) -> Vec<String> {
             UrlWithBlobClaim::for_url(url).expect("not a blob address"),
             Referrer::NoReferrer,
         )
+        .origin(own().origin())
         .mode(RequestMode::Navigate);
         let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
         core.send(CoreResourceMsg::Fetch(
