@@ -7,13 +7,15 @@
 // Parts of this file are taken from Servo's components/fonts/platform/freetype/font.rs
 // (the Servo Project Developers), under the same licence.
 
-//! [`PlatformFont`] for Linux, read with Skrifa.
+//! [`PlatformFont`] for Linux, Android, FreeBSD and OpenHarmony, read with Skrifa.
 //!
-//! What FreeType's backend (`platform/freetype/font.rs`) returns is what this one has to return
-//! too, to the precision of the test in `preck/fonts-check`, because the default shaper asks the
-//! backend for the advance of every glyph and a different advance moves every line of text.
-//! Where FreeType's numbers come from its own arithmetic, this file repeats that arithmetic on
-//! the numbers Skrifa reads:
+//! This backend replaced Servo's FreeType backend (the file above, which step 6 of
+//! `docs/design/fonts-skrifa.md` removed), and what that returned is what this one
+//! returns too, to the precision that `preck/fonts-check` records (its table of the figures
+//! that FreeType gave for the repository's test fonts, taken before the FreeType backend was
+//! removed), because the default shaper asks the backend for the advance of every glyph and a
+//! different advance moves every line of text. Where FreeType's numbers came from its own
+//! arithmetic, this file repeats that arithmetic on the numbers Skrifa reads:
 //!
 //! * FreeType scales a font unit to 1/64 of a pixel with a 16.16 fixed-point factor
 //!   ([`div_fix`], [`mul_fix`]). Each coordinate is rounded once, to 1/64 of a pixel.
@@ -54,14 +56,17 @@ use style::Zero;
 use webrender_api::{FontHinting, FontInstanceFlags, FontInstancePlatformOptions};
 
 use crate::FontData;
-use crate::font::{FontMetrics, FractionalPixel, PlatformFontMethods};
+use crate::font::{FontMetrics, FontTableMethods, FractionalPixel, PlatformFontMethods};
 use crate::glyph::GlyphId;
 use crate::platform::skrifa::bitmap::{BitmapFont, LineMetrics, Selected};
 
-/// The hinting that WebRender is asked to use. It is the same as the FreeType backend's
-/// `FALLBACK_HINTING_STYLE` on Linux
-/// (`freetype_face.rs`); the test of `preck/fonts-check` fails if the two stop agreeing.
+/// The hinting that WebRender is asked to use: light, which is what most Linux distributions use
+/// by default. There is no system setting to read it from (Fontconfig's is not consulted). On
+/// Android and OpenHarmony, whose screens are dense, there is none.
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 const HINTING_STYLE: FontHinting = FontHinting::Light;
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+const HINTING_STYLE: FontHinting = FontHinting::None;
 
 /// FreeType's `FT_DivFix`: `a / b` as a 16.16 fixed-point number, rounded to nearest.
 pub(super) fn div_fix(a: i64, b: i64) -> i64 {
@@ -81,11 +86,24 @@ pub(super) fn mul_fix(a: i64, b: i64) -> i64 {
     if negative { -product } else { product }
 }
 
-/// A table of the font's file. The type is the FreeType backend's, which holds the font's bytes
-/// and a tag and is all a table needs to be. It has to be the same type because the trait
-/// [`PlatformFontMethods`] names the table type of the backend that is chosen, and the test of
-/// `preck/fonts-check` runs both backends in one program.
-pub use crate::platform::freetype::font::FontTable;
+/// A table of the font's file: the font's bytes and the tag of the table, which is read from
+/// the bytes when it is asked for. The trait [`PlatformFontMethods`] names the table type of the
+/// backend that is chosen.
+#[derive(Debug)]
+pub struct FontTable {
+    data: FontDataAndIndex,
+    tag: Tag,
+}
+
+impl FontTableMethods for FontTable {
+    fn buffer(&self) -> &[u8] {
+        let font_ref = self.data.font_ref().expect("Font checked before creating");
+        let table_data = font_ref
+            .table_data(self.tag)
+            .expect("Table existence checked before creating");
+        table_data.as_bytes()
+    }
+}
 
 pub struct PlatformFont {
     /// The font at its default location, shared with the rest of the engine through

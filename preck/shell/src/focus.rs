@@ -21,6 +21,19 @@
 use crate::access::{BUTTONS, State};
 use crate::commands::Command;
 use crate::panel::Control;
+use crate::permission::Answer;
+use crate::permission::question::next_answer;
+
+/// A place of the question that a site's request brings up (rules PK3 and PK4 of
+/// `docs/design/ux/permission-prompts.md`): its sentence, where the keyboard lands, and its three
+/// answers.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum QuestionStop {
+    /// The sentence. It is not a control: Enter and Space do nothing there, and it is not in the
+    /// round of Tab.
+    Sentence,
+    Answer(Answer),
+}
 
 /// The control that has the keyboard.
 ///
@@ -53,6 +66,14 @@ pub enum Focus {
     /// the address field and the page in the order of Tab (rule NK6 of
     /// `docs/design/ux/broken-site.md`). The line never takes the keyboard when it appears.
     Line(usize),
+    /// The label "Location blocked" beside the site button, after a blocked request that
+    /// followed a click (rule PA6 of `docs/design/ux/permission-prompts.md`): after the site
+    /// button and before the address field.
+    Blocked,
+    /// A place of the open question. The question does not take the keyboard when it opens (rule
+    /// PK1); F6 goes to it (rule PK2) and Tab goes round its three answers (rule PK4), and it is
+    /// not in the round of Tab otherwise.
+    Question(QuestionStop),
 }
 
 impl Focus {
@@ -75,7 +96,9 @@ impl Focus {
                     .filter(|command| state.enabled(*command))
                     .map(Focus::Button),
             )
-            .chain([Focus::Site, Focus::Address])
+            .chain([Focus::Site])
+            .chain(state.blocked.is_some().then_some(Focus::Blocked))
+            .chain([Focus::Address])
             .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
@@ -89,6 +112,17 @@ impl Focus {
     /// it, or else the nearest that can (a button that has just been disabled, a tab that has
     /// just been closed, a stop of a page that has been left).
     pub fn settled(self, state: &State) -> Focus {
+        // The question has no place in the round of Tab (rule PK4: the round is its answers),
+        // so it is looked at first: it holds the keyboard while it is open, and when it has gone
+        // (answered, closed, or its document replaced) the keyboard is in the page unless the
+        // window put it back where it was (rule PK7).
+        if let Focus::Question(_) = self {
+            return if state.question.is_some() {
+                self
+            } else {
+                Focus::Page
+            };
+        }
         let order = Focus::order(state);
         if order.contains(&self) {
             return self;
@@ -101,6 +135,10 @@ impl Focus {
                 .copied()
                 .unwrap_or(Focus::Address),
             Focus::Button(_) | Focus::Site | Focus::Address | Focus::Stop(_) => Focus::Address,
+            // The label that stood beside the site button has gone: the keyboard is on the
+            // button, which is where it can go next.
+            Focus::Blocked => Focus::Site,
+            Focus::Question(_) => Focus::Page,
             // The line has gone (it was closed, or the tab shows another document): the keyboard
             // is in the page (rule NK5), where a button that is gone cannot keep it.
             Focus::Line(_) => Focus::Page,
@@ -126,6 +164,15 @@ impl Focus {
     }
 
     fn step(self, state: &State, by: isize) -> Focus {
+        // In the question Tab goes round its three answers, and from the sentence, which is not
+        // in the round, to the first (Tab) or the last (Shift+Tab) (rule PK4).
+        if let Focus::Question(stop) = self.settled(state) {
+            let from = match stop {
+                QuestionStop::Sentence => None,
+                QuestionStop::Answer(answer) => Some(answer),
+            };
+            return Focus::Question(QuestionStop::Answer(next_answer(from, by < 0)));
+        }
         let order = Focus::order(state);
         let here = match self.settled(state) {
             // The page of a window's own page, with no stop of it chosen, stands at the address
@@ -184,6 +231,12 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::NextControl => Some(here.next(state)),
         Command::PreviousControl => Some(here.previous(state)),
         Command::SwitchPane => Some(match here {
+            // With a question open, F6 goes page, question, toolbar, page (rule PK2): from the
+            // question to the toolbar, and from the page to the question's sentence.
+            Focus::Question(_) => Focus::Address,
+            Focus::Page | Focus::Stop(_) if state.question.is_some() => {
+                Focus::Question(QuestionStop::Sentence)
+            },
             // With a line shown, F6 goes toolbar, line, page (rule NK6).
             Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address
                 if state.line.is_some() =>
@@ -733,5 +786,121 @@ mod tests {
         state.focus = Focus::Line(0);
         key(&mut state, press(false, Key::F6));
         assert_eq!(state.focus, Focus::Stop(0));
+    }
+
+    /// The window with a question open for the location, and the keyboard in the page.
+    fn with_question() -> State {
+        State {
+            question: Some(crate::permission::Question::new(
+                &[crate::permission::Kind::Location],
+                "example.org",
+                false,
+                None,
+            )),
+            ..state()
+        }
+    }
+
+    fn at(stop: QuestionStop) -> Focus {
+        Focus::Question(stop)
+    }
+
+    #[test]
+    fn the_question_does_not_take_the_keyboard_and_is_not_in_the_round_of_tab() {
+        // Rules PK1 and PK4: the keyboard stays where it was, and Tab from the address field goes
+        // to the page, not into the question.
+        let mut state = with_question();
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+        assert!(
+            !Focus::order(&state)
+                .iter()
+                .any(|focus| matches!(focus, Focus::Question(_)))
+        );
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn f6_goes_from_the_page_to_the_question_then_to_the_toolbar_then_to_the_page() {
+        // Rule PK2 and the runs 3 and 9 of section 11.3.
+        let mut state = with_question();
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, at(QuestionStop::Sentence));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+        // And from any control of the toolbar the page is next, as always.
+        state.focus = Focus::Button(Command::Reload);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn tab_goes_round_the_three_answers_from_the_sentence_and_does_not_leave() {
+        // Rule PK4 and the runs 4, 5, 6 and 7 of section 11.3.
+        let mut state = with_question();
+        state.focus = at(QuestionStop::Sentence);
+        let mut visited = Vec::new();
+        for _ in 0..4 {
+            key(&mut state, press(false, Key::Tab));
+            visited.push(state.focus);
+        }
+        assert_eq!(
+            visited,
+            [
+                at(QuestionStop::Answer(Answer::Block)),
+                at(QuestionStop::Answer(Answer::Once)),
+                at(QuestionStop::Answer(Answer::Always)),
+                at(QuestionStop::Answer(Answer::Block)),
+            ]
+        );
+        // Backwards from the sentence is the last answer, and from the first it is the last.
+        state.focus = at(QuestionStop::Sentence);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, at(QuestionStop::Answer(Answer::Always)));
+        state.focus = at(QuestionStop::Answer(Answer::Block));
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, at(QuestionStop::Answer(Answer::Always)));
+    }
+
+    #[test]
+    fn a_question_that_has_gone_gives_the_keyboard_to_the_page() {
+        // Rule PK7 puts it back where it was; the window does that when it closes the question,
+        // and this is for a question that went with its document.
+        let mut state = with_question();
+        state.focus = at(QuestionStop::Answer(Answer::Once));
+        assert_eq!(state.focus.settled(&state), state.focus);
+        state.question = None;
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+    }
+
+    /// Rule PA6: the label after a blocked request stands after the site button and before the
+    /// address field, so that Shift+Tab from the address field takes two presses to the button.
+    #[test]
+    fn the_label_after_a_blocked_request_stands_between_the_site_button_and_the_address_field() {
+        let mut state = State {
+            blocked: Some("Location blocked".to_owned()),
+            ..state()
+        };
+        let order = Focus::order(&state);
+        let site = order
+            .iter()
+            .position(|focus| *focus == Focus::Site)
+            .expect("the site button");
+        assert_eq!(order[site + 1], Focus::Blocked);
+        assert_eq!(order[site + 2], Focus::Address);
+        state.focus = Focus::Address;
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Blocked);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Site);
+        // The label goes: the keyboard is on the button.
+        state.focus = Focus::Blocked;
+        state.blocked = None;
+        assert_eq!(state.focus.settled(&state), Focus::Site);
+        // Without the label the order is as it was.
+        assert!(!Focus::order(&state).contains(&Focus::Blocked));
     }
 }

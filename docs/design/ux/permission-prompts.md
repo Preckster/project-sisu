@@ -128,7 +128,7 @@ For the camera and the microphone asked for together, after an earlier allowance
   +----------------------------------------------------------+
 ```
 
-The three drawings are made by a small model of the rules from the strings of [section 13](#13-every-word), so the words here are the words there. The model was run on 10 December 2026 with Node 22.23.3; it and its output are in [permission-prompts/model](permission-prompts/model/README.md). It is a throwaway: its tables become unit tests ([section 14.1](#141-pt1-the-tables-of-this-document-as-unit-tests)), and it goes when they exist. The number 4 in the second drawing is made up.
+The three drawings are made by a small model of the rules from the strings of [section 13](#13-every-word), so the words here are the words there. The model was run on 10 December 2026 with Node 22.23.3. It was a throwaway: its tables are now unit tests ([section 14.1](#141-pt1-the-tables-of-this-document-as-unit-tests); `preck/shell/src/permission/tests.rs`), and it was deleted with issue #322. The number 4 in the second drawing is made up.
 
 ### 3.2 The rules
 
@@ -909,7 +909,7 @@ None has been filed.
 13. **History:** whether "forget this site" in history also forgets the answers for its hosts. This document's answers are the person's records, like history; forgetting a site should forget both.
 14. **For #72, the accessibility layer:** a panel that opens without taking focus and is announced as an alert (PS1), which its trial did not try; focus on a sentence (PK3).
 15. **For #82, palette and sizes:** the mark and the labels in the script that checks contrast.
-16. **Delete the model** in `docs/design/ux/permission-prompts/model/` when the unit tests of section 14.1 exist.
+16. ~~**Delete the model** in `docs/design/ux/permission-prompts/model/` when the unit tests of section 14.1 exist.~~ Done in issue #322.
 
 ## 19. Assumptions and limits
 

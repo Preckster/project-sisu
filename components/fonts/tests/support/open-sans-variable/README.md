@@ -7,8 +7,8 @@
 # Open Sans (variable), subset
 
 `OpenSans-VF-subset.ttf` is a variable font for the font tests. It is used by
-`preck/fonts-check/tests/freetype_vs_skrifa_backend.rs`, which compares what the FreeType and
-Skrifa font backends report at several weights and widths.
+`preck/fonts-check/tests/freetype_figures.rs`, which holds the Skrifa backend to what FreeType
+returned at several weights and widths (the figures were recorded before FreeType was removed).
 
 - **Font:** Open Sans, `OpenSans[wdth,wght].ttf`, by the Open Sans Project Authors
   (<https://github.com/googlefonts/opensans>), as distributed in

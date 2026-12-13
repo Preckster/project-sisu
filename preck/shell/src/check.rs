@@ -299,6 +299,8 @@ fn describe(focus: Focus) -> String {
         Focus::Page => "the page".to_owned(),
         Focus::Stop(_) => "a stop of the window's own page".to_owned(),
         Focus::Line(_) => "a button of the line under the toolbar".to_owned(),
+        Focus::Blocked => "the label beside the site button".to_owned(),
+        Focus::Question(_) => "the question of a site".to_owned(),
     }
 }
 

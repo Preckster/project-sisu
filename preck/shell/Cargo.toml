@@ -100,7 +100,6 @@ servo = { workspace = true, optional = true, features = [
     "harfrust",
     "js_jit",
     "multiprocess",
-    "skrifa_backend",
     "testbinding",
 ] }
 tempfile = { workspace = true }
@@ -148,4 +147,11 @@ required-features = ["window"]
 # own page for the failure, and a `mailto:` address that a page's link leads to is refused.
 [[test]]
 name = "failure_pages"
+required-features = ["window"]
+
+# The page test of permission questions (issue #322): a page asks for notifications with no click
+# and is refused; after a click the question comes, and each of the three answers is kept as it
+# should be, also after the window is started again from the same profile folder.
+[[test]]
+name = "permission_page"
 required-features = ["window"]

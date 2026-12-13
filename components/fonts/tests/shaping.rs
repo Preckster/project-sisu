@@ -21,13 +21,13 @@
 //!   clusters are turned into that form by `expected_character_counts` and compared. A changed
 //!   cluster changes those counts, and so fails the test.
 //! * **Advances**, loosely: the total advance of each text, against the golden total scaled to
-//!   the point size. Advances come from the platform font (hinted by FreeType on Linux), so
+//!   the point size. Advances come from the platform font, so
 //!   they are not exact; the loose check catches a scaling that is wrong by a factor or a shift
 //!   in the 16.16 fixed-point conversion.
 //!
 //! The fonts are made with `Font::new` from their bytes and an `ArrayBuffer` identifier, as a
 //! web font is. That needs no `FontContext` and no system font service, and no local font
-//! identifier, which can be made from a path on FreeType platforms only. So the test runs on
+//! identifier, which is made differently on each platform. So the test runs on
 //! Linux and on Windows alike.
 
 use std::path::{Path, PathBuf};
@@ -536,7 +536,7 @@ fn differences(font: &TestFont, case: &Case, golden: &[GoldenGlyph]) -> Vec<Stri
         ));
     }
 
-    // Advances: loosely. Platform fonts round (FreeType hints), so allow half a pixel for each
+    // Advances: loosely. Platform fonts may round (hinting), so allow half a pixel for each
     // glyph and a pixel in all; a scaling error is out by a factor, far above this.
     let golden_units: f64 = golden.iter().map(|glyph| f64::from(glyph.x_advance)).sum();
     let pixels_per_unit = f64::from(font.size_in_px) / f64::from(font.units_per_em);

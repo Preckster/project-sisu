@@ -72,7 +72,7 @@ The trial does not cover speed, the 589 real interfaces or the binding generator
 | Component | Today | Replacement | Feasibility |
 | --- | --- | --- | --- |
 | Text shaping | HarfBuzz (C++). Servo's default build has shaped with HarfRust since 21 November 2026; HarfBuzz has been out of the tree since issue #70 (11 December 2026) | HarfRust, not rustybuzz, which is archived ([plan](docs/design/shaping-harfrust.md)) | Done: HarfRust is the only shaper; what is left is to take its new releases at the monthly merge |
-| Fonts | FreeType (C) | Skrifa | Realistic |
+| Fonts | FreeType (C). Fonts are read and drawn with Skrifa; FreeType has been out of the tree since issue #108 (12 December 2026) | Skrifa ([plan](docs/design/fonts-skrifa.md)) | Done: what is left is to take its new releases at the monthly merge |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Plausible; much work to match WebGL exactly |
 | Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Partial |
 | JavaScript and Wasm | SpiderMonkey (C++) | Boa and Wasmtime | The largest job in the project |

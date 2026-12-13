@@ -626,6 +626,44 @@ jobs:
             'dump'
           )
 
+          # The question that a site's request brings up (docs/design/ux/permission-prompts.md,
+          # issue #322): a page of a small server on the loopback address, and a profile whose file
+          # says that an allowance for notifications was taken back. The panel of the site button
+          # then has the row "taken back after 8 weeks without use" with the button "Show the
+          # question", which opens the question with no page asking and no click, as a screen
+          # reader's user opens it (rule PL4). The question is a window named by its label, with
+          # its alert, its sentence (which has the keyboard) and its three answers, compared with
+          # the file; "Block" is then pressed through UI Automation, and the status says what
+          # was done.
+          $questionProfile = Join-Path $env:RUNNER_TEMP 'uia-question-profile'
+          New-Item -ItemType Directory -Force -Path $questionProfile | Out-Null
+          Set-Content -Path (Join-Path $questionProfile 'settings.json') -Encoding utf8 -Value '{"form":1,"mode":"user-friendly","lists":{"taken back":[{"host":"127.0.0.1:8731","what":"Show notifications","day":"2026-12-01"}]}}'
+          $pages = Join-Path $PWD 'preck\shell\tests\pages'
+          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8731', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            Read-Window 'question' @('--profile', $questionProfile, 'http://127.0.0.1:8731/question.html') @(
+              'expect', 'Button', 'Site information',
+              'expect', 'Edit', 'Address',
+              'sleep', '3000',
+              'focus', 'Site information', 'expect-focused', 'Button', 'Site information',
+              'expand', 'Site information', 'sleep', '1500',
+              'expect', 'Button', 'Show the question: Show notifications',
+              'invoke', 'Show the question: Show notifications', 'sleep', '1500',
+              'expect', 'Window', 'Show notifications?',
+              'expect', 'Button', 'Block',
+              'expect', 'Button', 'Allow this time',
+              'expect', 'Button', 'Always allow',
+              'expect-focused', 'Group', '127.0.0.1:8731 wants to show you notifications.',
+              'check-tree', 'preck\shell\uia-expected-question-tree.txt',
+              'invoke', 'Block', 'sleep', '1500',
+              'expect', 'Text', 'Blocked for 127.0.0.1:8731: Show notifications.',
+              'dump'
+            )
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+
           $left = @(Get-Process -Name preck-shell, servoshell -ErrorAction SilentlyContinue)
           if ($left.Count -gt 0) {
             $left | Stop-Process -Force

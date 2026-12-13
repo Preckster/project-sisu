@@ -6,13 +6,14 @@
 
 //! What Skrifa says about a font, in pixels at a size.
 //!
-//! Each method answers one question that the FreeType backend of `servo-fonts` answers today
+//! Each method answers one question that the font backend of `servo-fonts` answers
 //! (`glyph_index`, `glyph_h_advance`, `typographic_bounds`, `metrics`), from the font's tables,
 //! with no hinting. The units are the backend's: pixels, with the y axis pointing up, and a
 //! glyph's identifier is its index in the font.
 //!
-//! This is not the replacement backend. It is what the replacement has to agree with, written
-//! so that the test can say by how much the two differ today.
+//! This is not the backend. It is what the backend has to agree with, written so that the
+//! test can say by how much the two differ (the backend takes its numbers from the same
+//! tables and scales them as FreeType did).
 
 use std::sync::Arc;
 

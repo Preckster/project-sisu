@@ -4,32 +4,36 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Sets what the FreeType backend of `servo-fonts` says about a font beside what the Skrifa
+//! Sets what the FreeType backend of `servo-fonts` said about a font beside what the Skrifa
 //! backend says about the same bytes, for the fonts that the repository carries for its tests.
 //!
-//! This is the test of step 1 of `docs/design/fonts-skrifa.md`: the limits are cut from those of
-//! `freetype_vs_skrifa.rs`, which sets FreeType beside Skrifa's own figures, to the precision of
-//! the numbers themselves. A backend that stays within them returns what FreeType returns, so
-//! no line of text changes width and no layout moves.
+//! The FreeType backend was removed in step 6 of `docs/design/fonts-skrifa.md` (issue #108).
+//! Its figures were recorded first, in `freetype-figures.tsv` beside this file (FreeType
+//! 2.13.2, from `freetype-sys` 0.23.0; the columns are listed at its top), so that this test
+//! goes on holding the Skrifa backend to what FreeType returned, to the precision of the
+//! numbers themselves: a backend that stays within the limits returns what FreeType returned,
+//! and no line of text changes width and no layout moves. The limits are those that the test
+//! had while both backends existed. (A change on purpose is a change of the file with its
+//! reason: the file records history and is not regenerated.)
 //!
-//! The second test does the same for a variable font, at several places in its design space
-//! (issue #103). The two backends take their variations from different places (FreeType sets
-//! design coordinates on its face, the Skrifa backend builds an instance of its font), so they
-//! could disagree about where a weight or a width puts a glyph; the test shows they do not.
+//! * Five faces of DejaVu at six sizes (steps 1 and 5 of the plan).
+//! * A variable font, at several places in its design space (issue #103). The two backends took
+//!   their variations from different places (FreeType set design coordinates on its face, the
+//!   Skrifa backend builds an instance of its font), so they could disagree about where a weight
+//!   or a width puts a glyph; the test shows they do not.
+//! * The fonts of bitmaps in `components/fonts/tests/support/bitmap-strikes` (step 2, issue
+//!   #104): colour emoji, whose size FreeType did not scale but picked from the strikes of the
+//!   font. Some of them have several strikes whose numbers differ, so that a backend that picks
+//!   another strike than FreeType returned other advances.
 //!
-//! The last three tests set the same limits for the fonts of bitmaps in
-//! `components/fonts/tests/support/bitmap-strikes` (step 2 of the plan, issue #104): colour
-//! emoji, whose size FreeType does not scale but picks from the strikes of the font. Some of
-//! them have several strikes whose numbers differ, so that a backend that picks another strike
-//! than FreeType returns other advances.
-//!
-//! Only on Linux, where both backends exist. `cargo test -p preck-fonts-check -- --nocapture`
-//! prints the table of the largest differences.
+//! Only on Linux, where the figures were taken and the test fonts are read from files.
+//! `cargo test -p preck-fonts-check -- --nocapture` prints the table of the largest differences.
 
 #![cfg(target_os = "linux")]
 
+use std::collections::HashMap;
+
 use app_units::Au;
-use fonts::platform::freetype::font::PlatformFont as FreeType;
 use fonts::platform::skrifa::font::PlatformFont as Skrifa;
 use fonts::{FontData, FontIdentifier, PlatformFontMethods};
 use preck_fonts_check::reader::Reader;
@@ -49,7 +53,15 @@ const VARIABLE_FONT: &str = concat!(
     "/../../components/fonts/tests/support/open-sans-variable/OpenSans-VF-subset.ttf"
 );
 
-/// The places in the design space of [`VARIABLE_FONT`] that are compared, each as the values of
+const BITMAP_FONT_DIRECTORY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../components/fonts/tests/support/bitmap-strikes"
+);
+
+/// What FreeType said, recorded.
+const FIGURES: &str = include_str!("freetype-figures.tsv");
+
+/// The places in the design space of [`VARIABLE_FONT`] that were recorded, each as the values of
 /// `wght` and `wdth`, or `None` for an axis left at its default. They are the minimum, the
 /// default and the maximum of each axis, the corners where both axes move, and two places
 /// between the default and an end (where `avar` bends the axis and the outlines are
@@ -65,66 +77,6 @@ const SETTINGS: &[(&str, Option<f32>, Option<f32>)] = &[
     ("wght 650, wdth 85", Some(650.0), Some(85.0)),
     ("wght 350.5, wdth 92.25", Some(350.5), Some(92.25)),
 ];
-
-/// The sizes the variable font is compared at: fewer than for the five faces, to keep the table
-/// short. They cover small text, a size that is not whole, and large text.
-const VARIABLE_SIZES: &[f64] = &[12.5, 16.0, 48.0, 100.0];
-
-const FONTS: &[&str] = &[
-    "DejaVuSans.ttf",
-    "DejaVuSans-Bold.ttf",
-    "DejaVuSans-Oblique.ttf",
-    "DejaVuSerif.ttf",
-    "DejaVuSansMono.ttf",
-];
-
-/// Sizes in pixels. All are whole multiples of 1/60 of a pixel, which is what `Au` can hold.
-const SIZES: &[f64] = &[10.0, 12.5, 16.0, 24.0, 48.0, 100.0];
-
-const BITMAP_FONT_DIRECTORY: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../components/fonts/tests/support/bitmap-strikes"
-);
-
-/// The fonts of bitmaps, and the characters looked up in each: the characters that the font
-/// has, a space (which no strike has an image for), one that the font has no glyph for.
-const BITMAP_FONTS: &[(&str, &[char])] = &[
-    // A subset of Noto Color Emoji: `CBDT`, one strike of 109 pixels.
-    (
-        "NotoColorEmoji-subset.ttf",
-        &[' ', '\u{2764}', '\u{1F44D}', '\u{1F600}', '\u{1F4A9}'],
-    ),
-    // `CBDT`, four strikes: 16, 24, 40 and 96 pixels. C is in the range of a strike's index
-    // and has no image.
-    ("preck-bitmap-cbdt.ttf", &[' ', 'A', 'B', 'C', 'D', 'Z']),
-    // `sbix` with outlines, four strikes in the order 64, 20, 128, 32 pixels.
-    ("preck-bitmap-sbix.ttf", &[' ', 'A', 'B', 'C', 'D', 'Z']),
-];
-
-/// Sizes for the fonts of bitmaps: below, at and between the strikes, and above the largest.
-/// All are whole multiples of 1/60 of a pixel.
-const BITMAP_SIZES: &[f64] = &[
-    8.0, 10.0, 12.5, 16.0, 20.0, 24.0, 25.0, 30.0, 32.0, 40.0, 50.0, 64.0, 70.0, 96.0, 100.0,
-    109.0, 128.0, 200.0,
-];
-
-/// The characters looked up: printable ASCII, Latin-1, Greek, Cyrillic, one that DejaVu has not
-/// (a CJK ideograph), and a private use character that no font has.
-fn characters() -> Vec<char> {
-    let ranges = [
-        0x20..=0x7E,
-        0xA0..=0xFF,
-        0x391..=0x3C9,
-        0x410..=0x44F,
-        0x6C34..=0x6C34,
-        0xE000..=0xE000,
-    ];
-    ranges
-        .into_iter()
-        .flatten()
-        .filter_map(char::from_u32)
-        .collect()
-}
 
 /// What the Skrifa backend may differ by. Each is the largest difference measured, written down
 /// so that a change that makes it larger is seen.
@@ -159,7 +111,7 @@ mod limits {
 
     /// A side of a glyph's ink box in a variable font away from its default, in pixels, at the
     /// largest size tested (100 px). Where a font is moved off its default the two backends
-    /// place the outline's points with different arithmetic, which has not been traced to a
+    /// placed the outline's points with different arithmetic, which has not been traced to a
     /// line of either, and the boxes differ by a few 1/64 of a pixel: 0.0006 em, or 1.3 units
     /// of this font's 2048. Measured: 2/64 at the ends of the axes, 4/64 between them. A
     /// variation that one backend ignored moves a box by whole pixels, so this still catches it.
@@ -167,6 +119,149 @@ mod limits {
 
     /// A font-wide measurement, in pixels. They pass through `Au`, which holds 1/60 of a pixel.
     pub const METRICS: f64 = 1.0 / 60.0;
+}
+
+/// What FreeType said about one character.
+#[derive(Clone, Copy, Debug)]
+enum Said {
+    /// It had no glyph for the character.
+    NoGlyph,
+    /// It had a glyph and no advance for it.
+    NoAdvance(u32),
+    Glyph {
+        glyph: u32,
+        advance: f64,
+        advance_bold: f64,
+        /// x, y, width and height of the ink box, in pixels.
+        bounds: [f32; 4],
+    },
+}
+
+/// The measurements of a font that FreeType gave, in the order of `PlatformFont::metrics`.
+struct Metrics {
+    em_size: Au,
+    ascent: Au,
+    descent: Au,
+    leading: Au,
+    line_height: Au,
+    max_advance: Au,
+    average_advance: Au,
+    space_advance: Au,
+    x_height: Au,
+    underline_size: Au,
+    underline_offset: Au,
+    strikeout_size: Au,
+    strikeout_offset: Au,
+    zero_advance: Option<Au>,
+    ic_advance: Option<Au>,
+}
+
+/// One font at one size, as FreeType said it.
+struct Recorded {
+    kind: String,
+    name: String,
+    size: f64,
+    characters: Vec<(char, Said)>,
+    metrics: Metrics,
+}
+
+impl Recorded {
+    /// The width of a line of text in pixels, from the advances that were recorded.
+    fn text_width(&self, text: &str) -> f64 {
+        text.chars()
+            .filter_map(|character| {
+                self.characters
+                    .iter()
+                    .find(|(recorded, _)| *recorded == character)
+            })
+            .filter_map(|(_, said)| match said {
+                Said::Glyph { advance, .. } => Some(*advance),
+                _ => None,
+            })
+            .sum()
+    }
+}
+
+fn parse_recorded() -> Vec<Recorded> {
+    let au = |text: &str| Au::new(text.parse().expect("an integer of Au"));
+    let optional = |text: &str| (text != "-").then(|| au(text));
+    let mut recorded: Vec<Recorded> = Vec::new();
+    for line in FIGURES
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields[0] {
+            "S" => recorded.push(Recorded {
+                kind: fields[1].to_owned(),
+                name: fields[2].to_owned(),
+                size: fields[3].parse().expect("a size"),
+                characters: Vec::new(),
+                metrics: Metrics {
+                    em_size: Au::new(0),
+                    ascent: Au::new(0),
+                    descent: Au::new(0),
+                    leading: Au::new(0),
+                    line_height: Au::new(0),
+                    max_advance: Au::new(0),
+                    average_advance: Au::new(0),
+                    space_advance: Au::new(0),
+                    x_height: Au::new(0),
+                    underline_size: Au::new(0),
+                    underline_offset: Au::new(0),
+                    strikeout_size: Au::new(0),
+                    strikeout_offset: Au::new(0),
+                    zero_advance: None,
+                    ic_advance: None,
+                },
+            }),
+            code @ ("N" | "A" | "G") => {
+                let character = char::from_u32(u32::from_str_radix(fields[1], 16).unwrap())
+                    .expect("a character");
+                let said = match code {
+                    "N" => Said::NoGlyph,
+                    "A" => Said::NoAdvance(fields[2].parse().unwrap()),
+                    _ => Said::Glyph {
+                        glyph: fields[2].parse().unwrap(),
+                        advance: fields[3].parse().unwrap(),
+                        advance_bold: fields[4].parse().unwrap(),
+                        bounds: [
+                            fields[5].parse().unwrap(),
+                            fields[6].parse().unwrap(),
+                            fields[7].parse().unwrap(),
+                            fields[8].parse().unwrap(),
+                        ],
+                    },
+                };
+                recorded
+                    .last_mut()
+                    .unwrap()
+                    .characters
+                    .push((character, said));
+            },
+            "M" => {
+                recorded.last_mut().unwrap().metrics = Metrics {
+                    em_size: au(fields[1]),
+                    ascent: au(fields[2]),
+                    descent: au(fields[3]),
+                    leading: au(fields[4]),
+                    line_height: au(fields[5]),
+                    max_advance: au(fields[6]),
+                    average_advance: au(fields[7]),
+                    space_advance: au(fields[8]),
+                    x_height: au(fields[9]),
+                    underline_size: au(fields[10]),
+                    underline_offset: au(fields[11]),
+                    strikeout_size: au(fields[12]),
+                    strikeout_offset: au(fields[13]),
+                    zero_advance: optional(fields[14]),
+                    ic_advance: optional(fields[15]),
+                };
+            },
+            other => panic!("freetype-figures.tsv: a line that starts with {other:?}"),
+        }
+    }
+    recorded
 }
 
 #[derive(Default)]
@@ -207,84 +302,109 @@ struct Row {
     glyphs: usize,
 }
 
-/// Reads the font with a backend, then moves it to the place in its design space that
+/// Reads the font with the backend, then moves it to the place in its design space that
 /// `variations` name (the way `Font::new` does), if there are any.
-fn load<Backend: PlatformFontMethods>(
-    bytes: &[u8],
-    size: f64,
-    variations: &[Variation],
-) -> Backend {
-    let font = Backend::new_from_data(
+fn load(bytes: &[u8], size: f64, variations: &[Variation]) -> Skrifa {
+    let font = Skrifa::new_from_data(
         FontIdentifier::ArrayBuffer(Uuid::new_v4()),
         &FontData::from_vec(bytes.to_vec()),
         Some(Au::from_f64_px(size)),
     )
-    .expect("a backend reads the test font");
+    .expect("the backend reads the test font");
     if variations.is_empty() {
         font
     } else {
         font.copy_with_variations(variations)
-            .expect("a backend applies the variations")
+            .expect("the backend applies the variations")
     }
 }
 
-fn compare(directory: &str, file: &str, characters: &[char], size: f64, outlines: bool) -> Row {
-    let bytes = std::fs::read(format!("{directory}/{file}")).expect("a test font");
-    compare_bytes(file, &bytes, characters, size, &[], outlines)
+fn variations(wght: Option<f32>, wdth: Option<f32>) -> Vec<Variation> {
+    [(b"wght", wght), (b"wdth", wdth)]
+        .into_iter()
+        .filter_map(|(tag, value)| {
+            value.map(|value| Variation {
+                tag: Tag::new(tag),
+                value,
+            })
+        })
+        .collect()
 }
 
-fn compare_bytes(
-    file: &str,
-    bytes: &[u8],
-    characters: &[char],
-    size: f64,
-    variations: &[Variation],
-    outlines: bool,
-) -> Row {
+/// The bytes of the font that a recorded block names, and the variations it was read with.
+fn font_of(recorded: &Recorded) -> (Vec<u8>, Vec<Variation>) {
+    let (path, variations) = match recorded.kind.as_str() {
+        "dejavu" => (format!("{FONT_DIRECTORY}/{}", recorded.name), Vec::new()),
+        "variable" => {
+            let &(_, wght, wdth) = SETTINGS
+                .iter()
+                .find(|(name, ..)| *name == recorded.name)
+                .expect("a recorded setting");
+            (VARIABLE_FONT.to_owned(), self::variations(wght, wdth))
+        },
+        "bitmap" => (
+            format!("{BITMAP_FONT_DIRECTORY}/{}", recorded.name),
+            Vec::new(),
+        ),
+        other => panic!("freetype-figures.tsv: a kind of font, {other:?}"),
+    };
+    (std::fs::read(path).expect("a test font"), variations)
+}
+
+fn compare(recorded: &Recorded, outlines: bool) -> Row {
+    let (bytes, variations) = font_of(recorded);
+    let size = recorded.size;
     // What the font itself says, with no rounding and no variations, for the check that the
     // backend's advance is the font's.
     let reader = (outlines && variations.is_empty())
-        .then(|| Reader::new(bytes.to_vec(), 0).expect("Skrifa reads the test font"));
-    let (freetype, skrifa) = (
-        load::<FreeType>(bytes, size, variations),
-        load::<Skrifa>(bytes, size, variations),
-    );
-    let (freetype_bold, skrifa_bold) = (
-        load::<FreeType>(bytes, size, variations)
-            .copy_with_synthetic_bold()
-            .unwrap(),
-        load::<Skrifa>(bytes, size, variations)
-            .copy_with_synthetic_bold()
-            .unwrap(),
-    );
+        .then(|| Reader::new(bytes.clone(), 0).expect("Skrifa reads the test font"));
+    let skrifa = load(&bytes, size, &variations);
+    let skrifa_bold = load(&bytes, size, &variations)
+        .copy_with_synthetic_bold()
+        .unwrap();
 
     let mut row = Row::default();
-    for &character in characters {
-        let (from_freetype, from_skrifa) = (
-            freetype.glyph_index(character),
-            skrifa.glyph_index(character),
-        );
-        if from_freetype != from_skrifa {
+    for &(character, said) in &recorded.characters {
+        let from_skrifa = skrifa.glyph_index(character);
+        let (glyph, ft, ft_bold, from_freetype) = match said {
+            Said::NoGlyph => {
+                if from_skrifa.is_some() {
+                    row.index_mismatches += 1;
+                    println!(
+                        "{}: U+{:04X} has no glyph in FreeType and {from_skrifa:?} in Skrifa",
+                        recorded.name, character as u32
+                    );
+                }
+                continue;
+            },
+            Said::NoAdvance(glyph) => {
+                if from_skrifa != Some(glyph) {
+                    row.index_mismatches += 1;
+                }
+                continue;
+            },
+            Said::Glyph {
+                glyph,
+                advance,
+                advance_bold,
+                bounds,
+            } => (glyph, advance, advance_bold, bounds),
+        };
+        if from_skrifa != Some(glyph) {
             row.index_mismatches += 1;
             println!(
-                "{file}: U+{:04X} is glyph {from_freetype:?} in FreeType and {from_skrifa:?} in Skrifa",
-                character as u32
+                "{}: U+{:04X} is glyph {glyph} in FreeType and {from_skrifa:?} in Skrifa",
+                recorded.name, character as u32
             );
             continue;
         }
-        let Some(glyph) = from_freetype else {
-            continue;
-        };
         row.glyphs += 1;
         let at = || format!("U+{:04X}", character as u32);
 
-        let advances = (
-            freetype.glyph_h_advance(glyph),
+        let (Some(sk), Some(sk_bold)) = (
             skrifa.glyph_h_advance(glyph),
-            freetype_bold.glyph_h_advance(glyph),
             skrifa_bold.glyph_h_advance(glyph),
-        );
-        let (Some(ft), Some(sk), Some(ft_bold), Some(sk_bold)) = advances else {
+        ) else {
             row.advance.see(f64::INFINITY, at);
             row.advance_bold.see(f64::INFINITY, at);
             continue;
@@ -311,15 +431,12 @@ fn compare_bytes(
             row.advance_bold.see((ft_bold - sk_bold).abs(), at);
         }
 
-        let (from_freetype, from_skrifa) = (
-            freetype.typographic_bounds(glyph),
-            skrifa.typographic_bounds(glyph),
-        );
+        let from_skrifa = skrifa.typographic_bounds(glyph);
         for (name, ft, sk) in [
-            ("x", from_freetype.origin.x, from_skrifa.origin.x),
-            ("y", from_freetype.origin.y, from_skrifa.origin.y),
-            ("width", from_freetype.size.width, from_skrifa.size.width),
-            ("height", from_freetype.size.height, from_skrifa.size.height),
+            ("x", from_freetype[0], from_skrifa.origin.x),
+            ("y", from_freetype[1], from_skrifa.origin.y),
+            ("width", from_freetype[2], from_skrifa.size.width),
+            ("height", from_freetype[3], from_skrifa.size.height),
         ] {
             row.bounds.see((ft - sk).abs() as f64, || {
                 format!("U+{:04X} {name}", character as u32)
@@ -327,7 +444,7 @@ fn compare_bytes(
         }
     }
 
-    let (from_freetype, from_skrifa) = (freetype.metrics(), skrifa.metrics());
+    let (from_freetype, from_skrifa) = (&recorded.metrics, skrifa.metrics());
     let mut see = |name: &str, freetype: Au, skrifa: Au| {
         let advance_based = outlines &&
             matches!(
@@ -478,11 +595,16 @@ impl Extra {
     }
 }
 
-/// Sets the two backends beside each other for each font at each size, prints the table, and
+/// Sets the backend beside the recorded figures of each font at each size, prints the table, and
 /// fails if any figure is further apart than its limit. Returns the number of glyphs compared
 /// (so that a test of a font that found none can say so). `outlines` is false for the fonts of
-/// bitmaps, whose advances are the strikes' and never rounded.
-fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64], outlines: bool) -> usize {
+/// bitmaps, whose advances are the strikes' and never rounded. `bounds_limit` is the limit for
+/// a side of an ink box.
+fn check(kind: &str, outlines: bool, bounds_limit: f64) -> usize {
+    let recorded = parse_recorded();
+    let blocks: Vec<&Recorded> = recorded.iter().filter(|block| block.kind == kind).collect();
+    assert!(!blocks.is_empty(), "no figures of kind {kind:?} recorded");
+
     let mut compared = 0;
     let mut extra = Extra::default();
     let mut worst_advance = Worst::default();
@@ -491,29 +613,28 @@ fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64], outlines: 
     let mut worst_metrics = Worst::default();
     let mut mismatches = 0;
     println!(
-        "{:<22} {:>5} {:>6} {:>9} {:>9} {:>9} {:>9}",
+        "{:<24} {:>5} {:>6} {:>9} {:>9} {:>9} {:>9}",
         "font", "px", "glyphs", "advance", "bold", "bounds", "metrics"
     );
-    for (file, characters) in fonts {
-        for &size in sizes {
-            let row = compare(directory, file, characters, size, outlines);
-            compared += row.glyphs;
-            println!(
-                "{file:<22} {size:>5} {:>6} {:>9.4} {:>9.4} {:>9.4} {:>9.4}",
-                row.glyphs,
-                row.advance.value,
-                row.advance_bold.value,
-                row.bounds.value,
-                row.metrics.value
-            );
-            mismatches += row.index_mismatches;
-            let label = |at: &str| format!("{file} at {size} px, {at}");
-            extra.see(&row, &label);
-            worst_advance.see(row.advance.value, || label(&row.advance.at));
-            worst_advance_bold.see(row.advance_bold.value, || label(&row.advance_bold.at));
-            worst_bounds.see(row.bounds.value, || label(&row.bounds.at));
-            worst_metrics.see(row.metrics.value, || label(&row.metrics.at));
-        }
+    for block in blocks {
+        let row = compare(block, outlines);
+        let (file, size) = (&block.name, block.size);
+        compared += row.glyphs;
+        println!(
+            "{file:<24} {size:>5} {:>6} {:>9.4} {:>9.4} {:>9.4} {:>9.4}",
+            row.glyphs,
+            row.advance.value,
+            row.advance_bold.value,
+            row.bounds.value,
+            row.metrics.value
+        );
+        mismatches += row.index_mismatches;
+        let label = |at: &str| format!("{file} at {size} px, {at}");
+        extra.see(&row, &label);
+        worst_advance.see(row.advance.value, || label(&row.advance.at));
+        worst_advance_bold.see(row.advance_bold.value, || label(&row.advance_bold.at));
+        worst_bounds.see(row.bounds.value, || label(&row.bounds.at));
+        worst_metrics.see(row.metrics.value, || label(&row.metrics.at));
     }
     println!(
         "\nlargest difference in an advance: {:.4} px ({})",
@@ -546,7 +667,7 @@ fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64], outlines: 
         worst_advance_bold.at
     );
     assert!(
-        worst_bounds.value <= limits::BOUNDS,
+        worst_bounds.value <= bounds_limit,
         "ink boxes differ by {} px at {}",
         worst_bounds.value,
         worst_bounds.at
@@ -558,137 +679,42 @@ fn check(directory: &str, fonts: &[(&str, Vec<char>)], sizes: &[f64], outlines: 
         worst_metrics.at
     );
     if outlines {
-        extra.print_and_assert(true);
+        // The variable font's glyphs are not read by `Reader` (it has no variations), so the
+        // check against the font's own figure is left to the test of the five faces.
+        extra.print_and_assert(kind == "dejavu");
     }
     compared
 }
 
 #[test]
-fn freetype_and_the_skrifa_backend_agree_on_the_test_fonts() {
-    let fonts: Vec<_> = FONTS.iter().map(|file| (*file, characters())).collect();
-    check(FONT_DIRECTORY, &fonts, SIZES, true);
-}
-
-fn variations(wght: Option<f32>, wdth: Option<f32>) -> Vec<Variation> {
-    [(b"wght", wght), (b"wdth", wdth)]
-        .into_iter()
-        .filter_map(|(tag, value)| {
-            value.map(|value| Variation {
-                tag: Tag::new(tag),
-                value,
-            })
-        })
-        .collect()
-}
-
-/// The width of a line of text in pixels, from the advances the backend gives.
-fn text_width<Backend: PlatformFontMethods>(font: &Backend, text: &str) -> f64 {
-    text.chars()
-        .filter_map(|character| font.glyph_index(character))
-        .map(|glyph| font.glyph_h_advance(glyph).expect("an advance"))
-        .sum()
+fn the_skrifa_backend_agrees_with_freetype_on_the_test_fonts() {
+    let compared = check("dejavu", true, limits::BOUNDS);
+    // Without this, a table that had lost its rows would be agreed with.
+    assert!(compared > 3400, "only {compared} glyphs compared");
 }
 
 #[test]
-fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings() {
+fn the_skrifa_backend_agrees_with_freetype_on_a_variable_font_at_several_settings() {
     const TEXT: &str = "Hamburgefonstiv 0123456789";
-    let bytes = std::fs::read(VARIABLE_FONT).expect("the variable test font");
+    check("variable", true, limits::VARIABLE_BOUNDS);
 
-    let mut extra = Extra::default();
-    let mut worst_advance = Worst::default();
-    let mut worst_advance_bold = Worst::default();
-    let mut worst_bounds = Worst::default();
-    let mut worst_metrics = Worst::default();
-    let mut mismatches = 0;
-    println!(
-        "{:<24} {:>5} {:>6} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
-        "setting", "px", "glyphs", "advance", "bold", "bounds", "metrics", "FreeType", "Skrifa"
-    );
-    // The width of `TEXT` at 100 px for each setting, in FreeType and in Skrifa.
-    let mut widths = Vec::new();
-    for &(name, wght, wdth) in SETTINGS {
-        let variations = variations(wght, wdth);
-        for &size in VARIABLE_SIZES {
-            let row = compare_bytes(name, &bytes, &characters(), size, &variations, true);
-            let (freetype, skrifa) = (
-                text_width(&load::<FreeType>(&bytes, size, &variations), TEXT),
-                text_width(&load::<Skrifa>(&bytes, size, &variations), TEXT),
-            );
-            println!(
-                "{name:<24} {size:>5} {:>6} {:>9.4} {:>9.4} {:>9.4} {:>9.4} {freetype:>9.2} {skrifa:>9.2}",
-                row.glyphs,
-                row.advance.value,
-                row.advance_bold.value,
-                row.bounds.value,
-                row.metrics.value
-            );
-            if size == 100.0 {
-                widths.push((name, freetype, skrifa));
-            }
-            mismatches += row.index_mismatches;
-            let label = |at: &str| format!("{name} at {size} px, {at}");
-            extra.see(&row, &label);
-            worst_advance.see(row.advance.value, || label(&row.advance.at));
-            worst_advance_bold.see(row.advance_bold.value, || label(&row.advance_bold.at));
-            worst_bounds.see(row.bounds.value, || label(&row.bounds.at));
-            worst_metrics.see(row.metrics.value, || label(&row.metrics.at));
-        }
-    }
-    println!(
-        "\nlargest difference in an advance: {:.4} px ({})",
-        worst_advance.value, worst_advance.at
-    );
-    println!(
-        "the same with synthetic bold: {:.4} px ({})",
-        worst_advance_bold.value, worst_advance_bold.at
-    );
-    println!(
-        "largest difference in a side of an ink box: {:.4} px ({})",
-        worst_bounds.value, worst_bounds.at
-    );
-    println!(
-        "largest difference in a font-wide measurement: {:.4} px ({})",
-        worst_metrics.value, worst_metrics.at
-    );
-
-    assert_eq!(mismatches, limits::GLYPH_INDEX_MISMATCHES);
-    assert!(
-        worst_advance.value <= limits::ADVANCE,
-        "advances differ by {} px at {}",
-        worst_advance.value,
-        worst_advance.at
-    );
-    assert!(
-        worst_advance_bold.value <= limits::ADVANCE,
-        "advances with synthetic bold differ by {} px at {}",
-        worst_advance_bold.value,
-        worst_advance_bold.at
-    );
-    assert!(
-        worst_bounds.value <= limits::VARIABLE_BOUNDS,
-        "ink boxes differ by {} px at {}",
-        worst_bounds.value,
-        worst_bounds.at
-    );
-    assert!(
-        worst_metrics.value <= limits::METRICS,
-        "font measurements differ by {} px at {}",
-        worst_metrics.value,
-        worst_metrics.at
-    );
-    // The variable font's glyphs are not read by `Reader` (it has no variations), so the
-    // check against the font's own figure is left to the test of the five faces.
-    extra.print_and_assert(false);
-
-    // The variations must do something, in both backends, or agreeing would prove nothing: a
-    // heavier face is wider and a narrower one is narrower than the default, whichever backend
-    // reads it.
+    // The variations must do something, or agreeing would prove nothing: a heavier face is wider
+    // and a narrower one is narrower than the default, in what FreeType said and in what the
+    // backend says. The width of `TEXT` at 100 px for each setting.
+    let recorded = parse_recorded();
     let width = |name: &str| {
-        let (_, freetype, skrifa) = widths
+        let block = recorded
             .iter()
-            .find(|(setting, ..)| *setting == name)
-            .expect("a setting");
-        (*freetype, *skrifa)
+            .find(|block| block.kind == "variable" && block.name == name && block.size == 100.0)
+            .expect("a setting at 100 px");
+        let (bytes, variations) = font_of(block);
+        let font = load(&bytes, 100.0, &variations);
+        let skrifa: f64 = TEXT
+            .chars()
+            .filter_map(|character| font.glyph_index(character))
+            .map(|glyph| font.glyph_h_advance(glyph).expect("an advance"))
+            .sum();
+        (block.text_width(TEXT), skrifa)
     };
     let default = width("defaults");
     for (heavier, lighter) in [
@@ -714,50 +740,42 @@ fn freetype_and_the_skrifa_backend_agree_on_a_variable_font_at_several_settings(
     );
 }
 
-/// Step 2 of the plan: fonts of bitmaps, which FreeType does not scale. Both backends must
-/// pick the same strike for each size, scale the same way, and measure the same, for a font of
-/// `CBDT` with one strike (the real Noto Color Emoji), a font of `CBDT` with four, and a font
-/// of `sbix`.
+/// Step 2 of the plan: fonts of bitmaps, which FreeType did not scale. The backend must pick the
+/// same strike for each size, scale the same way, and measure the same, for a font of `CBDT`
+/// with one strike (the real Noto Color Emoji), a font of `CBDT` with four, and a font of `sbix`.
 #[test]
-fn freetype_and_the_skrifa_backend_agree_on_fonts_of_bitmaps() {
-    let fonts: Vec<_> = BITMAP_FONTS
-        .iter()
-        .map(|(file, characters)| (*file, characters.to_vec()))
-        .collect();
-    let compared = check(BITMAP_FONT_DIRECTORY, &fonts, BITMAP_SIZES, false);
-    // Without this, two backends that both found nothing would agree.
-    assert!(
-        compared >= 3 * BITMAP_SIZES.len() * 3,
-        "only {compared} glyphs compared"
-    );
+fn the_skrifa_backend_agrees_with_freetype_on_fonts_of_bitmaps() {
+    let compared = check("bitmap", false, limits::BOUNDS);
+    // Without this, a table with nothing in it would be agreed with.
+    assert!(compared >= 3 * 18 * 3, "only {compared} glyphs compared");
 }
 
-/// The advance of a character of a font at a size, in one backend.
-fn advance_of<Backend: PlatformFontMethods>(file: &str, size: f64, character: char) -> f64 {
+/// The advance of a character of a font at a size in the backend.
+fn advance_of(file: &str, size: f64, character: char) -> f64 {
     let bytes = std::fs::read(format!("{BITMAP_FONT_DIRECTORY}/{file}")).expect("a test font");
-    let font = load::<Backend>(&bytes, size, &[]);
+    let font = load(&bytes, size, &[]);
     let glyph = font
         .glyph_index(character)
         .expect("a glyph for the character");
     font.glyph_h_advance(glyph).expect("an advance")
 }
 
-/// Which strike each backend picks, written down from the fonts' own tables rather than from
+/// Which strike the backend picks, written down from the fonts' own tables rather than from
 /// FreeType's answer: each row says what a glyph's advance is in the strike that the size
 /// should pick (a whole number of pixels of that strike), and the size of that strike. The
 /// advance returned has to be that one scaled by the size asked for over the size of the
 /// strike. So a backend that picks another strike, or does not scale, fails here, and does not
-/// only differ from FreeType.
+/// only differ from what FreeType said.
 ///
 /// The advances of `preck-bitmap-cbdt.ttf` in its strikes of 16, 24, 40 and 96 pixels are,
 /// for B, 14, 23, 36 and 87; for A, 10, 15, 24 and 59. Those of `preck-bitmap-sbix.ttf` in
 /// its strikes of 64, 20, 128 and 32 are, for A, 38, 12, 76 and 19; for B, 57, 18, 115 and 28.
-/// The strikes of the second are not in ascending order, and FreeType's choice depends on the
-/// order: for 70 pixels it picks 32 and not 128, the next larger strike. It meets 64 first,
-/// which is smaller, then 20 (no better), then 128, which replaces 64 as the next larger, and
-/// then 32, which is nearer to 70 (38 away) than 128 is (58 away), and replaces it.
+/// The strikes of the second are not in ascending order, and FreeType's choice depended on the
+/// order: for 70 pixels it picked 32 and not 128, the next larger strike. It met 64 first,
+/// which is smaller, then 20 (no better), then 128, which replaced 64 as the next larger, and
+/// then 32, which is nearer to 70 (38 away) than 128 is (58 away), and replaced it.
 #[test]
-fn both_backends_pick_the_strike_that_freetype_picks() {
+fn the_backend_picks_the_strike_that_freetype_picked() {
     // (font, size asked for, character, advance in the strike, size of the strike)
     const PICKS: &[(&str, f64, char, f64, f64)] = &[
         // Below the smallest strike, and at it.
@@ -781,35 +799,30 @@ fn both_backends_pick_the_strike_that_freetype_picks() {
     for &(file, size, character, advance, strike) in PICKS {
         let expected = advance * (size / strike);
         assert_eq!(
-            advance_of::<FreeType>(file, size, character),
+            advance_of(file, size, character),
             expected,
-            "FreeType: {file}, {character:?} at {size} px, in the strike of {strike} px"
-        );
-        assert_eq!(
-            advance_of::<Skrifa>(file, size, character),
-            expected,
-            "Skrifa: {file}, {character:?} at {size} px, in the strike of {strike} px"
+            "{file}, {character:?} at {size} px, in the strike of {strike} px"
         );
     }
 }
 
 /// A colour font of bitmaps is treated as scalable for its measurements: the em is the size
-/// asked for, not the size of the strike, in both backends.
+/// asked for, not the size of the strike.
 #[test]
 fn the_em_of_a_font_of_bitmaps_is_the_size_asked_for() {
-    for (file, _) in BITMAP_FONTS {
+    let files: HashMap<String, ()> = parse_recorded()
+        .into_iter()
+        .filter(|block| block.kind == "bitmap")
+        .map(|block| (block.name, ()))
+        .collect();
+    assert_eq!(files.len(), 3, "three fonts of bitmaps are recorded");
+    for file in files.keys() {
         let bytes = std::fs::read(format!("{BITMAP_FONT_DIRECTORY}/{file}")).expect("a test font");
         for size in [10.0, 20.0, 50.0, 200.0] {
-            let expected = Au::from_f64_px(size);
             assert_eq!(
-                load::<FreeType>(&bytes, size, &[]).metrics().em_size,
-                expected,
-                "FreeType: {file} at {size} px"
-            );
-            assert_eq!(
-                load::<Skrifa>(&bytes, size, &[]).metrics().em_size,
-                expected,
-                "Skrifa: {file} at {size} px"
+                load(&bytes, size, &[]).metrics().em_size,
+                Au::from_f64_px(size),
+                "{file} at {size} px"
             );
         }
     }
