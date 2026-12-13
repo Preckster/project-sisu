@@ -82,8 +82,7 @@ use crate::tab_row::{Drag, Row as TabRow};
 use crate::watch::watched;
 use crate::{
     appearance, check_tabs, licences, look, notice_view, notification_view, question_view,
-    report_view, settings_view,
-    site_view, start_view, strings, tab_view,
+    report_view, settings_view, site_view, start_view, strings, tab_view,
 };
 
 mod tabs;
