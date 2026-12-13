@@ -38,8 +38,6 @@ thread_local!(pub(super) static LIVE_DOM_REFERENCES: LiveDOMReferences =
 );
 
 use crate::root::DomRoot;
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 use crate::trace::trace_reflector;
 use crate::{DomObject, Reflector};
 
@@ -136,8 +134,6 @@ pub struct LiveDOMReferences {
     reflectable_table: RefCell<FxHashMap<*const libc::c_void, Weak<TrustedReference>>>,
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 /// Trace all the references that are in Trusted and liive.
 /// # Safety
 /// tracer must point to a valid, non-null JS tracer.
@@ -209,5 +205,3 @@ unsafe impl<T: DomObject> crate::JSTraceable for Trusted<T> {
         // Do nothing
     });
 }
-
-js::impl_finalize!([<T: DomObject>] [] Trusted<T>);

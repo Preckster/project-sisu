@@ -89,8 +89,8 @@ required-features = ["generator-tests"]
 # (docs/design/boa-swap/milestone-3.md, issue 5). With both on, `preck-js` offers SpiderMonkey only,
 # and so does `build.rs`.
 default = ["spidermonkey"]
-spidermonkey = ["preck-js/spidermonkey"]
-boa = ["preck-js/boa"]
+spidermonkey = ["preck-js/spidermonkey", "malloc_size_of/spidermonkey"]
+boa = ["preck-js/boa", "malloc_size_of/boa"]
 # A build of the crate for the tests of generated glue (docs/design/boa-swap/milestone-3.md, issue 7): `build.rs`
 # reads the small set of WebIDL files of `codegen/tests/webidls/` and `tests/webidls/`, with `tests/Bindings.conf`,
 # and not the 589 files of `webidls/`. With it off, nothing changes. Its tests are in `tests/generator_tests/`.

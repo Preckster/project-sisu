@@ -105,5 +105,3 @@ unsafe impl<T: WeakReferenceable> JSTraceable for WeakRef<T> {
         // Do nothing.
     });
 }
-
-js::impl_finalize!([<T: WeakReferenceable>] [] WeakRef<T>);

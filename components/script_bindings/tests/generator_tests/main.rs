@@ -27,10 +27,9 @@ mod harness;
 
 // The test `DomTypes`: DOM structs written with `#[dom_struct]`, the traits that `DomTypes` asks of them, and the
 // generated `DomTypeHolder` over them. Under SpiderMonkey only for now. What it needs on Boa that the crate does
-// not have yet (found by taking the `cfg`s below away, which gives 117 errors on Boa):
+// not have yet (found by taking the `cfg`s below away, which gives 117 errors on Boa; issue 6 has done its part
+// of them, the memory files and what `#[dom_struct]` writes):
 //
-// - issue 6 (the memory files): `Reflector::get_jsobject`, `init_reflector` and
-//   `init_reflector_without_associated_memory`, which a `#[dom_struct]` needs;
 // - issue 9: the concrete `Wrap` of each interface (`X_Binding::Wrap`), which the generated
 //   `ConcreteBindings/*Binding.rs` import;
 // - issue 19: `js::typedarray`, which the test methods of buffer sources use;
@@ -39,35 +38,40 @@ mod harness;
 // So the issue that removes this marker is issue 21, the last of them (the rule of the markers of issue 5: a
 // marker's issue is never earlier than the issue of any left-out item that it needs). The marker is the one that
 // `docs/design/boa-swap/measure/stub_count.py` counts, and that issue removes it with the `cfg`s below it.
-// not yet ported: issue 21
-#[cfg(feature = "spidermonkey")]
+//
+// What `#[dom_struct]` and `#[derive(JSTraceable)]` write names `JSTraceable` and `MallocSizeOf` of these
+// two crates, on both engines, so they are in scope on both.
 #[macro_use]
 extern crate jstraceable_derive;
-#[cfg(feature = "spidermonkey")]
 #[macro_use]
 extern crate malloc_size_of_derive;
 
+// not yet ported: issue 21
 #[cfg(feature = "spidermonkey")]
 mod dom;
 #[cfg(feature = "spidermonkey")]
 mod helpers;
 #[cfg(feature = "spidermonkey")]
 mod methods;
+// The memory files on Boa (issue 6): the handles, the cells, the reflector and what `#[dom_struct]` writes, with
+// DOM structs of their own, which need no `DomTypes`.
+#[cfg(not(feature = "spidermonkey"))]
+mod memory;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.
 #[cfg(feature = "spidermonkey")]
 pub(crate) use dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
 use harness::with_page;
-#[cfg(feature = "spidermonkey")]
 pub(crate) use js::gc::Traceable as JSTraceable;
 #[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::DomTypes;
 use script_bindings::codegen::PrototypeList::ID;
-#[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::inheritance::HasParent;
-#[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
+// What the derive of `JSTraceable` reports a field to, on Boa: `script`'s `lib.rs` has it at its root as well.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) use script_bindings::trace::CustomTraceable;
 
 /// The harness: the crate has been built with the set (the interfaces that the crate's own code names are in the
 /// generated list of prototypes), a runtime starts, a global exists in the page's world, the interface objects of

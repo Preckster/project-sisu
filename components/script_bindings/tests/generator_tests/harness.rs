@@ -222,6 +222,14 @@ impl Page<'_> {
         self.cx
     }
 
+    /// Runs `f` with the page's realm entered, which is what the functions of `js::dom` that read the
+    /// current world (`set_world_prototype`, `wrap`, `reflect_in_realm`) ask for.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn in_the_realm<R>(&mut self, f: impl FnOnce(&mut AutoRealm<'_>) -> R) -> R {
+        let mut realm = AutoRealm::new_from_handle(&mut *self.cx, self.global);
+        f(&mut realm)
+    }
+
     /// The global object that the page's script runs in.
     pub fn global(&self) -> HandleObject<'_> {
         self.global

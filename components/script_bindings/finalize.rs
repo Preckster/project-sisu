@@ -9,20 +9,13 @@ use std::ptr;
 use std::rc::Rc;
 
 use js::jsapi::JSObject;
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 use js::rust::GCMethods;
 
 use crate::DomObject;
 use crate::codegen::PrototypeList::PROTO_OR_IFACE_LENGTH;
-use crate::utils::ProtoOrIfaceArray;
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
-use crate::utils::get_proto_or_iface_array;
+use crate::utils::{ProtoOrIfaceArray, get_proto_or_iface_array};
 use crate::weakref::WeakReferenceable;
 
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
 /// Drop the resources held by reserved slots of a global object
 unsafe fn do_finalize_global(obj: *mut JSObject) {
     unsafe {
@@ -37,8 +30,6 @@ unsafe fn do_finalize_global(obj: *mut JSObject) {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 /// # Safety
 /// `this` must point to a valid, non-null instance of T.
 pub(crate) unsafe fn finalize_common<T: DomObject>(this: *const T) {
@@ -50,8 +41,6 @@ pub(crate) unsafe fn finalize_common<T: DomObject>(this: *const T) {
     debug!("{} finalize: {:p}", type_name::<T>(), this);
 }
 
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
 /// # Safety
 /// `obj` must point to a valid, non-null JS object.
 /// `this` must point to a valid, non-null instance of T.
@@ -62,8 +51,6 @@ pub(crate) unsafe fn finalize_global<T: DomObject>(obj: *mut JSObject, this: *co
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 /// # Safety
 /// `this` must point to a Rced valid, non-null instance of T.
 pub(crate) unsafe fn finalize_weak_referenceable<T: WeakReferenceable>(this: *const T) {

@@ -17,9 +17,10 @@ use std::ffi::CStr;
 use super::context::JSContext;
 use super::error::throw_type_error;
 use super::gc::{HandleValue, Heap, MutableHandleValue};
+use super::jsapi::JSObject;
 use super::jsval::{
-    BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, StringValue, UInt32Value,
-    UndefinedValue,
+    BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, ObjectOrNullValue, StringValue,
+    UInt32Value, UndefinedValue,
 };
 use super::object::string_to_raw;
 use super::value::{from_jsval, set_pending};
@@ -292,6 +293,17 @@ impl ToJSValConvertible for JSVal {
     #[inline]
     fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {
         rval.set(*self);
+    }
+}
+
+/// An object, or `null`: `mozjs`'s `impl ToJSValConvertible for *mut JSObject` (`js::conversions`). It is what
+/// `#[dom_struct]` writes for every DOM struct, through `Reflector::get_jsobject()`, whose handle derefs to
+/// the pointer. `mozjs` also wraps the object for the realm that `cx` is in, which one world's wrapper needs
+/// no more than a realm's own object does (`js::dom::wrap` is the way to another world's wrapper).
+impl ToJSValConvertible for *mut JSObject {
+    #[inline]
+    fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {
+        rval.set(ObjectOrNullValue(*self));
     }
 }
 

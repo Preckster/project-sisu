@@ -224,6 +224,13 @@ pub unsafe fn shut_down_thread(context: Option<Context>) -> Teardown {
 pub mod testing {
     use super::{Teardown, set_test_mode, shut_down_thread};
 
+    /// Runs a full collection on the calling thread, for a test that looks at what it frees (with
+    /// [`live_objects`](crate::boa::dom::live_objects)). It is `boa_gc::force_collect`, for the crates that
+    /// test `js::dom` and have no dependency on Boa's collector of their own.
+    pub fn collect() {
+        boa_gc::force_collect();
+    }
+
     /// Runs `test` on a thread of its own, so that it has a collector, a count and a table of
     /// `Trusted` of its own, in the test mode, and shuts the thread down when it returns. The
     /// thread must have no DOM object when it starts, and none when `test` is over: a count

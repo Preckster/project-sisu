@@ -194,7 +194,8 @@ impl FromJSValConvertible for ByteString {
     }
 }
 
-// not yet ported: issue 9
+// On Boa this conversion is `js::dom`'s (`preck/js/src/boa/dom/conversions.rs`): the types and
+// the trait are both foreign.
 #[cfg(feature = "spidermonkey")]
 impl<T> ToJSValConvertible for Reflector<T> {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
@@ -205,7 +206,7 @@ impl<T> ToJSValConvertible for Reflector<T> {
     }
 }
 
-// not yet ported: issue 9
+// As above.
 #[cfg(feature = "spidermonkey")]
 impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
     type Config = ();
@@ -222,7 +223,7 @@ impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
     }
 }
 
-// not yet ported: issue 9
+// As above.
 #[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ToJSValConvertible for DomRoot<T> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
@@ -230,7 +231,7 @@ impl<T: DomObject> ToJSValConvertible for DomRoot<T> {
     }
 }
 
-// not yet ported: issue 9
+// As above.
 #[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ToJSValConvertible for Dom<T> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
@@ -733,11 +734,11 @@ where
     }
 }
 
-// What the generator's output for Boa names of this file's conversions: the types that the shared text
-// converts (strings, and the handles of DOM objects). Their conversions need the string and object functions of
-// the engine, which the stand-in does not have yet (the SpiderMonkey ones, above, are not ported: issue 9 for
-// strings, issue 15 for the handles that a union holds), so on Boa each is the signature and a stub. The
+// What the generator's output for Boa names of this file's conversions: the strings that the shared text
+// converts. Their conversions need the string functions of the engine, which the stand-in does not have yet
+// (the SpiderMonkey ones, above, are not ported: issue 9), so on Boa each is the signature and a stub. The
 // signature is the one that the trait asks for, which is what lets the unions that hold these types compile.
+// (The conversions of the handles of DOM objects are `js::dom`'s: the types are not this crate's.)
 #[cfg(not(feature = "spidermonkey"))]
 mod stubs {
     use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
@@ -783,36 +784,6 @@ mod stubs {
             _option: (),
         ) -> Result<ConversionResult<ByteString>, ()> {
             js::boa_stub!("ByteString from a JavaScript value", "issue 9")
-        }
-    }
-
-    impl<T> ToJSValConvertible for Reflector<T> {
-        fn to_jsval(&self, _cx: &mut JSContext, _rval: MutableHandleValue) {
-            js::boa_stub!("a Reflector to a JavaScript value", "issue 9")
-        }
-    }
-
-    impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
-        type Config = ();
-
-        fn from_jsval(
-            _cx: &mut JSContext,
-            _value: HandleValue,
-            _option: (),
-        ) -> Result<ConversionResult<DomRoot<T>>, ()> {
-            js::boa_stub!("a DOM object from a JavaScript value", "issue 9")
-        }
-    }
-
-    impl<T: DomObject> ToJSValConvertible for DomRoot<T> {
-        fn to_jsval(&self, _cx: &mut JSContext, _rval: MutableHandleValue) {
-            js::boa_stub!("a DOM object to a JavaScript value", "issue 9")
-        }
-    }
-
-    impl<T: DomObject> ToJSValConvertible for Dom<T> {
-        fn to_jsval(&self, _cx: &mut JSContext, _rval: MutableHandleValue) {
-            js::boa_stub!("a DOM object to a JavaScript value", "issue 9")
         }
     }
 }

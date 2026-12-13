@@ -61,6 +61,10 @@ use style::properties::ComputedValues;
 use style::values::generics::length::GenericLengthPercentageOrAuto;
 pub use stylo_malloc_size_of::MallocSizeOfOps;
 
+// The impls for the types of `js::dom`, which are the model's types on Boa (see the file).
+#[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+mod boa;
+
 /// Trait for measuring the "deep" heap usage of a data structure. This is the
 /// most commonly-used of the traits.
 pub trait MallocSizeOf {
