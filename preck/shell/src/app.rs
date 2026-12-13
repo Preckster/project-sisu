@@ -48,7 +48,6 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
-use crate::licences;
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, Pressed as NoticePressed};
 use crate::page_tree::{PageFacts, Reader};
@@ -72,7 +71,8 @@ use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tabs};
 use crate::watch::watched;
 use crate::{
-    appearance, look, notice_view, report_view, settings_view, site_view, start_view, strings,
+    appearance, licences, look, notice_view, report_view, settings_view, site_view, start_view,
+    strings,
 };
 
 /// How long the self-check may take before it counts as failed.
@@ -2611,7 +2611,9 @@ impl App {
             match licences::Shown::write() {
                 Ok(shown) => self.licences = Some(shown),
                 Err(error) => {
-                    eprintln!("preck-shell: the licences could not be written for the window: {error}");
+                    eprintln!(
+                        "preck-shell: the licences could not be written for the window: {error}"
+                    );
                     self.tabs.active_mut().notice =
                         Some(strings::settings::LICENCES_NOT_OPENED.to_owned());
                     return;
