@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use app_units::Au;
 use embedder_traits::{
-    EditingAction, EditingDirection, EditingMotion, EmbedderMsg, ModifySelection,
+    ClipboardReader, EditingAction, EditingDirection, EditingMotion, EmbedderMsg, ModifySelection,
     ScriptToEmbedderChan,
 };
 use js::context::JSContext;
@@ -53,7 +53,11 @@ impl ClipboardProvider for EmbedderClipboardProvider {
     fn get_text(&mut self) -> Result<String, String> {
         let (callback, rx) = GenericCallback::new_blocking().unwrap();
         self.embedder_sender
-            .send(EmbedderMsg::GetClipboardText(self.webview_id, callback))
+            .send(EmbedderMsg::GetClipboardText(
+                self.webview_id,
+                ClipboardReader::Person,
+                callback,
+            ))
             .unwrap();
         rx.recv().unwrap()
     }

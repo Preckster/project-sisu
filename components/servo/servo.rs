@@ -611,11 +611,11 @@ impl ServoInner {
                     webview.clipboard_delegate().clear(webview);
                 }
             },
-            EmbedderMsg::GetClipboardText(webview_id, result_sender) => {
+            EmbedderMsg::GetClipboardText(webview_id, reader, result_sender) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview
                         .clipboard_delegate()
-                        .get_text(webview, StringRequest::from(result_sender));
+                        .get_text(webview, StringRequest::new(result_sender, reader));
                 }
             },
             EmbedderMsg::SetClipboardText(webview_id, string) => {
