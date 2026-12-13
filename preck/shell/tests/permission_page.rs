@@ -119,6 +119,36 @@ fn framed_page(name: &str) -> String {
     )
 }
 
+/// A page that writes to the clipboard 0 milliseconds after a press of the pointer on it, and
+/// says in its title that it did (`/clipwrite`, issue #334).
+fn clip_write_page() -> String {
+    "<!doctype html><html><head><title>ready</title></head>\
+     <body style=\"margin:0\"><div style=\"width:100vw;height:100vh\"></div><script>\
+     document.addEventListener('mousedown', function () { \
+     navigator.clipboard.writeText('page-wrote').then(function () { document.title = 'wrote'; }, \
+     function (e) { document.title = 'write-error:' + e.name; }); });\
+     </script></body></html>"
+        .to_owned()
+}
+
+/// A page that reads the clipboard (`/clipread`, issue #334): 800 milliseconds after it loads
+/// with no click (`auto`), 300 milliseconds after the first press of the pointer on it
+/// (`click`), and, once, 5.6 seconds after that press, when its five seconds are over (`late`).
+/// The title says what the read came to: the text, or the name of the error.
+fn clip_read_page() -> String {
+    "<!doctype html><html><head><title>ready</title></head>\
+     <body style=\"margin:0\"><div style=\"width:100vw;height:100vh\"></div><script>\
+     function read(tag) { navigator.clipboard.readText().then(function (t) { \
+     document.title = tag + ':' + t; }, function (e) { document.title = tag + ':error:' + e.name; }); }\
+     var late = false;\
+     setTimeout(function () { read('auto'); }, 800);\
+     document.addEventListener('mousedown', function () { \
+     setTimeout(function () { read('click'); }, 300); \
+     if (!late) { late = true; setTimeout(function () { read('late'); }, 5600); } });\
+     </script></body></html>"
+        .to_owned()
+}
+
 fn answer(mut stream: TcpStream, port: u16) {
     let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
     let mut request_line = String::new();
@@ -148,6 +178,8 @@ fn answer(mut stream: TcpStream, port: u16) {
             page("document.addEventListener('keydown', function () { setTimeout(ask, 300); });"),
         ),
         "/ticks" => ("200 OK", ticks_page()),
+        "/clipwrite" => ("200 OK", clip_write_page()),
+        "/clipread" => ("200 OK", clip_read_page()),
         "/again" => ("200 OK", again_page()),
         "/frame" => ("200 OK", frame_page(port)),
         "/same" => ("200 OK", framed_page("same")),
@@ -704,4 +736,72 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     );
     window.until("the page's answer", |w| w.title() == "asked:denied");
     window.remove(Kind::Notifications);
+
+    // 14. Writing to the clipboard after a click works, with no question (issue #334).
+    window.load(&format!("http://127.0.0.1:{port}/clipwrite"));
+    window.wait(500);
+    window.click();
+    window.until("the write", |w| w.title() == "wrote");
+    assert!(!window.asked(), "a question for a write");
+
+    // 15. A read with no click or key press first gets nothing: the page's promise is rejected
+    // with `NotAllowedError`, there is no question, and the panel has the row "asked, not
+    // answered" (rules PA5 and PG3). The click of the step before is more than five seconds old.
+    thread::sleep(Duration::from_millis(5_200));
+    window.load(&format!("http://127.0.0.1:{port}/clipread"));
+    window.until("the refused read", |w| {
+        w.title() == "auto:error:NotAllowedError"
+    });
+    assert!(!window.asked(), "a question with no click on the page");
+    assert!(
+        window.outcomes.contains(&Outcome::NoGesture),
+        "{:?}",
+        window.outcomes
+    );
+    assert_eq!(window.row(Kind::Clipboard), Some(RowState::Asked));
+
+    // 16. After a click the question comes, and the page waits for the answer. "Allow this
+    // time" gives the page the text that the first page wrote.
+    window.click();
+    window.until("the question", |w| w.asked());
+    let question = window.permissions.question().expect("the question");
+    assert_eq!(question.label, "Read your clipboard?");
+    assert_eq!(
+        window.title(),
+        "auto:error:NotAllowedError",
+        "not answered yet"
+    );
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(window.press(Answer::Once), Pressed::Answered(Answer::Once));
+    window.until("the text", |w| w.title() == "click:page-wrote");
+
+    // 17. Allowed, a read still needs a click in the five seconds before it: the page's second
+    // read, 5.6 seconds after the click, is refused with no question (rule PA5).
+    window.until("the late read", |w| {
+        w.title() == "late:error:NotAllowedError"
+    });
+    assert!(!window.asked(), "a question for a read that is allowed");
+    assert!(
+        window.outcomes.contains(&Outcome::AllowedNoGesture),
+        "{:?}",
+        window.outcomes
+    );
+
+    // 18. A click again: the answer "this time" holds in the tab, so the page reads with no
+    // question. After "Remove" in the panel the same click asks again, and "Block" refuses it.
+    window.click();
+    window.until("the text again", |w| w.title() == "click:page-wrote");
+    assert!(!window.asked(), "a question for a read that is allowed");
+    window.remove(Kind::Clipboard);
+    window.click();
+    window.until("the question again", |w| w.asked());
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        window.press(Answer::Block),
+        Pressed::Answered(Answer::Block)
+    );
+    window.until("the refused read", |w| {
+        w.title() == "click:error:NotAllowedError"
+    });
+    window.remove(Kind::Clipboard);
 }

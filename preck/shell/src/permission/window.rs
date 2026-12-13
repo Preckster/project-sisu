@@ -306,6 +306,17 @@ impl Permissions {
         outcome
     }
 
+    /// What happens to a request for a kind that is not on the engine's list: a page's read of
+    /// the clipboard (issue #334). A question that appears starts its half second now.
+    pub fn request_kind(&mut self, kind: Kind) -> Outcome {
+        let now = self.now();
+        let outcome = self.world.request(TAB, &[kind]);
+        if matches!(outcome, Outcome::Question(_)) {
+            self.open = Some(Open::new(now));
+        }
+        outcome
+    }
+
     /// The page was given what it asked for, which is use (rule PU3).
     pub fn used(&mut self, kinds: &[Kind]) {
         self.now();
