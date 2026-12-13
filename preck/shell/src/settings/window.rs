@@ -15,8 +15,9 @@
 //! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear data", every permission and the list of answers, the suggestions of the
 //! search engine, the colours, the bookmarks bar, motion, the stronger focus outline, contrast,
-//! "Check now", the default browser, "What is new", the two legal texts and the page of
-//! licences, and "Report a problem". Each is a line of the follow-ups of the pull request.
+//! "Check now", the default browser, "What is new", the two legal texts, and "Report a
+//! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is
+//! shown: it opens the page that `--licences` opens, in the window (issue #179).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -43,7 +44,11 @@ pub const SHOWN: &[&str] = &[
     "accessibility.zoom",
     "the version",
     "updates.automatic",
+    "licences",
 ];
+
+/// The button of About that opens the page of licences and notices.
+pub const LICENCES: &str = "licences";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
@@ -256,6 +261,31 @@ pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
 mod tests {
     use super::*;
     use crate::settings::tree::thing;
+
+    #[test]
+    fn licences_is_shown_in_about_and_pressing_it_asks_the_window_to_open_the_page() {
+        use crate::settings::page::{OpenAt, Page, Stop};
+        use crate::settings::tree::Cat;
+        let context = context();
+        let mut page = Page::open(
+            context.clone(),
+            keymap(),
+            Profile::new(&context),
+            Facts::default(),
+            OpenAt::Menu,
+        );
+        page.show_category(Cat::About);
+        assert!(
+            page.stops().contains(&Stop::Thing(LICENCES)),
+            "About does not show the button"
+        );
+        assert!(page.take_pressed().is_empty());
+        page.click(Stop::Thing(LICENCES));
+        assert_eq!(page.take_pressed(), vec![LICENCES]);
+        // The press is taken once; the profile is not touched by it.
+        assert!(page.take_pressed().is_empty());
+        assert_eq!(page.profile, Profile::new(&context));
+    }
 
     #[test]
     fn every_setting_the_window_shows_is_a_thing_of_the_specification() {
