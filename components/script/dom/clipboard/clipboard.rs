@@ -146,6 +146,15 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
         // Step 3.2.1 Queue a global task on the permission task source, given realm’s global object,
         // to reject p with "NotAllowedError" DOMException in realm.
         // Step 3.2.2 Abort these steps.
+        // NOTE: A write needs transient activation: a click or key press on the page in the
+        // last five seconds, and at no other time (issue #334).
+        if !global.as_window().has_transient_activation() {
+            p.reject_error(
+                realm,
+                Error::NotAllowed(Some("a write needs a click or key press".into())),
+            );
+            return p;
+        }
 
         let trusted_promise = TrustedPromise::from(&p);
         let bytes = Vec::from(data);
