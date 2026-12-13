@@ -223,6 +223,36 @@ jobs:
             fi
           done
 
+      # The same question for a notification (issue #333): a page of a small server on the loopback
+      # address, allowed to show notifications by the profile's file, shows one; the program waits
+      # until its window shows the card and takes a picture (`--after-notification`). The kernel
+      # is asked again: every internet address that the program or anything it started connected
+      # to, sent to or bound must be the loopback address (the page's own server), and a connection
+      # to that server must be there, so that the run is known to have looked. Showing the
+      # notification sends nothing anywhere else.
+      - name: No network call but the page's own while a notification is shown (strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          profile="$RUNNER_TEMP/preck-notification-profile"
+          mkdir -p "$profile"
+          printf '{"form":1,"mode":"user-friendly","lists":{"the answers":[{"host":"127.0.0.1:8731","what":"Show notifications","state":"always allowed","last_use":"%s"}]}}' "$(date +%F)" > "$profile/settings.json"
+          python3 -m http.server 8731 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/notification-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 2
+          trace="$RUNNER_TEMP/preck-shell-notification.strace"
+          xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --profile "$profile" http://127.0.0.1:8731/notification.html --after-notification --screenshot "$RUNNER_TEMP/preck-shell-notification.png"
+          test -s "$RUNNER_TEMP/preck-shell-notification.png"
+          echo "notification: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the page itself was fetched from the loopback server.
+          grep -q 'htons(8731), sin_addr=inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::showing a notification made a network call to an address other than the loopback address"
+            exit 1
+          fi
+
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: ./mach test-scripts
@@ -354,6 +384,17 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test failure_pages
+
+      # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
+      # from a server on the loopback address, after it was refused (no click first, and "Block")
+      # and after it was allowed ("Always allow", and again after the window is started again from
+      # the same profile folder). The engine hands the window nothing for the refused page, and the
+      # notification of the allowed page with the origin of the page. It needs no display.
+      - name: Notifications on a page that asks for them and makes one (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test notification_page
 
       # The page test of permission questions (issue #322, docs/checks.md): a page asks for
       # notifications from a server on the loopback address, with no click first and refused, then

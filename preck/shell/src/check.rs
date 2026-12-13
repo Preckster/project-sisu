@@ -303,6 +303,7 @@ fn describe(focus: Focus) -> String {
         Focus::Line(_) => "a button of the line under the toolbar".to_owned(),
         Focus::Blocked => "the label beside the site button".to_owned(),
         Focus::Question(_) => "the question of a site".to_owned(),
+        Focus::Notification => "the button of a notification".to_owned(),
     }
 }
 
@@ -440,6 +441,10 @@ pub struct Script {
     tabs: Vec<TabFact>,
     active_tab: usize,
     remembered: Vec<String>,
+    /// Whether the picture waits until a notification is shown (`--after-notification`), and
+    /// whether the window showed one when it was last looked at.
+    wait_for_notification: bool,
+    notification_shown: bool,
 }
 
 impl Script {
@@ -463,6 +468,8 @@ impl Script {
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
         }
     }
 
@@ -486,6 +493,8 @@ impl Script {
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
         }
     }
 
@@ -512,6 +521,8 @@ impl Script {
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
         }
     }
 
@@ -581,6 +592,20 @@ impl Script {
         self.report_page = report;
     }
 
+    /// The picture is taken only once a notification is shown (`--after-notification`, issue
+    /// #333): the page makes one a moment after it loads, and the picture is to show the card.
+    #[must_use]
+    pub fn after_notification(mut self) -> Self {
+        self.wait_for_notification = true;
+        self
+    }
+
+    /// Tells the script whether the window shows a notification now. Call it before
+    /// [`Script::poll`].
+    pub fn see_notification(&mut self, shown: bool) {
+        self.notification_shown = self.notification_shown || shown;
+    }
+
     /// What the steps have shown so far, one line per step, for the program to print.
     pub fn report(&self) -> &[String] {
         &self.report
@@ -597,6 +622,9 @@ impl Script {
     /// The name of the step that is waiting, for a message when it never finishes.
     pub fn waiting_for(&self) -> &'static str {
         match self.stage {
+            Stage::FirstLoad if self.wait_for_notification && !self.notification_shown => {
+                "a notification to be shown"
+            },
             Stage::FirstLoad => "the first page to load",
             Stage::Typed { .. } => "the typed address to load",
             Stage::Back { .. } => "going back",
@@ -706,6 +734,10 @@ impl Script {
                 let ready = page.loaded && page.loads > 0 && url.is_some() && !unread;
                 let on_page_one = self.pages.is_none() || at(0);
                 if !(ready && on_page_one) {
+                    return None;
+                }
+                // The picture of a notification waits until the window shows one.
+                if self.wait_for_notification && !self.notification_shown {
                     return None;
                 }
                 self.report.push(format!(
@@ -1871,6 +1903,34 @@ mod tests {
             Some(Action::Finish(Err(message))) => assert!(message.contains("out of memory")),
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_picture_after_a_notification_waits_until_one_is_shown() {
+        let mut script = Script::screenshot_only(PathBuf::from("a.png")).after_notification();
+        let any = page(
+            "http://127.0.0.1:8731/n.html",
+            "Notification page",
+            true,
+            1,
+            3,
+        );
+        // The page has loaded and has been drawn for long enough, but shows nothing yet.
+        for redraws in [4, 14, 40] {
+            assert_eq!(ask(&mut script, &any, 1, redraws), None);
+            assert_eq!(script.waiting_for(), "a notification to be shown");
+        }
+        // The notification appears: the picture follows once the window has been drawn with it.
+        script.see_notification(true);
+        assert_eq!(ask(&mut script, &any, 1, 41), None);
+        assert_eq!(ask(&mut script, &any, 1, 50), None);
+        assert_eq!(
+            ask(&mut script, &any, 1, 51),
+            Some(Action::Screenshot(PathBuf::from("a.png")))
+        );
+        // A notification that was closed again in the meantime has been seen all the same.
+        script.see_notification(false);
+        assert!(script.notification_shown);
     }
 
     #[test]

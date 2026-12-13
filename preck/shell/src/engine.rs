@@ -30,13 +30,14 @@ use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, ImeEvent, InputEvent,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, PermissionFeature, PermissionRequest,
-    PrefValue, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, StringRequest,
-    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
-    WheelMode,
+    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, PermissionFeature,
+    PermissionRequest, PrefValue, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext,
+    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
@@ -122,6 +123,9 @@ struct Shared {
     /// engine's request for an input method), so that the system's input method can be put
     /// beside it.
     input_method: RefCell<Option<(EmbedderControlId, InputArea)>>,
+    /// The notifications that pages were allowed to show and that the window has not taken yet,
+    /// in order (`Engine::take_notifications`).
+    notifications: RefCell<Vec<Incoming>>,
 }
 
 /// The field of the page that has the keyboard, as the engine says where it is, in physical
@@ -354,6 +358,20 @@ impl WebViewDelegate for Delegate {
             origin: source.origin,
             is_frame: source.is_frame,
             reply: Reply::Permission(request),
+        });
+        self.0.changed();
+    }
+
+    /// A page that was allowed to show notifications shows one (the engine does not send one
+    /// for a page that was refused). It goes in the queue that the window takes
+    /// (`Engine::take_notifications`); nothing is fetched or sent to show it, and the pictures
+    /// that the page named are not used (`docs/design/ux/permission-prompts.md`, section 15.1).
+    fn show_notification(&self, _webview: WebView, notification: Notification) {
+        self.0.notifications.borrow_mut().push(Incoming {
+            origin: notification.origin,
+            title: notification.title,
+            body: notification.body,
+            tag: notification.tag,
         });
         self.0.changed();
     }
@@ -807,6 +825,16 @@ impl Engine {
     /// request that is dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
         self.view().shared.permissions.take()
+    }
+
+    /// The notifications that pages were allowed to show since the last call, in order (issue
+    /// #333). The window shows them (`notification.rs`). They are the window's and name their own
+    /// origin, so they are taken from every tab, the ones behind the shown one as well.
+    pub fn take_notifications(&self) -> Vec<Incoming> {
+        self.views
+            .iter()
+            .flat_map(|view| view.shared.notifications.take())
+            .collect()
     }
 
     /// Takes back what the open page and its frames were told about `kind` (rule PL3): the next

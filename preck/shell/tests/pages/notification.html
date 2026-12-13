@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Notification page</title>
+</head>
+<body>
+<h1>Notification page</h1>
+<p>The step of the Windows job that reads a notification through UI Automation
+  (<code>docs/checks.md</code>) serves this page from the loopback address, with a profile that
+  says "Always allow" for notifications from it. A second and a half after it loads, the page asks
+  for notifications and, when it is allowed, shows one.</p>
+<script>
+setTimeout(function () {
+  Notification.requestPermission().then(function (answer) {
+    if (answer === 'granted') {
+      new Notification('Notification shown', { body: 'The page was allowed to show this.' });
+    }
+  });
+}, 1500);
+</script>
+</body>
+</html>

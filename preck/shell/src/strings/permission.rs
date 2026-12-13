@@ -89,6 +89,16 @@ pub fn tab_in_use(title: &str, kinds: &[&str]) -> String {
     fill(TAB_IN_USE, &[("title", title), ("what", &what)])
 }
 
+/// The words of the card that shows a notification that a page was allowed to show (issue #333,
+/// section 15.1 of the specification). The first line is the window's own and names the host; the
+/// title and the text under it are the page's.
+pub const N_FROM: &str = "Notification from {host}";
+pub const N_SAID: &str = "{host} shows a notification: {title}";
+pub const N_CLOSE: &str = "Close";
+pub const N_CLOSE_NAME: &str = "Close the notification from {host}";
+pub const N_WAITING_ONE: &str = "1 more notification is waiting.";
+pub const N_WAITING_MANY: &str = "{count} more notifications are waiting.";
+
 /// What the panel's row for a kind is named when its button is, for an assistive tool: the word
 /// that is drawn, then what it is for (the form of `stop_name` of the table).
 pub const NAME_OF_BUTTON: &str = "{button}: {row}";
@@ -145,6 +155,12 @@ pub const ALL: &[(&str, &str)] = &[
     ("said_not_now", SAID_NOT_NOW),
     ("said_gone", SAID_GONE),
     ("tab_in_use", TAB_IN_USE),
+    ("n_from", N_FROM),
+    ("n_said", N_SAID),
+    ("n_close", N_CLOSE),
+    ("n_close_name", N_CLOSE_NAME),
+    ("n_waiting_one", N_WAITING_ONE),
+    ("n_waiting_many", N_WAITING_MANY),
 ];
 
 #[cfg(test)]

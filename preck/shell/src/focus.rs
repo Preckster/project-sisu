@@ -74,6 +74,10 @@ pub enum Focus {
     /// PK1); F6 goes to it (rule PK2) and Tab goes round its three answers (rule PK4), and it is
     /// not in the round of Tab otherwise.
     Question(QuestionStop),
+    /// The button that closes the card that shows a notification (`notification.rs`). The card
+    /// does not take the keyboard when it appears; F6 goes to it from the page, and it stands
+    /// after the line and before the page in the round of Tab.
+    Notification,
 }
 
 impl Focus {
@@ -101,6 +105,7 @@ impl Focus {
             .chain(state.blocked.is_some().then_some(Focus::Blocked))
             .chain([Focus::Address])
             .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
+            .chain(state.notification.is_some().then_some(Focus::Notification))
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
             } else {
@@ -143,6 +148,8 @@ impl Focus {
             // The line has gone (it was closed, or the tab shows another document): the keyboard
             // is in the page (rule NK5), where a button that is gone cannot keep it.
             Focus::Line(_) => Focus::Page,
+            // The card has gone (it was closed): the keyboard is in the page.
+            Focus::Notification => Focus::Page,
             // The panel has changed under the keyboard: it goes back to the heading, and if the
             // panel has gone, to the site button (rule SK3).
             Focus::Heading | Focus::Panel(_) if state.panel.is_some() => Focus::Heading,
@@ -233,11 +240,15 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::PreviousControl => Some(here.previous(state)),
         Command::SwitchPane => Some(match here {
             // With a question open, F6 goes page, question, toolbar, page (rule PK2): from the
-            // question to the toolbar, and from the page to the question's sentence.
-            Focus::Question(_) => Focus::Address,
+            // question to the toolbar, and from the page to the question's sentence. With a card
+            // that shows a notification it goes on from the question to the card, and from the
+            // page to the card when no question is open, and from the card to the toolbar.
+            Focus::Question(_) if state.notification.is_some() => Focus::Notification,
+            Focus::Question(_) | Focus::Notification => Focus::Address,
             Focus::Page | Focus::Stop(_) if state.question.is_some() => {
                 Focus::Question(QuestionStop::Sentence)
             },
+            Focus::Page | Focus::Stop(_) if state.notification.is_some() => Focus::Notification,
             // With a line shown, F6 goes toolbar, line, page (rule NK6).
             Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address
                 if state.line.is_some() =>
@@ -923,5 +934,72 @@ mod tests {
         assert_eq!(state.focus.settled(&state), Focus::Site);
         // Without the label the order is as it was.
         assert!(!Focus::order(&state).contains(&Focus::Blocked));
+    }
+
+    /// The window with a notification shown, and the keyboard in the page.
+    fn with_notification() -> State {
+        State {
+            notification: Some(crate::notification::Shown {
+                host: "example.org".to_owned(),
+                title: "Hello".to_owned(),
+                body: String::new(),
+                waiting: 0,
+            }),
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_notification_does_not_take_the_keyboard_and_stands_before_the_page_in_the_round_of_tab()
+    {
+        let mut state = with_notification();
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+        let order = Focus::order(&state);
+        assert_eq!(order[order.len() - 2], Focus::Notification);
+        assert_eq!(order[order.len() - 1], Focus::Page);
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Notification);
+        // Without a notification the order is as it was.
+        state.notification = None;
+        assert!(!Focus::order(&state).contains(&Focus::Notification));
+    }
+
+    #[test]
+    fn f6_goes_from_the_page_to_the_notification_then_to_the_toolbar_then_to_the_page() {
+        let mut state = with_notification();
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn f6_with_a_question_and_a_notification_goes_to_the_question_first() {
+        let mut state = State {
+            question: with_question().question,
+            ..with_notification()
+        };
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, at(QuestionStop::Sentence));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+    }
+
+    #[test]
+    fn a_notification_that_is_closed_gives_the_keyboard_to_the_page() {
+        let mut state = with_notification();
+        state.focus = Focus::Notification;
+        assert_eq!(state.focus.settled(&state), Focus::Notification);
+        state.notification = None;
+        assert_eq!(state.focus.settled(&state), Focus::Page);
     }
 }
