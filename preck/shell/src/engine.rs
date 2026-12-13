@@ -38,7 +38,8 @@ use url::Url;
 
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
-use crate::permission::{Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::permission::world::named_host;
+use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
@@ -138,12 +139,16 @@ pub struct InputArea {
     pub secret: bool,
 }
 
-/// A page's request for something that needs the person's leave (issue #322). The engine waits
-/// for the answer. It says which kind (`feature`) and nothing more: not which document asked, nor
-/// from which host (`docs/design/ux/permission-prompts.md`, section 15). A request that is
-/// dropped without an answer is refused.
+/// A page's request for something that needs the person's leave (issue #322). The page is not
+/// stopped while the window decides: the engine goes on with the page and hears the answer when
+/// it comes. It says which kind (`feature`), and which document asks: the origin that the
+/// document runs in, and whether it is a frame of the page or the page itself (rule PQ7 of
+/// `docs/design/ux/permission-prompts.md`). A request that is dropped without an answer is
+/// refused, and the page's document remembers that.
 pub struct PermissionAsk {
     feature: Feature,
+    origin: String,
+    is_frame: bool,
     request: PermissionRequest,
 }
 
@@ -153,14 +158,33 @@ impl PermissionAsk {
         self.feature
     }
 
+    /// The origin of the document that asks, as the web writes it (scheme, host and port, or
+    /// `null` for a document that has no origin of its own).
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// Whether a frame of the page asks, and not the page itself.
+    pub fn is_frame(&self) -> bool {
+        self.is_frame
+    }
+
     /// The page is given what it asked for.
     pub fn allow(self) {
         self.request.allow();
     }
 
-    /// The page is told that it was refused.
+    /// The page is told that it was refused, and its document remembers it: a later request for
+    /// the kind is refused by the engine, without the window being asked, until the window
+    /// takes the answer back ([`Engine::reset_permission`]).
     pub fn deny(self) {
         self.request.deny();
+    }
+
+    /// The page is told that this request was refused, and nothing is remembered: the page may
+    /// ask again (rules PG3 and PA7).
+    pub fn not_now(self) {
+        self.request.not_now();
     }
 }
 
@@ -180,6 +204,18 @@ fn feature_of(feature: PermissionFeature) -> Feature {
         PermissionFeature::PersistentStorage => Feature::PersistentStorage,
         PermissionFeature::ScreenWakeLock(_) => Feature::ScreenWakeLock,
         PermissionFeature::Gamepad => Feature::Gamepad,
+    }
+}
+
+/// The engine's name of a kind that the window asks the person about, if the engine has one: the
+/// clipboard is not on its list.
+fn engine_feature(kind: Kind) -> Option<PermissionFeature> {
+    match kind {
+        Kind::Location => Some(PermissionFeature::Geolocation),
+        Kind::Camera => Some(PermissionFeature::Camera),
+        Kind::Microphone => Some(PermissionFeature::Microphone),
+        Kind::Notifications => Some(PermissionFeature::Notifications),
+        Kind::Clipboard => None,
     }
 }
 
@@ -250,13 +286,16 @@ impl WebViewDelegate for Delegate {
     }
 
     /// A page asks for something that needs the person's leave. It is put in the queue that the
-    /// window takes (`Engine::take_permission_asks`); until it is answered, the engine waits.
+    /// window takes (`Engine::take_permission_asks`); the page goes on while it waits.
     fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
         let feature = feature_of(request.feature());
-        self.0
-            .permissions
-            .borrow_mut()
-            .push(PermissionAsk { feature, request });
+        let source = request.source().clone();
+        self.0.permissions.borrow_mut().push(PermissionAsk {
+            feature,
+            origin: source.origin,
+            is_frame: source.is_frame,
+            request,
+        });
         self.0.changed();
     }
 
@@ -541,8 +580,8 @@ impl Engine {
     }
 
     /// The requests of the page for a permission since the last call, in order. Each has to be
-    /// answered (`PermissionAsk::allow`, `deny`): the engine waits for it, and a request that is
-    /// dropped is refused.
+    /// answered (`PermissionAsk::allow`, `deny`, `not_now`): the page goes on meanwhile, and a
+    /// request that is dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
         self.shared.permissions.take()
     }
@@ -551,6 +590,16 @@ impl Engine {
     /// #333). The window shows them (`notification.rs`).
     pub fn take_notifications(&self) -> Vec<Incoming> {
         self.shared.notifications.take()
+    }
+
+    /// Takes back what the open page and its frames were told about `kind` (rule PL3): the next
+    /// request for it in the same document reaches the window again, whatever it was answered
+    /// before. The page is not reloaded. The clipboard is not one of the engine's kinds, and
+    /// nothing is done for it.
+    pub fn reset_permission(&self, kind: Kind) {
+        if let Some(feature) = engine_feature(kind) {
+            self.webview.reset_permission(feature);
+        }
     }
 
     /// The addresses that a page sent the tab to and that were refused since the last call, in
@@ -765,10 +814,9 @@ impl Engine {
     }
 }
 
-/// What the engine asked of the window and the window has not yet answered: the page waits for
-/// it (rule PQ5 is about the page not being stopped, which the engine does not yet allow for
-/// every kind; section 15 of the specification). The window and its page test use the same
-/// code, so that what the test shows is what the window does.
+/// What the engine asked of the window and the window has not yet answered. The page is not
+/// stopped meanwhile (rule PQ5). The window and its page test use the same code, so that what the
+/// test shows is what the window does.
 #[derive(Default)]
 pub struct Held {
     asks: Vec<(Kind, PermissionAsk)>,
@@ -776,8 +824,30 @@ pub struct Held {
 
 impl Held {
     /// A page asked: the rules say what happens to it. A request that has a question, or waits
-    /// behind one, is held until the question is answered; every other is answered at once.
+    /// behind one, is held until the question is answered; every other is answered at once. One
+    /// that is refused quietly is not remembered by the page's document (`PermissionAsk::not_now`),
+    /// so that the page may ask again.
     pub fn ask(&mut self, permissions: &mut Permissions, ask: PermissionAsk) -> Outcome {
+        // The question names the page on screen (rule PQ7), and an allowance is the page's.
+        // * A request of the page itself from a document that is not the one on screen, one that
+        //   a new page has replaced, is not the page's to ask: it must not be put to the person
+        //   under the name of the page that came after it.
+        // * A frame of the page's own origin asks in the page's name. A frame of another host may
+        //   ask only if the page passed the kind on to it, and the engine does not say whether it
+        //   did: it does not build the permissions policy, and lets every document use every
+        //   feature (`Document::allowed_to_use_feature`). Such a frame is refused, so that the
+        //   person is never asked in the page's name for what a stranger's frame wants.
+        if let Some(host) = permissions.page_host().filter(|host| !host.is_empty()) &&
+            named_host(ask.origin()) != host
+        {
+            return if ask.is_frame() {
+                ask.deny();
+                Outcome::FrameOfAnotherHost
+            } else {
+                ask.not_now();
+                Outcome::NotThePage
+            };
+        }
         let feature = ask.feature();
         let outcome = permissions.request(feature);
         let Route::Ask(kind) = feature.route() else {
@@ -796,23 +866,41 @@ impl Held {
             Outcome::Question(_) | Outcome::Joins | Outcome::Waits => {
                 self.asks.push((kind, ask));
             },
-            _ => ask.deny(),
+            // Refused for good, because of what the person or the setting said, or what the page
+            // is: the page's document remembers it.
+            Outcome::Blocked { .. } |
+            Outcome::NotOffered |
+            Outcome::SettingBlocks |
+            Outcome::NotSecure |
+            Outcome::NotASite => ask.deny(),
+            // Refused this once: nothing is remembered.
+            _ => ask.not_now(),
         }
         outcome
     }
 
-    /// A question was answered or closed: what the page asked for it is given or refused.
-    pub fn answered(&mut self, permissions: &mut Permissions, closed: &Closed, allow: bool) {
+    /// A question was answered or closed: what the page asked for it is given or refused. `answer`
+    /// is the button that was pressed, or none if the question closed without one (Escape, a
+    /// click elsewhere): that refuses the request and is not remembered, by the page either
+    /// (rule PA7).
+    pub fn answered(
+        &mut self,
+        permissions: &mut Permissions,
+        closed: &Closed,
+        answer: Option<Answer>,
+    ) {
         for (kind, ask) in std::mem::take(&mut self.asks) {
             if !closed.kinds.contains(&kind) {
                 self.asks.push((kind, ask));
-            } else if allow {
-                ask.allow();
             } else {
-                ask.deny();
+                match answer {
+                    Some(answer) if answer.allows() => ask.allow(),
+                    Some(_) => ask.deny(),
+                    None => ask.not_now(),
+                }
             }
         }
-        if allow {
+        if answer.is_some_and(Answer::allows) {
             permissions.used(&closed.kinds);
         }
     }
@@ -820,7 +908,7 @@ impl Held {
     /// The document went: what it asked is refused, and nothing is remembered.
     pub fn refuse_all(&mut self) {
         for (_, ask) in std::mem::take(&mut self.asks) {
-            ask.deny();
+            ask.not_now();
         }
     }
 

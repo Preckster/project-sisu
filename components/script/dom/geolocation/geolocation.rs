@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dom_struct::dom_struct;
 use embedder_traits::{
-    AllowOrDeny, EmbedderMsg, GeolocationError, GeolocationRequestOptions, GeolocationResult,
-    GeolocationWatchId,
+    EmbedderMsg, GeolocationError, GeolocationRequestOptions, GeolocationResult,
+    GeolocationWatchId, PermissionAnswer,
 };
 use js::context::JSContext;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -439,7 +439,7 @@ impl Geolocation {
             .task_manager()
             .geolocation_task_source()
             .to_sendable();
-        let callback = GenericCallback::new(move |response: Result<AllowOrDeny, _>| {
+        let callback = GenericCallback::new(move |response: Result<PermissionAnswer, _>| {
             let this = this.clone();
             task_source.queue(task!(geolocation_permission_response: move |_cx| {
                 let this = this.root();

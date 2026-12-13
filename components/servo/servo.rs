@@ -82,7 +82,7 @@ use crate::geolocation_delegate::{PositionRequest, PositionWatch};
 use crate::javascript_evaluator::JavaScriptEvaluator;
 use crate::network_manager::NetworkManager;
 use crate::proxies::ConstellationProxy;
-use crate::responders::ServoErrorChannel;
+use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
 use crate::webview::{MINIMUM_WEBVIEW_SIZE, WebView, WebViewInner};
@@ -653,30 +653,16 @@ impl ServoInner {
                     );
                 }
             },
-            EmbedderMsg::PromptPermission(webview_id, requested_feature, response_sender) => {
+            EmbedderMsg::RequestPermission(webview_id, requested_feature, source, callback) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     let permission_request = PermissionRequest {
                         requested_feature,
-                        allow_deny_request: AllowOrDenyRequest::new(
-                            response_sender,
-                            AllowOrDeny::Deny,
-                            self.servo_errors.sender(),
+                        source,
+                        responder: AutomaticResponder::new_same_process(
+                            Box::new(callback),
+                            PermissionAnswer::Deny,
                         ),
-                    };
-                    webview
-                        .delegate()
-                        .request_permission(webview, permission_request);
-                }
-            },
-            EmbedderMsg::RequestPermission(webview_id, requested_feature, callback) => {
-                if let Some(webview) = self.get_webview_handle(webview_id) {
-                    let permission_request = PermissionRequest {
-                        requested_feature,
-                        allow_deny_request: AllowOrDenyRequest::new_from_callback(
-                            callback,
-                            AllowOrDeny::Deny,
-                            self.servo_errors.sender(),
-                        ),
+                        error_sender: self.servo_errors.sender(),
                     };
                     webview
                         .delegate()

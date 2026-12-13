@@ -145,6 +145,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::permissions::reset_permission;
 use crate::dom::servoparser::{ParserContext, ServoParser};
 #[cfg(feature = "devtools")]
 use crate::dom::types::DebuggerGlobalScope;
@@ -2045,6 +2046,11 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
+            },
+            ScriptThreadMessage::ResetPermission(pipeline_id, feature) => {
+                if let Some(global) = self.documents.borrow().find_global(pipeline_id) {
+                    reset_permission(&global, feature);
+                }
             },
         }
     }

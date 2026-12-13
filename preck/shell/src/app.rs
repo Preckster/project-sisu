@@ -3774,8 +3774,7 @@ impl App {
         answer: Option<PermissionAnswer>,
         said: String,
     ) -> Task<Message> {
-        let allow = answer.is_some_and(PermissionAnswer::allows);
-        self.held.answered(&mut self.permissions, closed, allow);
+        self.held.answered(&mut self.permissions, closed, answer);
         self.tabs.active_mut().notice = Some(said);
         self.keep_permissions();
         if matches!(self.focus, Focus::Question(_)) {
@@ -3815,6 +3814,11 @@ impl App {
         match control {
             Control::Remove(kind) => {
                 self.permissions.remove(kind);
+                // The page that is open is told nothing new, but its document must forget what
+                // it was answered, so that the next request asks again (rule PL3).
+                if let Some(engine) = &self.engine {
+                    engine.reset_permission(kind);
+                }
                 self.keep_permissions();
                 self.tabs.active_mut().notice = None;
                 Some(self.set_focus(Focus::Heading))

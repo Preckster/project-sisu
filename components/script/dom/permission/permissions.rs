@@ -3,7 +3,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use dom_struct::dom_struct;
-use embedder_traits::{self, AllowOrDeny, EmbedderMsg, PermissionFeature, WakeLockType};
+use embedder_traits::{
+    self, EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource, WakeLockType,
+};
 use js::context::JSContext;
 use js::conversions::ConversionResult;
 use js::jsapi::JSObject;
@@ -11,7 +13,6 @@ use js::jsval::{ObjectValue, UndefinedValue};
 use js::realm::CurrentRealm;
 use script_bindings::inheritance::Castable;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_base::generic_channel;
 use servo_base::generic_channel::GenericCallback;
 use servo_config::pref;
 
@@ -23,6 +24,7 @@ use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
 use crate::dom::bindings::codegen::Bindings::PermissionsBinding::PermissionsMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
 use crate::dom::bindings::error::Error;
+use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 #[cfg(feature = "bluetooth")]
@@ -156,13 +158,10 @@ impl Permissions {
             _ => {
                 match op {
                     Operation::Request => {
-                        // (Request) Step 6.
+                        // (Request) Step 6. The default algorithm resolves the promise itself,
+                        // when the embedder has answered: the page is not stopped meanwhile
+                        // (rule PQ5 of `docs/design/ux/permission-prompts.md`).
                         Permissions::permission_request(cx, &p, &root_desc, &status);
-
-                        // (Request) Step 7. The default algorithm always resolve
-
-                        // (Request) Step 8.
-                        p.resolve_native(cx, &status);
                     },
                     Operation::Query => {
                         // (Query) Step 6.
@@ -251,6 +250,9 @@ impl PermissionAlgorithm for Permissions {
     }
 
     /// <https://w3c.github.io/permissions/#boolean-permission-request-algorithm>
+    ///
+    /// Steps 7 and 8 (resolve the promise with the status) are done here, and when the question
+    /// has an answer: asking the embedder does not wait for it on the script thread.
     fn permission_request(
         cx: &mut JSContext,
         promise: &RootedPromise,
@@ -265,15 +267,24 @@ impl PermissionAlgorithm for Permissions {
             PermissionState::Prompt => {
                 let permission_name = status.get_query();
                 let globalscope = GlobalScope::current().expect("No current global object");
-                request_permission_to_use(permission_name, &globalscope);
+                let trusted_promise = TrustedPromise::from(promise);
+                let trusted_status = Trusted::new(status);
+                request_permission_to_use_then(permission_name, &globalscope, move |cx, _| {
+                    let promise = trusted_promise.root(cx);
+                    let status = trusted_status.root();
+                    // Step 4.
+                    status.set_state(descriptor_permission_state(
+                        status.get_query(),
+                        Some(&*promise.global()),
+                    ));
+                    // Steps 7 and 8.
+                    promise.resolve_native(cx, &status);
+                });
             },
 
             // Step 2.
-            _ => return,
+            _ => promise.resolve_native(cx, &DomRoot::from_ref(status)),
         }
-
-        // Step 4.
-        Permissions::permission_query(cx, promise, descriptor, status);
     }
 
     fn permission_revoke(
@@ -336,46 +347,18 @@ pub(crate) fn descriptor_permission_state(
     PermissionState::Prompt
 }
 
-/// <https://w3c.github.io/permissions/#request-permission-to-use>
-pub(crate) fn request_permission_to_use(
-    name: PermissionName,
-    global_scope: &GlobalScope,
-) -> PermissionState {
-    let state = descriptor_permission_state(name, Some(global_scope));
-    if state != PermissionState::Prompt {
-        return state;
-    }
-
-    let state = prompt_user_from_embedder(name, global_scope);
-    global_scope
-        .permission_state_invocation_results()
-        .borrow_mut()
-        .insert(name, state);
-    descriptor_permission_state(name, Some(global_scope))
-}
-
-fn prompt_user_from_embedder(name: PermissionName, global_scope: &GlobalScope) -> PermissionState {
-    let Some(webview_id) = global_scope.webview_id() else {
-        warn!("Requesting permissions from non-webview-associated global scope");
-        return PermissionState::Denied;
-    };
-    let (sender, receiver) = generic_channel::channel().expect("Failed to create IPC channel!");
-    global_scope.send_to_embedder(EmbedderMsg::PromptPermission(
-        webview_id,
-        name.convert(),
-        sender,
-    ));
-
-    match receiver.recv() {
-        Ok(AllowOrDeny::Allow) => PermissionState::Granted,
-        Ok(AllowOrDeny::Deny) => PermissionState::Denied,
-        Err(e) => {
-            warn!(
-                "Failed to receive permission state from embedder ({:?}).",
-                e
-            );
-            PermissionState::Denied
-        },
+/// Which document asks, for the embedder: the origin that it runs in, and whether it is a frame
+/// of the page in the view, or the page itself.
+pub(crate) fn permission_source(global_scope: &GlobalScope) -> PermissionSource {
+    PermissionSource {
+        origin: global_scope
+            .origin()
+            .immutable()
+            .ascii_serialization()
+            .into_owned(),
+        is_frame: global_scope
+            .downcast::<Window>()
+            .is_some_and(|window| !window.is_top_level()),
     }
 }
 
@@ -388,14 +371,15 @@ pub(crate) enum AsyncPermissionRequest {
     Prompting,
 }
 
-/// Non-blocking variant of request_permission_to_use(), for specifications that obtain
-/// permission "in parallel" rather than on the script thread.
+/// <https://w3c.github.io/permissions/#request-permission-to-use>, for specifications that
+/// obtain permission "in parallel": the script thread does not wait for the embedder, so the page
+/// is not stopped while a question is open.
 ///
 /// `callback` is only invoked when the return value is AsyncPermissionRequest::Prompting
 pub(crate) fn request_permission_to_use_async(
     name: PermissionName,
     global_scope: &GlobalScope,
-    callback: GenericCallback<AllowOrDeny>,
+    callback: GenericCallback<PermissionAnswer>,
 ) -> AsyncPermissionRequest {
     let state = descriptor_permission_state(name, Some(global_scope));
     if state != PermissionState::Prompt {
@@ -410,27 +394,105 @@ pub(crate) fn request_permission_to_use_async(
     global_scope.send_to_embedder(EmbedderMsg::RequestPermission(
         webview_id,
         name.convert(),
+        permission_source(global_scope),
         callback,
     ));
     AsyncPermissionRequest::Prompting
 }
 
+/// Request permission to use `name` without stopping the page, and run `then` in a task of the
+/// DOM manipulation task source with the state of the permission once it is known: at once, if
+/// the document already has an answer.
+pub(crate) fn request_permission_to_use_then(
+    name: PermissionName,
+    global_scope: &GlobalScope,
+    then: impl FnOnce(&mut JSContext, PermissionState) + Send + 'static,
+) {
+    let task_source = global_scope
+        .task_manager()
+        .dom_manipulation_task_source()
+        .to_sendable();
+    let settled = match descriptor_permission_state(name, Some(global_scope)) {
+        PermissionState::Prompt if global_scope.webview_id().is_some() => None,
+        PermissionState::Prompt => Some(PermissionState::Denied),
+        state => Some(state),
+    };
+    if let Some(state) = settled {
+        task_source.queue(task!(permission_settled: move |cx| { then(cx, state) }));
+        return;
+    }
+
+    let trusted_global = Trusted::new(global_scope);
+    let mut then = Some(then);
+    let callback = GenericCallback::new(move |response: Result<PermissionAnswer, _>| {
+        let Some(then) = then.take() else {
+            return;
+        };
+        let trusted_global = trusted_global.clone();
+        task_source.queue(task!(permission_answered: move |cx| {
+            let state = match response {
+                Ok(answer) => record_permission_request_result(
+                    name,
+                    &trusted_global.root(),
+                    answer,
+                ),
+                Err(_) => PermissionState::Denied,
+            };
+            then(cx, state);
+        }));
+    })
+    .expect("Could not create callback in script.");
+    request_permission_to_use_async(name, global_scope, callback);
+}
+
 /// Store the user's answer to a prompt started by request_permission_to_use_async(), and return
-/// the resulting permission state.
+/// the resulting permission state. "Not now" is not stored: the state stays what it was, so that
+/// the page may ask again.
 pub(crate) fn record_permission_request_result(
     name: PermissionName,
     global_scope: &GlobalScope,
-    response: AllowOrDeny,
+    response: PermissionAnswer,
 ) -> PermissionState {
     let state = match response {
-        AllowOrDeny::Allow => PermissionState::Granted,
-        AllowOrDeny::Deny => PermissionState::Denied,
+        PermissionAnswer::Allow => Some(PermissionState::Granted),
+        PermissionAnswer::Deny => Some(PermissionState::Denied),
+        PermissionAnswer::NotNow => None,
     };
+    if let Some(state) = state {
+        global_scope
+            .permission_state_invocation_results()
+            .borrow_mut()
+            .insert(name, state);
+    }
+    descriptor_permission_state(name, Some(global_scope))
+}
+
+/// Forget what the document was told about `feature`: the next request asks the embedder again.
+pub(crate) fn reset_permission(global_scope: &GlobalScope, feature: PermissionFeature) {
     global_scope
         .permission_state_invocation_results()
         .borrow_mut()
-        .insert(name, state);
-    descriptor_permission_state(name, Some(global_scope))
+        .remove(&feature.convert());
+}
+
+impl Convert<PermissionName> for PermissionFeature {
+    fn convert(self) -> PermissionName {
+        match self {
+            PermissionFeature::Geolocation => PermissionName::Geolocation,
+            PermissionFeature::Notifications => PermissionName::Notifications,
+            PermissionFeature::Push => PermissionName::Push,
+            PermissionFeature::Midi => PermissionName::Midi,
+            PermissionFeature::Camera => PermissionName::Camera,
+            PermissionFeature::Microphone => PermissionName::Microphone,
+            PermissionFeature::Speaker => PermissionName::Speaker,
+            PermissionFeature::DeviceInfo => PermissionName::Device_info,
+            PermissionFeature::BackgroundSync => PermissionName::Background_sync,
+            PermissionFeature::Bluetooth => PermissionName::Bluetooth,
+            PermissionFeature::PersistentStorage => PermissionName::Persistent_storage,
+            PermissionFeature::ScreenWakeLock(_) => PermissionName::Screen_wake_lock,
+            PermissionFeature::Gamepad => PermissionName::Gamepad,
+        }
+    }
 }
 
 impl Convert<PermissionFeature> for PermissionName {

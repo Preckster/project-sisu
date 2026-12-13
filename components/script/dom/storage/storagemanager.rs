@@ -16,11 +16,11 @@ use crate::dom::bindings::codegen::Bindings::StorageManagerBinding::{
     StorageEstimate, StorageManagerMethods,
 };
 use crate::dom::bindings::error::Error;
-use crate::dom::bindings::refcounted::TrustedPromise;
+use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::permissions::request_permission_to_use;
+use crate::dom::permissions::request_permission_to_use_then;
 use crate::dom::promise::Promise;
 use crate::tasks::task_source::SendableTaskSource;
 
@@ -184,37 +184,46 @@ impl StorageManagerMethods<crate::DomTypeHolder> for StorageManager {
 
         // Step 5. Otherwise, run these steps in parallel:
         // Step 5.1. Let permission be the result of requesting permission to use
-        // "persistent-storage".
-        let permission = request_permission_to_use(PermissionName::Persistent_storage, &global);
+        // "persistent-storage". The page is not stopped while the embedder decides.
+        let trusted_promise = TrustedPromise::from(&promise);
+        let trusted_global = Trusted::new(&*global);
+        request_permission_to_use_then(
+            PermissionName::Persistent_storage,
+            &global,
+            move |_cx, permission| {
+                let global = trusted_global.root();
 
-        // Step 5.2. Let bucket be shelf’s bucket map["default"].
-        // Step 5.3. Let persisted be true if bucket’s mode is "persistent"; otherwise false.
-        // It will be false when there’s an internal error.
-        // Step 5.4. If persisted is false and permission is "granted", then:
-        // Step 5.4.1. Set bucket’s mode to "persistent".
-        // Step 5.4.2. If there was no internal error, then set persisted to true.
-        // Step 5.5. Queue a storage task with global to resolve promise with persisted.
-        let mut handler = StorageManagerBooleanResponseHandler::new(
-            TrustedPromise::from(&promise),
-            global.task_manager().storage_task_source().to_sendable(),
+                // Step 5.2. Let bucket be shelf’s bucket map["default"].
+                // Step 5.3. Let persisted be true if bucket’s mode is "persistent"; otherwise false.
+                // It will be false when there’s an internal error.
+                // Step 5.4. If persisted is false and permission is "granted", then:
+                // Step 5.4.1. Set bucket’s mode to "persistent".
+                // Step 5.4.2. If there was no internal error, then set persisted to true.
+                // Step 5.5. Queue a storage task with global to resolve promise with persisted.
+                let mut handler = StorageManagerBooleanResponseHandler::new(
+                    trusted_promise,
+                    global.task_manager().storage_task_source().to_sendable(),
+                );
+                let callback = GenericCallback::new(move |message| {
+                    handler.handle(message.unwrap_or_else(|error| Err(error.to_string())));
+                })
+                .expect("Could not create StorageManager persist callback");
+
+                if global
+                    .storage_threads()
+                    .persist(
+                        global.origin().immutable().clone(),
+                        permission == PermissionState::Granted,
+                        callback.clone(),
+                    )
+                    .is_err() &&
+                    let Err(error) =
+                        callback.send(Err("Failed to queue storage task".to_owned()))
+                {
+                    error!("Failed to deliver StorageManager persist error: {error}");
+                }
+            },
         );
-        let callback = GenericCallback::new(move |message| {
-            handler.handle(message.unwrap_or_else(|error| Err(error.to_string())));
-        })
-        .expect("Could not create StorageManager persist callback");
-
-        if global
-            .storage_threads()
-            .persist(
-                global.origin().immutable().clone(),
-                permission == PermissionState::Granted,
-                callback.clone(),
-            )
-            .is_err() &&
-            let Err(error) = callback.send(Err("Failed to queue storage task".to_owned()))
-        {
-            error!("Failed to deliver StorageManager persist error: {error}");
-        }
 
         // Step 6. Return promise.
         promise
