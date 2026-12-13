@@ -416,15 +416,6 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test site_button_page
 
-      # The page test of typing (issue #331, docs/checks.md): a page with a text field is typed
-      # into with the window's own code for key presses, and a key that the table of commands owns
-      # does not reach the page. It needs no display.
-      - name: Typing into a page with a text field (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-shell --test typing_page
-
       # The page test of the tabs on the engine (issue #344, docs/checks.md): three tabs on three
       # pages from a server on the loopback address, each a page of its own in the engine, switched,
       # one closed and opened again in its place; what the site button counted belongs to the tab
@@ -435,6 +426,15 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test tabs_page
+
+      # The page test of typing (issue #331, docs/checks.md): a page with a text field is typed
+      # into with the window's own code for key presses, and a key that the table of commands owns
+      # does not reach the page. It needs no display.
+      - name: Typing into a page with a text field (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test typing_page
 
       # The tests of generated glue (issue #301, docs/checks.md): a build of `servo-script-bindings`
       # with the small set of WebIDL files (the feature `generator-tests`), and a harness that
