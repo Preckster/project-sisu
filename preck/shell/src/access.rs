@@ -595,7 +595,13 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .map(|index| NodeId(TAB_FIRST + index as u64))
         .collect();
     // The button that opens a tab is the last child of the list: it is at the end of the row.
-    tab_list.set_children(tab_nodes.iter().copied().chain([NEW_TAB]).collect::<Vec<_>>());
+    tab_list.set_children(
+        tab_nodes
+            .iter()
+            .copied()
+            .chain([NEW_TAB])
+            .collect::<Vec<_>>(),
+    );
     // The row of tabs is where its tabs are, from the first one's left edge to the last one's
     // right edge, and the button after them; Iced's row has no place of its own to ask for.
     let tab_places: Vec<Rect> = (0..state.tabs.len())

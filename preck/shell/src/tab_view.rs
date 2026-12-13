@@ -169,7 +169,7 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .on_scroll(move |viewport| scrolled(viewport.absolute_offset().x))
         .width(Fill);
     let strip = mouse_area(strip)
-        .on_move(move |point| moved(point))
+        .on_move(moved)
         .on_press(handlers.pressed.clone())
         .on_middle_release(handlers.middle.clone());
     let open = ring(
@@ -189,11 +189,8 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .id(new_tab_id()),
         tabs.button_keyboard,
     );
-    row![
-        container(strip).width(Length::Fill),
-        open
-    ]
-    .spacing(look::GAP)
-    .align_y(iced::Center)
-    .into()
+    row![container(strip).width(Length::Fill), open]
+        .spacing(look::GAP)
+        .align_y(iced::Center)
+        .into()
 }

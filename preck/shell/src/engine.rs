@@ -895,8 +895,15 @@ impl Engine {
     /// a failure belongs to the document that is replaced, so it is forgotten now and not only
     /// when the engine reports that the new load has started.
     pub fn load(&self, url: Url) {
-        self.view().shared.requested.borrow_mut().push(url.to_string());
-        self.view().shared.document.set(self.view().shared.document.get() + 1);
+        self.view()
+            .shared
+            .requested
+            .borrow_mut()
+            .push(url.to_string());
+        self.view()
+            .shared
+            .document
+            .set(self.view().shared.document.get() + 1);
         *self.view().shared.failure.borrow_mut() = None;
         self.view().webview.load(url);
     }
@@ -966,24 +973,37 @@ impl Engine {
             mode: WheelMode::DeltaPixel,
         };
         let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
-        let _ = self.view().webview.notify_input_event(InputEvent::Wheel(event));
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Wheel(event));
     }
 
     /// A key was pressed or released with the keyboard on the page (`keys.rs` decides which keys
     /// come here). The page may use it, or not.
     pub fn key(&self, event: KeyboardEvent) {
-        let _ = self.view().webview.notify_input_event(InputEvent::Keyboard(event));
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Keyboard(event));
     }
 
     /// The system's input method composed or committed some text for the field of the page that
     /// has the keyboard.
     pub fn ime(&self, event: ImeEvent) {
-        let _ = self.view().webview.notify_input_event(InputEvent::Ime(event));
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Ime(event));
     }
 
     /// Where the field of the page that has the keyboard is, if one does and it takes text.
     pub fn input_area(&self) -> Option<InputArea> {
-        self.view().shared.input_method.borrow().map(|(_, area)| area)
+        self.view()
+            .shared
+            .input_method
+            .borrow()
+            .map(|(_, area)| area)
     }
 
     /// Whether the page has the keyboard: it is told when the keyboard goes into the window's own

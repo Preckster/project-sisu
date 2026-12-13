@@ -45,7 +45,6 @@ use crate::bridge::{self, FromPlatform};
 use crate::broken::line;
 use crate::broken::report::{self as report_rules, Problem, Tick};
 use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
-use crate::check_tabs;
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
@@ -79,11 +78,10 @@ use crate::stats::Stats;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Drag, Row as TabRow};
-use crate::tab_view;
 use crate::watch::watched;
 use crate::{
-    appearance, licences, look, notice_view, question_view, report_view, settings_view, site_view,
-    start_view, strings,
+    appearance, check_tabs, licences, look, notice_view, question_view, report_view, settings_view,
+    site_view, start_view, strings, tab_view,
 };
 
 mod tabs;
@@ -118,7 +116,6 @@ const ADDRESS_ID: &str = "address";
 const TOOLBAR_ID: &str = "toolbar";
 const PAGE_ID: &str = "page";
 const STATUS_ID: &str = "status";
-
 
 /// The parts whose place is asked for, each with the id it has in Iced.
 fn surveyed_parts(
@@ -415,7 +412,11 @@ fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -
 }
 
 /// Reads the left button being let go, wherever the pointer is: the drag of a tab ends.
-fn left_release(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+fn left_release(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
     matches!(
         event,
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
@@ -914,15 +915,15 @@ impl App {
     /// Decides which page to open, and sets up the script if there is one.
     fn choose_start_page(&mut self) -> Url {
         // The page test of the tabs, or its second half (`check_tabs.rs`).
-        if self.options.check_tabs || self.options.check_tabs_again {
-            if let Err(error) = self.start_tabs_check(self.options.check_tabs_again) {
-                self.problem = Some(error);
-                eprintln!(
-                    "preck-shell: {}",
-                    self.problem.as_deref().unwrap_or_default()
-                );
-                EXIT_CODE.store(1, Ordering::Relaxed);
-            }
+        if (self.options.check_tabs || self.options.check_tabs_again)
+            && let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
         }
         if self.options.check {
             match write_test_pages() {
@@ -958,11 +959,11 @@ impl App {
                 .eq_ignore_ascii_case(strings::settings::ADDRESS)
         }) {
             self.show_settings(OpenAt::Menu);
-            if let Some(path) = self.options.screenshot.clone() {
-                if self.script.is_none() {
+            if let Some(path) = self.options.screenshot.clone()
+                    && self.script.is_none()
+                    {
                     self.script = Some(Script::screenshot_only(path));
-                }
-            }
+                    }
             return blank;
         }
         // The tabs of last time, when the person asked for them (the setting `startup.open`): the
@@ -991,11 +992,11 @@ impl App {
             tab.address = opened.address;
             if self.options.check_start_pages {
                 self.script = Some(Script::start_pages(self.options.screenshot.clone()));
-            } else if let Some(path) = self.options.screenshot.clone() {
-                if self.script.is_none() {
+            } else if let Some(path) = self.options.screenshot.clone()
+                    && self.script.is_none()
+                    {
                     self.script = Some(Script::screenshot_only(path));
-                }
-            }
+                    }
             return opened.load.unwrap_or(blank);
         };
         // The address of the report page, given at the start: a report about the browser (rule
@@ -1008,11 +1009,11 @@ impl App {
             tab.report = Some(ReportPage::new(facts));
             tab.address = REPORT_ADDRESS.to_owned();
             self.refresh_report_text();
-            if let Some(path) = self.options.screenshot.clone() {
-                if self.script.is_none() {
+            if let Some(path) = self.options.screenshot.clone()
+                    && self.script.is_none()
+                    {
                     self.script = Some(Script::screenshot_only(path));
-                }
-            }
+                    }
             return blank;
         }
         match parse_address(&typed) {
@@ -1020,11 +1021,11 @@ impl App {
                 let tab = self.tabs.active_mut();
                 tab.content = Content::Web;
                 tab.address = url.to_string();
-                if let Some(path) = self.options.screenshot.clone() {
-                    if self.script.is_none() {
+                if let Some(path) = self.options.screenshot.clone()
+                        && self.script.is_none()
+                        {
                         self.script = Some(Script::screenshot_only(path));
-                    }
-                }
+                        }
                 url
             },
             Err(error) => {
@@ -1037,11 +1038,11 @@ impl App {
                     tab.content = Content::Start(StartPage::NewTab);
                     tab.address = opened.address;
                     self.notice.sent_to(typed);
-                    if let Some(path) = self.options.screenshot.clone() {
-                        if self.script.is_none() {
+                    if let Some(path) = self.options.screenshot.clone()
+                            && self.script.is_none()
+                            {
                             self.script = Some(Script::screenshot_only(path));
-                        }
-                    }
+                            }
                     return blank;
                 }
                 let tab = self.tabs.active_mut();
@@ -1137,11 +1138,7 @@ impl App {
         let tab = self.tabs.active();
         let ours = self.ours();
         let report = self.report_screen();
-        let mut tabs: Vec<String> = self
-            .tabs
-            .iter()
-            .map(|tab| self.tab_name(tab))
-            .collect();
+        let mut tabs: Vec<String> = self.tabs.iter().map(|tab| self.tab_name(tab)).collect();
         if let (Some(screen), Some(label)) = (&ours, tabs.get_mut(self.tabs.active_index())) {
             // The heading of a page of ours is the tab's title (NA5).
             label.clone_from(&screen.heading);

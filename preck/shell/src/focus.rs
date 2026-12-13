@@ -659,7 +659,6 @@ mod tests {
             [
                 Focus::Tab(0),
                 Focus::Button(Command::NewTab),
-                Focus::Button(Command::NewTab),
                 Focus::Site,
                 Focus::Address,
                 Focus::Page

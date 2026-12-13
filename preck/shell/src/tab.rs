@@ -403,9 +403,13 @@ mod tests {
     /// Three tabs on three pages, named by their addresses.
     fn three() -> Tabs {
         let mut tabs = Tabs::default();
-        for (index, address) in ["https://one.example/", "https://two.example/", "https://three.example/"]
-            .into_iter()
-            .enumerate()
+        for (index, address) in [
+            "https://one.example/",
+            "https://two.example/",
+            "https://three.example/",
+        ]
+        .into_iter()
+        .enumerate()
         {
             if index > 0 {
                 tabs.open(Tab::default());
@@ -432,7 +436,10 @@ mod tests {
         let closed = tabs.close(1).expect("closed").id;
         let opened = tabs.open(Tab::default());
         assert!(tabs.iter().all(|tab| tab.id != closed));
-        assert_eq!(tabs.place_of(tabs.get(opened).expect("tab").id), Some(opened));
+        assert_eq!(
+            tabs.place_of(tabs.get(opened).expect("tab").id),
+            Some(opened)
+        );
     }
 
     #[test]
@@ -441,7 +448,10 @@ mod tests {
         let mut tabs = three();
         tabs.select(1);
         tabs.close(1);
-        assert_eq!(addresses(&tabs), ["https://one.example/", "https://three.example/"]);
+        assert_eq!(
+            addresses(&tabs),
+            ["https://one.example/", "https://three.example/"]
+        );
         assert_eq!(tabs.active().address, "https://three.example/");
         tabs.close(1);
         assert_eq!(tabs.active().address, "https://one.example/");
@@ -520,7 +530,10 @@ mod tests {
         assert_eq!(tabs.closed_count(), CLOSED_KEPT);
         // The oldest were let go, and the newest come first.
         let first = tabs.take_closed().expect("closed");
-        assert_eq!(first.address, format!("https://{}.example/", CLOSED_KEPT + 3));
+        assert_eq!(
+            first.address,
+            format!("https://{}.example/", CLOSED_KEPT + 3)
+        );
     }
 
     #[test]
@@ -531,7 +544,11 @@ mod tests {
         assert!(tabs.move_tab(1, 0));
         assert_eq!(
             addresses(&tabs),
-            ["https://two.example/", "https://one.example/", "https://three.example/"]
+            [
+                "https://two.example/",
+                "https://one.example/",
+                "https://three.example/"
+            ]
         );
         assert_eq!(tabs.active().address, "https://two.example/");
         // Another tab moves past the active one, from either side.

@@ -218,15 +218,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.licences ||
             (options.check_tabs && options.check_tabs_again);
         if others {
-            return Err("--check-tabs and --check-tabs-again open their own pages, and run alone: \
+            return Err(
+                "--check-tabs and --check-tabs-again open their own pages, and run alone: \
                  leave the address, --check, --welcome, --check-start-pages and the other of the \
                  two out"
-                .to_string());
+                    .to_string(),
+            );
         }
         if options.profile.is_none() {
-            return Err("--check-tabs and --check-tabs-again keep the tabs in a profile: give \
+            return Err(
+                "--check-tabs and --check-tabs-again keep the tabs in a profile: give \
                  --profile DIR"
-                .to_string());
+                    .to_string(),
+            );
         }
     }
     if options.licences &&
@@ -344,9 +348,7 @@ mod tests {
             );
         }
         assert!(parse_all(&["--check-tabs", "--profile", "folder", "a.org"]).is_err());
-        assert!(
-            parse_all(&["--check-tabs", "--check-tabs-again", "--profile", "folder"]).is_err()
-        );
+        assert!(parse_all(&["--check-tabs", "--check-tabs-again", "--profile", "folder"]).is_err());
     }
 
     #[test]

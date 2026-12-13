@@ -361,7 +361,9 @@ mod tests {
             self.tabs
                 .iter()
                 .map(|tab| TabFact {
-                    url: (tab.content == Content::Web).then(|| tab.page.url.clone()).flatten(),
+                    url: (tab.content == Content::Web)
+                        .then(|| tab.page.url.clone())
+                        .flatten(),
                     title: tab.page.title.clone(),
                     loaded: tab.page.loaded,
                 })
@@ -441,11 +443,11 @@ mod tests {
         let mut loading = fact(2);
         loading.loaded = false;
         assert!(!holds(&step, &pages, &[fact(0), loading], 1, &[]), "loaded");
-        let kept = Step {
-            kept: true,
-            ..step
-        };
-        assert!(!holds(&kept, &pages, &[fact(0), fact(2)], 1, &[]), "written");
+        let kept = Step { kept: true, ..step };
+        assert!(
+            !holds(&kept, &pages, &[fact(0), fact(2)], 1, &[]),
+            "written"
+        );
         assert!(holds(
             &kept,
             &pages,

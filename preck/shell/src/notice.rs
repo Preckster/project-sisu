@@ -422,7 +422,12 @@ impl State {
             return None;
         }
         let typed_bare = self.page.bare.as_deref() == Some(failure.address.as_str());
-        Some(screen_for(failure, typed_bare, &self.memory, self.page.open))
+        Some(screen_for(
+            failure,
+            typed_bare,
+            &self.memory,
+            self.page.open,
+        ))
     }
 
     /// Presses the button with this number on `screen`, whose failed address is `address`.

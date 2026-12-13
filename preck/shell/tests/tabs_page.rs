@@ -94,7 +94,13 @@ fn titles(engine: &Engine) -> Vec<Option<String>> {
 /// Lets the engine work until every page has loaded and has the title that is wanted, handing
 /// what each page tells the site button to the tab that it is about. `parked` has the pages'
 /// own states for the tabs that are not shown.
-fn load(engine: &Engine, shown: usize, site: &mut SiteState, parked: &mut [PageSite], want: &[&str]) {
+fn load(
+    engine: &Engine,
+    shown: usize,
+    site: &mut SiteState,
+    parked: &mut [PageSite],
+    want: &[&str],
+) {
     let started = Instant::now();
     let mut done_at = None;
     while started.elapsed() < Duration::from_secs(90) {
@@ -112,8 +118,11 @@ fn load(engine: &Engine, shown: usize, site: &mut SiteState, parked: &mut [PageS
         }
         let now = titles(engine);
         let ready = now.len() == want.len() &&
-            now.iter().zip(want).all(|(title, want)| title.as_deref() == Some(*want)) &&
-            (0..engine.tab_count()).all(|index| engine.page_of(index).is_some_and(|page| page.loaded));
+            now.iter()
+                .zip(want)
+                .all(|(title, want)| title.as_deref() == Some(*want)) &&
+            (0..engine.tab_count())
+                .all(|index| engine.page_of(index).is_some_and(|page| page.loaded));
         if ready && done_at.is_none() {
             done_at = Some(Instant::now());
         }
@@ -173,11 +182,26 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         });
     }
     assert_eq!((engine.tab_count(), tabs.len()), (3, 3));
-    let mut parked = vec![PageSite::default(), PageSite::default(), PageSite::default()];
-    load(&engine, 0, &mut site, &mut parked, &["tab one", "tab two", "tab three"]);
+    let mut parked = vec![
+        PageSite::default(),
+        PageSite::default(),
+        PageSite::default(),
+    ];
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab one", "tab two", "tab three"],
+    );
 
     // 2. Each tab has the page of its own: switching shows another, and the first is where it was.
-    for (place, title) in [(1, "tab two"), (2, "tab three"), (0, "tab one"), (2, "tab three")] {
+    for (place, title) in [
+        (1, "tab two"),
+        (2, "tab three"),
+        (0, "tab one"),
+        (2, "tab three"),
+    ] {
         engine.select_tab(place);
         assert!(tabs.select(place));
         assert_eq!(engine.page().title.as_deref(), Some(title), "tab {place}");
@@ -189,7 +213,10 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     // the second page only.
     assert_eq!(site.count(), 0, "the first tab counted nothing");
     let first = site.swap_page(std::mem::take(&mut parked[1]));
-    assert!(site.count() >= 1, "the tracker of the second tab is the second tab's");
+    assert!(
+        site.count() >= 1,
+        "the tracker of the second tab is the second tab's"
+    );
     parked[1] = site.swap_page(first);
     assert_eq!(site.count(), 0, "and the first tab has its own count again");
 
@@ -207,7 +234,10 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
 
     // 5. Open it again: it comes back at the address it had, in the place it had.
     let reopened = tabs.take_closed().expect("the tab that was closed last");
-    assert_eq!((reopened.address.as_str(), reopened.place), (address("two").as_str(), 1));
+    assert_eq!(
+        (reopened.address.as_str(), reopened.place),
+        (address("two").as_str(), 1)
+    );
     engine.open_tab(Url::parse(&reopened.address).unwrap());
     let last = tabs.open(Tab {
         content: Content::Web,
@@ -219,13 +249,22 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     engine.move_tab(last, reopened.place);
     let moved = parked.pop().unwrap();
     parked.insert(reopened.place, moved);
-    load(&engine, 0, &mut site, &mut parked, &["tab one", "tab two", "tab three"]);
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab one", "tab two", "tab three"],
+    );
     assert_eq!(tabs.active_index(), 0, "the tab that was shown still is");
 
     // 6. The addresses of the tabs are written for the next start, in the order of the row, and
     // a start that reads the profile again finds all three.
     let addresses: Vec<String> = tabs.iter().filter_map(Tab::closed_address).collect();
-    assert_eq!(addresses, [address("one"), address("two"), address("three")]);
+    assert_eq!(
+        addresses,
+        [address("one"), address("two"), address("three")]
+    );
     loaded.remember_tabs(&addresses);
     drop(engine);
 

@@ -237,7 +237,8 @@ impl SiteState {
     /// What was blocked on the page, one address for each request, as the report takes it (rule
     /// NR3): the addresses of the list behind "Show", each as often as it was asked for.
     pub fn blocked_addresses(&self) -> Vec<String> {
-        self.page.counter
+        self.page
+            .counter
             .list()
             .groups
             .into_iter()
@@ -385,7 +386,8 @@ impl SiteState {
                 }
                 Pressed::Nothing
             },
-            Control::CopyList => match self.page.panel.as_ref().and_then(|open| open.list.as_ref()) {
+            Control::CopyList => match self.page.panel.as_ref().and_then(|open| open.list.as_ref())
+            {
                 Some(list) => Pressed::Copy(list.as_text()),
                 None => Pressed::Nothing,
             },

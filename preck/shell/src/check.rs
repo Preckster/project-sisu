@@ -1404,10 +1404,10 @@ mod tests {
             script.screenshot_taken(Ok("saved".to_string())),
             Some(Action::Finish(Ok(())))
         );
-        // Seven steps of the pages loading and going back and forth, fifteen moves of the keyboard
-        // (eight of them with a picture), seven edits of the address field, four of the page's
+        // Seven steps of the pages loading and going back and forth, sixteen moves of the keyboard
+        // (nine of them with a picture), seven edits of the address field, four of the page's
         // tree, and the last picture.
-        assert_eq!(script.report().len(), 7 + 15 + 8 + 7 + 4 + 1);
+        assert_eq!(script.report().len(), 7 + 16 + 9 + 7 + 4 + 1);
     }
 
     /// What the reader of the window's tree finds on the second test page.
@@ -1756,7 +1756,7 @@ mod tests {
         assert_eq!(
             words,
             [
-                "tab", "back", "forward", "reload", "site", "address", "page", "panel"
+                "tab", "new-tab", "back", "forward", "reload", "site", "address", "page", "panel"
             ]
         );
         // Every control that Tab stops at is in it once, before the keyboard comes round.
