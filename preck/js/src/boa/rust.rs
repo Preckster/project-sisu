@@ -212,6 +212,64 @@ impl Drop for Runtime {
     }
 }
 
+/// What `evaluate_script` is told about a script: its name and its first line, for the messages and the
+/// stack of an error. SpiderMonkey's wrapper of this name also holds the options that its compiler is given;
+/// on Boa there are none, so only the name and the line are kept.
+pub struct CompileOptionsWrapper {
+    filename: std::ffi::CString,
+    line: u32,
+}
+
+impl CompileOptionsWrapper {
+    /// The options for a script called `filename` that begins at `line`.
+    pub fn new(_cx: &JSContext, filename: std::ffi::CString, line: u32) -> Self {
+        CompileOptionsWrapper { filename, line }
+    }
+
+    /// The name of the script.
+    pub fn filename(&self) -> &str {
+        self.filename.to_str().unwrap_or("<not UTF-8>")
+    }
+
+    /// The first line of the script.
+    pub fn line(&self) -> u32 {
+        self.line
+    }
+}
+
+/// Runs a script in the realm of `glob` and stores what it gives in `rval`. If it throws, the error is the
+/// pending exception of the context and the result is `Err(())`, as on SpiderMonkey.
+///
+/// Boa gives the value of the last statement, as SpiderMonkey does. A symbol or a big integer is a
+/// `TypeError` (the stand-in has no `JSVal` for them). `rval` must be a rooted slot, as the result of
+/// `rooted!` is.
+pub fn evaluate_script(
+    cx: &mut JSContext,
+    glob: HandleObject,
+    script: &str,
+    mut rval: MutableHandleValue,
+    _options: CompileOptionsWrapper,
+) -> Result<(), ()> {
+    let mut realm = super::realm::AutoRealm::new_from_handle(cx, glob);
+    let result = realm
+        .state()
+        .ctx
+        .eval(boa_engine::Source::from_bytes(script));
+    match result {
+        Ok(value) => match super::value::to_jsval(&mut realm, &value) {
+            Some(value) => {
+                rval.set(value);
+                Ok(())
+            },
+            None => Err(()),
+        },
+        Err(error) => {
+            super::value::set_pending(&mut realm, error);
+            Err(())
+        },
+    }
+}
+
 static SIMPLE_GLOBAL_CLASS_OPS: JSClassOps = JSClassOps {
     addProperty: None,
     delProperty: None,

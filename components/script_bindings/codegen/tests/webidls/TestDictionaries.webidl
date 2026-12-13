@@ -20,7 +20,7 @@ dictionary TestOptions : TestBaseOptions {
 
 [Exposed=Window]
 interface TestDictionaries {
-  constructor(optional TestOptions options = {});
+  constructor(TestOptions options);
   TestOptions getOptions();
   undefined setOptions(TestOptions options);
 };

@@ -7,9 +7,11 @@
 #![cfg_attr(crown, register_tool(crown))]
 // On Boa the files that do not compile yet are left out, and what is left leaves some of its imports and
 // helpers without a user until the issue named by each marker above a `cfg` ports them back. The
-// check on Boa (docs/checks.md) is about errors until then; the warnings come back with the files.
+// check on Boa (docs/checks.md) is about errors until then; the warnings come back with the files. The test
+// build (the feature `generator-tests`, issue 7) is in the same case with either engine: the small set
+// has no user for most of what the 589 files import.
 #![cfg_attr(
-    not(feature = "spidermonkey"),
+    any(not(feature = "spidermonkey"), feature = "generator-tests"),
     allow(unused_imports, dead_code, unused_variables, unused_mut)
 )]
 

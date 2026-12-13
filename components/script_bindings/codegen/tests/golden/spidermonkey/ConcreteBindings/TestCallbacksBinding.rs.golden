@@ -55,5 +55,3 @@ pub(crate) use self::TestCallbacks_Binding::TestCallbacksMethods as TestCallback
 
 pub(crate) use self::TestCallbacks_Binding::Wrap;
 
-pub(crate) type TestObserver = crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestObserver<crate::DomTypeHolder>;
-
