@@ -68,7 +68,10 @@ fn the_ids_are_in_depth_first_order_and_the_table_of_ancestors_says_who_derives_
     );
     assert_eq!(chain(ID::Node), vec![ID::EventTarget, ID::Node]);
     assert_eq!(chain(ID::EventTarget), vec![ID::EventTarget]);
-    assert_eq!(chain(ID::Document), vec![ID::EventTarget, ID::Node, ID::Document]);
+    assert_eq!(
+        chain(ID::Document),
+        vec![ID::EventTarget, ID::Node, ID::Document]
+    );
     assert_eq!(
         chain(ID::Window),
         vec![ID::EventTarget, ID::GlobalScope, ID::Window]
@@ -85,8 +88,14 @@ fn the_ids_are_in_depth_first_order_and_the_table_of_ancestors_says_who_derives_
         (ID::Window, ID::GlobalScope),
     ] {
         let (child_range, parent_range) = (range(child), range(parent));
-        assert!(parent_range.contains(child_range.start()), "{child:?} in {parent:?}");
-        assert!(parent_range.contains(child_range.end()), "{child:?} in {parent:?}");
+        assert!(
+            parent_range.contains(child_range.start()),
+            "{child:?} in {parent:?}"
+        );
+        assert!(
+            parent_range.contains(child_range.end()),
+            "{child:?} in {parent:?}"
+        );
         assert!(child as u16 > parent as u16);
     }
     // Two siblings do not overlap.
@@ -94,7 +103,10 @@ fn the_ids_are_in_depth_first_order_and_the_table_of_ancestors_says_who_derives_
     assert!(!range(ID::Document).contains(&(ID::Element as u16)));
     // A leaf's range is its own id.
     assert_eq!(range(ID::Element), ID::Element as u16..=ID::Element as u16);
-    assert_eq!(range(ID::Document), ID::Document as u16..=ID::Document as u16);
+    assert_eq!(
+        range(ID::Document),
+        ID::Document as u16..=ID::Document as u16
+    );
     // The range of the root holds the whole tree under it and no other interface that is not under it.
     assert!(range(ID::EventTarget).contains(&(ID::Window as u16)));
     assert!(!range(ID::EventTarget).contains(&(ID::Promise as u16)));
@@ -179,7 +191,8 @@ fn a_handle_goes_up_one_step_and_two_and_back_down_by_the_same_steps() {
         assert_eq!(address(&*node_then_event_target), element_address);
 
         // Down through one step and two, to the object that it is.
-        let back: DomRoot<Element> = DomRoot::downcast(node.clone()).expect("a node that is an element");
+        let back: DomRoot<Element> =
+            DomRoot::downcast(node.clone()).expect("a node that is an element");
         assert_eq!(address(&*back), element_address);
         let back: DomRoot<Element> =
             DomRoot::downcast(event_target.clone()).expect("an event target that is an element");
@@ -279,8 +292,10 @@ fn unwrap_dom_as_a_parent_on_the_wrapper_of_a_child_gives_the_child_and_a_siblin
             for id in every_id() {
                 set_world_prototype(realm, id, &prototype);
             }
-            let element = MaybeUnreflectedDom::from_box(Box::new(Element::for_a_test())).reflect_in_realm(realm);
-            let document = MaybeUnreflectedDom::from_box(Box::new(Document::for_a_test())).reflect_in_realm(realm);
+            let element = MaybeUnreflectedDom::from_box(Box::new(Element::for_a_test()))
+                .reflect_in_realm(realm);
+            let document = MaybeUnreflectedDom::from_box(Box::new(Document::for_a_test()))
+                .reflect_in_realm(realm);
             let object = wrap_object(&*element, realm);
 
             // The wrapper of an element, read as what it is, as its parent and as its parent's parent.

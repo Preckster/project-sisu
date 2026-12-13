@@ -96,6 +96,5 @@ pub(crate) mod bindings {
     }
 }
 
-
 // The DOM structs and `crate::dom::types`, which are the same on both engines.
 include!("structs.rs");
