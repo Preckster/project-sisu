@@ -74,6 +74,7 @@ pub mod licences;
 pub mod loading;
 pub mod look;
 pub mod notice;
+pub mod notification;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
@@ -100,6 +101,8 @@ pub mod engine;
 pub mod keys;
 #[cfg(feature = "window")]
 pub mod notice_view;
+#[cfg(feature = "window")]
+pub mod notification_view;
 #[cfg(feature = "window")]
 pub mod page_view;
 #[cfg(feature = "window")]

@@ -1,0 +1,41 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
+# window as the step "Read the window through UI Automation" of `Windows build and test` starts
+# it for a notification that a page was allowed to show (issue #333, section 15.1 of
+# docs/design/ux/permission-prompts.md): a page of a small server on the loopback address (port
+# 8731), a profile whose file says "Always allow" for notifications from that host, and a page that
+# asks for notifications and shows one when it loads. The card is a window (the type `Dialog` of
+# AccessKit is a UI Automation window) named by its first line, which names the host, with the
+# alert that says the host and the title, the title, the text, and the button that closes it. The
+# keyboard stays on the page when the card appears.
+#
+# The step compares this file with the running preck-shell.exe in the same way as with
+# uia-expected-tree.txt (see there for the form of a line), and fails, naming the control, if one
+# differs (docs/checks.md, "The window's tree on Windows"). The page's own tree is left out of the
+# comparison: it is Servo's.
+#
+# Change this file in the same pull request as a change to the words of the card
+# (preck/shell/src/strings/permission.rs) or to how the window describes it
+# (preck/shell/src/access.rs). A unit test of access.rs reads it as well, so that it cannot drift
+# before the Windows run.
+Window "Notification page - Preck"
+  Tab "Tabs"
+    TabItem "Notification page"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="http://127.0.0.1:8731/notification.html"
+  Group "Page"
+  StatusBar "Status"
+  Window "Notification from 127.0.0.1:8731"
+    Text "127.0.0.1:8731 shows a notification: Notification shown"
+    Text "Notification shown"
+    Text "The page was allowed to show this."
+    Button "Close the notification from 127.0.0.1:8731"

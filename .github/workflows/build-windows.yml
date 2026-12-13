@@ -660,6 +660,37 @@ jobs:
               'expect', 'Text', 'Blocked for 127.0.0.1:8731: Show notifications.',
               'dump'
             )
+
+            # A notification that a page was allowed to show (issue #333, section 15.1 of
+            # docs/design/ux/permission-prompts.md): the profile's file says "Always allow" for
+            # notifications from the page's host, and the page, a second and a half after it
+            # loads, asks for notifications and shows one. The card is a window named by its first
+            # line, which names the host, with the alert, the title, the text and the button that
+            # closes it, compared with the file; the keyboard stays on the page; "Close" is then
+            # invoked, and the sentence of the alert must be gone from the tree.
+            $notificationProfile = Join-Path $env:RUNNER_TEMP 'uia-notification-profile'
+            New-Item -ItemType Directory -Force -Path $notificationProfile | Out-Null
+            $today = Get-Date -Format 'yyyy-MM-dd'
+            Set-Content -Path (Join-Path $notificationProfile 'settings.json') -Encoding utf8 -Value ('{"form":1,"mode":"user-friendly","lists":{"the answers":[{"host":"127.0.0.1:8731","what":"Show notifications","state":"always allowed","last_use":"' + $today + '"}]}}')
+            Read-Window 'notification' @('--profile', $notificationProfile, 'http://127.0.0.1:8731/notification.html') @(
+              'expect', 'Edit', 'Address',
+              'sleep', '4000',
+              'expect', 'Window', 'Notification from 127.0.0.1:8731',
+              'expect', 'Text', '127.0.0.1:8731 shows a notification: Notification shown',
+              'expect', 'Button', 'Close the notification from 127.0.0.1:8731',
+              'expect-focused-in', 'Page',
+              'check-tree', 'preck\shell\uia-expected-notification-tree.txt',
+              'invoke', 'Close the notification from 127.0.0.1:8731', 'sleep', '1500',
+              'forbid', 'shows a notification',
+              'dump'
+            )
+
+            # The same page, with a picture taken once the window shows the notification, which
+            # is kept with the other pictures of the window (`preck-shell-check*.png`).
+            $picture = Join-Path $env:RUNNER_TEMP 'preck-shell-check-notification.png'
+            & target\debug\preck-shell.exe --profile $notificationProfile http://127.0.0.1:8731/notification.html --after-notification --screenshot $picture
+            if ($LASTEXITCODE -ne 0) { throw 'preck-shell --after-notification --screenshot failed' }
+            if (-not (Test-Path $picture)) { throw 'the picture of the notification was not made' }
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }

@@ -862,6 +862,12 @@ pub enum LoadStatus {
 /// when the [Notification API](<https://notifications.spec.whatwg.org/#notifications>) is called.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Notification {
+    /// The origin of the page that made the notification, as the notifications specification
+    /// serialises it (the scheme, `://`, the host, and the port if there is one; the word `null`
+    /// for an origin that has no name). It is
+    /// the page's own origin, which the embedder cannot always tell from the address of the tab:
+    /// a frame of another site may be the one that shows a notification.
+    pub origin: String,
     /// Title of the notification.
     pub title: String,
     /// Body string of the notification.

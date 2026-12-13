@@ -297,6 +297,7 @@ impl Notification {
             .as_ref()
             .map(|image| image.to_shared());
         EmbedderNotification {
+            origin: self.origin.ascii_serialization().to_string(),
             title: self.title.to_string(),
             body: self.body.to_string(),
             tag: self.tag.to_string(),
@@ -862,6 +863,15 @@ impl Notification {
                 self.pending_request_ids.borrow_mut().insert(request.id);
                 pending_requests.push((request, ResourceType::ActionIcon(action.id.clone())));
             }
+        }
+
+        // A notification with no picture to wait for is shown at once: without this, `show` is
+        // reached only from `set_resource_and_show_when_ready`, which no fetch calls for it, and
+        // the embedder is never given a notification that has a title and a text and nothing
+        // else (issue #333).
+        if pending_requests.is_empty() {
+            self.show();
+            return;
         }
 
         for (request, resource_type) in pending_requests {

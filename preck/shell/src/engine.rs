@@ -30,12 +30,13 @@ use servo::{
     DeviceIntRect, DeviceIntSize, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker,
     ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers,
     MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
-    PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo, ServoBuilder,
-    SoftwareRenderingContext, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    Notification, PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
     WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
 use crate::permission::{Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_state::Seen;
@@ -120,6 +121,9 @@ struct Shared {
     /// engine's request for an input method), so that the system's input method can be put
     /// beside it.
     input_method: RefCell<Option<(EmbedderControlId, InputArea)>>,
+    /// The notifications that pages were allowed to show and that the window has not taken yet,
+    /// in order (`Engine::take_notifications`).
+    notifications: RefCell<Vec<Incoming>>,
 }
 
 /// The field of the page that has the keyboard, as the engine says where it is, in physical
@@ -253,6 +257,20 @@ impl WebViewDelegate for Delegate {
             .permissions
             .borrow_mut()
             .push(PermissionAsk { feature, request });
+        self.0.changed();
+    }
+
+    /// A page that was allowed to show notifications shows one (the engine does not send one
+    /// for a page that was refused). It goes in the queue that the window takes
+    /// (`Engine::take_notifications`); nothing is fetched or sent to show it, and the pictures
+    /// that the page named are not used (`docs/design/ux/permission-prompts.md`, section 15.1).
+    fn show_notification(&self, _webview: WebView, notification: Notification) {
+        self.0.notifications.borrow_mut().push(Incoming {
+            origin: notification.origin,
+            title: notification.title,
+            body: notification.body,
+            tag: notification.tag,
+        });
         self.0.changed();
     }
 
@@ -527,6 +545,12 @@ impl Engine {
     /// dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
         self.shared.permissions.take()
+    }
+
+    /// The notifications that pages were allowed to show since the last call, in order (issue
+    /// #333). The window shows them (`notification.rs`).
+    pub fn take_notifications(&self) -> Vec<Incoming> {
+        self.shared.notifications.take()
     }
 
     /// The addresses that a page sent the tab to and that were refused since the last call, in

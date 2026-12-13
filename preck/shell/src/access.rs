@@ -52,6 +52,7 @@ use crate::commands::Command;
 use crate::field::{self, Caret};
 use crate::focus::{Focus, QuestionStop};
 use crate::notice::{Row as LineRow, Screen};
+use crate::notification::Shown as NotificationCard;
 use crate::panel::{Control, Panel, Row, View};
 use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
@@ -126,6 +127,15 @@ pub const QUESTION: NodeId = NodeId(90);
 pub const QUESTION_ALERT: NodeId = NodeId(91);
 pub const QUESTION_SENTENCE: NodeId = NodeId(92);
 pub const BLOCKED: NodeId = NodeId(93);
+/// The card that shows a notification a page was allowed to show (`notification.rs`): a dialog
+/// named by its first line, the alert that says it appeared, the title, the text, the count of
+/// those waiting, and the button that closes it.
+pub const NOTIFICATION: NodeId = NodeId(94);
+const NOTIFICATION_ALERT: NodeId = NodeId(95);
+const NOTIFICATION_TITLE: NodeId = NodeId(96);
+const NOTIFICATION_BODY: NodeId = NodeId(97);
+const NOTIFICATION_WAITING: NodeId = NodeId(98);
+pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
 /// The three answers, `QUESTION_ANSWER + the number of the answer`, and the lines under the
 /// sentence, `QUESTION_TEXT + the number of the line`.
 const QUESTION_ANSWER: u64 = 400_000;
@@ -163,6 +173,7 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Heading => PANEL_HEADING,
         Focus::Panel(control) => control_node(control),
         Focus::Blocked => BLOCKED,
+        Focus::Notification => NOTIFICATION_CLOSE,
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
         Focus::Question(QuestionStop::Answer(answer)) => answer_node(answer),
     }
@@ -290,6 +301,9 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     if node == BLOCKED {
         return Some(Focus::Blocked);
     }
+    if node == NOTIFICATION_CLOSE {
+        return Some(Focus::Notification);
+    }
     if node == QUESTION_SENTENCE {
         return Some(Focus::Question(QuestionStop::Sentence));
     }
@@ -381,6 +395,9 @@ pub enum Part {
     QuestionSentence,
     QuestionAnswer(Answer),
     Blocked,
+    /// The card that shows a notification, and its button that closes it.
+    Notification,
+    NotificationClose,
     /// The page of ours for a failed load, and its button with this number.
     Ours,
     OursButton(usize),
@@ -487,6 +504,9 @@ pub struct State {
     /// The label that stands beside the site button after a blocked request that followed a
     /// click or key press: "Location blocked" (rule PA6). Not while a question is open.
     pub blocked: Option<String>,
+    /// The notification that a page was allowed to show, while one is shown
+    /// (`notification.rs`).
+    pub notification: Option<NotificationCard>,
 }
 
 impl State {
@@ -560,6 +580,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if state.question.is_some() {
         window_children.push(QUESTION);
+    }
+    if state.notification.is_some() {
+        window_children.push(NOTIFICATION);
     }
     window.set_children(window_children);
     let mut nodes = vec![(WINDOW, window)];
@@ -727,6 +750,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         panel_nodes(panel, layout, &mut nodes);
     }
     question_nodes(state, layout, &mut nodes);
+    notification_nodes(state, layout, &mut nodes);
     notice_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);
 
@@ -959,6 +983,61 @@ fn question_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)
         set_bounds(&mut button, layout, Part::Blocked);
         nodes.push((BLOCKED, button));
     }
+}
+
+/// The nodes of the card that shows a notification that a page was allowed to show (issue #333,
+/// section 15.1 of `docs/design/ux/permission-prompts.md`).
+///
+/// Like the question, the card is a dialog that is not modal, named by its first line, which is the
+/// window's own and names the host. An alert inside it says the host and the title when the card
+/// appears, and the keyboard does not move. The title, the text and the count of those waiting are
+/// text. "Close" is a button, named by what it closes, and can take the keyboard.
+fn notification_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let Some(card) = &state.notification else {
+        return;
+    };
+    let mut dialog = Node::new(Role::Dialog);
+    dialog.set_label(card.label());
+    dialog.set_description(card.description());
+    set_bounds(&mut dialog, layout, Part::Notification);
+    let mut children = vec![NOTIFICATION_ALERT, NOTIFICATION_TITLE];
+
+    let mut alert = Node::new(Role::Alert);
+    alert.set_label(card.said_when_shown());
+    alert.set_live(Live::Assertive);
+    set_bounds(&mut alert, layout, Part::Notification);
+    nodes.push((NOTIFICATION_ALERT, alert));
+
+    let mut title = Node::new(Role::Label);
+    title.set_value(card.title.clone());
+    set_bounds(&mut title, layout, Part::Notification);
+    nodes.push((NOTIFICATION_TITLE, title));
+
+    if !card.body.is_empty() {
+        let mut body = Node::new(Role::Label);
+        body.set_value(card.body.clone());
+        set_bounds(&mut body, layout, Part::Notification);
+        nodes.push((NOTIFICATION_BODY, body));
+        children.push(NOTIFICATION_BODY);
+    }
+    if let Some(waiting) = card.waiting_line() {
+        let mut line = Node::new(Role::Label);
+        line.set_value(waiting);
+        set_bounds(&mut line, layout, Part::Notification);
+        nodes.push((NOTIFICATION_WAITING, line));
+        children.push(NOTIFICATION_WAITING);
+    }
+
+    let mut close = Node::new(Role::Button);
+    close.set_label(card.close_name());
+    close.add_action(Action::Click);
+    close.add_action(Action::Focus);
+    set_bounds(&mut close, layout, Part::NotificationClose);
+    nodes.push((NOTIFICATION_CLOSE, close));
+    children.push(NOTIFICATION_CLOSE);
+
+    dialog.set_children(children);
+    nodes.push((NOTIFICATION, dialog));
 }
 
 /// The nodes of the panel of the site button (rules SA4, SA5, SA8 and SA9): a dialog named "Site
@@ -1513,6 +1592,7 @@ mod tests {
             settings: None,
             question: None,
             blocked: None,
+            notification: None,
         }
     }
 
@@ -2602,6 +2682,7 @@ mod tests {
             settings: Some(SettingsTree { items, keyboard }),
             question: None,
             blocked: None,
+            notification: None,
         }
     }
 
@@ -2710,6 +2791,106 @@ mod tests {
             assert!(nodes[&answer_node(answer)].supports_action(Action::Click));
             assert!(!nodes[&answer_node(answer)].is_selected().unwrap_or(false));
         }
+    }
+
+    /// The window as the Windows run starts it for a notification: a page of a server on the
+    /// loopback address that was allowed to show notifications (a profile with an "Always allow"
+    /// for it) and shows one when it loads.
+    fn notification_state() -> State {
+        State {
+            title: "Notification page - Preck".to_owned(),
+            tabs: vec!["Notification page".to_owned()],
+            address: "http://127.0.0.1:8731/notification.html".to_owned(),
+            site: crate::site_button::button(Connection::ThisComputer, Some(Blocking::On), 0),
+            notification: Some(NotificationCard {
+                host: "127.0.0.1:8731".to_owned(),
+                title: "Notification shown".to_owned(),
+                body: "The page was allowed to show this.".to_owned(),
+                waiting: 0,
+            }),
+            focus: Focus::Page,
+            status: None,
+            ..state()
+        }
+    }
+
+    #[test]
+    fn a_notification_is_a_dialog_with_its_alert_its_title_its_text_and_a_close_button() {
+        // Section 15.1 of docs/design/ux/permission-prompts.md, as UI Automation reports it. What
+        // the Windows run compares with the window is preck/shell/uia-expected-notification-tree.txt.
+        let update = build(&notification_state(), &Layout::default());
+        let text = uia_lines(&update);
+        let expected = include_str!("../uia-expected-notification-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the notification differs from preck/shell/uia-expected-notification-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+        let nodes: HashMap<NodeId, &Node> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        let dialog = nodes[&NOTIFICATION];
+        assert_eq!(dialog.role(), Role::Dialog);
+        assert_eq!(dialog.label(), Some("Notification from 127.0.0.1:8731"));
+        assert_eq!(
+            dialog.description(),
+            Some("Notification shown The page was allowed to show this.")
+        );
+        // The alert is announced and the keyboard does not move to the card.
+        let alert = nodes[&NOTIFICATION_ALERT];
+        assert_eq!(alert.role(), Role::Alert);
+        assert_eq!(alert.live(), Some(Live::Assertive));
+        assert_eq!(
+            alert.label(),
+            Some("127.0.0.1:8731 shows a notification: Notification shown")
+        );
+        assert_eq!(update.focus, PAGE);
+        // Close is a button that takes the keyboard, and is named by what it closes; the words
+        // that are drawn on it are at the start of its name.
+        let close = nodes[&NOTIFICATION_CLOSE];
+        assert_eq!(close.role(), Role::Button);
+        assert!(close.supports_action(Action::Click));
+        assert!(close.supports_action(Action::Focus));
+        assert!(
+            close
+                .label()
+                .is_some_and(|name| name.starts_with(strings_permission::N_CLOSE)),
+            "the name of the button begins with the word on it"
+        );
+        assert_eq!(focus_of(NOTIFICATION_CLOSE, 1), Some(Focus::Notification));
+        assert_eq!(node_of(Focus::Notification), NOTIFICATION_CLOSE);
+    }
+
+    #[test]
+    fn the_keyboard_on_the_close_button_of_a_notification_is_reported_on_its_node() {
+        let state = State {
+            focus: Focus::Notification,
+            ..notification_state()
+        };
+        assert_eq!(build(&state, &Layout::default()).focus, NOTIFICATION_CLOSE);
+    }
+
+    #[test]
+    fn a_notification_with_others_waiting_says_how_many_and_with_no_text_has_no_line_for_it() {
+        let state = State {
+            notification: Some(NotificationCard {
+                host: "example.org".to_owned(),
+                title: "Title".to_owned(),
+                body: String::new(),
+                waiting: 2,
+            }),
+            ..notification_state()
+        };
+        let text = uia_lines(&build(&state, &Layout::default()));
+        assert!(
+            text.contains("Text \"2 more notifications are waiting.\""),
+            "{text}"
+        );
+        assert!(!text.contains("The page was allowed"), "{text}");
+        assert_eq!(text.matches("Text \"Title\"").count(), 1, "{text}");
     }
 
     #[test]
