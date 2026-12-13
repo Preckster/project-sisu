@@ -258,17 +258,32 @@ impl<T> Reflector<T> {
     /// Initializes the page world's slot with an object that code made itself, and counts
     /// the associated memory. May be called only once, and not for an object that has a wrapper.
     ///
+    /// `D` is the type of the DOM object that holds this reflector: Servo's
+    /// `MutDomObject::init_reflector::<D>` is called with it (`#[dom_struct]` writes the call with
+    /// the type argument). Servo counts `size_of::<D>()` as associated memory; here the object
+    /// is in the collector, which counts its size already, so `D` is not used (see
+    /// [`Reflector::rust_size`]).
+    ///
     /// An object set this way has no wrapper data, so [`unwrap_dom`](super::unwrap_dom) does not
     /// find the DOM object in it.
     ///
     /// # Safety
     /// `object` must point to a live object of the engine that was made by this crate.
-    pub unsafe fn init_reflector(&self, object: *mut JSObject)
+    pub unsafe fn init_reflector<D>(&self, object: *mut JSObject)
     where
         T: AssociatedMemorySize,
     {
         self.base.set_wrapper(PAGE_WORLD, object);
         self.base.set_counted(self.size.size());
+    }
+
+    /// As [`Reflector::init_reflector`], and does not count the associated memory. Servo's
+    /// `MutDomObject::init_reflector_without_associated_memory`.
+    ///
+    /// # Safety
+    /// `object` must point to a live object of the engine that was made by this crate.
+    pub unsafe fn init_reflector_without_associated_memory(&self, object: *mut JSObject) {
+        self.base.set_wrapper(PAGE_WORLD, object);
     }
 }
 
@@ -338,7 +353,7 @@ pub trait HasPrototype {
 
 /// Returns a handle to a `Heap` member of a reflected DOM object. Servo's `rooted_heap_handle`.
 /// The callback is a projection: it must return a reference to a `Heap` member of the object.
-pub fn rooted_heap_handle<'a, T: DomObject, U: GCMethods + Copy>(
+pub fn rooted_heap_handle<'a, T: DomStruct, U: GCMethods + Copy>(
     object: &'a T,
     f: impl Fn(&'a T) -> &'a Heap<U>,
 ) -> Handle<'a, U> {

@@ -40,7 +40,13 @@ use crate::reflector::Reflector;
 use crate::str::USVString;
 use crate::tasks::TaskBox;
 
-// not yet ported: issue 6
+// The two impls of `CustomTraceable` for html5ever's tree builders that Boa needs written another way, and what
+// else of this file Boa has no counterpart for (milestone 3, issue 6 of docs/design/boa-swap/milestone-3.md).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/trace.rs"]
+mod boa;
+
+// SpiderMonkey's tracer. Boa's collector calls `Trace`, and no function there reports a reflector.
 #[cfg(feature = "spidermonkey")]
 /// Trace the `JSObject` held by `reflector`.
 ///
@@ -55,7 +61,7 @@ pub unsafe fn trace_reflector<T>(
     unsafe { trace_object(tracer, description, reflector.rootable()) }
 }
 
-// not yet ported: issue 6
+// As above.
 #[cfg(feature = "spidermonkey")]
 /// Trace a `JSObject`.
 ///
@@ -304,7 +310,8 @@ where
     });
 }
 
-// not yet ported: issue 6
+// html5ever's `Tracer` takes a `Fn`, which Boa's `mark` is not: the Boa versions of the next two impls are in
+// `boa/trace.rs`.
 #[cfg(feature = "spidermonkey")]
 unsafe impl<Handle: JSTraceable + Clone, Sink: TreeSink<Handle = Handle> + JSTraceable>
     CustomTraceable for TreeBuilder<Handle, Sink>
@@ -334,7 +341,6 @@ unsafe impl<Handle: JSTraceable + Clone, Sink: TokenSink<Handle = Handle> + Cust
     });
 }
 
-// not yet ported: issue 6
 #[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe impl<Handle: JSTraceable + Clone, Sink: JSTraceable + XmlTreeSink<Handle = Handle>>
@@ -469,16 +475,12 @@ impl<T: MallocSizeOf> MallocSizeOf for NoTrace<T> {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 unsafe impl CustomTraceable for Utf8CodeUnits {
-    js::custom_trace!(this, mark, {});
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {});
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 unsafe impl CustomTraceable for Utf16CodeUnits {
-    js::custom_trace!(this, mark, {});
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {});
 }
 
 unsafe impl<T: CustomTraceable> CustomTraceable for Option<T> {

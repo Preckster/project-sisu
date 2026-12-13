@@ -33,15 +33,29 @@ pub mod buffer_source;
 #[path = "boa/buffer_source.rs"]
 pub mod buffer_source;
 pub mod callback;
+#[cfg(feature = "spidermonkey")]
+pub mod cell;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/cell.rs"]
 pub mod cell;
 mod constant;
 // not yet ported: issue 11
 #[cfg(feature = "spidermonkey")]
 mod constructor;
 pub mod conversions;
+#[cfg(feature = "spidermonkey")]
+pub mod dom;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/dom.rs"]
 pub mod dom;
 pub mod domstring;
 pub mod error;
+#[cfg(feature = "spidermonkey")]
+mod finalize;
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/finalize.rs"]
 mod finalize;
 mod guard;
 mod import;
@@ -65,6 +79,11 @@ pub mod num;
 // not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 pub mod observablearray;
+#[cfg(feature = "spidermonkey")]
+pub mod permanent_root;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/permanent_root.rs"]
 pub mod permanent_root;
 // not yet ported: issue 22
 #[cfg(feature = "spidermonkey")]
@@ -74,8 +93,18 @@ pub mod principals;
 pub mod proxyhandler;
 pub mod realms;
 pub mod record;
+#[cfg(feature = "spidermonkey")]
+pub mod refcounted;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/refcounted.rs"]
 pub mod refcounted;
 pub mod reflector;
+#[cfg(feature = "spidermonkey")]
+pub mod root;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/root.rs"]
 pub mod root;
 pub mod routed_promise;
 pub mod script_runtime;
@@ -87,6 +116,11 @@ pub mod tasks;
 pub mod trace;
 pub mod traits;
 pub mod utils;
+#[cfg(feature = "spidermonkey")]
+pub mod weakref;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/weakref.rs"]
 pub mod weakref;
 pub mod wrap;
 

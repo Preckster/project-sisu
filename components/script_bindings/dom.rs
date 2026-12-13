@@ -16,8 +16,6 @@ use crate::conversions::DerivedFrom;
 use crate::inheritance::Castable;
 use crate::root::{Dom, DomRoot};
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 /// A holder that provides interior mutability for GC-managed values such as
 /// `Dom<T>`.  Essentially a `Cell<Dom<T>>`, but safer.
 ///
@@ -29,8 +27,6 @@ pub struct MutDom<T: DomObject> {
     val: UnsafeCell<Dom<T>>,
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> MutDom<T> {
     /// Create a new `MutDom`.
     pub fn new(initial: &T) -> MutDom<T> {
@@ -78,8 +74,6 @@ impl<T: DomObject> MutDom<T> {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> MallocSizeOf for MutDom<T> {
     fn size_of(&self, _ops: &mut MallocSizeOfOps) -> usize {
         // See comment on MallocSizeOf for Dom<T>.
@@ -87,16 +81,12 @@ impl<T: DomObject> MallocSizeOf for MutDom<T> {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> PartialEq for MutDom<T> {
     fn eq(&self, other: &Self) -> bool {
         unsafe { *self.val.get() == *other.val.get() }
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject + PartialEq> PartialEq<T> for MutDom<T> {
     fn eq(&self, other: &T) -> bool {
         unsafe { **self.val.get() == *other }
@@ -211,8 +201,6 @@ impl<'a, T: DomObject> Hash for UnrootedDom<'a, T> {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 /// A holder that provides interior mutability for GC-managed values such as
 /// `Dom<T>`, with nullability represented by an enclosing Option wrapper.
 /// Essentially a `Cell<Option<Dom<T>>>`, but safer.
@@ -225,8 +213,6 @@ pub struct MutNullableDom<T: DomObject> {
     ptr: UnsafeCell<Option<Dom<T>>>,
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> MutNullableDom<T> {
     /// Create a new `MutNullableDom`.
     pub fn new(initial: Option<&T>) -> MutNullableDom<T> {
@@ -321,24 +307,18 @@ impl<T: DomObject> MutNullableDom<T> {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> PartialEq for MutNullableDom<T> {
     fn eq(&self, other: &Self) -> bool {
         unsafe { *self.ptr.get() == *other.ptr.get() }
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> PartialEq<Option<&T>> for MutNullableDom<T> {
     fn eq(&self, other: &Option<&T>) -> bool {
         unsafe { *self.ptr.get() == other.map(Dom::from_ref) }
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> Default for MutNullableDom<T> {
     fn default() -> MutNullableDom<T> {
         assert_in_script();
@@ -348,8 +328,6 @@ impl<T: DomObject> Default for MutNullableDom<T> {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> MallocSizeOf for MutNullableDom<T> {
     fn size_of(&self, _ops: &mut MallocSizeOfOps) -> usize {
         // See comment on MallocSizeOf for Dom<T>.
