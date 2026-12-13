@@ -48,6 +48,7 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::engine::{Engine, PageButton, PageWheel};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus};
+use crate::licences;
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, Pressed as NoticePressed};
 use crate::page_tree::{PageFacts, Reader};
@@ -689,6 +690,9 @@ struct App {
     /// The setting `appearance.text_size`, as a factor: the browser's own windows are drawn this
     /// much larger.
     text_scale: f32,
+    /// The page of licences, written for the window to open when About's button is pressed. It
+    /// is kept until the window closes (`licences.rs`).
+    licences: Option<licences::Shown>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -806,6 +810,7 @@ impl App {
             loaded,
             context,
             text_scale,
+            licences: None,
             options,
         };
         app.apply_blocking();
@@ -2598,6 +2603,29 @@ impl App {
         self.set_focus(Focus::Page)
     }
 
+    /// "Licences and notices" under About: the page that `--licences` opens is opened in this
+    /// tab. It is written to a folder of its own and loaded as a `file:` address, so nothing is
+    /// fetched. If it cannot be written, the settings page stays and a line says so.
+    fn open_licences(&mut self) {
+        if self.licences.is_none() {
+            match licences::Shown::write() {
+                Ok(shown) => self.licences = Some(shown),
+                Err(error) => {
+                    eprintln!("preck-shell: the licences could not be written for the window: {error}");
+                    self.tabs.active_mut().notice =
+                        Some(strings::settings::LICENCES_NOT_OPENED.to_owned());
+                    return;
+                },
+            }
+        }
+        let Some(url) = self.licences.as_ref().and_then(licences::Shown::url) else {
+            self.tabs.active_mut().notice = Some(strings::settings::LICENCES_NOT_OPENED.to_owned());
+            return;
+        };
+        self.tabs.active_mut().address = url.to_string();
+        let _ = self.submit_address();
+    }
+
     /// Makes the list of what the page shows again, after anything changed.
     fn refresh_settings(&mut self) {
         if self.tabs.active().content != Content::Settings {
@@ -2762,9 +2790,10 @@ impl App {
         let Some(page) = self.settings.as_mut() else {
             return Task::none();
         };
-        // The buttons of the page that need the window ("Choose a folder", "Check now", "Make
-        // this the default browser") are not on a page of this build (rule EE10).
-        let _ = page.take_pressed();
+        // The buttons of the page that need the window: "Licences and notices" opens the page of
+        // licences. The others ("Choose a folder", "Check now", "Make this the default
+        // browser") are not on a page of this build (rule EE10).
+        let pressed = page.take_pressed();
         let profile = page.profile.clone();
         if profile != self.loaded.profile {
             self.apply_profile(&profile);
@@ -2772,6 +2801,9 @@ impl App {
             if let Some(page) = self.settings.as_mut() {
                 page.facts = facts;
             }
+        }
+        if pressed.contains(&settings_window::LICENCES) {
+            self.open_licences();
         }
         self.refresh_settings();
         // The part that scrolls shows the stop that has the keyboard (rule EO5).
