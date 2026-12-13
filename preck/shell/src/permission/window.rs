@@ -276,6 +276,18 @@ impl Permissions {
         if closes { self.dismiss() } else { None }
     }
 
+    /// A press anywhere else in the window while a question is open, on the toolbar for one (rule
+    /// PK9): it closes the question as a click on the page does, but it is not a click on the
+    /// page, so it does not count for the next request of a page (rule PG1).
+    pub fn click_outside(&mut self) -> Option<Closed> {
+        let now = self.now();
+        let closes = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.click_elsewhere_closes(now));
+        if closes { self.dismiss() } else { None }
+    }
+
     // ---------- requests and answers ----------
 
     /// What happens to a request of the engine's own list. A question that appears starts its half
@@ -593,6 +605,29 @@ mod tests {
         );
         // "Allow this time" writes nothing (PA4).
         assert!(!permissions.take_changed());
+    }
+
+    #[test]
+    fn a_press_outside_closes_the_question_after_its_half_second_and_not_before() {
+        // Rule PK9: a click on the toolbar, or anywhere that is not the question, closes it.
+        let mut permissions = on_example("2026-12-12");
+        permissions.click_on_page();
+        assert!(matches!(
+            permissions.request(Feature::Notifications),
+            Outcome::Question(_)
+        ));
+        // The half second of PQ10: the second click of a double click leaves it open.
+        assert_eq!(permissions.click_outside(), None);
+        assert!(permissions.question().is_some());
+        std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
+        let closed = permissions.click_outside();
+        assert_eq!(
+            closed.map(|closed| closed.kinds),
+            Some(vec![Kind::Notifications])
+        );
+        assert!(permissions.question().is_none());
+        // With nothing open, a press outside does nothing.
+        assert_eq!(permissions.click_outside(), None);
     }
 
     #[test]

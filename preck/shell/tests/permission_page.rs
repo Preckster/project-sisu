@@ -33,7 +33,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
+use iced::keyboard::{self, key};
 use preck_shell::engine::{Engine, Held, PageButton};
+use preck_shell::keys::{Decision, Owner, PageKeys};
 use preck_shell::permission::{Answer, Kind, Outcome, Permissions, Pressed, Remembered, RowState};
 use preck_shell::settings::profile::Context;
 use preck_shell::settings::window::{self, Loaded};
@@ -82,6 +84,11 @@ fn answer(mut stream: TcpStream) {
             "200 OK",
             page("document.addEventListener('mousedown', function () { setTimeout(ask, 300); });"),
         ),
+        // Asks 300 milliseconds after a key goes down on it (issue #331).
+        "/key" => (
+            "200 OK",
+            page("document.addEventListener('keydown', function () { setTimeout(ask, 300); });"),
+        ),
         _ => ("404 Not Found", String::new()),
     };
     let _ = write!(
@@ -102,6 +109,8 @@ struct Window {
     outcomes: Vec<Outcome>,
     /// The folder of the profile, read again by [`Window::start_again`].
     folder: std::path::PathBuf,
+    /// The keys that the page was given the press of (`keys.rs`).
+    keys: PageKeys,
 }
 
 impl Window {
@@ -114,6 +123,7 @@ impl Window {
             context: window::context(),
             outcomes: Vec::new(),
             folder: folder.to_owned(),
+            keys: PageKeys::default(),
         };
         window.start_again();
         window
@@ -203,6 +213,41 @@ impl Window {
         self.permissions.question().is_some()
     }
 
+    /// A press and a release of a key with the keyboard on the page, as the window does it: the
+    /// keys code (`keys.rs`) says whether the page has it, and a press that counts is a click on
+    /// the page for the permissions (rule PG1).
+    fn key(&mut self, pressed: keyboard::Key, code: key::Code) {
+        let press = keyboard::Event::KeyPressed {
+            key: pressed.clone(),
+            modified_key: pressed.clone(),
+            physical_key: key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        };
+        let release = keyboard::Event::KeyReleased {
+            key: pressed.clone(),
+            modified_key: pressed,
+            physical_key: key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+        };
+        for event in [press, release] {
+            let owner = Owner {
+                profile: &self.loaded.profile,
+                escape_has_work: false,
+            };
+            if let Decision::Deliver { event, activation } = self.keys.decide(&event, &owner, true)
+            {
+                if activation {
+                    self.permissions.click_on_page();
+                }
+                self.engine.key(event);
+            }
+        }
+    }
+
     fn row(&self, kind: Kind) -> Option<RowState> {
         self.permissions
             .rows()
@@ -225,6 +270,12 @@ impl Window {
 
 #[test]
 fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_answer_is_kept() {
+    // A failed check ends the process at once: with the page waiting for an answer, stopping the
+    // engine after a panic does not come back.
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("{info}");
+        std::process::exit(1);
+    }));
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || serve(listener));
@@ -364,4 +415,39 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     window.permissions.keep(&mut window.loaded);
     assert!(window.loaded.profile.lists.answers.is_empty());
     assert_eq!(window.permissions.remembered(Kind::Notifications), None);
+
+    // 8. A key press on the page is a click for the next request, but Escape, and Shift on its
+    // own, are not (rule PG1): a page that asks after one of them is refused quietly.
+    let keyed = format!("http://127.0.0.1:{port}/key");
+    window.load(&keyed);
+    window.key(keyboard::Key::Named(key::Named::Escape), key::Code::Escape);
+    window.until("the page's answer", |w| w.title() == "asked:denied");
+    assert!(!window.asked(), "a question after Escape");
+    assert!(
+        window.outcomes.contains(&Outcome::NoGesture),
+        "{:?}",
+        window.outcomes
+    );
+    window.load(&keyed);
+    window.key(
+        keyboard::Key::Named(key::Named::Shift),
+        key::Code::ShiftLeft,
+    );
+    window.until("the page's answer", |w| w.title() == "asked:denied");
+    assert!(!window.asked(), "a question after Shift on its own");
+
+    // 9. A key press, not a click, brings the question: the page asks 300 milliseconds after a
+    // key went down on it (the section on keys of the specification, rule PG1).
+    window.load(&keyed);
+    window.key(keyboard::Key::Character("a".into()), key::Code::KeyA);
+    window.until("the question", |w| w.asked());
+    let question = window.permissions.question().expect("the question");
+    assert_eq!(question.label, "Show notifications?");
+    assert_eq!(window.title(), "ready", "the page has not been answered");
+    // The page waits for the answer, so it is given one before the engine is stopped.
+    assert_eq!(
+        window.press(Answer::Block),
+        Pressed::Answered(Answer::Block)
+    );
+    window.until("the page's answer", |w| w.title() == "asked:denied");
 }
