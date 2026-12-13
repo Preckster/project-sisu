@@ -115,8 +115,9 @@ use embedder_traits::{
     GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome, JSValue,
     JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
     MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
-    NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
-    WebDriverCommandMsg, WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme, ViewportDetails,
+    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverLoadStatus,
+    WebDriverLoadStatusMessage, WebDriverScriptCommand,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -1596,6 +1597,9 @@ where
             },
             EmbedderToConstellationMessage::StoreCacheToDisk(sender) => {
                 self.public_resource_threads.store_cache_to_disk(sender);
+            },
+            EmbedderToConstellationMessage::ResetPermission(webview_id, feature) => {
+                self.handle_reset_permission(webview_id, feature);
             },
         }
     }
@@ -3687,6 +3691,22 @@ where
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request),
             "Action request failed: sending message to pipeline failed.",
         );
+    }
+
+    /// Make every document of the `WebView` that is fully active (the page and its frames) forget
+    /// what it was told about a permission.
+    fn handle_reset_permission(&mut self, webview_id: WebViewId, feature: PermissionFeature) {
+        let pipeline_ids: Vec<PipelineId> = self
+            .fully_active_browsing_contexts_iter(webview_id)
+            .map(|browsing_context| browsing_context.pipeline_id)
+            .collect();
+        for pipeline_id in pipeline_ids {
+            self.send_message_to_pipeline(
+                pipeline_id,
+                ScriptThreadMessage::ResetPermission(pipeline_id, feature),
+                "Reset permission after closure",
+            );
+        }
     }
 
     fn handle_clear_session_history(&mut self, webview_id: WebViewId) {
