@@ -16,6 +16,7 @@ end is issue 4 of that document and will be in `boa.py`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -31,6 +32,32 @@ class Backend:
     # The module that the code generated for a descriptor imports with `use <module>::*`. It is
     # in `import.rs` of `script_bindings`, and its list of names is the engine's.
     import_module: str
+
+    # Whether the per-interface identity (`CGAssertInheritance`, `CGIDLInterface`) is written into the file of each
+    # WebIDL file in `ConcreteBindings/`, as it always was, or into `ConcreteInheritTypes.rs` with the rest of the
+    # identity (`concrete_inherit_types`). `generic` is for the sub-crates' files.
+    def identity_in_bindings(self, generic: bool) -> bool:
+        return True
+
+    def prototype_list_things(
+        self, config: Configuration, protos: list[str], proto_ranges: dict[str, tuple[int, int]]
+    ) -> list[CGThing]:
+        """What `PrototypeList.rs` has after its enums and functions. `protos` are the names of the interfaces in
+        the order of their ids and `proto_ranges` the first and the last id of each one and its descendants."""
+        return []
+
+    def concrete_inherit_types(
+        self,
+        config: Configuration,
+        only_interfaces: set[str],
+        generic: bool,
+        imports: Sequence[CGThing],
+        typeIdCode: Sequence[CGThing],
+        allprotos: Sequence[CGThing],
+    ) -> list[CGThing]:
+        """The things that `ConcreteInheritTypes.rs` (and its two sub-crate versions) is made of: its imports,
+        the `type_id` accessors and the `Castable` and `DerivedFrom` impls, in the order that they are written."""
+        return [*imports, *typeIdCode, *allprotos]
 
     def descriptor_root(
         self, cgDescriptor: CGDescriptor, descriptor: Descriptor, config: Configuration, soleDescriptor: bool

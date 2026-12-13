@@ -29,11 +29,14 @@
 //!   `script_bindings::codegen::PrototypeList::ID`;
 //! - `malloc_size_of::{MallocSizeOf, MallocSizeOfOps}`.
 //!
-//! The `Reflector` here is a thin struct around `js::dom::Reflector`. It cannot be that type
-//! itself: the macros call `init_reflector::<Actual>(..)` with a type argument, as Servo's
-//! reflector has it, and `js::dom::Reflector::init_reflector` has none, so a call on that type
-//! would not compile. Milestone 3's `script_bindings/reflector.rs` has the same gap to close. The
-//! structs also need a bridge to the traits of `js::dom` (`DomObject`, `HasPrototype`,
+//! The `Reflector` here is a thin struct around `js::dom::Reflector`, as it was when the trial was
+//! written: the macros call `init_reflector::<Actual>(..)` with a type argument, as Servo's
+//! reflector has it, and `js::dom::Reflector::init_reflector` had none. It has since milestone 3's
+//! issue 6 (`script_bindings` uses `js::dom::Reflector` as it is, and `script_bindings::bridge!`
+//! writes what `model.rs`'s `bridge!` does), and this crate keeps its own, which its tests were
+//! written against.
+//!
+//! The structs also need a bridge to the traits of `js::dom` (`DomObject`, `HasPrototype`,
 //! `PrototypeInitializer`), which `model.rs` writes with one macro; there, too, is what the
 //! binding generator writes in the real tree (`Inherits`).
 
@@ -225,13 +228,13 @@ impl<T: AssociatedMemorySize> MutDomObject for Reflector<T> {
     #[expect(unsafe_code)]
     unsafe fn init_reflector<D>(&self, obj: *mut JSObject) {
         // SAFETY: as for the caller.
-        unsafe { self.inner.init_reflector(obj) };
+        unsafe { self.inner.init_reflector::<D>(obj) };
     }
 
     #[expect(unsafe_code)]
     unsafe fn init_reflector_without_associated_memory(&self, obj: *mut JSObject) {
         // SAFETY: as for the caller.
-        unsafe { self.inner.init_reflector(obj) };
+        unsafe { self.inner.init_reflector_without_associated_memory(obj) };
     }
 }
 

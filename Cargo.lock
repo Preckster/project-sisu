@@ -9975,6 +9975,7 @@ dependencies = [
  "mime",
  "once_cell",
  "parking_lot",
+ "preck-js",
  "resvg",
  "serde_core",
  "servo-allocator",

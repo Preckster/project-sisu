@@ -127,6 +127,7 @@
 //! `Trace`, issue 10, are in `macros.rs` and in `js::custom_trace!`.)
 
 mod cell;
+mod conversions;
 mod handle;
 mod inherit;
 mod live;

@@ -38,8 +38,6 @@ impl PermanentRoot {
     }
 }
 
-// not yet ported: issue 6
-#[cfg(feature = "spidermonkey")]
 impl Drop for PermanentRoot {
     #[expect(unsafe_code)]
     fn drop(&mut self) {
