@@ -148,3 +148,10 @@ required-features = ["window"]
 [[test]]
 name = "failure_pages"
 required-features = ["window"]
+
+# The page test of permission questions (issue #322): a page asks for notifications with no click
+# and is refused; after a click the question comes, and each of the three answers is kept as it
+# should be, also after the window is started again from the same profile folder.
+[[test]]
+name = "permission_page"
+required-features = ["window"]

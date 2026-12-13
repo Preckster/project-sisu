@@ -94,6 +94,19 @@ pub struct Answer {
     pub what: String,
     /// `always allowed` or `blocked`.
     pub state: String,
+    /// The day of last use of an "Always allow", as `2026-12-10` (rule PU5). Kept with the answer,
+    /// and gone with it. Nothing for "Block", which is never taken back.
+    pub last_use: Option<String>,
+}
+
+/// A note that an allowance was taken back, with the day it was (permission prompts, rule PU6):
+/// kept so that the panel and the next question can say so. It goes when the person answers or
+/// removes the row, and the settings page does not show it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TakenBackNote {
+    pub host: String,
+    pub what: String,
+    pub day: String,
 }
 
 /// The three lists that a person can shorten (rule EP5).
@@ -102,6 +115,8 @@ pub struct Lists {
     pub keep: Vec<String>,
     pub off_sites: Vec<String>,
     pub answers: Vec<Answer>,
+    /// What was taken back and not answered since (rule PU6).
+    pub taken_back: Vec<TakenBackNote>,
 }
 
 /// What a profile remembers of how it was made (rule EN4).

@@ -329,11 +329,13 @@ mod tests {
                 host: "meet.example.net".to_owned(),
                 what: "Use your camera".to_owned(),
                 state: "always allowed".to_owned(),
+                last_use: None,
             },
             Answer {
                 host: "news.example.org".to_owned(),
                 what: "Show notifications".to_owned(),
                 state: "blocked".to_owned(),
+                last_use: None,
             },
         ];
         profile

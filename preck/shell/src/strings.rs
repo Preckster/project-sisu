@@ -11,6 +11,7 @@
 //! program, not for the window, and are in `cli.rs` and `check.rs`.
 
 pub mod broken;
+pub mod permission;
 pub mod settings;
 
 /// The name of the application, as the window title and nothing else shows it.
