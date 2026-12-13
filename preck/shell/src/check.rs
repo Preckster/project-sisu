@@ -560,6 +560,8 @@ impl Script {
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
         }
     }
 
