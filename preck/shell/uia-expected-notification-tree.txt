@@ -26,6 +26,7 @@
 Window "Notification page - Preck"
   Tab "Tabs"
     TabItem "Notification page"
+    Button "Open a new tab"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"
