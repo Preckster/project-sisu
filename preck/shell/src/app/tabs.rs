@@ -99,6 +99,8 @@ impl App {
         {
             self.access.page_tree = engine.start_page_tree();
             self.access.page_sent = false;
+            // The node that the new tree hangs from is handed over before anything of the tree.
+            self.publish_tree(false);
         }
         let focus = self.focus_after_showing();
         let scroll = self.reveal_active();

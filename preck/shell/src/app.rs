@@ -1483,6 +1483,8 @@ impl App {
         }
         let first = updates.iter().any(|update| update.tree_id == id);
         self.access.page_updates += updates.len() as u64;
+        // The node that the tree hangs from comes first, whatever changed it.
+        self.publish_tree(false);
         if self.access.attached {
             bridge::publish_page(updates);
         }
