@@ -48,17 +48,18 @@ A new crate, `preck/broker` (`preck-broker`), and a few lines in three files of 
 
 | # | Check | The rule | Test, in `preck/broker/tests/rules.rs`; the end-to-end case is in `asks.rs` |
 | --- | --- | --- | --- |
-| 1 | **Cookies.** A process may ask for, set, delete and listen to the cookies of an address only if it holds the address's site. | `resource::cookies_of` | `check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused` |
+| 1 | **Cookies.** A process may ask for, set, delete and listen to the cookies of an address only if it holds the address's site, **and only as a script does**: a cookie message whose source is `HTTP` is refused even for a site that the process holds, because that source is the only one that reads and sets `HttpOnly` cookies. | `resource::cookies_of`, `resource::cookie_source` | `check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused`, `check_1_a_content_process_cannot_read_or_set_an_httponly_cookie_of_a_site_it_holds` |
 | 2 | **Storage.** A process may ask for the web storage, IndexedDB, client storage and cache storage of an origin only if it holds the origin's site. | `storage::storage_of` | `check_2_storage_of_an_origin_that_the_process_does_not_hold_is_refused` |
 | 3 | **Bottles.** The client-storage thread names what it stores by a number. A process may name a bottle only if the first process gave it that one, in the answer to a request for an origin that it holds. The answer's sender is replaced by the process's own gate, so that the bottle cannot be used on the shared channel. | `storage::bottle_of`, `storage::interpose` | `check_3_a_bottle_that_the_first_process_did_not_give_is_refused` |
 | 4 | **`file:`.** A request for a `file:` address is passed on only for a process that holds a `file:` page. | `resource::file_request` | `check_4_a_file_request_from_a_page_that_is_not_a_file_page_is_refused` |
 | 5 | **The clipboard.** A read of the clipboard is passed on only within 5 seconds of an input event that the constellation forwarded to the process. | `embedder::clipboard_read` | `check_5_the_clipboard_is_read_only_after_a_user_action` |
 | 6 | **What is the first process's own.** A message that only the first process sends (reading all cookies, clearing the cache, `Exit`, memory reports, the cookies of the embedder) is refused from a content process. | `first_process_only` in each rule | `check_6_what_only_the_first_process_sends_is_refused_from_a_content_process` |
-| 7 | **On whose behalf.** A request is made for an origin (the network sends that origin's cookies and filters the answer by it), and names the origin of its client. A process may make a request only for an origin whose site it holds. An opaque origin names no site. | `resource::made_for_a_held_origin` | `check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refused` |
+| 7 | **On whose behalf.** A request is made *for* an origin: the `Origin` header, the checks of CORS (an answer that a server allows to one origin is readable by a process that says it is that origin) and whether the request is same-site follow from it. It does **not** choose the cookies (see "What is open", below). A request names the origin of its client too. A process may make a request only for an origin whose site it holds (an IP address is a site of its own), and a request whose origin is its client's must name a client: the network panics on one that does not. An opaque origin names no site. | `resource::made_for_a_held_origin` | `check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refused` |
 | 8 | **Navigation.** A request that loads a page into the process (mode `Navigate`) is passed on only for a site that the process holds. | `resource::navigation_to_a_held_site` | `check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_refused` |
 | 9 | **The mediator.** A service worker's manager tells the network which origin's requests it answers (`NetworkMediator`). A process may name only an origin whose site it holds. | `resource::mediator_for_a_held_origin` | `check_9_a_mediator_for_an_origin_that_the_process_does_not_hold_is_refused` |
+| 10 | **The origin of a shared worker.** A process asks the constellation for the shared workers of an origin that it names itself (`ConnectSharedWorker`), and the manager that the constellation starts holds that origin's site. A process may ask only for an origin whose site it holds. A refused request starts no manager and is answered with an error. The constellation believes the pipeline that the message says it is sent for (F4), so this holds as far as that does. | `worker_origin` and `may_start_worker` in `src/admit.rs`; `EventLoop::may_start_worker_of` | `check_10_a_shared_worker_of_an_origin_that_the_requester_does_not_hold_is_not_started` |
 
-Checks 7 and 8 are not in the issue's list. They are here because checks 1 and 4 alone leave the door open: the cookies of another site are also sent with an ordinary request for it made *for* that site's origin, and a navigation to another site's address is how a page of one site is made to read another's. Check 9 is here because the manager of a service worker, which is a process of its own, sends this message with an origin in it.
+Checks 7 and 8 are not in the issue's list. They are here because checks 1 and 4 alone leave a door open: a request made for another site's origin, and a navigation to another site's address (a way to make a page of one site read another's). Check 9 is here because the manager of a service worker, which is a process of its own, sends a message with an origin in it. Check 10 is here because the origin of a shared worker is the requesting process's to say, and the manager's record would hold whatever it said.
 
 `asks.rs` is the one that matches the issue's sentences. It starts a real content process (`preck-process`, with the test program `preck-broker-test-child`) with the channels that the engine gives one, and has it ask for what it holds and for what it does not, over the same transport as the engine uses. It requires the answers that the child received, the messages that reached the stand-ins for the network and the storage threads (only the allowed ones), and the refusals that the record kept, with the line that each would log. That the line is written to standard error is shown by the smoke test below, not by `asks.rs`.
 
@@ -72,27 +73,51 @@ Check 8 refuses a navigation to a site that the process does not hold. **It does
 
 What the check does give: a page that was not taken over, and a process that asks for something of another site *without* going through a redirect, are refused. That is what the checks and their tests show, and no more. Closing the escalation needs the constellation to say which address a navigation is for (as it does for the page it puts into a process), and not the process: follow-up F14. No fix is attempted here.
 
+### What is open: credentialed cross-site reads
+
+**A content process can still read another site's pages, with that site's cookies, without any redirect.** Cookies are chosen by the *URL* of a request (the network's `cookies_for_url`), not by the origin that the request is made for. A `Fetch` of `http://other-site/…` made for the process's own origin, in mode `no-cors` with credentials `include`, passes checks 4, 7 and 8, carries the other site's cookies (`HttpOnly` ones too), and the answer's whole body and its unfiltered headers (`unsafe_` metadata) are sent to the process. In a page, script cannot read such an answer ("opaque"); the network does not block it before it leaves for the process, because the network has no opaque-response blocking (ORB/CORB). A process that has been taken over reads it. The second review reproduced it end to end against the engine's real network. Checks 1 and 7 therefore do **not** close the leak of another site's data through the network: they refuse asking for it by name and by claimed origin. Closing it needs the network to withhold the body and the unfiltered metadata of an opaque answer from a content process (or to apply ORB): follow-up **F15**.
+
 ## 4. How each check was shown to work
 
-Each check must fail its own test when it alone is taken out. The mutation that was run is in the table; the results are in the pull request.
+Each check must fail its own test when it alone is taken out. One piece was taken out at a time (`sed` on the source in the build container, undone after each run), and `cargo test -p preck-broker --no-fail-fast` was run. The tables name the tests that failed. A test that is named for a check that was not taken out is there because it also asks for what that check refuses: the worker test and the test of check 7 ask for another site's cookies, so removing check 1 fails them too.
 
-One piece was taken out at a time (`sed` on the source in the build container, undone after each run), and `cargo test -p preck-broker --no-fail-fast` was run. A test that fails for a piece that is not its own would show that the tests do not tell the checks apart. One test has two checks to answer for, and it says so below: the worker test asks for another site's cookies (check 1) and storage (check 2) through a worker's channels.
+### 4.1 The checks
 
-| Piece taken out | `tests/rules.rs` | `tests/asks.rs` (a real content process) |
+| Piece taken out | `tests/rules.rs`, `tests/arms.rs`, the unit tests | `tests/asks.rs` (a real content process) |
 | --- | --- | --- |
-| Check 1: `cookies_of` always allows | `check_1_cookies_of_a_site_…` fails, and so does the worker test (it asks for cookies) | fails |
-| Check 2: `storage_of` always allows | `check_2_storage_of_an_origin_…` fails, and so does the worker test (it asks for storage) | fails |
-| Check 3: `bottle_of` always allows | `check_3_a_bottle_that_the_first_process_did_not_give_…` fails | fails |
-| Check 4: `file_request` always allows | `check_4_a_file_request_from_a_page_…` fails | fails |
-| Check 5: `clipboard_read` always allows | `check_5_the_clipboard_is_read_only_after_a_user_action` fails | fails |
-| Check 6: `first_process_only` always allows (network and storage) | `check_6_what_only_the_first_process_sends_…` fails | fails |
-| Check 7: `made_for_a_held_origin` always allows | `check_7_a_request_made_for_an_origin_…` fails | **passes**: the child makes no request for another origin, so check 7 is shown by `rules.rs` alone |
-| Check 8: `navigation_to_a_held_site` always allows | `check_8_a_navigation_to_a_page_…` fails | fails |
-| Check 9: `mediator_for_a_held_origin` always allows | `check_9_a_mediator_for_an_origin_…` fails | **passes**: the child sends no `NetworkMediator`, so check 9 is shown by `rules.rs` alone |
-| The answer to a navigation is not watched (`observe_navigation` does not hold the site that the network says the page led to) | passes: the rules do not see it | fails: the process's navigation to the site that the redirect led to is refused |
-| A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | the worker test fails (its own cookies are refused) | passes: it does not use `admit_worker`; the unit test `a_worker_manager_holds_the_site_of_its_origin_and_no_other` of `src/record.rs` fails too |
+| Check 1, the site: `cookies_of` always allows | `check_1_cookies_of_a_site_…`, `a_worker_process_is_refused_the_cookies_…`, `check_7_…` (its part about an IP address asks for cookies) | fails |
+| Check 1, the source: `cookie_source` always allows | `check_1_a_content_process_cannot_read_or_set_an_httponly_cookie_of_a_site_it_holds` | passes: the child sends no `HTTP` source |
+| Check 2: `storage_of` always allows | `check_2_storage_of_an_origin_…`, `check_2_every_arm_that_carries_an_origin_…`, `a_worker_process_is_refused_the_cookies_and_storage_…` | fails |
+| Check 3: `bottle_of` always allows | `check_3_a_bottle_that_the_first_process_did_not_give_…`, `check_3_every_arm_that_names_a_bottle_…` | fails |
+| Check 4: `file_request` always allows | `check_4_a_file_request_from_a_page_…` | fails |
+| Check 5: `clipboard_read` always allows | `check_5_the_clipboard_is_read_only_after_a_user_action` | fails |
+| Check 6, the network's `first_process_only` always allows | `check_6_what_only_the_first_process_sends_…`, `check_6_every_arm_that_only_the_first_process_sends_…` | fails |
+| Check 6, the storage's `first_process_only` always allows | the same two | passes: the child sends none of them |
+| Check 7, the origin of the request: `made_for_a_held_origin` does not refuse an origin it does not hold | `check_7_a_request_made_for_an_origin_…` | passes: the child makes no request for another origin |
+| Check 7, the origin of the client: the client's origin is not looked at | `check_7_…` | passes (as above) |
+| Check 7, `Origin::Client` without a client: not refused | `check_7_…` | passes (the child gives its requests an origin) |
+| An IP-address origin has no site (`site_of_origin`) | `check_7_…`, `an_origin_with_an_ip_host_is_held_by_the_host` (unit test of `src/record.rs`) | passes |
+| Check 8: `navigation_to_a_held_site` always allows | `check_8_a_navigation_to_a_page_…` | fails |
+| Check 9: `mediator_for_a_held_origin` always allows | `check_9_a_mediator_for_an_origin_…` | passes: the child sends no `NetworkMediator` |
+| Check 10: `worker_origin` always allows | `check_10_a_shared_worker_of_an_origin_…` | passes: it is not a message of the channels that the child has |
+| The answer to a navigation is not watched (`observe_navigation`) | passes: the rules do not see it | fails: the process's navigation to the site that the redirect led to is refused |
+| A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | `a_worker_process_is_refused_the_cookies_…`, `check_1_a_content_process_cannot_read_…` (through its channel), `a_worker_manager_holds_the_site_of_its_origin_…` (unit test) | passes: it does not use `admit_worker` |
 
-In each run only the tests named in the row failed: the other tests of `rules.rs` and the other unit tests of `src/record.rs` stayed green. With nothing removed all of them pass (6 unit tests, 11 in `rules.rs`, 1 in `asks.rs`).
+With nothing removed all pass: 7 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 13 in `rules.rs`.
+
+### 4.2 One arm at a time
+
+A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 13 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:
+
+| Arm made `Ok(())` | The test that fails |
+| --- | --- |
+| IndexedDB `Async`; the origin of `OpenDatabase`; the origin of `DeleteDatabase`; web storage `Clear`; cache `Keys`; client `Estimate` | `check_2_every_arm_that_carries_an_origin_…` (and `check_2_storage_of_…` for web storage `Clear`) |
+| the bottle of IndexedDB `OpenDatabase`; the bottle of `AbortPendingUpgrades`; the bottle of client `DeleteDatabase` | `check_3_every_arm_that_names_a_bottle_…` (and `check_3_a_bottle_…` for `OpenDatabase`) |
+| IndexedDB `CollectMemoryReport`; IndexedDB `SyncOperation::Exit`; web storage `CollectMemoryReport`; cache `Exit`; client `Exit`; the network's `Exit`; the network's `EmbedderSetCookieForUrl` | `check_6_every_arm_that_only_the_first_process_sends_…` (and `check_6_what_only_…` for client `Exit`) |
+
+Eight of these are the arms that the second review found no test for (a mutation of each survived the first round of tests) (`Async`, the origin of `OpenDatabase`, `CollectMemoryReport` of IndexedDB, cache `Keys`, client `Estimate`, the bottle of client `DeleteDatabase`, `EmbedderSetCookieForUrl`, the network's `Exit`).
+
+### 4.3 The engine
 
 The same was done to the engine, with the whole of servoshell rebuilt and `preck-headless smoke` run (default, several processes):
 
@@ -102,8 +127,9 @@ The same was done to the engine, with the whole of servoshell rebuilt and `preck
 | Check 4 (`file_request` always allows) | 11 passed, 1 failed: *broker: a file: request from an http page is refused, logged and answered* |
 | The shared worker manager is given the ungated channels (`Constellation::shared_worker_threads` returns the shared ones) | 12 passed, 1 failed: *broker: a file: request from a shared worker is refused under its manager's name* |
 
-With nothing removed: default 13 passed, `--single-process` 7 passed, `--sandbox` 15 passed. In the runs with several processes the refusal of the `file:` request is in servoshell's log as `preck-broker: content process ScriptEventLoopId(2): refused resource::Fetch: it asked for file:///preck-smoke-no-such-file, and it holds no file: page`, and that of the shared worker as `preck-broker: content process SharedWorkerManager(http://127.0.0.1:<port>): refused resource::Fetch: …`. The service worker manager's wiring is not shown by any run (section 5.9).
+With nothing removed: default 13 passed, `--single-process` 7 passed, `--sandbox` 15 passed, and `./mach clippy --locked -- -- --deny warnings` on the whole workspace is clean. In the runs with several processes the refusal of the `file:` request is in servoshell's log as `preck-broker: content process ScriptEventLoopId(2): refused resource::Fetch: it asked for file:///preck-smoke-no-such-file, and it holds no file: page`, and that of the shared worker as `preck-broker: content process SharedWorkerManager(http://127.0.0.1:<port>): refused resource::Fetch: …`.
 
+**What no run shows.** Check 10 is called by `connect_shared_worker` (`EventLoop::may_start_worker_of`), and the service worker manager's channels are made by `service_worker_resource_threads`. A page cannot be made to name another origin in the smoke test, and service workers are off by default, so neither call is run by an engine test: they were read and compiled. The rule that the first one calls is shown by `check_10_…`.
 
 ## 5. Every message that crosses the boundary
 
@@ -162,7 +188,7 @@ What a content process can send to the first process is what it holds the sendin
 | `GetClipboardText` | **Yes** | a user action in the last 5 seconds (5) |
 | `Status`, `ChangePageTitle`, `MoveTo`, `ResizeTo`, `ShowSimpleDialog`, `AllowProtocolHandlerRequest`, `AllowUnload`, `ClearClipboard`, `SetClipboardText`, `SetCursor`, `SetFavicon`, `GetWindowRect`, `GetScreenMetrics`, `NotifyFullscreenStateChanged`, `NotifyLoadStatusChanged`, `GetSelectedBluetoothDevice`, `PromptPermission`, `RequestPermission`, `RequestGeolocationPosition`, `StartGeolocationWatch`, `StopGeolocationWatch`, `OnDevtoolsStarted`, `RequestDevtoolsConnection`, `PlayGamepadHapticEffect`, `StopGamepadHapticEffect`, `ShowNotification`, `ShowConsoleApiMessage`, `ShowEmbedderControl`, `HideEmbedderControl`, `InputEventsHandled`, `AccessibilityTreeUpdate` | No | passed on as before. This rule has a wildcard arm. The ones that a page's script can cause and that do something that the user did not ask for are the first of follow-up F3: `SetClipboardText`, `ClearClipboard` (a page may write to the clipboard without a user action), `ShowSimpleDialog`, `RequestPermission`, `PromptPermission`, `ShowNotification`, `RequestGeolocationPosition`, `StartGeolocationWatch`, `MoveTo`, `ResizeTo`, `AllowProtocolHandlerRequest` |
 
-### 5.7 The constellation: `ScriptToConstellationMessage` (67) — **none checked**
+### 5.7 The constellation: `ScriptToConstellationMessage` (67) — **one checked (`ConnectSharedWorker`, by the origin it names: check 10), the rest not**
 
 `ConnectSharedWorker`, `ServiceWorkerStateUpdateDone`, `ServiceWorkerAlgorithm`, `CompleteMessagePortTransfer`, `MessagePortTransferResult`, `NewMessagePort`, `NewMessagePortRouter`, `RemoveMessagePortRouter`, `RerouteMessagePort`, `MessagePortShipped`, `EntanglePorts`, `DisentanglePorts`, `NewBroadcastChannelRouter`, `RemoveBroadcastChannelRouter`, `NewBroadcastChannelNameInRouter`, `RemoveBroadcastChannelNameInRouter`, `ScheduleBroadcast`, `RegisterInterest`, `UnregisterInterest`, `BroadcastStorageEvent`, `ChangeRunningAnimationsState`, `RegisterWorkerAnimationFrameProvider`, `UnregisterWorkerAnimationFrameProvider`, `ChangeWorkerAnimationFrameProviderState`, `CreateCanvasPaintThread`, `FocusAncestorBrowsingContextsForFocusingSteps`, `FocusRemoteBrowsingContext`, `GetTopForBrowsingContext`, `GetBrowsingContextInfo`, `GetChildBrowsingContextCount`, `GetChildBrowsingContextId`, `GetDocumentOrigin`, `IsCurrentlyFullyActive`, `GetDocumentOriginDetails`, `LoadFinished`, `LoadUrl`, `AbortLoadUrl`, `PostMessage`, `NavigatedToFragment`, `TraverseHistory`, `PushHistoryState`, `ReplaceHistoryState`, `JointSessionHistoryLength`, `RemoveIFrame`, `ScriptLoadedURLInIFrame`, `ScriptNewIFrame`, `CreateAuxiliaryWebView`, `ActivateDocument`, `SetFinalUrl`, `LogEntry`, `DiscardDocument`, `DiscardTopLevelBrowsingContext`, `PipelineExited`, `ForwardDOMMessage`, `MediaSessionEvent`, `RequestAdapter`, `GetWebGPUChan`, `TitleChanged`, `IFrameSizes`, `ReportMemory`, `FinishJavaScriptEvaluation`, `ForwardKeyboardScroll`, `RespondToScreenshotReadinessRequest`, `TriggerGarbageCollection`, `AcquireWakeLock`, `ReleaseWakeLock`, `AddTupleToUpgradeInsecureNavigationsSet`
 
@@ -190,7 +216,7 @@ When the engine runs in several processes, the manager of the shared workers of 
 
 | Process | What it is given | What its record holds | What is checked |
 | --- | --- | --- | --- |
-| Shared worker manager, one for each origin and private-browsing state (`Constellation::shared_worker_threads`) | The network and the four storage channels, through gates (`admit_worker`, `admit_storage_threads`). The same ones go into the `init` of every worker that connects to that manager. | The site of the workers' origin, and no other. No `file:` page. | Checks 1 to 4 and 6 to 9, by the rules of a page's process |
+| Shared worker manager, one for each origin and private-browsing state (`Constellation::shared_worker_threads`) | The network and the four storage channels, through gates (`admit_worker`, `admit_storage_threads`). The same ones go into the `init` of every worker that connects to that manager. | The site of the workers' origin, and no other. No `file:` page. | Checks 1 to 4 and 6 to 9, by the rules of a page's process; the request for the manager was checked by 10 (the requester holds the origin's site) |
 | Service worker manager, one for each origin (`Constellation::service_worker_resource_threads`) | The network, through a gate. | The site of the manager's origin. No `file:` page. | The same rules; check 9 is the one that is its own: the manager's `NetworkMediator` names the origin it was started for |
 
 Things this does not cover, and what is true of them:
@@ -222,6 +248,8 @@ These are the follow-ups. The ticket asks that the unchecked messages are filed 
 | F12 | The clipboard window is 5 seconds from any forwarded input event, not from the event that causes the read. A page that reads the clipboard in a timer 4 seconds after a click is allowed. A closer match is the HTML standard's transient activation, which is per document and consumed by use. | The check is a floor, not the standard's. |
 | F13 | `docs/design/process-split.md` section 8, the audit: this design is an input to it. | |
 | F14 | **A process can hold any site by a redirect** (section 3, "What check 8 does not do"). `observe_navigation` believes the answer of the network to a navigation that the process started, and the process chose the address. The constellation should name the address of each navigation (it already knows the address of every page that it puts into a process), and the gate should pass on only a navigation to an address that the constellation named, or to one that a redirect from such an address led to. | Without it checks 1, 2, 7 and 8 stop a page that asks for another site's data without a redirect, and nothing else. |
+| F15 | **Credentialed cross-site reads are open** (section 3, "What is open"). A `no-cors` request with credentials `include` to any site carries that site's cookies, `HttpOnly` ones too, and the body and the unfiltered headers come back to the process. The network should withhold the body and the `unsafe_` metadata of an opaque answer from a content process (or apply ORB). | A taken-over process reads any site that the user is logged in to, with no redirect and no check refusing it. The largest hole that the checks leave in the network. |
+| F16 | **WebDriver's cookie commands, in several processes.** Check 1 refuses the `HTTP` source from a content process, and WebDriver's cookie handlers (`webdriver_handlers.rs`) send it. With content processes, WebDriver's get, add and delete of cookies that need `HttpOnly` therefore do not see or set them (the refusal is logged). They should go to the first process, as `site_data_manager.rs` does for the embedder. | WebDriver in several processes is less than WebDriver in one. |
 
 ## 7. Not done and why
 

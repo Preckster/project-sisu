@@ -12,15 +12,24 @@
 //! to be needed. The table of `docs/design/process-broker.md` lists the checks by the same
 //! numbers.
 
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cookie::Cookie;
 use embedder_traits::EmbedderMsg;
 use hyper_serde::Serde;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::policy_container::PolicyContainer;
+use net_traits::request::{
+    InsecureRequestsPolicy, Origin, PreloadedResources, Referrer, RequestBuilder, RequestClient,
+    RequestMode,
+};
 use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, ResourceThreads};
-use preck_broker::{ProcessRecord, USER_ACTION_WINDOW, admit_worker, embedder, resource, storage};
+use preck_broker::{
+    ProcessRecord, USER_ACTION_WINDOW, admit_worker, embedder, may_start_worker, resource, storage,
+    worker_origin,
+};
 use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{CookieStoreId, PipelineNamespace, TEST_NAMESPACE, TEST_WEBVIEW_ID};
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -79,7 +88,7 @@ fn proxy(bottle_id: i64) -> StorageProxyMap {
 }
 
 /// One message of the network for each kind that asks for the cookies of an address.
-fn cookie_messages(of: &ServoUrl) -> Vec<(&'static str, CoreResourceMsg)> {
+fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, CoreResourceMsg)> {
     let (string_reply, _a) = channel().expect("a channel");
     let (list_reply, _b) = channel().expect("a channel");
     let (confirm_reply, _c) = channel().expect("a channel");
@@ -90,13 +99,13 @@ fn cookie_messages(of: &ServoUrl) -> Vec<(&'static str, CoreResourceMsg)> {
             CoreResourceMsg::SetCookieForUrl(
                 of.clone(),
                 Serde(Cookie::new("a", "b")),
-                CookieSource::NonHTTP,
+                source,
                 Some(confirm_reply),
             ),
         ),
         (
             "SetCookiesForUrl",
-            CoreResourceMsg::SetCookiesForUrl(of.clone(), Vec::new(), CookieSource::NonHTTP),
+            CoreResourceMsg::SetCookiesForUrl(of.clone(), Vec::new(), source),
         ),
         (
             "SetCookieForUrlAsync",
@@ -104,16 +113,16 @@ fn cookie_messages(of: &ServoUrl) -> Vec<(&'static str, CoreResourceMsg)> {
                 cookie_store_id(),
                 of.clone(),
                 Serde(Cookie::new("a", "b")),
-                CookieSource::NonHTTP,
+                source,
             ),
         ),
         (
             "GetCookieStringForUrl",
-            CoreResourceMsg::GetCookieStringForUrl(of.clone(), string_reply, CookieSource::NonHTTP),
+            CoreResourceMsg::GetCookieStringForUrl(of.clone(), string_reply, source),
         ),
         (
             "GetCookiesForUrl",
-            CoreResourceMsg::GetCookiesForUrl(of.clone(), list_reply, CookieSource::NonHTTP),
+            CoreResourceMsg::GetCookiesForUrl(of.clone(), list_reply, source),
         ),
         (
             "GetCookieDataForUrlAsync",
@@ -134,13 +143,30 @@ fn cookie_messages(of: &ServoUrl) -> Vec<(&'static str, CoreResourceMsg)> {
     ]
 }
 
+/// A client of a request, whose origin is `origin`.
+fn client_of(origin: Origin) -> RequestClient {
+    RequestClient {
+        preloaded_resources: PreloadedResources::default(),
+        policy_container: Arc::new(PolicyContainer::default()),
+        origin,
+        is_nested_browsing_context: false,
+        insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+        upgrade_insecure_navigations_set: HashSet::new(),
+        has_trustworthy_ancestor_origin: false,
+        network_partition_key: None,
+    }
+}
+
 fn fetch(of: &str) -> CoreResourceMsg {
     CoreResourceMsg::Fetch(
         RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),
             UrlWithBlobClaim::for_url(url(of)).expect("not a blob address"),
             Referrer::NoReferrer,
-        ),
+        )
+        // A request that is made for the process's own origin, as a page's requests are. One whose
+        // origin is its client's names a client (check 7).
+        .origin(origin(&own())),
         FetchChannels::Prefetch,
     )
 }
@@ -149,7 +175,7 @@ fn fetch(of: &str) -> CoreResourceMsg {
 #[test]
 fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {
     let record = holding_one_site();
-    for (name, message) in cookie_messages(&other()) {
+    for (name, message) in cookie_messages(&other(), CookieSource::NonHTTP) {
         let refused = resource::check(&record, &message)
             .expect_err(&format!("{name} for another site must be refused"));
         assert_eq!(refused.message, name);
@@ -162,15 +188,91 @@ fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {
     }
     // Its own site, on another host of it, is allowed for every one of them.
     for of in [own(), url("https://login.own.example/")] {
-        for (name, message) in cookie_messages(&of) {
+        for (name, message) in cookie_messages(&of, CookieSource::NonHTTP) {
             resource::check(&record, &message)
                 .unwrap_or_else(|refused| panic!("{name} for {of}: {}", refused.reason));
         }
     }
     // An address that names no site names no other site's cookies.
-    for (name, message) in cookie_messages(&url("data:text/plain,hi")) {
+    for (name, message) in cookie_messages(&url("data:text/plain,hi"), CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
+    }
+}
+
+/// Check 1, the source: `cookie_source` in `src/resource.rs`. A content process cannot read or
+/// set an `HttpOnly` cookie, not even of a site that it holds.
+#[test]
+fn check_1_a_content_process_cannot_read_or_set_an_httponly_cookie_of_a_site_it_holds() {
+    let record = holding_one_site();
+    let has_a_source = [
+        "SetCookieForUrl",
+        "SetCookiesForUrl",
+        "SetCookieForUrlAsync",
+        "GetCookieStringForUrl",
+        "GetCookiesForUrl",
+    ];
+    let mut refused_count = 0;
+    for (name, message) in cookie_messages(&own(), CookieSource::HTTP) {
+        let result = resource::check(&record, &message);
+        if has_a_source.contains(&name) {
+            let refused = result.expect_err(&format!("{name} with the HTTP source"));
+            assert_eq!(refused.message, name);
+            assert!(refused.reason.contains("HttpOnly"), "{}", refused.reason);
+            refused_count += 1;
+        } else {
+            // The messages that have no source are the other half of check 1's business.
+            result.unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
+        }
+    }
+    assert_eq!(refused_count, has_a_source.len());
+    // The same messages as a script sends them are passed on.
+    for (name, message) in cookie_messages(&own(), CookieSource::NonHTTP) {
+        resource::check(&record, &message)
+            .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
+    }
+
+    // Through the channel that a content process is given: its question about its own site's
+    // cookies with the HTTP source is answered with nothing, counted, and not passed on; the
+    // same question as a script asks it goes on.
+    let (core, core_port) = channel::<CoreResourceMsg>().expect("a channel");
+    let worker = admit_worker(
+        "test http source".to_owned(),
+        &origin(&own()),
+        &ResourceThreads::new(core),
+    );
+    let patience = Duration::from_secs(60);
+    let (reply, answer) = channel().expect("a channel");
+    worker
+        .resource_threads
+        .core_thread
+        .send(CoreResourceMsg::GetCookieStringForUrl(
+            own(),
+            reply,
+            CookieSource::HTTP,
+        ))
+        .expect("the gate takes the message");
+    match answer.try_recv_timeout(patience) {
+        Ok(answered) => assert_eq!(answered, None),
+        Err(_) => panic!("the gate did not answer the refused request"),
+    }
+    assert_eq!(worker.record.refused(), 1);
+    let (reply, _answer) = channel().expect("a channel");
+    worker
+        .resource_threads
+        .core_thread
+        .send(CoreResourceMsg::GetCookieStringForUrl(
+            own(),
+            reply,
+            CookieSource::NonHTTP,
+        ))
+        .expect("the gate takes the message");
+    match core_port.try_recv_timeout(patience) {
+        Ok(CoreResourceMsg::GetCookieStringForUrl(asked, _, source)) => {
+            assert_eq!(asked, own());
+            assert_eq!(source, CookieSource::NonHTTP);
+        },
+        _ => panic!("the network was not asked for the cookies of the process's own site"),
     }
 }
 
@@ -386,7 +488,8 @@ fn check_4_a_file_request_from_a_page_that_is_not_a_file_page_is_refused() {
             Some(TEST_WEBVIEW_ID),
             UrlWithBlobClaim::for_url(url("file:///etc/hostname")).expect("not a blob address"),
             Referrer::NoReferrer,
-        ),
+        )
+        .origin(origin(&own())),
         net_traits::response::ResponseInit {
             url: url("http://www.own.example/"),
             headers: http::HeaderMap::new(),
@@ -464,6 +567,77 @@ fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refuse
     );
     // An opaque origin names no site.
     assert!(resource::check(&record, &fetch(request_for(&url("data:text/plain,hi")))).is_ok());
+
+    // An origin that is the client's must have a client: the network panics on a request that
+    // says `Origin::Client` and names none.
+    let no_client = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(url("https://shop.other.example/api")).expect("not a blob"),
+        Referrer::NoReferrer,
+    );
+    assert!(matches!(no_client.origin, Origin::Client) && no_client.client.is_none());
+    let refused = resource::check(&record, &fetch(no_client.clone()))
+        .expect_err("an origin that is the client's, and no client");
+    assert!(
+        refused.reason.contains("named no client"),
+        "{}",
+        refused.reason
+    );
+    // With a client of its own site it is an ordinary request.
+    assert!(
+        resource::check(
+            &record,
+            &fetch(no_client.client(client_of(Origin::Origin(origin(&own())))))
+        )
+        .is_ok()
+    );
+
+    // The origin of the client is held to the same rule, whatever the origin of the request says.
+    let own_request = request_for(&own());
+    let refused = resource::check(
+        &record,
+        &fetch(
+            own_request
+                .clone()
+                .client(client_of(Origin::Origin(origin(&other())))),
+        ),
+    )
+    .expect_err("a client of another site's origin");
+    assert!(
+        refused.reason.contains("https://shop.other.example"),
+        "{}",
+        refused.reason
+    );
+    assert!(
+        resource::check(
+            &record,
+            &fetch(own_request.client(client_of(Origin::Origin(origin(&own())))))
+        )
+        .is_ok()
+    );
+
+    // An IP address is a site of its own: a process that holds one loopback address does not
+    // hold another.
+    let by_ip = ProcessRecord::quiet("test");
+    by_ip.hold_url(&url("http://127.0.0.1:8000/page.html"));
+    assert!(
+        resource::check(&by_ip, &fetch(request_for(&url("http://127.0.0.1:9000/")))).is_ok(),
+        "the same host on another port is the same site"
+    );
+    let refused = resource::check(&by_ip, &fetch(request_for(&url("http://127.0.0.2:8000/"))))
+        .expect_err("another IP address");
+    assert!(refused.reason.contains("127.0.0.2"), "{}", refused.reason);
+    assert!(
+        resource::check(
+            &by_ip,
+            &CoreResourceMsg::GetCookieStringForUrl(
+                url("http://127.0.0.2:8000/"),
+                channel().expect("a channel").0,
+                CookieSource::NonHTTP
+            )
+        )
+        .is_err()
+    );
 }
 
 /// Check 8, navigation: `navigation_to_a_held_site` in `src/resource.rs`.
@@ -477,6 +651,7 @@ fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_re
                 UrlWithBlobClaim::for_url(url(to)).expect("not a blob address"),
                 Referrer::NoReferrer,
             )
+            .origin(origin(&own()))
             .mode(RequestMode::Navigate),
             FetchChannels::Prefetch,
         )
@@ -636,6 +811,37 @@ fn a_worker_process_is_refused_the_cookies_and_storage_of_another_site() {
     };
     assert!(storage::check_web_storage(&worker.record, &storage_of(&own())).is_ok());
     assert!(storage::check_web_storage(&worker.record, &storage_of(&other())).is_err());
+}
+
+/// Check 10, the origin of a shared worker: `worker_origin` in `src/admit.rs`. The constellation
+/// asks it before it makes the channels and the record of a manager (`shared_worker_threads`), so a
+/// request that is refused here admits nothing.
+#[test]
+fn check_10_a_shared_worker_of_an_origin_that_the_requester_does_not_hold_is_not_started() {
+    let record = holding_one_site();
+    assert!(!may_start_worker(&record, &origin(&other())));
+    assert_eq!(record.refused(), 1);
+    let refusals = record.refusals();
+    assert_eq!(refusals[0].channel, "constellation");
+    assert_eq!(refusals[0].message, "ConnectSharedWorker");
+    assert!(
+        refusals[0].reason.contains("https://shop.other.example"),
+        "{}",
+        refusals[0].reason
+    );
+    assert!(worker_origin(&record, &origin(&other())).is_err());
+
+    // Its own site, on any host and port of it, goes on, and nothing is counted.
+    assert!(may_start_worker(&record, &origin(&own())));
+    assert!(may_start_worker(
+        &record,
+        &origin(&url("https://login.own.example:8443/"))
+    ));
+    assert_eq!(record.refused(), 1);
+
+    // A page that was redirected to another site holds it, and may ask for its workers.
+    record.hold_url(&url("https://shop.other.example/"));
+    assert!(may_start_worker(&record, &origin(&other())));
 }
 
 /// What is not checked is passed on: the table lists it, and a test that it is not refused by

@@ -27,7 +27,7 @@ use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::prefs::{self, Preferences};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Constellation;
 #[cfg(feature = "multiprocess")]
@@ -254,6 +254,18 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = url;
+    }
+
+    /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
+    /// site of that origin (docs/design/process-broker.md, check 10). A refusal is logged on its
+    /// record. A thread of the first process has no record, and may.
+    pub(crate) fn may_start_worker_of(&self, origin: &ImmutableOrigin) -> bool {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            return preck_broker::may_start_worker(record, origin);
+        }
+        let _ = origin;
+        true
     }
 
     /// The constellation forwards an input event of the user to this event loop.

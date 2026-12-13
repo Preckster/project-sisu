@@ -318,6 +318,18 @@ mod tests {
     }
 
     #[test]
+    fn an_origin_with_an_ip_host_is_held_by_the_host() {
+        let record = ProcessRecord::quiet("test");
+        record.hold_url(&url("http://127.0.0.1:8000/"));
+        assert!(record.holds_site_of_origin(&url("http://127.0.0.1:9000/").origin()));
+        assert!(!record.holds_site_of_origin(&url("http://127.0.0.2:8000/").origin()));
+        assert!(!record.holds_site_of_origin(&url("http://[::1]:8000/").origin()));
+        assert!(record.holds_site_of_url(&url("http://127.0.0.1/x")));
+        assert!(!record.holds_site_of_url(&url("http://127.0.0.2/x")));
+        assert_eq!(record.sites(), vec!["127.0.0.1".to_owned()]);
+    }
+
+    #[test]
     fn a_file_page_is_held_only_when_the_constellation_put_one_in() {
         let record = ProcessRecord::quiet("test");
         record.hold_url(&url("http://a.example/"));

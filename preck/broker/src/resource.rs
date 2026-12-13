@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use net_traits::request::{Origin, RequestBuilder, RequestMode};
 use net_traits::{
-    CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError, ResourceFetchTiming,
-    ResourceTimingType,
+    CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
+    ResourceFetchTiming, ResourceTimingType,
 };
 use servo_base::generic_channel::{GenericCallback, SendError};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -28,7 +28,7 @@ use crate::record::ProcessRecord;
 pub const CHANNEL: &str = "resource";
 
 /// **Check 1, cookies.** A process may ask for, set and delete the cookies of an address only if
-/// it holds the address's site.
+/// it holds the address's site, and only as a script does: never as the network's own HTTP API.
 fn cookies_of(
     record: &ProcessRecord,
     message: &'static str,
@@ -44,6 +44,37 @@ fn cookies_of(
             record.sites()
         ),
     ))
+}
+
+/// **Check 1, the source.** The source of a cookie message is the sender's to say. `HTTP` is what
+/// the network uses for cookies it reads from and writes to headers, and it is the only source
+/// that sees and sets `HttpOnly` cookies. A page's script has no need of them, so a content
+/// process may not use it, even for a site that it holds.
+fn cookie_source(
+    message: &'static str,
+    url: &ServoUrl,
+    source: &CookieSource,
+) -> Result<(), Refused> {
+    match source {
+        CookieSource::NonHTTP => Ok(()),
+        CookieSource::HTTP => Err(Refused::new(
+            message,
+            format!(
+                "it used the HTTP source for the cookies of {url}, which is the only one that reads and sets HttpOnly cookies"
+            ),
+        )),
+    }
+}
+
+/// Both parts of check 1, for a message that has a source.
+fn cookies_with_source(
+    record: &ProcessRecord,
+    message: &'static str,
+    url: &ServoUrl,
+    source: &CookieSource,
+) -> Result<(), Refused> {
+    cookies_of(record, message, url)?;
+    cookie_source(message, url, source)
 }
 
 /// **Check 4, `file:`.** A request for a `file:` address is passed on only for a process that
@@ -62,15 +93,25 @@ fn file_request(
     ))
 }
 
-/// **Check 7, on whose behalf.** The network sends a request's cookies, and filters its answer,
-/// by the origin that the request says it is made for. A process may make a request for an origin
-/// only if it holds that origin's site: the origin of the request, and the origin of the client
-/// that the request names.
+/// **Check 7, on whose behalf.** A request is made *for* an origin, which the network uses for the
+/// `Origin` header, for the checks of CORS (an answer that a server allows to one origin is
+/// readable by a process that says it is that origin) and for whether the request is same-site.
+/// It does **not** choose the cookies: the network attaches the cookies of the request's *URL*
+/// (section 3 of `docs/design/process-broker.md` says what that leaves open). A process may make
+/// a request for an origin only if it holds that origin's site: the origin of the request, and
+/// the origin of the client that the request names. A request whose origin is its client's must
+/// name one: the network panics on it otherwise.
 fn made_for_a_held_origin(
     record: &ProcessRecord,
     message: &'static str,
     builder: &RequestBuilder,
 ) -> Result<(), Refused> {
+    if matches!(builder.origin, Origin::Client) && builder.client.is_none() {
+        return Err(Refused::new(
+            message,
+            "it made a request whose origin is that of its client, and named no client".to_owned(),
+        ));
+    }
     let named = [
         Some(&builder.origin),
         builder.client.as_ref().map(|client| &client.origin),
@@ -165,15 +206,21 @@ pub fn check(record: &ProcessRecord, message: &CoreResourceMsg) -> Result<(), Re
         },
 
         // Cookies by address.
-        CoreResourceMsg::SetCookieForUrl(url, ..) => cookies_of(record, "SetCookieForUrl", url),
-        CoreResourceMsg::SetCookiesForUrl(url, ..) => cookies_of(record, "SetCookiesForUrl", url),
-        CoreResourceMsg::SetCookieForUrlAsync(_, url, ..) => {
-            cookies_of(record, "SetCookieForUrlAsync", url)
+        CoreResourceMsg::SetCookieForUrl(url, _, source, _) => {
+            cookies_with_source(record, "SetCookieForUrl", url, source)
         },
-        CoreResourceMsg::GetCookieStringForUrl(url, ..) => {
-            cookies_of(record, "GetCookieStringForUrl", url)
+        CoreResourceMsg::SetCookiesForUrl(url, _, source) => {
+            cookies_with_source(record, "SetCookiesForUrl", url, source)
         },
-        CoreResourceMsg::GetCookiesForUrl(url, ..) => cookies_of(record, "GetCookiesForUrl", url),
+        CoreResourceMsg::SetCookieForUrlAsync(_, url, _, source) => {
+            cookies_with_source(record, "SetCookieForUrlAsync", url, source)
+        },
+        CoreResourceMsg::GetCookieStringForUrl(url, _, source) => {
+            cookies_with_source(record, "GetCookieStringForUrl", url, source)
+        },
+        CoreResourceMsg::GetCookiesForUrl(url, _, source) => {
+            cookies_with_source(record, "GetCookiesForUrl", url, source)
+        },
         CoreResourceMsg::GetCookieDataForUrlAsync(_, url, _) => {
             cookies_of(record, "GetCookieDataForUrlAsync", url)
         },

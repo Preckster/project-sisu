@@ -2297,6 +2297,12 @@ where
             return;
         }
         let origin = request.creation.init.origin.clone();
+        // The origin is the requesting process's to say; the manager's record will hold its
+        // site. A process may ask only for an origin whose site it holds itself.
+        if !pipeline.event_loop.may_start_worker_of(&origin) {
+            self.reject_shared_worker_connection(*request);
+            return;
+        }
         let is_private = pipeline.event_loop.is_private();
         let key = (origin.clone(), is_private);
         request.creation.browsing_context_id = pipeline.browsing_context_id;
