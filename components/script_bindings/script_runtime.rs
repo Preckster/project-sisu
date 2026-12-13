@@ -5,6 +5,8 @@
 use std::cell::Cell;
 
 use js::context::JSContext;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::JS::{HeapState, RuntimeHeapState};
 
 thread_local!(
@@ -15,6 +17,8 @@ pub fn runtime_is_alive() -> bool {
     THREAD_ACTIVE.with(|t| t.get())
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Whether a GC collection is in progress.
 /// Mainly useful for (debug) assertions.
 pub fn during_gc_collection() -> bool {
@@ -29,6 +33,8 @@ pub fn mark_runtime_dead() {
     THREAD_ACTIVE.with(|t| t.set(false));
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Get the current JSContext for the running thread.
 ///
 /// ## Safety

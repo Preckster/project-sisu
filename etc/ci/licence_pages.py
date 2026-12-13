@@ -122,8 +122,12 @@ PAGES = [
         "servoshell",
         "ports/servoshell/Cargo.toml",
         "resources/resource_protocol/license.html",
-        packages=["servo", "servoshell", "freetype-sys", "mozjs_sys"],
+        packages=["servo", "servoshell", "mozjs_sys"],
         holds=["Libraries that are not Rust crates", "It is built on the "],
+        # FreeType left the build in issue #108, and libpng, which came with it, too. A page may
+        # hold neither again until a crate that carries it is added to the build.
+        no_packages=["freetype-sys", "freetype"],
+        lacks=["FreeType", "libpng"],
     ),
     Page(
         "preck-shell",
@@ -132,6 +136,8 @@ PAGES = [
         packages=["servo", "preck-shell", "iced"],
         holds=["Libraries that are not Rust crates", "It is built on the "],
         notices=[(name, "Copyright 2019 Héctor Ramón, Iced contributors") for name in ICED_PACKAGES],
+        no_packages=["freetype-sys", "freetype"],
+        lacks=["FreeType", "libpng"],
     ),
     # preck-headless starts servoshell and does not link the engine, so its page names none of the
     # engine's packages, and the parts of the template that belong to them are left out (select).
@@ -146,7 +152,7 @@ PAGES = [
             "Libraries that are not Rust crates",
             "It is built on the ",
             "In every build",
-            "The FreeType Project LICENSE",
+            "FreeType",
         ],
     ),
 ]

@@ -168,8 +168,8 @@ impl EventLoop {
                 constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
                 bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
                 lifeline_sender,
-                opts: (*opts::get()).clone(),
-                prefs: Box::new(prefs::get().clone()),
+                opts: opts::get().for_content_process(),
+                prefs: Box::new(prefs::get().for_content_process()),
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;

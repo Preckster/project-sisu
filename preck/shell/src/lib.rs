@@ -31,11 +31,14 @@
 //! * [`notice_view`] draws them (built with the window).
 //! * [`page`] is what the window knows about the page.
 //! * [`panel`] is what the panel of the site button holds, as data.
+//! * [`settings`] is the settings page: its tree, its search, putting back, the file beside the
+//!   program, the settings in the profile, and the page as a machine that takes keys.
 //! * [`shapes`] draws the four shapes of the site button.
 //! * [`site`] is the site of a page and the kind of connection that brought it.
 //! * [`site_button`] is what the site button shows and says.
 //! * [`site_state`] is what the window knows of the button and its panel: the count, the choices
 //!   and what a press of the panel does.
+//! * [`settings_view`] draws the settings page (built with the window).
 //! * [`site_view`] draws the button and its panel (built with the window).
 //! * [`start_page`] is the new tab page and the welcome page, as data and rules.
 //! * [`switch`] is the switch that turns blocking off for a site, and the list of such sites.
@@ -71,6 +74,7 @@ pub mod page;
 pub mod page_tree;
 pub mod panel;
 pub mod report_page;
+pub mod settings;
 pub mod shapes;
 pub mod site;
 pub mod site_button;
@@ -95,6 +99,8 @@ pub mod page_view;
 pub mod paint;
 #[cfg(feature = "window")]
 pub mod report_view;
+#[cfg(feature = "window")]
+pub mod settings_view;
 #[cfg(feature = "window")]
 pub mod site_view;
 #[cfg(feature = "window")]

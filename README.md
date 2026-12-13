@@ -234,7 +234,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | JavaScript and WebAssembly | SpiderMonkey (C++) | Boa and Wasmtime | Under way: the seam, Boa and Wasmtime behind a build feature, and a first slice with one test suite for both engines. Pages still run on SpiderMonkey ([plan](docs/design/boa-swap.md), [first slice](docs/design/boa-swap/stand-in-slice-1.md)) |
 | Text shaping | HarfBuzz (C++) | HarfRust | The browser shapes with HarfRust, the only shaper since issue #70; HarfBuzz is out of the tree. The two were compared on the web platform tests and the target sites before it went ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
-| Fonts | FreeType (C), on Linux | Skrifa | Under way: since step 3 the default Linux build reads fonts (glyphs, advances, boxes, measurements) with Skrifa; FreeType is still there for the font list and for drawing in WebRender, and as an opt-in fall-back for one release (`--features freetype_backend`). Windows and macOS keep their own system backends ([plan](docs/design/fonts-skrifa.md)) |
+| Fonts | FreeType (C), on Linux | Skrifa | Done: fonts are read (`servo-fonts`) and glyphs are drawn (WebRender) with Skrifa, and FreeType has been out of the tree and the build since issue #108, with its notice off the licence pages. Fontconfig still gives the list of fonts on Linux. Windows and macOS keep their own system backends. The same change is made for Android, OpenHarmony and FreeBSD, which we do not build ([plan](docs/design/fonts-skrifa.md)) |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Not started |
 | Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Not started |
 

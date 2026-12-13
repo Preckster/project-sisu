@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use accesskit::{Action as AccessAction, ActionData, ActionRequest, Rect, TextSelection, TreeId};
 use dpi::PhysicalSize;
 use iced::advanced::image::Handle;
-use iced::advanced::widget::operation::{Outcome, TextInput};
+use iced::advanced::widget::operation::{Outcome, Scrollable, TextInput};
 use iced::advanced::widget::{self, Operation};
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -55,6 +55,14 @@ use crate::page_view::{PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
 use crate::report_page::{self, Pressed as ReportPressed, ReportPage, Stop as ReportStop};
+use crate::settings::describe::{
+    self as settings_describe, Act as SettingsAct, Item as SettingsItem,
+};
+use crate::settings::page::{
+    Key as SettingsKey, OpenAt, Page as SettingsPage, Stop as SettingsStop,
+};
+use crate::settings::profile::Context as SettingsContext;
+use crate::settings::window::{self as settings_window, Loaded};
 use crate::site::site_key;
 use crate::site_state::{Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
@@ -62,7 +70,9 @@ use crate::stats::Stats;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tabs};
 use crate::watch::watched;
-use crate::{appearance, look, notice_view, report_view, site_view, start_view, strings};
+use crate::{
+    appearance, look, notice_view, report_view, settings_view, site_view, start_view, strings,
+};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -101,7 +111,11 @@ fn tab_id(index: usize) -> widget::Id {
 }
 
 /// The parts whose place is asked for, each with the id it has in Iced.
-fn surveyed_parts(tabs: usize, panel: Option<&crate::panel::Panel>) -> Vec<(widget::Id, Part)> {
+fn surveyed_parts(
+    tabs: usize,
+    panel: Option<&crate::panel::Panel>,
+    settings: usize,
+) -> Vec<(widget::Id, Part)> {
     let mut parts = vec![
         (widget::Id::new(TOOLBAR_ID), Part::Toolbar),
         (widget::Id::new(ADDRESS_ID), Part::Address),
@@ -122,6 +136,9 @@ fn surveyed_parts(tabs: usize, panel: Option<&crate::panel::Panel>) -> Vec<(widg
     for index in 0..tabs {
         parts.push((tab_id(index), Part::Tab(index)));
     }
+    for index in 0..settings {
+        parts.push((settings_view::item_id(index), Part::Settings(index)));
+    }
     parts
 }
 
@@ -132,6 +149,8 @@ struct Surveyed {
     parts: HashMap<Part, Rect>,
     /// `None` if the window has no address field to ask (or `watch.rs` did not answer).
     caret: Option<Caret>,
+    /// What the window showed when the look was asked for.
+    of: Option<Box<access::State>>,
 }
 
 /// Walks Iced's widgets and notes where each of the parts that have an id is. Iced's own widgets
@@ -141,6 +160,11 @@ struct Surveyed {
 struct Survey {
     wanted: Vec<(widget::Id, Part)>,
     found: Surveyed,
+    /// The items of the settings page that stand in the part that scrolls.
+    scrolled: std::collections::HashSet<usize>,
+    /// How far that part has scrolled: Iced reports the places of what is in it as if it had
+    /// not, and draws it moved.
+    scroll: f32,
 }
 
 impl Survey {
@@ -150,13 +174,17 @@ impl Survey {
         };
         for (wanted, part) in &self.wanted {
             if wanted == id {
+                let moved = match part {
+                    Part::Settings(index) if self.scrolled.contains(index) => self.scroll,
+                    _ => 0.0,
+                };
                 self.found.parts.insert(
                     *part,
                     Rect {
                         x0: f64::from(bounds.x),
-                        y0: f64::from(bounds.y),
+                        y0: f64::from(bounds.y - moved),
                         x1: f64::from(bounds.x + bounds.width),
-                        y1: f64::from(bounds.y + bounds.height),
+                        y1: f64::from(bounds.y + bounds.height - moved),
                     },
                 );
             }
@@ -171,6 +199,20 @@ impl Operation<Surveyed> for Survey {
 
     fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
         self.note(id, bounds);
+    }
+
+    /// The part of the settings page that scrolls, which Iced asks about before what is in it.
+    fn scrollable(
+        &mut self,
+        id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: iced::Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&widget::Id::new(settings_view::MAIN_ID)) {
+            self.scroll = translation.y;
+        }
     }
 
     fn text_input(
@@ -239,6 +281,11 @@ struct Access {
     /// What the window showed when its parts were last looked for. A change of it is the reason
     /// to look again. It never holds the caret: only a look finds that.
     surveyed: Option<access::State>,
+    /// What the window showed when the look that was last answered was asked for.
+    answered: Option<Box<access::State>>,
+    /// How many times in a row a look has been made again because it did not find every item of
+    /// the page of settings.
+    survey_retries: u8,
     /// What the tree was last made from.
     published: Option<(access::State, Layout)>,
     /// What became of the last trees handed over.
@@ -288,6 +335,108 @@ fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) 
         shift: modifiers.shift(),
         key,
     }))
+}
+
+/// Reads a key press as the table of commands writes keys (`Ctrl+,`, `Alt+Left`, `F9`), whatever
+/// the key is: the keys that a person gave a command, and the keys that the row of the settings
+/// page that waits for new keys takes (rule EK2).
+fn chord_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    use keyboard::key::Named;
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    let name = match key.as_ref() {
+        keyboard::Key::Named(named) => match named {
+            Named::ArrowLeft => "Left",
+            Named::ArrowRight => "Right",
+            Named::ArrowUp => "Up",
+            Named::ArrowDown => "Down",
+            Named::Enter => "Enter",
+            Named::Escape => "Escape",
+            Named::Tab => "Tab",
+            Named::Space => "Space",
+            Named::Backspace => "Backspace",
+            Named::Delete => "Delete",
+            Named::Home => "Home",
+            Named::End => "End",
+            Named::PageUp => "Page Up",
+            Named::PageDown => "Page Down",
+            Named::F1 => "F1",
+            Named::F2 => "F2",
+            Named::F3 => "F3",
+            Named::F4 => "F4",
+            Named::F5 => "F5",
+            Named::F6 => "F6",
+            Named::F7 => "F7",
+            Named::F8 => "F8",
+            Named::F9 => "F9",
+            Named::F10 => "F10",
+            Named::F11 => "F11",
+            Named::F12 => "F12",
+            _ => return None,
+        }
+        .to_owned(),
+        keyboard::Key::Character(text) => {
+            let mut letters = text.chars();
+            match (letters.next(), letters.next()) {
+                (Some(letter), None) => letter.to_ascii_uppercase().to_string(),
+                _ => return None,
+            }
+        },
+        keyboard::Key::Unidentified => return None,
+    };
+    let mut chord = String::new();
+    if modifiers.control() {
+        chord.push_str("Ctrl+");
+    }
+    if modifiers.alt() {
+        chord.push_str("Alt+");
+    }
+    if modifiers.shift() {
+        chord.push_str("Shift+");
+    }
+    chord.push_str(&name);
+    Some(Message::Chord(chord))
+}
+
+/// Reads the keys that only the settings page uses: Up and Down, Alt+Down, Ctrl+F, Backspace,
+/// and the characters that are typed into its fields. The window sends them to the page when the
+/// page has the keyboard, and drops them otherwise.
+fn settings_input_of(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    use keyboard::key::Named;
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        text,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    let input = match key.as_ref() {
+        keyboard::Key::Named(Named::ArrowUp) if !modifiers.alt() => {
+            SettingsInput::Key(SettingsKey::Up)
+        },
+        keyboard::Key::Named(Named::ArrowDown) if modifiers.alt() => {
+            SettingsInput::Key(SettingsKey::AltDown)
+        },
+        keyboard::Key::Named(Named::ArrowDown) => SettingsInput::Key(SettingsKey::Down),
+        keyboard::Key::Named(Named::Backspace) => SettingsInput::Backspace,
+        keyboard::Key::Character(letter)
+            if modifiers.control() && !modifiers.alt() && letter.eq_ignore_ascii_case("f") =>
+        {
+            SettingsInput::Key(SettingsKey::CtrlF)
+        },
+        keyboard::Key::Character(_) if !modifiers.control() && !modifiers.alt() => {
+            SettingsInput::Text(text?.to_string())
+        },
+        _ => return None,
+    };
+    Some(Message::SettingsInput(input))
 }
 
 /// Reads a press of the left mouse button, whatever it was pressed on, so that the window can ask
@@ -443,6 +592,22 @@ enum Message {
     /// read (`appearance.rs`), so elsewhere nothing sends this.
     #[cfg_attr(not(windows), allow(dead_code))]
     SystemContrast(Option<look::SystemColours>),
+    /// Something on the settings page was pressed or chosen with the pointer.
+    SettingsAct(SettingsAct),
+    /// A key that only the settings page uses: an arrow, Alt+Down, Ctrl+F, text, Backspace.
+    SettingsInput(SettingsInput),
+    /// Every press of a key with its modifiers, written as the table of commands writes it
+    /// (`Ctrl+,`): for the keys that a person gave a command, and for the row of the settings
+    /// page that waits for new keys.
+    Chord(String),
+}
+
+/// What the settings page takes from the keyboard besides the keys of the commands table.
+#[derive(Clone, Debug)]
+enum SettingsInput {
+    Key(SettingsKey),
+    Text(String),
+    Backspace,
 }
 
 struct App {
@@ -513,6 +678,17 @@ struct App {
     stats_printed: bool,
     /// Keeps the self-check's test pages until the window closes.
     _pages: Option<TempDir>,
+    /// The settings page, while a tab shows it, and the list of what it shows, made again after
+    /// every key and click (`settings/describe.rs`): the window draws it and the accessibility
+    /// tree is made from it.
+    settings: Option<SettingsPage>,
+    settings_items: Vec<SettingsItem>,
+    /// The profile's settings, the file beside the program, and what they ask of the window.
+    loaded: Loaded,
+    context: SettingsContext,
+    /// The setting `appearance.text_size`, as a factor: the browser's own windows are drawn this
+    /// much larger.
+    text_scale: f32,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -555,6 +731,7 @@ pub fn run(options: Options) -> iced::Result {
         .title(App::title)
         .subscription(App::subscription)
         .theme(|app: &App| app.paint.theme())
+        .scale_factor(|app: &App| app.text_scale)
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),
             // AccessKit's adapter must be attached before the window is first shown, so on a
@@ -580,6 +757,13 @@ impl App {
             contrast: appearance::contrast(),
         };
         let (hook, site, blocker_failed) = start_blocker(&options);
+        let context = settings_window::context();
+        let loaded = settings_window::load(
+            options.profile.as_deref(),
+            settings_window::fixed_file_beside_the_program().as_deref(),
+            site.off_sites(),
+        );
+        let text_scale = settings_window::text_scale(&loaded.profile, &context);
         let mut app = App {
             engine: None,
             problem: None,
@@ -617,8 +801,14 @@ impl App {
             stats: Stats::default(),
             stats_printed: false,
             _pages: None,
+            settings: None,
+            settings_items: Vec::new(),
+            loaded,
+            context,
+            text_scale,
             options,
         };
+        app.apply_blocking();
 
         let start = app.choose_start_page();
         let size = PhysicalSize::new(
@@ -630,7 +820,10 @@ impl App {
                 .max(1),
         );
         match Engine::with_blocker(wake, size, 1.0, start, hook) {
-            Ok(engine) => app.engine = Some(engine),
+            Ok(engine) => {
+                app.engine = Some(engine);
+                app.apply_zoom();
+            },
             Err(error) => {
                 eprintln!("preck-shell: {error}");
                 app.problem = Some(error.to_string());
@@ -644,6 +837,7 @@ impl App {
         // page does not take the keyboard: the first Tab goes to its first choice.
         let focus = match app.tabs.active().content {
             Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
+            Content::Settings => app.set_focus(Focus::Page),
             // The report page has the keyboard on its first stop (rule NK2).
             Content::Report => app.set_focus(Focus::Stop(0)),
             _ => Task::none(),
@@ -684,6 +878,27 @@ impl App {
         // The engine always has a page, and its own blank one stands behind the window's pages.
         // The window's pages ask it for nothing (`start_page::open`).
         let blank = Url::parse("about:blank").expect("a fixed address");
+        if self.options.address.as_deref().is_some_and(|typed| {
+            typed
+                .trim()
+                .eq_ignore_ascii_case(strings::settings::ADDRESS)
+        }) {
+            self.show_settings(OpenAt::Menu);
+            if let Some(path) = self.options.screenshot.clone() {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        // The tabs of last time, when the person asked for them (the setting `startup.open`).
+        if self.options.address.is_none() &&
+            !self.options.welcome &&
+            !self.options.check_start_pages &&
+            settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
+            let Some(store) = &self.loaded.store &&
+            let Some(last) = store.last_tabs().first().cloned()
+        {
+            self.options.address = Some(last);
+        }
         let Some(typed) = self.options.address.clone() else {
             let page = if self.options.welcome || self.options.check_start_pages {
                 StartPage::Welcome
@@ -753,6 +968,7 @@ impl App {
         let tab = self.tabs.active();
         match tab.content {
             Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
+            Content::Settings => strings::window_title(Some(strings::settings::TITLE)),
             // The heading of the report page is the tab's title (NA5).
             Content::Report => strings::window_title(Some(&tab.label(strings::NO_TITLE))),
             // A page of ours gives the tab its heading as its title (NA5).
@@ -780,7 +996,7 @@ impl App {
     fn line_host(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Report => String::new(),
+            Content::Start(_) | Content::Settings | Content::Report => String::new(),
             Content::Web => tab
                 .page
                 .url
@@ -796,7 +1012,7 @@ impl App {
     fn page_address(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Report => tab.address.clone(),
+            Content::Start(_) | Content::Settings | Content::Report => tab.address.clone(),
             Content::Web => tab
                 .page
                 .url
@@ -854,6 +1070,7 @@ impl App {
             site: self.site.button(&self.page_address()),
             panel: self.site.panel(&self.page_address()),
             status: self.status_text(),
+            settings: self.settings_for_tree(),
             line: self.notice.row(&self.line_host()),
             page_stops: match (&ours, &report) {
                 (Some(screen), _) => screen.buttons.len(),
@@ -908,11 +1125,49 @@ impl App {
 
     /// Does what a key press asks, if it is one the window knows.
     fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
+        // On the settings page, with the keyboard on it, the keys that move about it and press
+        // are the page's (section 10.1 of its specification).
+        if self.settings_has_the_keyboard() {
+            // While a row waits for new keys no key does anything else (rule EK2): the keys
+            // arrive as chords, which the page takes.
+            if self
+                .settings
+                .as_ref()
+                .is_some_and(SettingsPage::is_waiting_for_keys)
+            {
+                return if shortcut ==
+                    (Shortcut {
+                        ctrl: false,
+                        alt: false,
+                        shift: false,
+                        key: Key::Escape,
+                    }) {
+                    self.settings_key(SettingsKey::Escape)
+                } else {
+                    Task::none()
+                };
+            }
+            let key = match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Tab) => Some(SettingsKey::Tab),
+                (false, false, true, Key::Tab) => Some(SettingsKey::ShiftTab),
+                (false, false, false, Key::Space) => Some(SettingsKey::Space),
+                (false, false, false, Key::Enter) => Some(SettingsKey::Enter),
+                (false, false, false, Key::Escape) => Some(SettingsKey::Escape),
+                _ => None,
+            };
+            if let Some(key) = key {
+                return self.settings_key(key);
+            }
+        }
         // Arrow keys on the group of choices of the report page choose, as in any group.
         if let Some(task) = self.report_arrow(shortcut) {
             return task;
         }
-        match Command::for_shortcut(shortcut) {
+        // A command whose keys the person changed answers to the new ones, and not to its own.
+        let command = Command::for_shortcut(shortcut).filter(|command| {
+            !settings_window::keys_left(&self.loaded.profile, *command, &shortcut.describe())
+        });
+        match command {
             None => Task::none(),
             // Enter belongs to the address field, which sends the command itself when it has the
             // keyboard. On a button it presses the button, and elsewhere it does nothing.
@@ -950,12 +1205,24 @@ impl App {
         let mut wanted = surveyed_parts(
             self.tabs.len(),
             self.site.panel(&self.page_address()).as_ref(),
+            self.settings_items.len(),
         );
         wanted.extend(notice_view::wanted(&self.surveyable_state()));
         wanted.extend(report_view::wanted(&self.surveyable_state()));
         widget::operate(Survey {
             wanted,
-            found: Surveyed::default(),
+            found: Surveyed {
+                of: Some(Box::new(self.surveyable_state())),
+                ..Surveyed::default()
+            },
+            scrolled: self
+                .settings_items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
+                .map(|(index, _)| index)
+                .collect(),
+            scroll: 0.0,
         })
         .map(Message::Surveyed)
     }
@@ -965,7 +1232,61 @@ impl App {
         if !self.watched() || self.access.surveyed.as_ref() == Some(&self.surveyable_state()) {
             return None;
         }
+        self.access.survey_retries = 0;
         Some(self.survey())
+    }
+
+    /// A look at the window that was made before Iced had drawn the page of settings as it now
+    /// is does not find every item of it. The look is made again a moment later, a few times at
+    /// most, so that the tree has a place for every item (and says so, if it still has not).
+    fn look_again_if_items_are_missing(&mut self) -> Task<Message> {
+        const LIMIT: u8 = 30;
+        if self.tabs.active().content != Content::Settings || self.settings.is_none() {
+            return Task::none();
+        }
+        let wanted = self
+            .settings_items
+            .iter()
+            .filter(|item| settings_view::drawn(item))
+            .count();
+        let found = self
+            .access
+            .parts
+            .keys()
+            .filter(|part| matches!(part, Part::Settings(_)))
+            .count();
+        if found >= wanted {
+            self.access.survey_retries = 0;
+            return Task::none();
+        }
+        if self.access.survey_retries >= LIMIT {
+            if self.access.survey_retries == LIMIT {
+                self.access.survey_retries += 1;
+                eprintln!(
+                    "preck-shell: the window found the place of {found} of {wanted} items of the \
+                     settings page"
+                );
+            }
+            return Task::none();
+        }
+        if self.access.survey_retries == 0 {
+            eprintln!(
+                "preck-shell: the look at the window found the place of {found} of {wanted} items \
+                 of the settings page; it is made again"
+            );
+        }
+        self.access.survey_retries += 1;
+        let (send, wait) = iced::futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = send.send(());
+        });
+        Task::perform(
+            async move {
+                let _ = wait.await;
+            },
+            |()| Message::Input,
+        )
     }
 
     /// Makes the tree from what the window shows and where it is, and hands it to the adapter,
@@ -976,9 +1297,16 @@ impl App {
             return;
         }
         let state = self.access_state();
+        // The places of the settings page's items are those of the items of the last survey, and
+        // are numbered by their place in the list: after the list has changed and before the
+        // window has been looked at again, they would be those of other items.
+        let mut parts = self.access.parts.clone();
+        if self.access.answered.as_deref() != Some(&self.surveyable_state()) {
+            parts.retain(|part, _| !matches!(part, Part::Settings(_)));
+        }
         let layout = Layout {
-            scale: f64::from(self.scale),
-            parts: self.access.parts.clone(),
+            scale: f64::from(self.pixel_scale()),
+            parts,
         };
         if !again && self.access.published.as_ref() == Some(&(state.clone(), layout.clone())) {
             return;
@@ -1077,6 +1405,12 @@ impl App {
     fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
         if request.target_tree != TreeId::ROOT {
             return self.page_action(request);
+        }
+        if matches!(request.action, AccessAction::Click | AccessAction::Focus) &&
+            self.settings.is_some() &&
+            access::settings_item_of(request.target_node).is_some()
+        {
+            return self.settings_node_action(&request);
         }
         match request.action {
             AccessAction::Click if request.target_node == access::SITE_BUTTON => {
@@ -1303,6 +1637,8 @@ impl App {
             }),
         ];
         subscriptions.push(event::listen_with(shortcut_of));
+        subscriptions.push(event::listen_with(chord_of));
+        subscriptions.push(event::listen_with(settings_input_of));
         subscriptions.push(event::listen_with(left_press));
         subscriptions.push(event::listen_with(input_seen));
         subscriptions.push(window::open_events().map(Message::Opened));
@@ -1378,6 +1714,9 @@ impl App {
                 Task::none()
             },
             Message::Command(command) => self.run(command),
+            Message::SettingsAct(act) => self.settings_act(act),
+            Message::SettingsInput(input) => self.settings_input(input),
+            Message::Chord(chord) => self.chord(chord),
             Message::Pressed(command) => {
                 // A click puts the keyboard on the button, and presses it. A click on another
                 // control closes the panel without taking the keyboard back to its own button
@@ -1576,9 +1915,10 @@ impl App {
             },
             Message::Surveyed(surveyed) => {
                 self.access.parts = surveyed.parts;
+                self.access.answered = surveyed.of;
                 self.access.caret = surveyed.caret;
                 self.publish_tree(false);
-                Task::none()
+                self.look_again_if_items_are_missing()
             },
             Message::Input => {
                 if self.watched() {
@@ -1737,6 +2077,12 @@ impl App {
             Content::Start(StartPage::Welcome) => {
                 start_view::welcome(paint, self.choices, stop, Message::Choose, Message::Proceed)
             },
+            Content::Settings => match &self.settings {
+                Some(page) => {
+                    settings_view::page(paint, page, &self.settings_items, Message::SettingsAct)
+                },
+                None => Space::new().into(),
+            },
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
                 Some(screen) => report_view::page(
@@ -1789,7 +2135,7 @@ impl App {
                 .id(widget::Id::new(PAGE_ID))
                 .width(Fill)
                 .height(Fill),
-            focus == Focus::Page && state.page_stops == 0,
+            focus == Focus::Page && state.page_stops == 0 && tab.content != Content::Settings,
         )
         .width(Fill)
         .height(Fill);
@@ -1871,13 +2217,14 @@ impl App {
                 requested: &engine.requested(),
                 shown: match self.tabs.active().content {
                     Content::Start(own) => Some(own),
-                    Content::Web | Content::Report => None,
+                    Content::Web | Content::Settings | Content::Report => None,
                 },
                 tree_updates: engine.tree_updates_sent(),
                 tree_asked: self.access.page_tree.is_some(),
                 tree: facts.as_ref(),
             });
         }
+        let mut remembered: Option<String> = None;
         let tab = self.tabs.active_mut();
         let url_before = tab.page.url.clone();
         if page.url != tab.page.url &&
@@ -1892,6 +2239,7 @@ impl App {
                 tab.address = url.clone();
                 tab.address_edited = false;
                 tab.notice = None;
+                remembered = Some(url.clone());
             } else if tab.content == Content::Web &&
                 tab.page
                     .url
@@ -1907,6 +2255,9 @@ impl App {
             }
         }
         tab.page = page;
+        if let Some(address) = remembered {
+            self.loaded.remember_tab(&address);
+        }
         // A page of another site replaces the one the panel was about: the panel closes and says
         // so (rule SP3).
         let url_now = self.tabs.active().page.url.clone();
@@ -2166,6 +2517,7 @@ impl App {
                 _ => {},
             },
             Command::ShowSiteInformation => return self.toggle_site_panel(),
+            Command::OpenSettings => return self.open_settings(OpenAt::Menu),
             Command::ToggleBlocking => {
                 if self.site.turn(&self.page_address()) &&
                     let Some(engine) = &self.engine
@@ -2196,6 +2548,290 @@ impl App {
             },
         }
         Task::none()
+    }
+
+    // ---------- the settings page (`settings.md`, issue #285) ----------
+
+    /// Whether a tab shows the settings page and the keyboard is on the page.
+    fn settings_has_the_keyboard(&self) -> bool {
+        self.settings.is_some() &&
+            self.tabs.active().content == Content::Settings &&
+            self.focus == Focus::Page
+    }
+
+    /// The facts the page states, and the line that says that nothing is blocked where the
+    /// window has no blocker (rule EE10: the switch must not say what the browser does not do).
+    fn settings_facts(&self) -> crate::settings::page::Facts {
+        let mut facts = self.loaded.facts();
+        if self.options.lists.is_none() {
+            facts
+                .notices
+                .push(strings::settings::BLOCKER_NOT_STARTED.to_owned());
+        }
+        facts
+    }
+
+    /// Shows the settings page in this tab (rule EL1).
+    fn show_settings(&mut self, at: OpenAt) {
+        let page = SettingsPage::open(
+            self.context.clone(),
+            settings_window::keymap(),
+            self.loaded.profile.clone(),
+            self.settings_facts(),
+            at,
+        );
+        let tab = self.tabs.active_mut();
+        tab.content = Content::Settings;
+        tab.address = strings::settings::ADDRESS.to_string();
+        tab.address_edited = false;
+        tab.notice = None;
+        self.settings = Some(page);
+        self.refresh_settings();
+    }
+
+    /// The command "Settings": the page is shown, with the keyboard on it.
+    fn open_settings(&mut self, at: OpenAt) -> Task<Message> {
+        self.site.close_panel();
+        if self.tabs.active().content != Content::Settings || self.settings.is_none() {
+            self.show_settings(at);
+        }
+        self.set_focus(Focus::Page)
+    }
+
+    /// Makes the list of what the page shows again, after anything changed.
+    fn refresh_settings(&mut self) {
+        if self.tabs.active().content != Content::Settings {
+            self.settings = None;
+        }
+        self.settings_items = self
+            .settings
+            .as_ref()
+            .map(settings_describe::describe)
+            .unwrap_or_default();
+    }
+
+    /// What the accessibility tree is given of the page.
+    fn settings_for_tree(&self) -> Option<access::SettingsTree> {
+        let page = self
+            .settings
+            .as_ref()
+            .filter(|_| self.tabs.active().content == Content::Settings)?;
+        Some(access::SettingsTree {
+            items: self.settings_items.clone(),
+            keyboard: self
+                .settings_items
+                .iter()
+                .position(|item| settings_describe::has_keyboard(page, item)),
+        })
+    }
+
+    /// A click, or an assistive tool's press, on something of the page.
+    fn settings_act(&mut self, act: SettingsAct) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        match act {
+            SettingsAct::None => {},
+            SettingsAct::Press(stop) => page.click(stop),
+            SettingsAct::Category(cat) => page.show_category(cat),
+            SettingsAct::Choose(id, value) => page.choose(id, &value),
+            SettingsAct::InList(id, button) => page.click_list_button(id, button),
+        }
+        let moved = self.set_focus(Focus::Page);
+        Task::batch([moved, self.settings_changed()])
+    }
+
+    /// What an assistive tool asked of an item of the page: press it, or give it the keyboard.
+    fn settings_node_action(&mut self, request: &ActionRequest) -> Task<Message> {
+        let Some(item) = access::settings_item_of(request.target_node)
+            .and_then(|index| self.settings_items.get(index))
+            .cloned()
+        else {
+            return Task::none();
+        };
+        eprintln!(
+            "preck-shell: an assistive tool asked {:?} of {:?} on the settings page",
+            request.action, item.name
+        );
+        match request.action {
+            AccessAction::Click if item.act != SettingsAct::None => self.settings_act(item.act),
+            AccessAction::Focus => {
+                if let (Some(stop), Some(page)) = (item.stop, self.settings.as_mut()) {
+                    page.focus_stop(stop);
+                }
+                let moved = self.set_focus(Focus::Page);
+                Task::batch([moved, self.settings_changed()])
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// A key of the page's own (section 10.1 of its specification).
+    fn settings_key(&mut self, key: SettingsKey) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        // A space in the search field, or in the field of "Add a site", is a space.
+        let typing = page.focus == SettingsStop::Search || page.adding.is_some();
+        if key == SettingsKey::Space && typing {
+            return self.settings_text(" ");
+        }
+        if key == SettingsKey::Enter && page.adding.is_some() {
+            page.add_site();
+        } else {
+            page.press(key);
+        }
+        self.settings_changed()
+    }
+
+    fn settings_input(&mut self, input: SettingsInput) -> Task<Message> {
+        if !self.settings_has_the_keyboard() {
+            return Task::none();
+        }
+        match input {
+            SettingsInput::Key(key) => self.settings_key(key),
+            SettingsInput::Text(typed) => self.settings_text(&typed),
+            SettingsInput::Backspace => {
+                let Some(page) = self.settings.as_mut() else {
+                    return Task::none();
+                };
+                if let Some(field) = &page.adding {
+                    let mut text = field.text.clone();
+                    text.pop();
+                    page.type_site(&text);
+                } else if page.focus == SettingsStop::Search && !page.is_waiting_for_keys() {
+                    let mut text = page.text.clone();
+                    text.pop();
+                    page.type_search(&text);
+                }
+                self.settings_changed()
+            },
+        }
+    }
+
+    /// Typing, into the field of "Add a site" if it is open, and otherwise into the search field
+    /// when it has the keyboard (rule EF1).
+    fn settings_text(&mut self, typed: &str) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        if page.is_waiting_for_keys() {
+            return Task::none();
+        }
+        if let Some(field) = &page.adding {
+            let text = format!("{}{typed}", field.text);
+            page.type_site(&text);
+        } else if page.focus == SettingsStop::Search && page.question.is_none() {
+            let text = format!("{}{typed}", page.text);
+            page.type_search(&text);
+        }
+        self.settings_changed()
+    }
+
+    /// Keys that were pressed, written as the table writes them: the row that waits for new keys
+    /// takes them, and a command whose keys the person changed is run by them.
+    fn chord(&mut self, chord: String) -> Task<Message> {
+        if self.settings_has_the_keyboard() &&
+            let Some(page) = self.settings.as_mut() &&
+            page.is_waiting_for_keys()
+        {
+            if chord != "Escape" {
+                page.capture_keys(&chord);
+                return self.settings_changed();
+            }
+            return Task::none();
+        }
+        match settings_window::command_for_keys(&self.loaded.profile, &chord) {
+            // The keys that a command has of its own are read as shortcuts, which is where it is
+            // run from.
+            Some(command)
+                if !command
+                    .shortcuts()
+                    .iter()
+                    .any(|shortcut| shortcut.describe() == chord) =>
+            {
+                self.run(command)
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// What the page changed: the profile is written (rule EN3) and what the window does with
+    /// each setting is done, at once (rule EE5); then the list of what is shown is made again.
+    fn settings_changed(&mut self) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        // The buttons of the page that need the window ("Choose a folder", "Check now", "Make
+        // this the default browser") are not on a page of this build (rule EE10).
+        let _ = page.take_pressed();
+        let profile = page.profile.clone();
+        if profile != self.loaded.profile {
+            self.apply_profile(&profile);
+            let facts = self.settings_facts();
+            if let Some(page) = self.settings.as_mut() {
+                page.facts = facts;
+            }
+        }
+        self.refresh_settings();
+        // The part that scrolls shows the stop that has the keyboard (rule EO5).
+        let Some(page) = &self.settings else {
+            return Task::none();
+        };
+        let main: Vec<&SettingsItem> = self
+            .settings_items
+            .iter()
+            .filter(|item| item.region == crate::settings::describe::Region::Main)
+            .collect();
+        let at = main
+            .iter()
+            .position(|item| settings_describe::has_keyboard(page, item));
+        match at {
+            Some(at) if main.len() > 1 => operation::snap_to(
+                settings_view::MAIN_ID,
+                iced::widget::scrollable::RelativeOffset {
+                    x: 0.0,
+                    y: at as f32 / (main.len() - 1) as f32,
+                },
+            ),
+            _ => Task::none(),
+        }
+    }
+
+    /// Does what each setting says, with the window and the engine (rule EE5).
+    fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
+        let sites: std::collections::BTreeSet<String> =
+            profile.lists.off_sites.iter().cloned().collect();
+        if &sites != self.site.off_sites() {
+            self.site.set_off_sites(sites);
+        }
+        self.loaded.keep(profile);
+        // The tabs of last time are kept only while the setting asks for them.
+        if !settings_window::opens_last_tabs(profile, &self.context) {
+            self.loaded.forget_tabs();
+        }
+        self.text_scale = settings_window::text_scale(profile, &self.context);
+        self.apply_blocking();
+        self.apply_zoom();
+        self.apply_size();
+    }
+
+    /// The switch `blocking.enabled`: blocking is on for all sites or off for all sites. Where
+    /// no blocker was started there is nothing to turn on, and the page says so.
+    fn apply_blocking(&mut self) {
+        if self.options.lists.is_some() {
+            self.site.set_blocking_on(settings_window::blocking_on(
+                &self.loaded.profile,
+                &self.context,
+            ));
+        }
+    }
+
+    /// The setting `accessibility.zoom`, for web pages.
+    fn apply_zoom(&self) {
+        if let Some(engine) = &self.engine {
+            engine.set_zoom(settings_window::zoom(&self.loaded.profile, &self.context));
+        }
     }
 
     /// Opens the panel of the site button, with the keyboard on its heading (rule SK1), or closes
@@ -2270,6 +2906,16 @@ impl App {
         {
             return self.open_report(report_rules::Kind::Browser);
         }
+        if self
+            .tabs
+            .active()
+            .address
+            .trim()
+            .eq_ignore_ascii_case(strings::settings::ADDRESS)
+        {
+            self.show_settings(OpenAt::Menu);
+            return Task::none();
+        }
         let tab = self.tabs.active_mut();
         match parse_address(&tab.address) {
             Ok(url) => {
@@ -2281,6 +2927,7 @@ impl App {
                 tab.address = url.to_string();
                 tab.address_edited = false;
                 tab.content = Content::Web;
+                self.settings = None;
                 tab.report = None;
                 if let Some(engine) = &self.engine {
                     engine.load(url);
@@ -2295,7 +2942,7 @@ impl App {
     fn page_stops(&self) -> Vec<Stop> {
         match self.tabs.active().content {
             Content::Start(page) => start_page::stops(page, self.pinned.len()),
-            Content::Web | Content::Report => Vec::new(),
+            Content::Web | Content::Settings | Content::Report => Vec::new(),
         }
     }
 
@@ -2404,7 +3051,7 @@ impl App {
     }
 
     fn page_event(&mut self, event: PageEvent) -> Task<Message> {
-        let scale = self.scale;
+        let scale = self.pixel_scale();
         match event {
             PageEvent::Resized(size) => {
                 let first = self.page_size.is_none();
@@ -2465,9 +3112,16 @@ impl App {
         let (Some(engine), Some(size)) = (&self.engine, self.page_size) else {
             return;
         };
-        let width = (size.width * self.scale).round().max(1.0) as u32;
-        let height = (size.height * self.scale).round().max(1.0) as u32;
-        engine.resize(PhysicalSize::new(width, height), self.scale);
+        let scale = self.pixel_scale();
+        let width = (size.width * scale).round().max(1.0) as u32;
+        let height = (size.height * scale).round().max(1.0) as u32;
+        engine.resize(PhysicalSize::new(width, height), scale);
+    }
+
+    /// Physical pixels to one logical pixel of the page area: the window's scale, and the
+    /// setting `appearance.text_size`, which makes the browser's own windows larger.
+    fn pixel_scale(&self) -> f32 {
+        self.scale * self.text_scale
     }
 
     fn print_stats(&mut self) {
@@ -2586,6 +3240,11 @@ impl App {
         tab.content = back;
         tab.report = None;
         tab.restore_address();
+        // The settings page, if that is where the report was opened from, is shown again as it
+        // was left; when the window has let go of it meanwhile, it is opened afresh.
+        if back == Content::Settings && self.settings.is_none() {
+            self.show_settings(OpenAt::Menu);
+        }
         self.refresh_report_text();
         self.set_focus(match back {
             Content::Start(StartPage::NewTab) => Focus::Address,

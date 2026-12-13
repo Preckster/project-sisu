@@ -109,6 +109,46 @@ macro_rules! pref {
     };
 }
 
+/// The groups of preferences that a content process is given, by the start of their names
+/// (`Preferences::for_content_process`): the DOM, the JavaScript engine, layout and style, fonts,
+/// media, and the smaller groups that script and layout read. The list is written out in
+/// `docs/design/process-other-files.md`; a test holds both to the same names.
+pub const CONTENT_PROCESS_PREFIXES: &[&str] = &[
+    "accessibility_",
+    "container_",
+    "css_",
+    "dom_",
+    "editing_",
+    "expensive_accessibility_",
+    "expose_",
+    "fonts_",
+    "inspector_",
+    "intl_",
+    "js_",
+    "largest_",
+    "layout_",
+    "mathml_",
+    "media_",
+    "perf_",
+    "viewport_",
+    "webgl_",
+];
+
+/// The preferences that a content process is given and that are not in a group of
+/// [`CONTENT_PROCESS_PREFIXES`]: the one of the developer tools that script reads, the colour
+/// behind the page, the thread pools of the content process itself, and the user agent that
+/// `navigator` reports. Not given, so that only the first process has them: the whole `network_`
+/// group, the proxies among them, `gfx_`, the address of the developer tools' server, the size of
+/// the session history, the log filter and the embedder's name.
+pub const CONTENT_PROCESS_NAMES: &[&str] = &[
+    "devtools_server_enabled",
+    "shell_background_color_rgba",
+    "thread_pool_canvas_workers",
+    "thread_pool_fallback_workers",
+    "thread_pool_workers_max",
+    "user_agent",
+];
+
 /// The set of global preferences supported by Servo.
 ///
 /// Each preference has a default value that determines its initial state. These defaults
@@ -657,6 +697,33 @@ impl Preferences {
         }
     }
 
+    /// The preferences that a content process is given (issue #94, gap G13 of
+    /// `docs/design/process-split.md`, `docs/design/process-other-files.md`): those whose names
+    /// are on the written list [`CONTENT_PROCESS_PREFIXES`] and [`CONTENT_PROCESS_NAMES`]. Every
+    /// other preference has its built-in default in the copy, so a content process does not learn
+    /// the first process's proxy (which may carry a password), the address its developer tools
+    /// listen on, or the size of its caches. The defaults do not read the environment.
+    pub fn for_content_process(&self) -> Self {
+        let mut given = Self::const_default();
+        for name in Self::all_fields() {
+            if Self::is_given_to_content_processes(name) {
+                given.set_value(name, self.get_value(name));
+            }
+        }
+        given
+    }
+
+    /// Whether a content process is given the preference with this name. A new preference is
+    /// given only if its name starts with one of the prefixes (the groups that script, layout and
+    /// the other crates of a content process read), so one that is not on the list is withheld
+    /// until somebody adds it, and the test that holds the list says so.
+    pub fn is_given_to_content_processes(name: &str) -> bool {
+        CONTENT_PROCESS_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix)) ||
+            CONTENT_PROCESS_NAMES.contains(&name)
+    }
+
     /// The amount of time that a half cycle of a text caret blink takes. If blinking is disabled
     /// this returns `None`.
     pub fn editing_caret_blink_time(&self) -> Option<Duration> {
@@ -909,5 +976,153 @@ mod user_agent_tests {
             platform.to_user_agent_string(),
             UserAgentPlatform::default().to_user_agent_string()
         );
+    }
+}
+
+#[cfg(test)]
+mod content_process_tests {
+    use super::*;
+
+    /// The written list of the document, which this test holds the code to (issue #94). Read when
+    /// the test runs, so that editing the document does not make the crate build again.
+    fn document() -> String {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/design/process-other-files.md"
+        );
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {path}: {error}"))
+    }
+
+    fn withheld() -> Vec<&'static str> {
+        Preferences::all_fields()
+            .into_iter()
+            .filter(|name| !Preferences::is_given_to_content_processes(name))
+            .collect()
+    }
+
+    #[test]
+    fn a_content_process_is_not_given_the_proxy_or_the_caches() {
+        let mut first = Preferences::default();
+        first.network_http_proxy_uri = "http://user:password@proxy.example:3128".into();
+        first.network_https_proxy_uri = "http://user:password@proxy.example:3128".into();
+        first.network_http_no_proxy = "internal.example".into();
+        first.network_http_cache_size = 1;
+        first.network_http_disk_cache_size = 2;
+        first.devtools_server_listen_address = "0.0.0.0:6080".into();
+        first.embedder_name = "a browser".into();
+        first.log_filter = "trace".into();
+        first.dom_bluetooth_enabled = true;
+        first.user_agent = "A user agent".into();
+        first.thread_pool_workers_max = 9;
+
+        let given = first.for_content_process();
+        let text = serde_json::to_string(&given).unwrap();
+        assert!(
+            !text.contains("password") && !text.contains("proxy.example") && !text.contains("6080"),
+            "{text}"
+        );
+        let built_in = Preferences::const_default();
+        assert_eq!(
+            given.network_http_proxy_uri,
+            built_in.network_http_proxy_uri
+        );
+        assert_eq!(
+            given.network_http_cache_size,
+            built_in.network_http_cache_size
+        );
+        assert_eq!(
+            given.network_http_disk_cache_size,
+            built_in.network_http_disk_cache_size
+        );
+        assert_eq!(given.embedder_name, built_in.embedder_name);
+        assert_eq!(given.log_filter, built_in.log_filter);
+        // What a content process reads is given.
+        assert!(given.dom_bluetooth_enabled);
+        assert_eq!(given.user_agent, "A user agent");
+        assert_eq!(given.thread_pool_workers_max, 9);
+    }
+
+    #[test]
+    fn every_preference_is_either_given_whole_or_has_its_built_in_value() {
+        let mut first = Preferences::default();
+        // A value that differs from the default in every preference that can be turned.
+        for name in Preferences::all_fields() {
+            let changed = match first.get_value(name) {
+                PrefValue::Bool(value) => PrefValue::Bool(!value),
+                PrefValue::Str(value) => PrefValue::Str(format!("{value} changed")),
+                PrefValue::Int(value) => PrefValue::Int(value.saturating_add(1)),
+                PrefValue::UInt(value) => PrefValue::UInt(value.saturating_add(1)),
+                PrefValue::Float(value) => PrefValue::Float(value + 1.0),
+                other => other,
+            };
+            first.set_value(name, changed);
+        }
+        let given = first.for_content_process();
+        let built_in = Preferences::const_default();
+        for name in Preferences::all_fields() {
+            let expected = if Preferences::is_given_to_content_processes(name) {
+                first.get_value(name)
+            } else {
+                built_in.get_value(name)
+            };
+            assert_eq!(given.get_value(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_preferences_that_a_content_process_reads_are_given() {
+        // Each of these is read by script, layout, the fonts or the profilers' reporters in a
+        // content process; the list was found by searching their source for each name.
+        for name in [
+            "dom_webgpu_enabled",
+            "js_ion_enabled",
+            "layout_threads",
+            "layout_css_columns_enabled",
+            "fonts_default",
+            "media_testing_enabled",
+            "devtools_server_enabled",
+            "shell_background_color_rgba",
+            "user_agent",
+            "viewport_meta_enabled",
+            "thread_pool_workers_max",
+            "thread_pool_canvas_workers",
+            "perf_thread_boost_enabled",
+            "accessibility_enabled",
+        ] {
+            assert!(Preferences::exists(name), "{name} is not a preference");
+            assert!(Preferences::is_given_to_content_processes(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_preferences_that_are_withheld_are_the_ones_the_document_lists() {
+        let withheld = withheld();
+        let document = document();
+        assert!(
+            withheld.contains(&"network_http_proxy_uri") &&
+                withheld.contains(&"network_https_proxy_uri") &&
+                withheld.contains(&"devtools_server_listen_address"),
+            "{withheld:?}"
+        );
+        for name in &withheld {
+            assert!(
+                document.contains(&format!("`{name}`")),
+                "the preference {name} is withheld from content processes and \
+                 docs/design/process-other-files.md does not say so"
+            );
+        }
+        for prefix in CONTENT_PROCESS_PREFIXES {
+            assert!(
+                document.contains(&format!("`{prefix}*`")),
+                "the group {prefix}* is given to content processes and the document does not say so"
+            );
+        }
+        for name in CONTENT_PROCESS_NAMES {
+            assert!(Preferences::exists(name), "{name} is not a preference");
+            assert!(
+                document.contains(&format!("`{name}`")),
+                "the preference {name} is given to content processes and the document does not say so"
+            );
+        }
     }
 }

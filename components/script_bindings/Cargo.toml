@@ -28,7 +28,6 @@ dom_struct = { workspace = true }
 encoding_rs = { workspace = true }
 html5ever = { workspace = true }
 indexmap = { workspace = true }
-js = { workspace = true }
 jstraceable_derive = { workspace = true }
 keyboard-types = { workspace = true }
 libc = { workspace = true }
@@ -38,6 +37,10 @@ malloc_size_of_derive = { workspace = true }
 num-traits = { workspace = true }
 parking_lot = { workspace = true }
 phf = { workspace = true }
+# `preck-js` without its default feature, as the root manifest declares it for the crates that choose their
+# engine by a feature of their own: `js` in the workspace has `spidermonkey` on, and a crate that said
+# `js = { workspace = true }` could not turn it off. Its library is named `js`, so the files say `use js::...`.
+preck-js = { workspace = true }
 profile_traits = { workspace = true }
 regex = { workspace = true }
 rustc-hash = { workspace = true }
@@ -74,6 +77,13 @@ path = "benches/dom_partial_eq.rs"
 harness = false
 
 [features]
+# The engine, handed on to `preck-js`: exactly one of the two. `spidermonkey` is the default, and
+# `cargo check -p servo-script-bindings --no-default-features --features boa` is the build on Boa
+# (docs/design/boa-swap/milestone-3.md, issue 5). With both on, `preck-js` offers SpiderMonkey only,
+# and so does `build.rs`.
+default = ["spidermonkey"]
+spidermonkey = ["preck-js/spidermonkey"]
+boa = ["preck-js/boa"]
 bluetooth = []
 devtools = []
 gamepad = []

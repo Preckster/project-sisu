@@ -72,6 +72,19 @@ CONVERSION_FUNCTIONS = {
     "callback interface": r"new|to_jsval|[A-Z]\w*",
 }
 
+# A line that imports one name by a path: `use crate::utils::find_enum_value;`, with a visibility or not.
+SINGLE_USE = re.compile(
+    r"^[ \t]*(?:pub(?:\([a-z]+\))? )?use (?:[A-Za-z0-9_]+::)+([A-Za-z0-9_]+);[ \t]*\n", re.MULTILINE
+)
+
+# A sequence or a record in a signature: the stand-in has no conversions for them yet (issue 15). The same goes
+# for a buffer source (issue 19) and for a plain object that a union holds (`Heap<*mut JSObject>`, issue 15).
+SEQUENCE = re.compile(r"\b(?:Vec|Record)<|\btypedarray::|\bHeap<\*mut JSObject>")
+
+# The conversions that are stubbed whatever they name: a callback converts to a JavaScript value through its
+# object's pointer (`self.callback().to_jsval(..)`), and the stand-in has no conversion for a raw pointer.
+ALWAYS_STUBBED = {"callback function": {"to_jsval"}, "callback interface": {"to_jsval"}}
+
 
 def load_missing_names(path: str = MISSING_NAMES) -> frozenset[str]:
     """The names that generated code uses and that are not on Boa: one name for each line, `#` begins a comment."""
@@ -84,13 +97,30 @@ def load_missing_names(path: str = MISSING_NAMES) -> frozenset[str]:
     return frozenset(names)
 
 
+def drop_missing_imports(text: str, missing: frozenset[str]) -> str:
+    """`text` without the `use` lines that import a name that is not on Boa.
+
+    The text of an enum, a dictionary or a union imports what its conversions use (an enum's module has
+    `use crate::utils::find_enum_value;`). When a stub has replaced those conversions, the import is the one thing
+    left that names what Boa does not have, and it fails to compile. A name that is still used after that is
+    one that the stub did not cover, and the compiler says so."""
+    return SINGLE_USE.sub(lambda match: "" if match.group(1) in missing else match.group(0), text)
+
+
 def stub_conversions(text: str, kind: str, name: str, missing: frozenset[str]) -> str:
-    """`text` with the body of each conversion function that names something from `missing` replaced by a stub."""
+    """`text` with the body of each conversion function that names something from `missing`, or that converts a
+    sequence or a record (which the stand-in cannot yet: issue 15), replaced by a stub."""
     issue = CONVERSION_ISSUES[kind]
     names = re.compile(CONVERSION_FUNCTIONS[kind])
+    # A union that has a sequence among its members converts it in `to_jsval` as well, by a method that its
+    # `match` calls on each member.
+    has_sequence = kind == "union" and SEQUENCE.search(text) is not None
     # From the end, so that the indices of the functions before it stay right.
     for function, start, end in reversed(functions(text, names)):
-        if not identifiers(text[start : end + 1]) & missing:
+        signature = text[text.rfind("fn ", 0, start) : start]
+        names_missing = identifiers(text[start : end + 1]) & missing
+        converts_sequence = SEQUENCE.search(signature) or (has_sequence and function == "to_jsval")
+        if not names_missing and not converts_sequence and function not in ALWAYS_STUBBED.get(kind, ()):
             continue
         what = f"{kind} {name}: {function}"
         text = text[: start + 1] + f'\n    js::boa_stub!("{what}", "{issue}")\n' + text[end:]
@@ -108,7 +138,22 @@ class BoaConversions(CGThing):
         self.missing = missing
 
     def define(self) -> str:
-        return stub_conversions(self.thing.define(), self.kind, self.name, self.missing)
+        text = stub_conversions(self.thing.define(), self.kind, self.name, self.missing)
+        return drop_missing_imports(text, self.missing)
+
+
+class WithoutMissingImports(CGThing):
+    """A root of the generator's output without the `use` lines of names that are not on Boa (the imports of
+    `GenericUnionTypes.rs` are written by `UnionTypes` in `codegen.py`, and name `windowproxy_from_handlevalue` and
+    `js::typedarray`, whose users are stubbed)."""
+
+    def __init__(self, thing: CGThing, missing: frozenset[str]) -> None:
+        CGThing.__init__(self)
+        self.thing = thing
+        self.missing = missing
+
+    def define(self) -> str:
+        return drop_missing_imports(self.thing.define(), self.missing)
 
 
 def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
@@ -167,6 +212,10 @@ class BoaBackend(Backend):
             things.append(interfaceTrait)
             if not interfaceTrait.empty:
                 reexports.append(f"{descriptor.name}Methods")
+        elif constMembers:
+            # A callback interface with constants (`NodeFilter`) ends with their module, whose last line is a
+            # comment: without a line after it, the namespace's closing brace is part of the comment.
+            things.append(CGGeneric("\n"))
 
         root: CGThing = CGImports(
             CGList(things, "\n"),
@@ -214,4 +263,8 @@ class BoaBackend(Backend):
             # The map of the names that a global resolves lazily. Boa defines every interface in a realm when
             # it is made (D7), and has no `DefineDOMInterface` yet, so the map is empty.
             return CGGeneric("{}\n")
+        if name == "UnionTypes":
+            from codegen import GlobalGenRoots
+
+            return WithoutMissingImports(GlobalGenRoots.UnionTypes(config), self.missing)
         return None

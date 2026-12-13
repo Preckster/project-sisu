@@ -14,7 +14,6 @@ pub enum TestDirection {
 }
 pub mod TestDirectionValues {
 
-    use crate::utils::find_enum_value;
     use crate::cformat;
     use js::conversions::ConversionResult;
     use js::conversions::FromJSValConvertible;

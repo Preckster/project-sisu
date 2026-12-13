@@ -25,6 +25,9 @@ pub enum Content {
     /// the window like the two above (`report_view.rs`). The engine is not asked for anything,
     /// and the page it was on stays behind it, as the blank page does behind the new tab page.
     Report,
+    /// The settings page (`about:settings`), drawn by the window like the pages above
+    /// (`settings_view.rs`). The engine is not asked for anything.
+    Settings,
 }
 
 impl Default for Content {
@@ -62,6 +65,7 @@ impl Tab {
     pub fn label(&self, empty: &str) -> String {
         match self.content {
             Content::Start(page) => page.tab_label(empty),
+            Content::Settings => crate::strings::settings::TITLE.to_string(),
             // The heading of the page is the tab's title (NA5).
             Content::Report => match &self.report {
                 Some(report) => report.screen().heading.to_string(),
@@ -81,6 +85,8 @@ impl Tab {
             // The engine's own blank page is not an address a person typed or was given.
             Content::Start(_) => String::new(),
             Content::Report => REPORT_ADDRESS.to_string(),
+            // Rule EL9: the address field shows `about:settings` for every category.
+            Content::Settings => crate::strings::settings::ADDRESS.to_string(),
         };
         self.address_edited = false;
         self.notice = None;

@@ -9,8 +9,13 @@ use std::thread::LocalKey;
 use js::context::JSContext;
 use js::conversions::{FromJSValConvertible, ToJSValConvertible};
 use js::gc::Traceable;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use js::glue::JSPrincipalsCallbacks;
-use js::jsapi::{CallArgs, JSObject};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::CallArgs;
+use js::jsapi::JSObject;
 use js::realm::CurrentRealm;
 use js::rust::{HandleObject, MutableHandleObject};
 use malloc_size_of::MallocSizeOf;
@@ -42,6 +47,8 @@ pub struct Interface {
 pub trait DomHelpers<D: DomTypes> {
     fn throw_dom_exception(cx: &mut JSContext, global: &D::GlobalScope, result: Error);
 
+    // not yet ported: issue 9
+    #[cfg(feature = "spidermonkey")]
     fn call_html_constructor<T: DerivedFrom<D::Element> + DomObject>(
         cx: &mut JSContext,
         args: &CallArgs,
@@ -52,6 +59,8 @@ pub trait DomHelpers<D: DomTypes> {
 
     fn settings_stack() -> &'static LocalKey<RefCell<Vec<StackEntry<D>>>>;
 
+    // not yet ported: issue 9
+    #[cfg(feature = "spidermonkey")]
     fn principals_callbacks() -> &'static JSPrincipalsCallbacks;
 
     fn interface_map() -> &'static phf::Map<&'static [u8], Interface>;

@@ -13,6 +13,7 @@ generate, with the engine-independent half equal to SpiderMonkey's.
 """
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -54,14 +55,17 @@ impl FromJSValConvertible for Colour {
 """
 
 
-def run_stub_count(files: dict[str, str]) -> str:
+def run_stub_count(files: dict[str, str], library: str | None = None) -> str:
     with tempfile.TemporaryDirectory() as directory:
         for path, text in files.items():
             target = os.path.join(directory, *path.split("/"))
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "w", encoding="utf-8", newline="") as file:
                 file.write(text)
-        result = subprocess.run([sys.executable, STUB_COUNT, directory], capture_output=True, text=True, check=True)
+        where = ["--library", library] if library else ["--no-library"]
+        result = subprocess.run(
+            [sys.executable, STUB_COUNT, directory, *where], capture_output=True, text=True, check=True
+        )
         return result.stdout
 
 
@@ -162,6 +166,58 @@ class SmallSetTests(unittest.TestCase):
         self.assertNotIn("JSClass", event)
 
 
+def unbalanced(text: str) -> str | None:
+    """Where the brackets of Rust text do not pair, or None. Strings, raw strings, characters and comments are
+    skipped (a lifetime is not a character). It is what a missing newline before a closing brace, after a comment
+    that has no end but the line, looks like to the compiler: `} // mod X} // mod Y`."""
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[tuple[str, int]] = []
+    line = 1
+    i, size = 0, len(text)
+    while i < size:
+        char = text[i]
+        if char == "\n":
+            line += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = size if end < 0 else end
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            line += text.count("\n", i, end if end >= 0 else size)
+            i = size if end < 0 else end + 2
+            continue
+        elif match := re.match(r'r(#*)"', text[i:]):
+            if i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"):
+                closing = '"' + match.group(1)
+                end = text.find(closing, i + len(match.group(0)))
+                line += text.count("\n", i, end if end >= 0 else size)
+                i = size if end < 0 else end + len(closing)
+                continue
+        if char == '"':
+            j = i + 1
+            while j < size and text[j] != '"':
+                if text[j] == "\\":
+                    j += 1
+                if text[j] == "\n":
+                    line += 1
+                j += 1
+            i = j + 1
+            continue
+        if char == "'":
+            quoted = re.match(r"'(\\.[^']*|[^\\'])'", text[i:])
+            i += len(quoted.group(0)) if quoted else 1
+            continue
+        if char in "([{":
+            stack.append((char, line))
+        elif char in ")]}":
+            if not stack or stack[-1][0] != pairs[char]:
+                return f"{char} at line {line} has no opening bracket"
+            stack.pop()
+        i += 1
+    return f"{stack[-1][0]} of line {stack[-1][1]} is not closed" if stack else None
+
+
 class RealSetTests(unittest.TestCase):
     """All the files of `webidls/` generate with the Boa back end, and the half that does not depend on the
     engine is the same as SpiderMonkey's."""
@@ -201,10 +257,153 @@ class RealSetTests(unittest.TestCase):
             with self.subTest(file=path):
                 self.assertEqual(spidermonkey[path], boa[path])
 
+    def test_every_file_of_the_boa_output_has_paired_brackets(self) -> None:
+        # The first compile of the output (issue 5) found `} // mod NodeFilterConstants} // mod NodeFilter_Binding`:
+        # the one callback interface that has constants. A parse error stops the compiler before any other
+        # error is reported, so this is checked here, where it takes a second.
+        for path, text in generate_real_set("boa").items():
+            if path.endswith(".rs"):
+                with self.subTest(file=path):
+                    self.assertIsNone(unbalanced(text))
+
     def test_the_count_of_stubs_falls_to_what_is_not_written(self) -> None:
         printed = run_stub_count(generate_real_set("boa"))
         self.assertRegex(printed, r"stubs \(js::boa_stub!\): [1-9]\d*\n")
         self.assertRegex(printed, r"glue not yet written \(// boa: not yet written\): [1-9]\d*\n")
+
+
+def enclosing_item_is_left_out(lines: list[str], number: int) -> bool:
+    """Whether the item that holds line `number` (an indented line) has a `// not yet ported` marker of its own.
+
+    The header of the enclosing item is the nearest line above that starts in the first column and is not the
+    rest of a header or the end of something (`where`, `{`, `}`, `)`); its attributes and comments are the lines
+    above it.
+    """
+    index = number - 1
+    while index >= 0:
+        text = lines[index]
+        if text and not text[0].isspace() and not text.startswith(("}", "{", ")", "]", ">", "where")):
+            break
+        index -= 1
+    else:
+        return False
+    index -= 1
+    while index >= 0 and lines[index] and lines[index].startswith(("#[", "//", " ", ")", "]")):
+        if lines[index].startswith("// not yet ported"):
+            return True
+        index -= 1
+    return False
+
+
+class LibraryTests(unittest.TestCase):
+    """The files of `script_bindings` that are left out under `--features boa` (issue 5): each one, or each
+    item of one, has `// not yet ported: issue N` above `#[cfg(feature = "spidermonkey")]`, and
+    `stub_count.py` counts them with the stubs."""
+
+    def test_the_markers_of_a_library_are_counted_by_issue(self) -> None:
+        with tempfile.TemporaryDirectory() as library:
+            os.makedirs(os.path.join(library, "boa"))
+            for path, text in {
+                "a.rs": '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn f() {}\n'
+                '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn g() {}\n'
+                '// not yet ported: issue 20\n#[cfg(feature = "spidermonkey")]\nmod m;\n',
+                "boa/b.rs": '// not yet ported: 6e\n#[cfg(feature = "spidermonkey")]\nfn h() {}\n'
+                # A stub of the library's own: counted, on one line or on several.
+                'fn s() { js::boa_stub!("a conversion", "issue 9") }\n'
+                'fn t() {\n    js::boa_stub!(\n        "another",\n        "issue 12",\n    )\n}\n'
+                # Not a stub: it is in a comment.
+                '// js::boa_stub!("in a comment", "issue 9")\n',
+                # Not counted: not a marker, or not a file of the crate's own code.
+                "c.rs": "// the code that is not yet ported uses this\nfn i() {}\n",
+                "d.txt": '// not yet ported: issue 9\njs::boa_stub!("x", "issue 9")\n',
+            }.items():
+                with open(os.path.join(library, *path.split("/")), "w", encoding="utf-8") as file:
+                    file.write(text)
+            printed = run_stub_count({}, library)
+        self.assertIn("library not yet ported (// not yet ported): 4\n", printed)
+        self.assertIn("       2  issue 9\n", printed)
+        self.assertIn("       1  issue 20\n", printed)
+        self.assertIn("       1  6e\n", printed)
+        self.assertIn(
+            "library stubs (js::boa_stub! in the crate's own files): 2\n       1  issue 9\n       1  issue 12\n",
+            printed,
+        )
+        # The total holds the four kinds.
+        self.assertIn("total: 6\n", printed)
+
+    def test_every_marker_of_the_crate_names_an_issue_and_has_its_cfg(self) -> None:
+        markers = 0
+        for directory in (SCRIPT_BINDINGS, os.path.join(SCRIPT_BINDINGS, "boa")):
+            if not os.path.isdir(directory):
+                continue
+            for name in sorted(os.listdir(directory)):
+                if not name.endswith(".rs"):
+                    continue
+                with open(os.path.join(directory, name), encoding="utf-8") as file:
+                    lines = file.read().splitlines()
+                for number, line in enumerate(lines):
+                    if "// not yet ported" not in line:
+                        continue
+                    markers += 1
+                    with self.subTest(file=name, line=number + 1):
+                        self.assertRegex(line.strip(), r"^// not yet ported: (issue \d+|6[ae])$")
+                        # The cfg is on the next line, or after other attributes of the same item.
+                        following = [text.strip() for text in lines[number + 1 : number + 4]]
+                        self.assertIn('#[cfg(feature = "spidermonkey")]', following)
+                        # An item inside an item that is left out is left out with it, and not counted again.
+                        if line[0].isspace():
+                            self.assertFalse(
+                                enclosing_item_is_left_out(lines, number),
+                                "this marker is inside an item that is left out already: remove it",
+                            )
+        self.assertGreater(markers, 10)
+
+    def test_a_marker_inside_a_left_out_item_is_noticed(self) -> None:
+        lines = [
+            "// not yet ported: issue 6",
+            '#[cfg(feature = "spidermonkey")]',
+            "impl<T> Thing<T>",
+            "where",
+            "    T: Other,",
+            "{",
+            "    // not yet ported: issue 6",
+            '    #[cfg(feature = "spidermonkey")]',
+            "    fn inner() {}",
+            "}",
+            "",
+            "impl<T> Free<T> {",
+            "    // not yet ported: issue 9",
+            '    #[cfg(feature = "spidermonkey")]',
+            "    fn inner() {}",
+            "}",
+        ]
+        self.assertTrue(enclosing_item_is_left_out(lines, 6))
+        self.assertFalse(enclosing_item_is_left_out(lines, 12))
+
+    def test_the_count_that_the_script_prints_is_the_markers_and_stubs_of_the_crate(self) -> None:
+        printed = run_stub_count({}, SCRIPT_BINDINGS)
+        match = re.search(r"library not yet ported \(// not yet ported\): (\d+)\n", printed)
+        assert match is not None, printed
+        stub_match = re.search(r"library stubs \(js::boa_stub! in the crate's own files\): (\d+)\n", printed)
+        assert stub_match is not None, printed
+        total = 0
+        stubs = 0
+        for directory in (SCRIPT_BINDINGS, os.path.join(SCRIPT_BINDINGS, "boa")):
+            if os.path.isdir(directory):
+                for name in os.listdir(directory):
+                    if name.endswith(".rs"):
+                        with open(os.path.join(directory, name), encoding="utf-8") as file:
+                            text = file.read()
+                        total += text.count("// not yet ported: ")
+                        # `js::boa_stub!(` outside a comment line; the macro itself is not in these files.
+                        stubs += sum(
+                            line.count("js::boa_stub!(")
+                            for line in text.splitlines()
+                            if not line.lstrip().startswith("//")
+                        )
+        self.assertEqual(total, int(match.group(1)))
+        self.assertEqual(stubs, int(stub_match.group(1)))
+        self.assertGreater(stubs, 0)
 
 
 if __name__ == "__main__":

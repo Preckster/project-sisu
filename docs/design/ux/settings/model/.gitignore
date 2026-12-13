@@ -1,5 +1,0 @@
-# The output of a run, made to be compared with expected.txt: see README.md.
-out.txt
-# What faults.mjs writes while it runs, and removes again.
-fault-model.mjs
-fault-examples.mjs

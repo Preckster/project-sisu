@@ -164,6 +164,8 @@ impl fmt::Debug for dyn TaskBox {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Encapsulated state required to create cancellable tasks from non-script threads.
 #[derive(Clone, Default, JSTraceable, MallocSizeOf)]
 pub struct TaskCanceller {
@@ -171,6 +173,8 @@ pub struct TaskCanceller {
     pub cancelled: Arc<AtomicBool>,
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl TaskCanceller {
     /// Returns a wrapped `task` that will be cancelled if the `TaskCanceller` says so.
     pub fn wrap_task<T>(&self, task: T) -> impl TaskOnce + use<T>
@@ -188,12 +192,16 @@ impl TaskCanceller {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// A task that can be cancelled by toggling a shared flag.
 pub(crate) struct CancellableTask<T: TaskOnce> {
     canceller: TaskCanceller,
     inner: T,
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 impl<T: TaskOnce> TaskOnce for CancellableTask<T> {
     fn name(&self) -> &'static str {
         self.inner.name()

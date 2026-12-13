@@ -27,7 +27,7 @@ The before build reproduces the figures of the previous pull request: `text.html
 
 ## The unit test (level 1)
 
-`cargo test -p preck-fonts-check` compared the two backends advance by advance, and required them to be equal. That is what step 5 changes on purpose, so the test now says three things instead (`preck/fonts-check/tests/freetype_vs_skrifa_backend.rs`):
+`cargo test -p preck-fonts-check` compared the two backends advance by advance, and required them to be equal. That is what step 5 changes on purpose, so the test now says three things instead (`preck/fonts-check/tests/freetype_vs_skrifa_backend.rs`, which step 6 (#108) renamed `freetype_figures.rs` and changed to compare with recorded FreeType figures, as the FreeType backend it set beside Skrifa is gone):
 
 1. FreeType's advance is the Skrifa backend's advance rounded to a whole pixel (halves up), **to the last bit**, for all 9,330 glyph and size pairs of the five DejaVu faces and all 6,876 of the variable font at nine settings, also with synthetic bold, whose strength is the same in both and is added after the rounding. So the two backends still agree exactly on everything but the rounding, which shows that nothing else about an advance was lost.
 2. The two are never more than half a pixel apart (measured: 0.5000 at most).

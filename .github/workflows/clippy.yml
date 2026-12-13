@@ -103,6 +103,13 @@ jobs:
           -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa
           -- --deny warnings
 
+      # The bindings crate on Boa (issue #299, milestone 3 of the Boa plan): `./mach clippy` builds it with
+      # SpiderMonkey, so the Boa side (`--features boa`, which the generator and `import.rs` choose by) is
+      # never compiled by it. The files that do not compile on Boa yet are left out with the marker
+      # `not yet ported: issue N`, so this is the check that the rest, and the generator's Boa output, do.
+      - name: Check of servo-script-bindings on Boa (cargo check)
+        run: cargo check --locked -p servo-script-bindings --no-default-features --features boa
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true
