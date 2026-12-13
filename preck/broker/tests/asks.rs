@@ -137,15 +137,16 @@ fn first_process(
                             ),
                         );
                         // A page of the process's own site that redirects to a third site.
-                        if navigation && url.path() == "/redirect.html" {
-                            if let FetchChannels::ResponseMsg(callback) = channels {
-                                let mut metadata = Metadata::default(url);
-                                metadata.location_url = Some(Ok(asks::third()));
-                                let _ = callback.send(FetchResponseMsg::ProcessResponse(
-                                    request.id,
-                                    Ok(FetchMetadata::Unfiltered(metadata)),
-                                ));
-                            }
+                        if navigation &&
+                            url.path() == "/redirect.html" &&
+                            let FetchChannels::ResponseMsg(callback) = channels
+                        {
+                            let mut metadata = Metadata::default(url);
+                            metadata.location_url = Some(Ok(asks::third()));
+                            let _ = callback.send(FetchResponseMsg::ProcessResponse(
+                                request.id,
+                                Ok(FetchMetadata::Unfiltered(metadata)),
+                            ));
                         }
                     },
                     CoreResourceMsg::SetCookiesForUrl(url, ..) => {
