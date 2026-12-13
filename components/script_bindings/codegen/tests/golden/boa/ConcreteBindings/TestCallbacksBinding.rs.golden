@@ -10,30 +10,6 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestCallbacksBind
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallbacks_Binding as TestCallbacks_Binding;
 
 
-    impl TestCallbacks {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-
-
-
-impl IDLInterface for TestCallbacks {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { &crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallbacks_Binding::Class.get().dom_class })
-    }
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestCallbacks;
-
-    const PROTO_FIRST: u16 = 10;
-    const PROTO_LAST: u16 = 10;
-}
-
-
-
 impl DomObjectWrap<crate::DomTypeHolder> for TestCallbacks {
     const WRAP: unsafe fn(
         &mut JSContext,

@@ -8,30 +8,6 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::DOMTokenListBindi
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::DOMTokenListBinding::DOMTokenList_Binding as DOMTokenList_Binding;
 
 
-    impl DOMTokenList {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-
-
-
-impl IDLInterface for DOMTokenList {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { crate::dom::bindings::codegen::GenericBindings::DOMTokenListBinding::DOMTokenList_Binding::Class.get() })
-    }
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::DOMTokenList;
-
-    const PROTO_FIRST: u16 = 1;
-    const PROTO_LAST: u16 = 1;
-}
-
-
-
 impl DomObjectWrap<crate::DomTypeHolder> for DOMTokenList {
     const WRAP: unsafe fn(
         &mut JSContext,

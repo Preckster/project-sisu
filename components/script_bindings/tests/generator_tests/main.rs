@@ -49,6 +49,11 @@ extern crate malloc_size_of_derive;
 // not yet ported: issue 21
 #[cfg(feature = "spidermonkey")]
 mod dom;
+// On Boa, `dom_boa.rs` is the same miniature as far as it goes: the DOM structs and the generated identity of each
+// interface (issue 8), which `identity.rs` tests. It has none of what the marker above is for.
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "dom_boa.rs"]
+mod dom;
 #[cfg(feature = "spidermonkey")]
 mod helpers;
 #[cfg(feature = "spidermonkey")]
@@ -57,6 +62,10 @@ mod methods;
 // DOM structs of their own, which need no `DomTypes`.
 #[cfg(not(feature = "spidermonkey"))]
 mod memory;
+// The generated identity (issue 8): the prototype ids, `IDLInterface`, `derives`, `Inherits`, on the generated
+// `ConcreteInheritTypes.rs` and the structs of `dom_boa.rs`.
+#[cfg(not(feature = "spidermonkey"))]
+mod identity;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.

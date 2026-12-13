@@ -250,9 +250,7 @@ class RealSetTests(unittest.TestCase):
         spidermonkey = generate_real_set("spidermonkey")
         boa = generate_real_set("boa")
         for path in (
-            "PrototypeList.rs",
             "InheritTypes.rs",
-            "ConcreteInheritTypes.rs",
             "Globals.rs",
             "DomTypes.rs",
             "DomTypeHolder.rs",
@@ -263,6 +261,8 @@ class RealSetTests(unittest.TestCase):
         ):
             with self.subTest(file=path):
                 self.assertEqual(spidermonkey[path], boa[path])
+        # `PrototypeList.rs` is SpiderMonkey's, with the table of ancestors after it (issue 8).
+        self.assertTrue(boa["PrototypeList.rs"].startswith(spidermonkey["PrototypeList.rs"]))
 
     def test_every_file_of_the_boa_output_has_paired_brackets(self) -> None:
         # The first compile of the output (issue 5) found `} // mod NodeFilterConstants} // mod NodeFilter_Binding`:
@@ -277,6 +277,108 @@ class RealSetTests(unittest.TestCase):
         printed = run_stub_count(generate_real_set("boa"))
         self.assertRegex(printed, r"stubs \(js::boa_stub!\): [1-9]\d*\n")
         self.assertRegex(printed, r"glue not yet written \(// boa: not yet written\): [1-9]\d*\n")
+
+
+def interface_ranges(files: dict[str, str], directory: str) -> dict[str, tuple[int, int]]:
+    """`(PROTO_FIRST, PROTO_LAST)` of each `impl IDLInterface for X` in the files under `directory`."""
+    pattern = re.compile(
+        r"^impl IDLInterface for (\w+) \{.*?const PROTO_FIRST: u16 = (\d+);\s*const PROTO_LAST: u16 = (\d+);",
+        re.MULTILINE | re.DOTALL,
+    )
+    ranges = {}
+    for path, text in files.items():
+        if path.startswith(directory):
+            for name, first, last in pattern.findall(text):
+                ranges[name] = (int(first), int(last))
+    return ranges
+
+
+class IdentityTests(unittest.TestCase):
+    """What the Boa back end writes for the identity of an interface (issue 8), on all the 589 files: the prototype
+    ids and their table of ancestors, `IDLInterface`, the traits of `js::dom` and `Inherits`."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.spidermonkey = generate_real_set("spidermonkey")
+        cls.boa = generate_real_set("boa")
+        cls.inherit_types = cls.boa["ConcreteInheritTypes.rs"]
+
+    def test_the_identity_moves_from_the_bindings_to_the_inherit_types_and_is_the_same_set(self) -> None:
+        moved = interface_ranges(self.spidermonkey, "ConcreteBindings/")
+        self.assertGreater(len(moved), 500)
+        self.assertEqual(moved, interface_ranges(self.boa, "ConcreteInheritTypes.rs"))
+        self.assertEqual({}, interface_ranges(self.boa, "ConcreteBindings/"))
+        spidermonkey_asserts = sum(
+            text.count("fn __assert_parent_type") for path, text in self.spidermonkey.items()
+            if path.startswith("ConcreteBindings/")
+        )
+        self.assertGreater(spidermonkey_asserts, 400)
+        self.assertEqual(spidermonkey_asserts, self.inherit_types.count("fn __assert_parent_type"))
+        # The sub-crates' files keep what they have: what they import is theirs.
+        for directory in ("WebCryptoConcreteBindings/", "WebGPUConcreteBindings/"):
+            for path in self.boa:
+                if path.startswith(directory) and path.endswith("Binding.rs"):
+                    self.assertEqual(self.spidermonkey[path], self.boa[path], path)
+
+    def test_every_interface_has_the_traits_of_js_dom_and_a_derives_over_its_range(self) -> None:
+        ranges = interface_ranges(self.boa, "ConcreteInheritTypes.rs")
+        text = self.inherit_types
+        found = re.findall(
+            r"unsafe impl js::dom::DomObject for (\w+) \{.*?\((\d+)\.\.=(\d+)\)\.contains\(&proto_id\)", text, re.DOTALL
+        )
+        self.assertEqual(ranges, {name: (int(first), int(last)) for name, first, last in found})
+        names = set(ranges)
+        self.assertEqual(names, set(re.findall(r"impl js::dom::HasPrototype for (\w+) \{", text)))
+        self.assertEqual(names, set(re.findall(r"impl js::dom::PrototypeInitializer for (\w+) \{", text)))
+        # And a check that what `#[dom_struct]` wrote says the same id.
+        self.assertEqual(len(names), text.count("::PROTOTYPE_ID as u16 == PrototypeList::ID::"))
+        self.assertNotIn("Class.get()", text)
+
+    def test_inherits_is_written_for_every_pair_that_derived_from_is(self) -> None:
+        text = self.inherit_types
+        derived = {
+            (base, name)
+            for base, name in re.findall(r"^impl DerivedFrom<(\w+)> for (\w+) \{\}", text, re.MULTILINE)
+            if base != name
+        }
+        inherits = set(re.findall(r"unsafe impl js::dom::Inherits<(\w+)> for (\w+) \{", text))
+        self.assertGreater(len(derived), 700)
+        self.assertEqual(derived, inherits)
+        self.assertEqual(len(inherits), text.count("unsafe impl js::dom::Inherits<"), "a pair is written twice")
+        # An interface that derives from nothing and has nothing derived from it has no `Inherits` and no `Castable`.
+        self.assertNotIn("Inherits<Reflector", text)
+
+    def test_the_table_of_ancestors_and_the_ranges_agree(self) -> None:
+        text = self.boa["PrototypeList.rs"]
+        enum = text[text.index("pub enum ID {") : text.index("Last = ")]
+        names = re.findall(r"^\s+(\w+)(?: = \d+)?,$", enum, re.MULTILINE)
+        table = text[text.index("pub const ANCESTORS") : text.index("pub const LAST_DESCENDANT")]
+        chains = [re.findall(r"ID::(\w+)", row) for row in re.findall(r"^\s+&\[(.*)\],$", table, re.MULTILINE)]
+        listed = re.search(r"LAST_DESCENDANT: \[u16; ID::Last as usize\] = \[([\d, ]+)\]", text)
+        self.assertIsNotNone(listed)
+        last = [int(n) for n in listed.group(1).split(", ")] if listed else []
+        self.assertGreater(len(names), 500)
+        self.assertEqual(len(names), len(chains))
+        self.assertEqual(len(names), len(last))
+        index = {name: i for i, name in enumerate(names)}
+        for i, name in enumerate(names):
+            chain = chains[i]
+            self.assertEqual(name, chain[-1], f"the chain of {name} ends in itself")
+            self.assertGreaterEqual(last[i], i)
+            self.assertLess(last[i], len(names))
+            if len(chain) > 1:
+                parent = index[chain[-2]]
+                self.assertEqual(chains[parent], chain[:-1], f"the chain of {name} is its parent's and itself")
+                # Depth-first order: a child is inside its parent's range, and ends where or before it does.
+                self.assertTrue(parent < i <= last[parent] and last[i] <= last[parent], name)
+        # `IDLInterface` and `derives` say the range of the table.
+        for name, (first, end) in interface_ranges(self.boa, "ConcreteInheritTypes.rs").items():
+            self.assertEqual((index[name], last[index[name]]), (first, end), name)
+
+    def test_the_stub_count_does_not_rise_for_the_identity(self) -> None:
+        # One note for the `type_id` accessors of the files of `ConcreteInheritTypes.rs`, which read a `DOMClass`.
+        self.assertEqual(1, self.inherit_types.count("// boa: not yet written: the type_id"))
+        self.assertEqual(0, self.inherit_types.count("js::boa_stub!"))
 
 
 def enclosing_item_is_left_out(lines: list[str], number: int) -> bool:

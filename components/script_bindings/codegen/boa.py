@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from backend import Backend
@@ -182,12 +183,221 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     return pieces
 
 
+def has_identity(descriptor: Descriptor) -> bool:
+    """Whether a descriptor is an interface with a Rust struct of its own that has a prototype id: the ones that
+    `CGIDLInterface` writes `IDLInterface` for (an iterator interface is a generic struct, a namespace has no id)."""
+    interface = descriptor.interface
+    return (descriptor.concrete or descriptor.hasDescendants()) and not (
+        interface.isIteratorInterface() or interface.isNamespace()
+    )
+
+
+class CGAncestors(CGThing):
+    """The table of ancestors at the end of `PrototypeList.rs`: for each interface, by id, the interfaces that it
+    derives from and itself, and the last id of its descendants. The ids are in depth-first order, so the ids of an
+    interface and of all that derive from it are the range `id..=LAST_DESCENDANT[id]`."""
+
+    def __init__(self, config: Configuration, protos: list[str], proto_ranges: dict[str, tuple[int, int]]) -> None:
+        CGThing.__init__(self)
+        self.protos = protos
+        self.proto_ranges = proto_ranges
+        self.config = config
+
+    def define(self) -> str:
+        chains = []
+        for name in self.protos:
+            descriptor = self.config.getDescriptor(name)
+            chains.append("&[" + ", ".join(f"ID::{ancestor}" for ancestor in descriptor.prototypeChain) + "]")
+        last = [str(self.proto_ranges[name][1]) for name in self.protos]
+        ancestors = ",\n".join(f"    {chain}" for chain in chains)
+        descendants = ", ".join(last)
+        return f"""
+/// The interfaces that each interface derives from, and itself, root first and by id: `ANCESTORS[ID::Element as
+/// usize]` is `[ID::EventTarget, ID::Node, ID::Element]`. A struct that is `Inherits<P>` for a `P` is
+/// `ANCESTORS[its id]` with `P` in it.
+pub const ANCESTORS: [&[ID]; ID::Last as usize] = [
+{ancestors},
+];
+
+/// The last id that is an interface or derived from it, by id of the interface. The ids are in depth-first order,
+/// so the ids of an interface and of every interface derived from it are `id..=LAST_DESCENDANT[id]`; this is what
+/// `derives` and `IDLInterface::PROTO_LAST` say.
+pub const LAST_DESCENDANT: [u16; ID::Last as usize] = [{descendants}];
+
+/// The interfaces that the interface with id `id` derives from, and itself.
+pub const fn ancestors(id: u16) -> &'static [ID] {{
+    ANCESTORS[id as usize]
+}}
+
+/// Whether an object with the prototype id `object` is the interface with the id `interface`, or derived from it.
+pub const fn derives(object: u16, interface: ID) -> bool {{
+    object >= interface as u16 && object <= LAST_DESCENDANT[interface as usize]
+}}
+"""
+
+
+class CGBoaIdentity(CGThing):
+    """What one interface says about itself, for `js::dom` and for `Castable`: the check that its first field is
+    its parent, `IDLInterface`, and the three traits of `js::dom` (`DomObject` with `derives` over the range of
+    descendants, `HasPrototype`, `PrototypeInitializer`). The sub-crates' versions have the last three only."""
+
+    def __init__(self, descriptor: Descriptor, generic: bool) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.generic = generic
+
+    def define(self) -> str:
+        import codegen
+
+        descriptor = self.descriptor
+        interface = descriptor.interface
+        name = interface.identifier.name
+        first, last = codegen._proto_ranges[name]
+        parts = []
+        if not self.generic:
+            if descriptor.concrete:
+                parts.append(codegen.CGAssertInheritance(descriptor, generic=False).define())
+            parts.append(f"""
+impl IDLInterface for {name} {{
+    #[inline]
+    fn derives(class: &'static DOMClass) -> bool {{
+        class.interface_chain[{descriptor.prototypeDepth}] == PrototypeList::ID::{name}
+    }}
+
+    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::{name};
+
+    const PROTO_FIRST: u16 = {first};
+    const PROTO_LAST: u16 = {last};
+}}
+""")
+        decl, ty = ("<D: DomTypes>", f"{name}<D>") if self.generic else ("", name)
+        parts.append(f"""
+// SAFETY: `#[dom_struct]` makes `{name}` `#[repr(C)]` with its parent, or the reflector, first; the check above
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `{first}..={last}` are `{name}` and
+// every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
+#[allow(unsafe_code)]
+unsafe impl{decl} js::dom::DomObject for {ty} {{
+    type ReflectorType = <{ty} as script_bindings::reflector::DomObject>::ReflectorType;
+
+    #[inline]
+    fn reflector(&self) -> &js::dom::Reflector<Self::ReflectorType> {{
+        <{ty} as script_bindings::reflector::DomObject>::reflector(self)
+    }}
+
+    #[inline]
+    fn derives(proto_id: u16) -> bool {{
+        ({first}..={last}).contains(&proto_id)
+    }}
+}}
+
+impl{decl} js::dom::HasPrototype for {ty} {{
+    const PROTOTYPE_ID: u16 = PrototypeList::ID::{name} as u16;
+}}
+
+impl{decl} js::dom::PrototypeInitializer for {ty} {{
+    #[inline]
+    fn set_proto_id(&mut self, id: u16) {{
+        <{ty} as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
+            self,
+            PrototypeList::proto_id_to_id(id),
+        );
+    }}
+}}
+
+// What `#[dom_struct]` wrote for `{name}` (`script_bindings::reflector::HasPrototype`) says the same id.
+const _: () = assert!(
+    <{ty} as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::{name} as u16
+);
+""")
+        return "".join(parts)
+
+
+class CGBoaInherits(CGThing):
+    """`Inherits<P>` for each ancestor `P` of an interface: `P` starts the struct (the check of `CGBoaIdentity`, at
+    each step of the chain), and an object that says it is of `P` is of this interface if its prototype id is in
+    the range of this interface's descendants."""
+
+    def __init__(self, descriptor: Descriptor, generic: bool) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.generic = generic
+
+    def define(self) -> str:
+        descriptor = self.descriptor
+        name = descriptor.name
+        decl, ty = ("<D: DomTypes>", f"{name}<D>") if self.generic else ("", name)
+        parts = []
+        for ancestor in descriptor.prototypeChain[:-1]:
+            parent = f"D::{ancestor}" if self.generic else ancestor
+            parts.append(f"""
+// SAFETY: `{name}` starts with `{ancestor}`, through its parents, each of which starts with its own parent; and
+// `derives` is true for the ids of `{name}` and of what derives from it.
+#[allow(unsafe_code)]
+unsafe impl{decl} js::dom::Inherits<{parent}> for {ty} {{
+    #[inline]
+    fn is_instance(parent: &{parent}) -> bool {{
+        <{ty} as js::dom::DomObject>::derives(
+            script_bindings::reflector::DomObject::reflector(parent).proto_id(),
+        )
+    }}
+}}
+""")
+        return "".join(parts)
+
+
 class BoaBackend(Backend):
     name = "boa"
     import_module = "crate::import::module"
 
     def __init__(self) -> None:
         self.missing = load_missing_names()
+
+    def identity_in_bindings(self, generic: bool) -> bool:
+        # The identity of an interface is in `ConcreteInheritTypes.rs`, where the test build can compile it (the
+        # files of `ConcreteBindings/` need `Wrap`, which is issue 9). The sub-crates' versions (`generic`) keep
+        # `CGAssertInheritance` and `CGIDLInterface` where they were: what they import is theirs.
+        return generic
+
+    def prototype_list_things(
+        self, config: Configuration, protos: list[str], proto_ranges: dict[str, tuple[int, int]]
+    ) -> list[CGThing]:
+        return [CGAncestors(config, protos, proto_ranges)]
+
+    def concrete_inherit_types(
+        self,
+        config: Configuration,
+        only_interfaces: set[str],
+        generic: bool,
+        imports: Sequence[CGThing],
+        typeIdCode: Sequence[CGThing],
+        allprotos: Sequence[CGThing],
+    ) -> list[CGThing]:
+        """`ConcreteInheritTypes.rs` for Boa: the identity of each interface, the impls that SpiderMonkey's file has
+        for `Castable` and `DerivedFrom`, and `Inherits` for each pair of an interface and one of its ancestors."""
+        descriptors = [
+            d
+            for d in config.getDescriptors(register=True, isCallback=False)
+            if d.name in only_interfaces and has_identity(d)
+        ]
+        things: list[CGThing] = [
+            CGGeneric(
+                "use crate::dom::bindings::conversions::{DerivedFrom, IDLInterface};\n"
+                "use crate::dom::bindings::inheritance::{Castable, HasParent};\n"
+                "use crate::dom::types::*;\n"
+                "use script_bindings::codegen::PrototypeList;\n"
+                "use script_bindings::reflector::Reflector;\n"
+                "use script_bindings::utils::DOMClass;\n\n"
+            )
+        ]
+        if typeIdCode:
+            # `type_id()` reads the `DOMClass` of the object's class, which Boa has no object of.
+            things.append(CGGeneric("// boa: not yet written: the type_id of each top interface (issue 9)\n\n"))
+        for descriptor in descriptors:
+            things.append(CGBoaIdentity(descriptor, generic))
+        things += list(allprotos)
+        for descriptor in descriptors:
+            things.append(CGBoaInherits(descriptor, generic))
+        return things
 
     def descriptor_root(
         self, cgDescriptor: CGThing, descriptor: Descriptor, config: Configuration, soleDescriptor: bool

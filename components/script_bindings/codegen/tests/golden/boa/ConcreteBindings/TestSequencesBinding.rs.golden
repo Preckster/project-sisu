@@ -8,30 +8,6 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestSequencesBind
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestSequencesBinding::TestSequences_Binding as TestSequences_Binding;
 
 
-    impl TestSequences {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-
-
-
-impl IDLInterface for TestSequences {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { &crate::dom::bindings::codegen::GenericBindings::TestSequencesBinding::TestSequences_Binding::Class.get().dom_class })
-    }
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestSequences;
-
-    const PROTO_FIRST: u16 = 20;
-    const PROTO_LAST: u16 = 20;
-}
-
-
-
 impl DomObjectWrap<crate::DomTypeHolder> for TestSequences {
     const WRAP: unsafe fn(
         &mut JSContext,
