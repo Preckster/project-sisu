@@ -19,7 +19,7 @@ use net_traits::{
     ResourceTimingType,
 };
 use servo_base::generic_channel::{GenericCallback, SendError};
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Refused;
 use crate::record::ProcessRecord;
@@ -113,6 +113,27 @@ fn navigation_to_a_held_site(
     ))
 }
 
+/// **Check 9, the mediator.** A service worker's manager tells the network that it answers the
+/// requests of an origin (`NetworkMediator`); the network then hands it those requests. A process
+/// may name only an origin whose site it holds, or it would be sent another site's requests.
+fn mediator_for_a_held_origin(
+    record: &ProcessRecord,
+    message: &'static str,
+    origin: &ImmutableOrigin,
+) -> Result<(), Refused> {
+    if record.holds_site_of_origin(origin) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked to answer the requests of {}, an origin whose site it does not hold (it holds {:?})",
+            origin.ascii_serialization(),
+            record.sites()
+        ),
+    ))
+}
+
 /// Everything that is checked of a request.
 fn request_rules(
     record: &ProcessRecord,
@@ -164,6 +185,11 @@ pub fn check(record: &ProcessRecord, message: &CoreResourceMsg) -> Result<(), Re
             cookies_of(record, "NewCookieListener", url)
         },
 
+        // The origin that a service worker's manager answers the requests of.
+        CoreResourceMsg::NetworkMediator(_, origin) => {
+            mediator_for_a_held_origin(record, "NetworkMediator", origin)
+        },
+
         // Not a content process's to send: the embedder's and the first process's own.
         CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
             first_process_only("EmbedderGetCookiesForUrl")
@@ -194,7 +220,6 @@ pub fn check(record: &ProcessRecord, message: &CoreResourceMsg) -> Result<(), Re
         CoreResourceMsg::GetHistoryState(..) |
         CoreResourceMsg::SetHistoryState(..) |
         CoreResourceMsg::RemoveHistoryStates(_) |
-        CoreResourceMsg::NetworkMediator(..) |
         CoreResourceMsg::ToFileManager(_) |
         CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(..) |
         CoreResourceMsg::RevokeTokenForFile(_) |

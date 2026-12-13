@@ -29,6 +29,10 @@ const CACHED_SCRIPT: &str = include_str!("../tests/isolation/cached.js");
 /// The page of the check that the first process refuses a `file:` request from an http page
 /// (issue #95).
 const FILE_REQUEST_PAGE: &str = include_str!("../tests/broker/file-request.html");
+/// The page and the script of the check that the process of a shared worker is checked too
+/// (issue #95).
+const SHARED_WORKER_PAGE: &str = include_str!("../tests/broker/shared-worker.html");
+const SHARED_WORKER_SCRIPT: &str = include_str!("../tests/broker/shared-worker.js");
 /// The validator of the built-in cached script. A client that kept the script from an earlier run
 /// would send it back in `If-None-Match`.
 const CACHED_SCRIPT_ETAG: &str = "\"preck-cached-1\"";
@@ -226,6 +230,20 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             FILE_REQUEST_PAGE.as_bytes(),
+        ),
+        "/shared-worker.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_PAGE.as_bytes(),
+        ),
+        "/shared-worker.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_SCRIPT.as_bytes(),
         ),
         // A redirect to the same server by another name, which is another site to the browser:
         // the smoke test's check that a page that a redirect leads to another site can use its
