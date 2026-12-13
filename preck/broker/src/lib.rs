@@ -33,7 +33,10 @@ pub mod embedder;
 pub mod resource;
 pub mod storage;
 
-pub use crate::admit::{Admitted, admit, admit_with};
+pub use crate::admit::{
+    Admitted, AdmittedWorker, admit, admit_resource_threads, admit_storage_threads, admit_with,
+    admit_worker,
+};
 pub use crate::gate::gate;
 pub use crate::record::{MOST_REFUSALS_LOGGED, ProcessRecord, Refusal, USER_ACTION_WINDOW};
 

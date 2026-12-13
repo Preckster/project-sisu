@@ -437,6 +437,12 @@ pub struct Constellation<STF, SWF> {
         (ScriptEventLoopId, GenericSender<SharedWorkerManagerMessage>),
     >,
     shared_worker_manager_hosts: HashMap<ScriptEventLoopId, SharedWorkerManagerHost>,
+    /// The channels that the first process gave each shared worker manager's process, with what
+    /// it knows of the process (docs/design/process-broker.md, section 5.9). Empty unless the
+    /// engine runs in several processes.
+    #[cfg(feature = "multiprocess")]
+    shared_worker_channels:
+        HashMap<(ImmutableOrigin, bool), (preck_broker::AdmittedWorker, StorageThreads)>,
     shared_worker_exit_sender: Sender<ScriptEventLoopId>,
     shared_worker_exit_receiver: Receiver<ScriptEventLoopId>,
     shared_worker_owner_activity: HashMap<PipelineId, bool>,
@@ -716,6 +722,8 @@ where
                     sw_manager_receiver,
                     shared_worker_managers: Default::default(),
                     shared_worker_manager_hosts: HashMap::new(),
+                    #[cfg(feature = "multiprocess")]
+                    shared_worker_channels: HashMap::new(),
                     shared_worker_exit_sender,
                     shared_worker_exit_receiver,
                     shared_worker_owner_activity: Default::default(),
@@ -1298,6 +1306,7 @@ where
                 if let Some(host) = self.shared_worker_manager_hosts.remove(&manager_id) {
                     self.shared_worker_managers
                         .retain(|_, (id, _)| *id != manager_id);
+                    self.forget_shared_worker_channels();
                     match host {
                         SharedWorkerManagerHost::Thread(handle) => {
                             if handle.join().is_err() {
@@ -2290,22 +2299,15 @@ where
         let origin = request.creation.init.origin.clone();
         let is_private = pipeline.event_loop.is_private();
         let key = (origin.clone(), is_private);
-        let resource_threads = if is_private {
-            self.private_resource_threads.clone()
-        } else {
-            self.public_resource_threads.clone()
-        };
+        request.creation.browsing_context_id = pipeline.browsing_context_id;
+        let (resource_threads, storage_threads) =
+            self.shared_worker_threads(&key, &origin, is_private);
         request.creation.init.resource_threads = resource_threads.clone();
-        request.creation.init.storage_threads = if is_private {
-            self.private_storage_threads.clone()
-        } else {
-            self.public_storage_threads.clone()
-        };
+        request.creation.init.storage_threads = storage_threads;
         request.creation.init.script_to_constellation_chan = self.script_sender.clone();
         request.creation.init.pipeline_id = pipeline_id;
         request.creation.init.online = self.online;
         request.creation.webview_id = webview_id;
-        request.creation.browsing_context_id = pipeline.browsing_context_id;
         if !self.shared_worker_managers.contains_key(&key) {
             let manager_id = ScriptEventLoopId::new();
             let (sender, host) = match SharedWorkerUnprivilegedContent::spawn(
@@ -2318,6 +2320,7 @@ where
                 Ok(manager) => manager,
                 Err(error) => {
                     warn!("Failed to start SharedWorker manager: {error}");
+                    self.forget_shared_worker_channels();
                     self.reject_shared_worker_connection(*request);
                     return;
                 },
@@ -2341,12 +2344,90 @@ where
             Err(error) => {
                 warn!("Failed to send SharedWorker connection: {error}");
                 self.shared_worker_managers.remove(&key);
+                self.forget_shared_worker_channels();
                 let _ = failure_reply.send(SharedWorkerClientMessage::Error);
                 if let Some(port) = self.message_ports.get(&port_id) {
                     self.handle_disentangle_messageports(port_id, port.entangled_with);
                 }
             },
         }
+    }
+
+    /// The channels to the network and to storage that the manager of the shared workers of `key`
+    /// is given. When the engine runs in several processes the manager is a process of its own,
+    /// and gets channels of its own, which the first process checks, for a record that holds the
+    /// site of the workers' origin and no other (docs/design/process-broker.md, section 5.9).
+    /// They are made once for the manager; each worker that connects to it gets the same ones.
+    fn shared_worker_threads(
+        &mut self,
+        key: &(ImmutableOrigin, bool),
+        origin: &ImmutableOrigin,
+        is_private: bool,
+    ) -> (ResourceThreads, StorageThreads) {
+        let (resource_threads, storage_threads) = if is_private {
+            (
+                &self.private_resource_threads,
+                &self.private_storage_threads,
+            )
+        } else {
+            (&self.public_resource_threads, &self.public_storage_threads)
+        };
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess {
+            let (admitted, storage) = self
+                .shared_worker_channels
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let admitted = preck_broker::admit_worker(
+                        format!("SharedWorkerManager({})", origin.ascii_serialization()),
+                        origin,
+                        resource_threads,
+                    );
+                    let storage =
+                        preck_broker::admit_storage_threads(&admitted.record, storage_threads);
+                    (admitted, storage)
+                });
+            return (admitted.resource_threads.clone(), storage.clone());
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, origin);
+        (resource_threads.clone(), storage_threads.clone())
+    }
+
+    /// Let go of the channels of the shared worker managers that are gone, so that their gates end.
+    fn forget_shared_worker_channels(&mut self) {
+        #[cfg(feature = "multiprocess")]
+        {
+            let managers = &self.shared_worker_managers;
+            self.shared_worker_channels.retain(|key, (admitted, _)| {
+                let kept = managers.contains_key(key);
+                if !kept {
+                    admitted.record.close();
+                }
+                kept
+            });
+        }
+    }
+
+    /// The channel to the network that the manager of the service workers of `origin` is given:
+    /// in several processes, one of its own that the first process checks, for a record that holds
+    /// the site of `origin` and no other (docs/design/process-broker.md, section 5.9).
+    fn service_worker_resource_threads(
+        public_resource_threads: &ResourceThreads,
+        origin: &ImmutableOrigin,
+    ) -> ResourceThreads {
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess {
+            return preck_broker::admit_worker(
+                format!("ServiceWorkerManager({})", origin.ascii_serialization()),
+                origin,
+                public_resource_threads,
+            )
+            .resource_threads;
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = origin;
+        public_resource_threads.clone()
     }
 
     fn shared_worker_owner_state(&self) -> SharedWorkerManagerMessage {
@@ -2893,7 +2974,10 @@ where
 
                 let sw_senders = SWManagerSenders {
                     constellation_sender: self.sw_manager_sender.clone(),
-                    resource_threads: self.public_resource_threads.clone(),
+                    resource_threads: Self::service_worker_resource_threads(
+                        &self.public_resource_threads,
+                        &origin,
+                    ),
                     own_sender: own_sender.clone(),
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),

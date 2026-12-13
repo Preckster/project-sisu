@@ -93,6 +93,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_multiprocess(&server, &pages[0], &options.load));
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
+        report(check_shared_worker_is_refused(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
     }
     #[cfg(windows)]
@@ -271,6 +272,59 @@ fn check_file_request_is_refused(server: &Server, options: &LoadOptions) -> Chec
     if wanted.len() != 1 || refusals.len() != 1 {
         result.problems.push(format!(
             "expected one logged refusal of the file: request, and there were {} refusal(s), {} of them that: {refusals:?}",
+            refusals.len(),
+            wanted.len()
+        ));
+    }
+    result
+}
+
+/// A shared worker's manager is a process of its own, and the first process checks it as it
+/// checks a page's process (issue #95, `docs/design/process-broker.md`, section 5.9): the worker,
+/// which belongs to an http origin, asks for a `file:` address. The request is refused under the
+/// manager's name, and the worker goes on. Without the manager's own channels the network refuses
+/// the request itself, the worker goes on all the same, and no line is logged: the line is what
+/// this check looks for.
+fn check_shared_worker_is_refused(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a file: request from a shared worker is refused under its manager's name"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/shared-worker.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("fetch rejected") || page.text.contains("fetch answered")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("worker: fetch rejected") => {},
+        Ok(page) => result.problems.push(format!(
+            "the worker did not go on with an error for its request: the page says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    let wanted: Vec<&String> =
+        refusals
+            .iter()
+            .filter(|line| {
+                line.starts_with(
+                    "preck-broker: content process SharedWorkerManager(http://127.0.0.1:",
+                ) && line.contains("): refused resource::Fetch: ") &&
+                    line.contains("file:///preck-smoke-no-such-file") &&
+                    line.contains("holds no file: page")
+            })
+            .collect();
+    if wanted.len() != 1 || refusals.len() != 1 {
+        result.problems.push(format!(
+            "expected one logged refusal of the worker's file: request, and there were {} refusal(s), {} of them that: {refusals:?}",
             refusals.len(),
             wanted.len()
         ));

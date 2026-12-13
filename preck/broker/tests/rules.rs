@@ -19,8 +19,8 @@ use embedder_traits::EmbedderMsg;
 use hyper_serde::Serde;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
-use net_traits::{CookieSource, CoreResourceMsg, FetchChannels};
-use preck_broker::{ProcessRecord, USER_ACTION_WINDOW, embedder, resource, storage};
+use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, ResourceThreads};
+use preck_broker::{ProcessRecord, USER_ACTION_WINDOW, admit_worker, embedder, resource, storage};
 use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{CookieStoreId, PipelineNamespace, TEST_NAMESPACE, TEST_WEBVIEW_ID};
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -551,6 +551,91 @@ fn check_6_what_only_the_first_process_sends_is_refused_from_a_content_process()
         storage::check_client_storage(&record, &ClientStorageThreadMessage::Exit(client_exit))
             .is_err()
     );
+}
+
+/// Check 9, the mediator of a service worker's manager: `mediator_for_a_held_origin` in
+/// `src/resource.rs`.
+#[test]
+fn check_9_a_mediator_for_an_origin_that_the_process_does_not_hold_is_refused() {
+    let record = holding_one_site();
+    let mediator = |of: &ServoUrl| {
+        let (sender, _port) = channel().expect("a channel");
+        CoreResourceMsg::NetworkMediator(sender, origin(of))
+    };
+    assert!(resource::check(&record, &mediator(&own())).is_ok());
+    let refused = resource::check(&record, &mediator(&other()))
+        .expect_err("a mediator for another site's origin");
+    assert_eq!(refused.message, "NetworkMediator");
+    assert!(
+        refused.reason.contains("https://shop.other.example"),
+        "{}",
+        refused.reason
+    );
+}
+
+/// The manager of a worker (a service worker's or a shared worker's) is a process of its own. It
+/// is given channels of its own and a record that holds the site of its origin and no other
+/// (`admit_worker`): the gate refuses it the cookies of another site, and passes on its own.
+#[test]
+fn a_worker_process_is_refused_the_cookies_and_storage_of_another_site() {
+    let (core, core_port) = channel::<CoreResourceMsg>().expect("a channel");
+    let worker = admit_worker(
+        "test worker manager".to_owned(),
+        &origin(&url("http://sw.own.example/")),
+        &ResourceThreads::new(core),
+    );
+    assert_eq!(worker.record.sites(), vec!["own.example".to_owned()]);
+
+    // Another site's cookies, through the channel that the worker was given: refused and answered.
+    let patience = Duration::from_secs(60);
+    let (reply, answer) = channel().expect("a channel");
+    worker
+        .resource_threads
+        .core_thread
+        .send(CoreResourceMsg::GetCookieStringForUrl(
+            other(),
+            reply,
+            CookieSource::NonHTTP,
+        ))
+        .expect("the gate takes the message");
+    match answer.try_recv_timeout(patience) {
+        Ok(answered) => assert_eq!(answered, None),
+        Err(_) => panic!("the gate did not answer the refused request"),
+    }
+    assert_eq!(worker.record.refused(), 1);
+    let refusals = worker.record.refusals();
+    assert_eq!(refusals[0].message, "GetCookieStringForUrl");
+    assert!(refusals[0].process.contains("test worker manager"));
+
+    // The cookies of its own site go on to the network.
+    let (reply, _answer) = channel().expect("a channel");
+    worker
+        .resource_threads
+        .core_thread
+        .send(CoreResourceMsg::GetCookieStringForUrl(
+            own(),
+            reply,
+            CookieSource::NonHTTP,
+        ))
+        .expect("the gate takes the message");
+    match core_port.try_recv_timeout(patience) {
+        Ok(CoreResourceMsg::GetCookieStringForUrl(asked, ..)) => assert_eq!(asked, own()),
+        _ => panic!("the network was not asked for the worker's own cookies"),
+    }
+    assert_eq!(worker.record.refused(), 1);
+
+    // The same record refuses the storage of another origin.
+    let (length, _port) = channel().expect("a channel");
+    let storage_of = |of: &ServoUrl| {
+        WebStorageThreadMsg::Length(
+            length.clone(),
+            WebStorageType::Local,
+            TEST_WEBVIEW_ID,
+            origin(of),
+        )
+    };
+    assert!(storage::check_web_storage(&worker.record, &storage_of(&own())).is_ok());
+    assert!(storage::check_web_storage(&worker.record, &storage_of(&other())).is_err());
 }
 
 /// What is not checked is passed on: the table lists it, and a test that it is not refused by

@@ -57,6 +57,18 @@ impl Refusal {
     }
 }
 
+/// The site of an origin: the registrable domain of its host, or the host if it is not a domain.
+/// An opaque origin has none.
+fn site_of_origin(origin: &ImmutableOrigin) -> Option<Host> {
+    match origin {
+        ImmutableOrigin::Opaque(_) => None,
+        ImmutableOrigin::Tuple(_, Host::Domain(domain), _) => {
+            Some(Host::Domain(reg_suffix(domain).to_owned()))
+        },
+        ImmutableOrigin::Tuple(_, host, _) => Some(host.clone()),
+    }
+}
+
 #[derive(Default)]
 struct Held {
     /// The registrable domains of the pages that the constellation has put into this process.
@@ -102,6 +114,16 @@ impl ProcessRecord {
         })
     }
 
+    /// A record for a worker's manager process, which holds the site of the origin that it was
+    /// started for and nothing else. A shared worker's manager and a service worker's manager are
+    /// processes of their own (`docs/design/process-broker.md`, section 5.9); neither runs a page
+    /// of another site.
+    pub fn for_origin(label: impl Into<String>, origin: &ImmutableOrigin) -> Arc<ProcessRecord> {
+        let record = ProcessRecord::new(label);
+        record.hold_origin(origin);
+        record
+    }
+
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -119,6 +141,14 @@ impl ProcessRecord {
         }
         if let Some(site) = registered_domain_name(url) {
             held.sites.insert(site);
+        }
+    }
+
+    /// The first process starts a worker's manager process for `origin`: the process holds the
+    /// site of that origin from now on. An opaque origin has no site, so nothing is held.
+    pub fn hold_origin(&self, origin: &ImmutableOrigin) {
+        if let Some(site) = site_of_origin(origin) {
+            self.held().sites.insert(site);
         }
     }
 
@@ -151,13 +181,9 @@ impl ProcessRecord {
 
     /// The same for an origin. An opaque origin names no site, so it is held.
     pub fn holds_site_of_origin(&self, origin: &ImmutableOrigin) -> bool {
-        match origin {
-            ImmutableOrigin::Opaque(_) => true,
-            ImmutableOrigin::Tuple(_, Host::Domain(domain), _) => self
-                .held()
-                .sites
-                .contains(&Host::Domain(reg_suffix(domain).to_owned())),
-            ImmutableOrigin::Tuple(_, host, _) => self.held().sites.contains(host),
+        match site_of_origin(origin) {
+            Some(site) => self.held().sites.contains(&site),
+            None => true,
         }
     }
 
@@ -275,6 +301,20 @@ mod tests {
         assert!(record.holds_site_of_origin(&url("https://x.a.example:8443/").origin()));
         assert!(!record.holds_site_of_origin(&url("http://b.example/").origin()));
         assert!(record.holds_site_of_origin(&ImmutableOrigin::new_opaque()));
+    }
+
+    #[test]
+    fn a_worker_manager_holds_the_site_of_its_origin_and_no_other() {
+        let record = ProcessRecord::for_origin("worker", &url("https://sw.shop.example/").origin());
+        assert_eq!(record.sites(), vec!["shop.example".to_owned()]);
+        assert!(record.holds_site_of_url(&url("https://www.shop.example/basket")));
+        assert!(!record.holds_site_of_url(&url("https://bank.example/")));
+        assert!(!record.holds_file_page());
+        // An opaque origin gives no site: the process holds nothing, and every address that has a
+        // site is another's.
+        let nothing = ProcessRecord::for_origin("worker", &ImmutableOrigin::new_opaque());
+        assert!(nothing.sites().is_empty());
+        assert!(!nothing.holds_site_of_url(&url("https://shop.example/")));
     }
 
     #[test]
