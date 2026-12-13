@@ -656,7 +656,6 @@ jobs:
               'expect', 'Button', 'Always allow',
               'expect-focused', 'Group', '127.0.0.1:8731 wants to show you notifications.',
               'check-tree', 'preck\shell\uia-expected-question-tree.txt',
-              'sleep', '15000',
               'invoke', 'Block', 'sleep', '1500',
               'expect', 'Text', 'Blocked for 127.0.0.1:8731: Show notifications.',
               'dump'
