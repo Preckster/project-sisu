@@ -105,6 +105,8 @@ fn load(
     let mut done_at = None;
     while started.elapsed() < Duration::from_secs(90) {
         engine.spin();
+        // The index names the tab to the engine as well as the parked state.
+        #[allow(clippy::needless_range_loop)]
         for index in 0..engine.tab_count() {
             for seen in engine.take_seen_of(index) {
                 if index == shown {

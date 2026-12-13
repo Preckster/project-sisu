@@ -915,8 +915,8 @@ impl App {
     /// Decides which page to open, and sets up the script if there is one.
     fn choose_start_page(&mut self) -> Url {
         // The page test of the tabs, or its second half (`check_tabs.rs`).
-        if (self.options.check_tabs || self.options.check_tabs_again)
-            && let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        if (self.options.check_tabs || self.options.check_tabs_again) &&
+            let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
         {
             self.problem = Some(error);
             eprintln!(
@@ -959,11 +959,11 @@ impl App {
                 .eq_ignore_ascii_case(strings::settings::ADDRESS)
         }) {
             self.show_settings(OpenAt::Menu);
-            if let Some(path) = self.options.screenshot.clone()
-                    && self.script.is_none()
-                    {
-                    self.script = Some(Script::screenshot_only(path));
-                    }
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
             return blank;
         }
         // The tabs of last time, when the person asked for them (the setting `startup.open`): the
@@ -992,11 +992,11 @@ impl App {
             tab.address = opened.address;
             if self.options.check_start_pages {
                 self.script = Some(Script::start_pages(self.options.screenshot.clone()));
-            } else if let Some(path) = self.options.screenshot.clone()
-                    && self.script.is_none()
-                    {
-                    self.script = Some(Script::screenshot_only(path));
-                    }
+            } else if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
             return opened.load.unwrap_or(blank);
         };
         // The address of the report page, given at the start: a report about the browser (rule
@@ -1009,11 +1009,11 @@ impl App {
             tab.report = Some(ReportPage::new(facts));
             tab.address = REPORT_ADDRESS.to_owned();
             self.refresh_report_text();
-            if let Some(path) = self.options.screenshot.clone()
-                    && self.script.is_none()
-                    {
-                    self.script = Some(Script::screenshot_only(path));
-                    }
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
             return blank;
         }
         match parse_address(&typed) {
@@ -1021,11 +1021,11 @@ impl App {
                 let tab = self.tabs.active_mut();
                 tab.content = Content::Web;
                 tab.address = url.to_string();
-                if let Some(path) = self.options.screenshot.clone()
-                        && self.script.is_none()
-                        {
-                        self.script = Some(Script::screenshot_only(path));
-                        }
+                if let Some(path) = self.options.screenshot.clone() &&
+                    self.script.is_none()
+                {
+                    self.script = Some(Script::screenshot_only(path));
+                }
                 url
             },
             Err(error) => {
@@ -1038,11 +1038,11 @@ impl App {
                     tab.content = Content::Start(StartPage::NewTab);
                     tab.address = opened.address;
                     self.notice.sent_to(typed);
-                    if let Some(path) = self.options.screenshot.clone()
-                            && self.script.is_none()
-                            {
-                            self.script = Some(Script::screenshot_only(path));
-                            }
+                    if let Some(path) = self.options.screenshot.clone() &&
+                        self.script.is_none()
+                    {
+                        self.script = Some(Script::screenshot_only(path));
+                    }
                     return blank;
                 }
                 let tab = self.tabs.active_mut();
