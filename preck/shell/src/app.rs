@@ -53,6 +53,7 @@ use crate::focus::{self, Focus, QuestionStop};
 use crate::keys::{self, Decision, Owner, PageKeys};
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, Pressed as NoticePressed};
+use crate::notification::Notifications;
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{InputField, PageEvent, PageView};
 use crate::paint::Paint;
@@ -79,8 +80,8 @@ use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tabs};
 use crate::watch::watched;
 use crate::{
-    appearance, licences, look, notice_view, question_view, report_view, settings_view, site_view,
-    start_view, strings,
+    appearance, licences, look, notice_view, notification_view, question_view, report_view,
+    settings_view, site_view, start_view, strings,
 };
 
 /// How long the self-check may take before it counts as failed.
@@ -541,6 +542,8 @@ enum Message {
     QuestionLabel,
     /// The label "Location blocked" was pressed: the panel opens, on the row of that kind.
     BlockedLabel,
+    /// "Close" on the card that shows a notification was pressed.
+    NotificationClose,
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
@@ -664,6 +667,9 @@ struct App {
     permissions: Permissions,
     /// What the engine asked of the window and has not been answered: the page waits for it.
     held: Held,
+    /// The notifications that pages were allowed to show, the first of them in a card over the
+    /// page (`notification.rs`).
+    notifications: Notifications,
     /// Whether a new document began since the permissions looked at the page.
     new_document: bool,
     /// Where the keyboard was before it went into the question, so that it can be put back
@@ -793,6 +799,7 @@ impl App {
             licences: None,
             permissions: Permissions::new(),
             held: Held::default(),
+            notifications: Notifications::new(),
             new_document: false,
             question_from: Focus::Page,
             page_keys: PageKeys::default(),
@@ -930,7 +937,12 @@ impl App {
                 tab.content = Content::Web;
                 tab.address = url.to_string();
                 if let Some(path) = self.options.screenshot.clone() {
-                    self.script = Some(Script::screenshot_only(path));
+                    let script = Script::screenshot_only(path);
+                    self.script = Some(if self.options.after_notification {
+                        script.after_notification()
+                    } else {
+                        script
+                    });
                 }
                 url
             },
@@ -1075,6 +1087,7 @@ impl App {
                 None
             },
             line: self.notice.row(&self.line_host()),
+            notification: self.notifications.shown(),
             page_stops: match (&ours, &report) {
                 (Some(screen), _) => screen.buttons.len(),
                 (None, Some(screen)) => screen.stops.len(),
@@ -1186,6 +1199,7 @@ impl App {
                 Focus::Site => self.toggle_site_panel(),
                 Focus::Panel(control) => self.panel_press(control),
                 Focus::Blocked => self.blocked_press(),
+                Focus::Notification => self.close_notification(),
                 Focus::Question(QuestionStop::Answer(answer)) => self.answer_question(answer),
                 _ => Task::none(),
             },
@@ -1219,6 +1233,7 @@ impl App {
         );
         wanted.extend(notice_view::wanted(&self.surveyable_state()));
         wanted.extend(question_view::wanted(&self.surveyable_state()));
+        wanted.extend(notification_view::wanted(&self.surveyable_state()));
         wanted.extend(report_view::wanted(&self.surveyable_state()));
         widget::operate(Survey {
             wanted,
@@ -1440,6 +1455,10 @@ impl App {
                     "preck-shell: an assistive tool pressed the label after a blocked request"
                 );
                 self.blocked_press()
+            },
+            AccessAction::Click if request.target_node == access::NOTIFICATION_CLOSE => {
+                eprintln!("preck-shell: an assistive tool pressed Close on a notification");
+                self.close_notification()
             },
             AccessAction::Click if request.target_node == access::SITE_BUTTON => {
                 eprintln!("preck-shell: an assistive tool pressed the site button");
@@ -1766,6 +1785,10 @@ impl App {
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
+            Message::NotificationClose => {
+                self.site.close_panel();
+                self.close_notification()
+            },
             Message::PanelPressed(control) => self.panel_press(control),
             Message::ClosePanel => {
                 // A click outside the panel closes it and does nothing else (section 9.3).
@@ -2237,6 +2260,21 @@ impl App {
                 .align_bottom(Fill),
             );
         }
+        if let Some(shown) = &state.notification {
+            // The card that shows a notification stands over the lower right corner of the page,
+            // and does not stop the page: a click outside it reaches the page.
+            page = page.push(
+                container(notification_view::card(
+                    paint,
+                    shown,
+                    focus == Focus::Notification,
+                    Message::NotificationClose,
+                ))
+                .padding(look::GAP)
+                .align_right(Fill)
+                .align_bottom(Fill),
+            );
+        }
         let page = ring(
             paint,
             container(page)
@@ -2313,8 +2351,10 @@ impl App {
         let Some(engine) = &self.engine else {
             return Task::none();
         };
-        // What pages asked for, which the window answers (`permission/`).
+        // What pages asked for, which the window answers (`permission/`), and the notifications
+        // that pages were allowed to show (`notification.rs`).
         let asks = engine.take_permission_asks();
+        let incoming = engine.take_notifications();
         if let Some(frame) = engine.take_frame() {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
@@ -2371,6 +2411,9 @@ impl App {
             self.loaded.remember_tab(&address);
         }
         self.permissions_step(asks);
+        for notification in incoming {
+            self.notifications.add(notification);
+        }
         // A page of another site replaces the one the panel was about: the panel closes and says
         // so (rule SP3).
         let url_now = self.tabs.active().page.url.clone();
@@ -2411,6 +2454,7 @@ impl App {
             return moved;
         };
         script.see_report(report);
+        script.see_notification(self.notifications.shown().is_some());
         script.see_field(&self.tabs.active().address, self.access.caret);
         match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
             Some(action) => Task::batch([moved, self.perform(action)]),
@@ -2628,6 +2672,7 @@ impl App {
                 Focus::Site => return self.toggle_site_panel(),
                 Focus::Panel(control) => return self.panel_press(control),
                 Focus::Blocked => return self.blocked_press(),
+                Focus::Notification => return self.close_notification(),
                 Focus::Question(QuestionStop::Answer(answer)) => {
                     return self.answer_question(answer);
                 },
@@ -2647,6 +2692,10 @@ impl App {
                 // keyboard in the page it is the page's, and the question stays.
                 if matches!(self.access_state().focus, Focus::Question(_)) {
                     return self.close_question();
+                }
+                // Escape on the card that shows a notification closes it.
+                if self.access_state().focus == Focus::Notification {
+                    return self.close_notification();
                 }
                 // Escape: from the list of what was blocked to the panel, and from the panel
                 // out of it, with the keyboard on the control it came from (section 9.1).
@@ -3735,6 +3784,16 @@ impl App {
         Task::none()
     }
 
+    /// "Close" on the card that shows a notification, with the pointer, a key or an assistive
+    /// tool: the card goes and the next one, if there is one, takes its place. The keyboard, if
+    /// it was on the button, goes to the page.
+    fn close_notification(&mut self) -> Task<Message> {
+        if !self.notifications.close() {
+            return Task::none();
+        }
+        self.settle_focus().unwrap_or_else(Task::none)
+    }
+
     /// The label "Location blocked" was pressed: the panel opens, with the keyboard on the row
     /// of that kind (section 11.1).
     fn blocked_press(&mut self) -> Task<Message> {
@@ -3833,6 +3892,7 @@ fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Stop(_) |
         Focus::Line(_) |
         Focus::Blocked |
+        Focus::Notification |
         Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
     }

@@ -38,6 +38,11 @@ Options:
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
+  --after-notification
+                       With --screenshot and an address: wait until the page has been allowed
+                       to show a notification and the window shows it, then take the picture.
+                       The window stays open, and the run fails when the time is up, if no
+                       notification is shown.
   --lists FILE         Put every request of a page to the content blocker, with the lists file
                        FILE (the form of docs/design/blocker-lists.md). Without it nothing is
                        blocked: no lists file is shipped with the program yet.
@@ -81,6 +86,9 @@ pub struct Options {
     /// Run the check that opening the window's own pages causes no network request.
     pub check_start_pages: bool,
     pub screenshot: Option<PathBuf>,
+    /// With a screenshot of a page: wait until a notification is shown before taking it (issue
+    /// #333).
+    pub after_notification: bool,
     pub stats: bool,
     /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
     pub lists: Option<PathBuf>,
@@ -104,6 +112,7 @@ impl Default for Options {
             welcome: false,
             check_start_pages: false,
             screenshot: None,
+            after_notification: false,
             stats: false,
             lists: None,
             profile: None,
@@ -134,6 +143,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--welcome" => options.welcome = true,
             "--check-start-pages" => options.check_start_pages = true,
             "--stats" => options.stats = true,
+            "--after-notification" => options.after_notification = true,
             "--lists" => {
                 let path = args
                     .next()
@@ -177,6 +187,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
     if options.check && options.address.is_some() {
         return Err("--check uses its own pages; leave the address out".to_string());
+    }
+    if options.after_notification && (options.screenshot.is_none() || options.address.is_none()) {
+        return Err(
+            "--after-notification waits for a page to show a notification before the picture: \
+             give --screenshot and an address"
+                .to_string(),
+        );
     }
     if options.welcome && (options.address.is_some() || options.check) {
         return Err(
@@ -254,6 +271,22 @@ mod tests {
         assert_eq!(options.address.as_deref(), Some("example.org"));
         assert!(options.stats);
         assert_eq!(options.size, (800, 600));
+    }
+
+    #[test]
+    fn the_picture_after_a_notification_needs_a_screenshot_and_an_address() {
+        let Ok(Command::Run(options)) = parse_all(&[
+            "--after-notification",
+            "--screenshot",
+            "a.png",
+            "http://127.0.0.1:8731/n.html",
+        ]) else {
+            panic!("expected a run");
+        };
+        assert!(options.after_notification);
+        assert!(parse_all(&["--after-notification", "http://127.0.0.1:8731/n.html"]).is_err());
+        assert!(parse_all(&["--after-notification", "--screenshot", "a.png"]).is_err());
+        assert!(!Options::default().after_notification);
     }
 
     #[test]
