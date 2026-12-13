@@ -1,0 +1,396 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `…Methods` traits of the set, implemented by the test structs and doing nothing: this is what the
+//! generated glue calls, and a test of the glue that needs one of them says what it returns, in the issue that
+//! writes the glue (the milestone's issues 9 to 22). The impls follow the traits that the generator writes for
+//! the set; a change to the set or to the generator that changes a signature fails the build here, where the
+//! signature is.
+
+#![allow(non_snake_case)]
+
+use js::context::{JSContext, NoGC};
+use js::jsapi::JSObject;
+use js::rust::{CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle};
+use js::typedarray;
+use js::typedarray::{HeapArrayBuffer, HeapFloat32Array, HeapUint8Array};
+use script_bindings::callback::RootedCallback;
+use script_bindings::codegen::GenericUnionTypes;
+use script_bindings::interfaces::PromiseHelpers;
+use script_bindings::record::Record;
+use script_bindings::root::DomRoot;
+use script_bindings::str::{DOMString, USVString};
+use script_bindings::trace::RootedTraceableBox;
+
+use crate::DomTypeHolder;
+use crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallback;
+use crate::dom::bindings::codegen::GenericBindings::TestDictionariesBinding::TestOptions;
+use crate::dom::bindings::codegen::GenericBindings::TestEnumsBinding::TestDirection;
+use crate::dom::bindings::codegen::GenericBindings::{
+    ConsoleBinding::Console_Binding::consoleMethods,
+    DOMTokenListBinding::DOMTokenList_Binding::DOMTokenListMethods,
+    EventBinding::Event_Binding::EventMethods,
+    EventTargetBinding::EventTarget_Binding::EventTargetMethods,
+    HeadersBinding::Headers_Binding::HeadersMethods, NodeBinding::Node_Binding::NodeMethods,
+    StorageBinding::Storage_Binding::StorageMethods,
+    TestAttributeExtrasBinding::TestAttributeExtras_Binding::TestAttributeExtrasMethods,
+    TestBuffersBinding::TestBuffers_Binding::TestBuffersMethods,
+    TestCallbacksBinding::TestCallbacks_Binding::TestCallbacksMethods,
+    TestDictionariesBinding::TestDictionaries_Binding::TestDictionariesMethods,
+    TestEnumsBinding::TestEnums_Binding::TestEnumsMethods,
+    TestLegacyAliasBinding::TestLegacyAlias_Binding::TestLegacyAliasMethods,
+    TestMaplikeBinding::TestMaplike_Binding::TestMaplikeMethods,
+    TestMemberExtrasBinding::TestMemberExtras_Binding::TestMemberExtrasMethods,
+    TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding::TestNoInterfaceObjectMethods,
+    TestOverloadsBinding::TestOverloads_Binding::TestOverloadsMethods,
+    TestPromisesBinding::TestPromises_Binding::TestPromisesMethods,
+    TestSequencesBinding::TestSequences_Binding::TestSequencesMethods,
+    TestSetOfNamesBinding::TestSetOfNames_Binding::TestSetOfNamesMethods,
+    TestUnionsBinding::TestUnions_Binding::TestUnionsMethods, URLBinding::URL_Binding::URLMethods,
+    WindowBinding::Window_Binding::WindowMethods,
+};
+use crate::dom::types::*;
+use crate::helpers::unused;
+
+impl consoleMethods<DomTypeHolder> for Console {
+    fn Log(_global: &Window, _messages: Vec<HandleValue>) {
+        unused()
+    }
+    fn Count(_global: &Window, _label: DOMString) {
+        unused()
+    }
+}
+
+impl DOMTokenListMethods<DomTypeHolder> for DOMTokenList {
+    fn Length(&self) -> u32 {
+        unused()
+    }
+    fn Item(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+    fn Contains(&self, _token: DOMString) -> bool {
+        unused()
+    }
+    fn IndexedGetter(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+}
+
+impl EventMethods<DomTypeHolder> for Event {
+    fn Type(&self) -> DOMString {
+        unused()
+    }
+    fn IsTrusted(&self) -> bool {
+        unused()
+    }
+    fn Constructor(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+        _type_: DOMString,
+        _eventInitDict: &crate::dom::bindings::codegen::GenericBindings::EventBinding::EventInit,
+    ) -> DomRoot<Event> {
+        unused()
+    }
+}
+
+impl EventTargetMethods<DomTypeHolder> for EventTarget {
+    fn Dispatch(&self, _type_: DOMString) -> bool {
+        unused()
+    }
+    fn Constructor(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+    ) -> DomRoot<EventTarget> {
+        unused()
+    }
+}
+
+impl HeadersMethods<DomTypeHolder> for Headers {
+    fn Constructor(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+    ) -> DomRoot<Headers> {
+        unused()
+    }
+}
+
+impl NodeMethods<DomTypeHolder> for Node {
+    fn NodeType(&self) -> u16 {
+        unused()
+    }
+    fn NodeName(&self) -> DOMString {
+        unused()
+    }
+    fn GetNodeValue(&self) -> Option<DOMString> {
+        unused()
+    }
+    fn SetNodeValue(&self, _value: Option<DOMString>) {
+        unused()
+    }
+    fn GetParentNode(&self) -> Option<DomRoot<Node>> {
+        unused()
+    }
+}
+
+impl StorageMethods<DomTypeHolder> for Storage {
+    fn Length(&self) -> u32 {
+        unused()
+    }
+    fn GetItem(&self, _key: DOMString) -> Option<DOMString> {
+        unused()
+    }
+    fn SetItem(&self, _key: DOMString, _value: DOMString) {
+        unused()
+    }
+    fn RemoveItem(&self, _key: DOMString) {
+        unused()
+    }
+    fn SupportedPropertyNames(&self, _no_gc: &NoGC) -> Vec<DOMString> {
+        unused()
+    }
+    fn NamedGetter(&self, _key: DOMString) -> Option<DOMString> {
+        unused()
+    }
+    fn NamedSetter(&self, _key: DOMString, _value: DOMString) {
+        unused()
+    }
+    fn NamedDeleter(&self, _key: DOMString) {
+        unused()
+    }
+}
+
+impl TestAttributeExtrasMethods<DomTypeHolder> for TestAttributeExtras {
+    fn Child(&self) -> DomRoot<Node> {
+        unused()
+    }
+    fn Length(&self) -> i32 {
+        unused()
+    }
+    fn Lenient(&self) -> DOMString {
+        unused()
+    }
+    fn Lax(&self) -> DOMString {
+        unused()
+    }
+    fn SetLax(&self, _value: DOMString) {
+        unused()
+    }
+}
+
+impl TestBuffersMethods<DomTypeHolder> for TestBuffers {
+    fn Take(
+        &self,
+        _buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>,
+    ) -> RootedTraceableBox<HeapArrayBuffer> {
+        unused()
+    }
+    fn Fill(&self, _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) {
+        unused()
+    }
+    fn Bytes(
+        &self,
+        _source: CustomAutoRooterGuard<typedarray::Uint8Array>,
+    ) -> RootedTraceableBox<HeapUint8Array> {
+        unused()
+    }
+    fn Samples(&self) -> RootedTraceableBox<HeapFloat32Array> {
+        unused()
+    }
+}
+
+impl TestCallbacksMethods<DomTypeHolder> for TestCallbacks {
+    fn Each(&self, _callback: RootedCallback<TestCallback<DomTypeHolder>>) {
+        unused()
+    }
+    fn Observe(
+        &self,
+        _observer: RootedCallback<
+            crate::dom::bindings::codegen::GenericBindings::TestObserverBinding::TestObserver<
+                DomTypeHolder,
+            >,
+        >,
+    ) {
+        unused()
+    }
+    fn GetOnmessage(
+        &self,
+    ) -> Option<
+        RootedCallback<
+            crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallback<
+                DomTypeHolder,
+            >,
+        >,
+    > {
+        unused()
+    }
+    fn SetOnmessage(&self, _value: Option<RootedCallback<TestCallback<DomTypeHolder>>>) {
+        unused()
+    }
+}
+
+impl TestDictionariesMethods<DomTypeHolder> for TestDictionaries {
+    fn GetOptions(&self) -> RootedTraceableBox<TestOptions> {
+        unused()
+    }
+    fn SetOptions(
+        &self,
+        _options: &crate::dom::bindings::codegen::GenericBindings::TestDictionariesBinding::TestOptions,
+    ) {
+        unused()
+    }
+    fn Constructor(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+        _options: &crate::dom::bindings::codegen::GenericBindings::TestDictionariesBinding::TestOptions,
+    ) -> DomRoot<TestDictionaries> {
+        unused()
+    }
+}
+
+impl TestEnumsMethods<DomTypeHolder> for TestEnums {
+    fn Direction(&self) -> TestDirection {
+        unused()
+    }
+    fn SetDirection(&self, _value: TestDirection) {
+        unused()
+    }
+    fn Resolve(&self, _hint: TestDirection) -> TestDirection {
+        unused()
+    }
+}
+
+impl TestLegacyAliasMethods<DomTypeHolder> for TestLegacyAlias {
+    fn Name(&self) -> DOMString {
+        unused()
+    }
+}
+
+impl TestMaplikeMethods<DomTypeHolder> for TestMaplike {
+    fn Size(&self) -> u32 {
+        unused()
+    }
+}
+
+impl TestMemberExtrasMethods<DomTypeHolder> for TestMemberExtras {
+    fn Value(&self) -> DOMString {
+        unused()
+    }
+    fn SetValue(&self, _value: DOMString) {
+        unused()
+    }
+    fn Size(&self) -> i32 {
+        unused()
+    }
+    fn Clear(&self) {
+        unused()
+    }
+}
+
+impl TestNoInterfaceObjectMethods<DomTypeHolder> for TestNoInterfaceObject {
+    fn Name(&self) -> DOMString {
+        unused()
+    }
+}
+
+impl TestOverloadsMethods<DomTypeHolder> for TestOverloads {
+    fn Send(&self) {
+        unused()
+    }
+    fn Send_(&self, _node: &Node) {
+        unused()
+    }
+    fn Send__(&self, _data: DOMString, _flag: bool) {
+        unused()
+    }
+    fn Send___(&self, _width: i32, _height: i32) {
+        unused()
+    }
+}
+
+impl TestPromisesMethods<DomTypeHolder> for TestPromises {
+    fn Flush(&self) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+        unused()
+    }
+    fn Read(&self, _size: &Promise) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+        unused()
+    }
+    fn Ready(&self) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+        unused()
+    }
+}
+
+impl TestSequencesMethods<DomTypeHolder> for TestSequences {
+    fn Names(&self) -> Vec<DOMString> {
+        unused()
+    }
+    fn Sizes(&self, _names: Vec<DOMString>) -> Vec<i32> {
+        unused()
+    }
+    fn Counts(&self, _input: Record<DOMString, DOMString>) -> Record<DOMString, i32> {
+        unused()
+    }
+    fn Describe(&self, _value: HandleValue, _rval: MutableHandle<*mut JSObject>) {
+        unused()
+    }
+}
+
+impl TestSetOfNamesMethods<DomTypeHolder> for TestSetOfNames {
+    fn Size(&self) -> u32 {
+        unused()
+    }
+}
+
+impl TestUnionsMethods<DomTypeHolder> for TestUnions {
+    fn Value(&self) -> GenericUnionTypes::StringOrLong {
+        unused()
+    }
+    fn SetValue(&self, _value: GenericUnionTypes::StringOrLong) {
+        unused()
+    }
+    fn Set(
+        &self,
+        _target: GenericUnionTypes::StringOrNode<DomTypeHolder>,
+        _flag: Option<GenericUnionTypes::BooleanOrDouble>,
+    ) {
+        unused()
+    }
+    fn Find(&self, _name: DOMString) -> Option<GenericUnionTypes::NodeOrString<DomTypeHolder>> {
+        unused()
+    }
+}
+
+impl URLMethods<DomTypeHolder> for URL {
+    fn CanParse(_global: &Window, _url: USVString) -> bool {
+        unused()
+    }
+    fn Scheme(_global: &Window) -> DOMString {
+        unused()
+    }
+    fn Href(&self) -> USVString {
+        unused()
+    }
+    fn Constructor(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+        _url: USVString,
+    ) -> DomRoot<URL> {
+        unused()
+    }
+}
+
+impl WindowMethods<DomTypeHolder> for Window {
+    fn Window(&self) -> DomRoot<Window> {
+        unused()
+    }
+    fn Document(&self) -> DomRoot<Document> {
+        unused()
+    }
+}

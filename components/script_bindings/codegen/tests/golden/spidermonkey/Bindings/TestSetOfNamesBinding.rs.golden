@@ -4,8 +4,8 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::TestSetlike_Binding::{Wrap as TestSetlikeWrap, TestSetlikeMethods, GetProtoObject as TestSetlikeGetProtoObject, DefineDOMInterface as TestSetlikeDefineDOMInterface};
-pub mod TestSetlike_Binding {
+pub use self::TestSetOfNames_Binding::{Wrap as TestSetOfNamesWrap, TestSetOfNamesMethods, GetProtoObject as TestSetOfNamesGetProtoObject, DefineDOMInterface as TestSetOfNamesDefineDOMInterface};
+pub mod TestSetOfNames_Binding {
 pub(crate) use crate::import::module::*;
 
 #[allow(dead_code)]
@@ -17,7 +17,7 @@ unsafe extern "C" fn get_size<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let result: u32 = this.Size();
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
@@ -33,7 +33,7 @@ impl<D: DomTypes> BindingTables<D> {
         getter: Some(get_size::<D>)
     },
     __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-        protoID: PrototypeList::ID::TestSetlike as u16,
+        protoID: PrototypeList::ID::TestSetOfNames as u16,
     },
     __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
     _bitfield_align_1: [],
@@ -59,7 +59,7 @@ unsafe extern "C" fn entries<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
         let mut realm = CurrentRealm::assert(cx);
@@ -80,7 +80,7 @@ impl<D: DomTypes> BindingTables<D> {
           method: Some(entries::<D>)
       },
       __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-          protoID: PrototypeList::ID::TestSetlike as u16,
+          protoID: PrototypeList::ID::TestSetOfNames as u16,
       },
       __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
       _bitfield_align_1: [],
@@ -109,7 +109,7 @@ unsafe extern "C" fn keys<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
         let mut realm = CurrentRealm::assert(cx);
@@ -130,7 +130,7 @@ impl<D: DomTypes> BindingTables<D> {
           method: Some(keys::<D>)
       },
       __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-          protoID: PrototypeList::ID::TestSetlike as u16,
+          protoID: PrototypeList::ID::TestSetOfNames as u16,
       },
       __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
       _bitfield_align_1: [],
@@ -159,7 +159,7 @@ unsafe extern "C" fn values<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
         let mut realm = CurrentRealm::assert(cx);
@@ -180,7 +180,7 @@ impl<D: DomTypes> BindingTables<D> {
           method: Some(values::<D>)
       },
       __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-          protoID: PrototypeList::ID::TestSetlike as u16,
+          protoID: PrototypeList::ID::TestSetOfNames as u16,
       },
       __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
       _bitfield_align_1: [],
@@ -209,12 +209,12 @@ unsafe extern "C" fn forEach<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
 
         if argc < 1 {
-            throw_type_error(cx, c"Not enough arguments to \"TestSetlike.forEach\".");
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.forEach\".");
             return false;
         }
         let arg0: *mut JSObject = if HandleValue::from_raw(args.get(0)).get().is_object() {
@@ -230,7 +230,7 @@ unsafe extern "C" fn forEach<D: DomTypes>
             HandleValue::from_raw(args.get(1))
         };
         if !IsCallable(arg0) {
-          throw_type_error(cx, c"Argument 1 of TestSetlike.forEach is not callable.");
+          throw_type_error(cx, c"Argument 1 of TestSetOfNames.forEach is not callable.");
           return false;
         }
         rooted!(&in(cx) let arg0 = ObjectValue(arg0));
@@ -280,7 +280,7 @@ impl<D: DomTypes> BindingTables<D> {
         method: Some(forEach::<D>)
     },
     __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-        protoID: PrototypeList::ID::TestSetlike as u16,
+        protoID: PrototypeList::ID::TestSetOfNames as u16,
     },
     __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
     _bitfield_align_1: [],
@@ -306,12 +306,12 @@ unsafe extern "C" fn has<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
 
         if argc < 1 {
-            throw_type_error(cx, c"Not enough arguments to \"TestSetlike.has\".");
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.has\".");
             return false;
         }
         let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
@@ -344,7 +344,7 @@ impl<D: DomTypes> BindingTables<D> {
           method: Some(has::<D>)
       },
       __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-          protoID: PrototypeList::ID::TestSetlike as u16,
+          protoID: PrototypeList::ID::TestSetOfNames as u16,
       },
       __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
       _bitfield_align_1: [],
@@ -373,7 +373,7 @@ unsafe extern "C" fn clear<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
         let result = Setlike::clear(this, cx);
@@ -392,7 +392,7 @@ impl<D: DomTypes> BindingTables<D> {
         method: Some(clear::<D>)
     },
     __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-        protoID: PrototypeList::ID::TestSetlike as u16,
+        protoID: PrototypeList::ID::TestSetOfNames as u16,
     },
     __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
     _bitfield_align_1: [],
@@ -418,12 +418,12 @@ unsafe extern "C" fn delete<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
 
         if argc < 1 {
-            throw_type_error(cx, c"Not enough arguments to \"TestSetlike.delete\".");
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.delete\".");
             return false;
         }
         let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
@@ -455,7 +455,7 @@ impl<D: DomTypes> BindingTables<D> {
         method: Some(delete::<D>)
     },
     __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-        protoID: PrototypeList::ID::TestSetlike as u16,
+        protoID: PrototypeList::ID::TestSetOfNames as u16,
     },
     __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
     _bitfield_align_1: [],
@@ -481,12 +481,12 @@ unsafe extern "C" fn add<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const D::TestSetlike);
+        let this = &*(this as *const D::TestSetOfNames);
         let args = &*args;
         let argc = args.argc_;
 
         if argc < 1 {
-            throw_type_error(cx, c"Not enough arguments to \"TestSetlike.add\".");
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.add\".");
             return false;
         }
         let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
@@ -520,7 +520,7 @@ impl<D: DomTypes> BindingTables<D> {
         method: Some(add::<D>)
     },
     __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-        protoID: PrototypeList::ID::TestSetlike as u16,
+        protoID: PrototypeList::ID::TestSetOfNames as u16,
     },
     __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
     _bitfield_align_1: [],
@@ -544,7 +544,7 @@ unsafe extern "C" fn _finalize<D: DomTypes>
 (_cx: *mut GCContext, obj: *mut JSObject){
     wrap_panic(&mut || {
 
-        let this = native_from_object_static::<D::TestSetlike>(obj).unwrap();
+        let this = native_from_object_static::<D::TestSetOfNames>(obj).unwrap();
         finalize_common(this);
     })
 }
@@ -553,7 +553,7 @@ unsafe extern "C" fn _trace<D: DomTypes>
 (trc: *mut JSTracer, obj: *mut JSObject){
     wrap_panic(&mut || {
 
-        let this = native_from_object_static::<D::TestSetlike>(obj).unwrap();
+        let this = native_from_object_static::<D::TestSetOfNames>(obj).unwrap();
         if this.is_null() { return; } // GC during obj creation
         (*this).trace(trc);
     })
@@ -572,15 +572,15 @@ pub(crate) fn init_domjs_class<D: DomTypes>() {
             trace_hook: _trace::<D>
             };
     let domjs_class_config = crate::init::DomJSClassConfig {
-        name: c"TestSetlike".as_ptr(),
+        name: c"TestSetOfNames".as_ptr(),
         flags: JSCLASS_FOREGROUND_FINALIZE,
         slots: 1 + 1,
         class:
 DOMClass {
-    interface_chain: [ PrototypeList::ID::TestSetlike, PrototypeList::ID::Last ],
+    interface_chain: [ PrototypeList::ID::TestSetOfNames, PrototypeList::ID::Last ],
     depth: 0,
     type_id: crate::codegen::InheritTypes::TopTypeId { alone: () },
-    malloc_size_of: malloc_size_of_including_raw_self::<D::TestSetlike> as unsafe fn(&mut _, _) -> _,
+    malloc_size_of: malloc_size_of_including_raw_self::<D::TestSetOfNames> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
 },
     };
@@ -588,7 +588,7 @@ DOMClass {
 }
 
 #[cfg_attr(crown, allow(crown::unrooted_must_root))] pub unsafe fn Wrap<D: DomTypes>
-(cx: &mut JSContext, scope: &D::GlobalScope, given_proto: Option<HandleObject>, object: Box<D::TestSetlike>) -> DomRoot<D::TestSetlike>{
+(cx: &mut JSContext, scope: &D::GlobalScope, given_proto: Option<HandleObject>, object: Box<D::TestSetOfNames>) -> DomRoot<D::TestSetOfNames>{
 
                     let init = crate::wrap::WrapConfig {
                         is_maybe_cross_origin_object: false,
@@ -603,7 +603,7 @@ DOMClass {
 
 }
 
-pub trait TestSetlikeMethods<D: DomTypes> {
+pub trait TestSetOfNamesMethods<D: DomTypes> {
     fn Size(&self, ) -> u32;
 }
 
@@ -705,7 +705,7 @@ impl<D: DomTypes> BindingTables<D> {
                         value: JSPropertySpec_ValueWrapper {
                             type_: JSPropertySpec_ValueWrapper_Type::String,
                             __bindgen_anon_1: JSPropertySpec_ValueWrapper__bindgen_ty_1 {
-                                string: c"TestSetlike".as_ptr(),
+                                string: c"TestSetOfNames".as_ptr(),
                             }
                         }
                     }
@@ -720,12 +720,12 @@ impl<D: DomTypes> BindingTables<D> {
 pub fn GetProtoObject<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
     /* Get the interface prototype object for this class.  This will create the
-       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestSetlike), CreateInterfaceObjects::<D>, rval)
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestSetOfNames), CreateInterfaceObjects::<D>, rval)
 }
 
 
 pub(crate) static PrototypeClass: JSClass = JSClass {
-    name: c"TestSetlikePrototype".as_ptr(),
+    name: c"TestSetOfNamesPrototype".as_ptr(),
     flags:
         // JSCLASS_HAS_RESERVED_SLOTS()
         (0 ) << JSCLASS_RESERVED_SLOTS_SHIFT,
@@ -741,15 +741,15 @@ static INTERFACE_OBJECT_CLASS: ThreadUnsafeOnceLock<NonCallbackInterfaceObjectCl
 pub(crate) fn init_interface_object<D: DomTypes>() {
     INTERFACE_OBJECT_CLASS.set(NonCallbackInterfaceObjectClass::new(
         Box::leak(Box::new(InterfaceConstructorBehavior::throw())),
-        b"function TestSetlike() {\n    [native code]\n}",
-        PrototypeList::ID::TestSetlike,
+        b"function TestSetOfNames() {\n    [native code]\n}",
+        PrototypeList::ID::TestSetOfNames,
         0,
     ));
 }
 
 pub fn DefineDOMInterface<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject){
-    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestSetlike),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestSetOfNames),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
 }
 
 pub fn ConstructorEnabled<D: DomTypes>
@@ -768,7 +768,7 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
                             attrs: BindingTables::<D>::sAttributes,
                             consts: &[],
                             unscopables: &[],
-                            prototype_id: PrototypeList::ID::TestSetlike,
+                            prototype_id: PrototypeList::ID::TestSetOfNames,
                         };
                         // Safety rooting
                         rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
@@ -788,7 +788,7 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
                                         &[],
                                         &[],
                                         prototype.handle(),
-                                        c"TestSetlike",
+                                        c"TestSetOfNames",
                                         0,
                                         &[],
                                         interface.handle_mut());
@@ -812,11 +812,11 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
 
 
         }
-        } // mod TestSetlike_Binding
+        } // mod TestSetOfNames_Binding
 
 
-pub use self::TestSetlikeSetlike_Binding::{Wrap as TestSetlikeSetlikeWrap, TestSetlikeSetlikeMethods, GetProtoObject as TestSetlikeSetlikeGetProtoObject};
-pub mod TestSetlikeSetlike_Binding {
+pub use self::TestSetOfNamesSetlike_Binding::{Wrap as TestSetOfNamesSetlikeWrap, TestSetOfNamesSetlikeMethods, GetProtoObject as TestSetOfNamesSetlikeGetProtoObject};
+pub mod TestSetOfNamesSetlike_Binding {
 pub(crate) use crate::import::module::*;
 
 #[allow(dead_code)]
@@ -828,7 +828,7 @@ unsafe extern "C" fn next<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
-        let this = &*(this as *const crate::iterable::IterableIterator<D, D::TestSetlike>);
+        let this = &*(this as *const crate::iterable::IterableIterator<D, D::TestSetOfNames>);
         let args = &*args;
         let argc = args.argc_;
         rooted!(&in(cx) let mut retval: *mut JSObject);
@@ -855,7 +855,7 @@ impl<D: DomTypes> BindingTables<D> {
         method: Some(next::<D>)
     },
     __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
-        protoID: PrototypeList::ID::TestSetlikeSetlike as u16,
+        protoID: PrototypeList::ID::TestSetOfNamesSetlike as u16,
     },
     __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
     _bitfield_align_1: [],
@@ -879,7 +879,7 @@ unsafe extern "C" fn _finalize<D: DomTypes>
 (_cx: *mut GCContext, obj: *mut JSObject){
     wrap_panic(&mut || {
 
-        let this = native_from_object_static::<crate::iterable::IterableIterator<D, D::TestSetlike>>(obj).unwrap();
+        let this = native_from_object_static::<crate::iterable::IterableIterator<D, D::TestSetOfNames>>(obj).unwrap();
         finalize_common(this);
     })
 }
@@ -888,7 +888,7 @@ unsafe extern "C" fn _trace<D: DomTypes>
 (trc: *mut JSTracer, obj: *mut JSObject){
     wrap_panic(&mut || {
 
-        let this = native_from_object_static::<crate::iterable::IterableIterator<D, D::TestSetlike>>(obj).unwrap();
+        let this = native_from_object_static::<crate::iterable::IterableIterator<D, D::TestSetOfNames>>(obj).unwrap();
         if this.is_null() { return; } // GC during obj creation
         (*this).trace(trc);
     })
@@ -907,15 +907,15 @@ pub(crate) fn init_domjs_class<D: DomTypes>() {
             trace_hook: _trace::<D>
             };
     let domjs_class_config = crate::init::DomJSClassConfig {
-        name: c"TestSetlikeSetlike".as_ptr(),
+        name: c"TestSetOfNamesSetlike".as_ptr(),
         flags: JSCLASS_FOREGROUND_FINALIZE,
         slots: 1,
         class:
 DOMClass {
-    interface_chain: [ PrototypeList::ID::TestSetlikeSetlike, PrototypeList::ID::Last ],
+    interface_chain: [ PrototypeList::ID::TestSetOfNamesSetlike, PrototypeList::ID::Last ],
     depth: 0,
     type_id: crate::codegen::InheritTypes::TopTypeId { alone: () },
-    malloc_size_of: malloc_size_of_including_raw_self::<crate::iterable::IterableIterator<D, D::TestSetlike>> as unsafe fn(&mut _, _) -> _,
+    malloc_size_of: malloc_size_of_including_raw_self::<crate::iterable::IterableIterator<D, D::TestSetOfNames>> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
 },
     };
@@ -923,7 +923,7 @@ DOMClass {
 }
 
 #[cfg_attr(crown, allow(crown::unrooted_must_root))] pub unsafe fn Wrap<D: DomTypes>
-(cx: &mut JSContext, scope: &D::GlobalScope, given_proto: Option<HandleObject>, object: Box<crate::iterable::IterableIterator<D, D::TestSetlike>>) -> DomRoot<crate::iterable::IterableIterator<D, D::TestSetlike>>{
+(cx: &mut JSContext, scope: &D::GlobalScope, given_proto: Option<HandleObject>, object: Box<crate::iterable::IterableIterator<D, D::TestSetOfNames>>) -> DomRoot<crate::iterable::IterableIterator<D, D::TestSetOfNames>>{
 
                     let init = crate::wrap::WrapConfig {
                         is_maybe_cross_origin_object: false,
@@ -938,7 +938,7 @@ DOMClass {
 
 }
 
-pub trait TestSetlikeSetlikeMethods<D: DomTypes> {
+pub trait TestSetOfNamesSetlikeMethods<D: DomTypes> {
     fn Next(&self, r#cx: &mut JSContext, r#rval: MutableHandle<*mut JSObject>) -> Fallible<()>;
 }
 
@@ -972,7 +972,7 @@ impl<D: DomTypes> BindingTables<D> {
                         value: JSPropertySpec_ValueWrapper {
                             type_: JSPropertySpec_ValueWrapper_Type::String,
                             __bindgen_anon_1: JSPropertySpec_ValueWrapper__bindgen_ty_1 {
-                                string: c"TestSetlike Setlike".as_ptr(),
+                                string: c"TestSetOfNames Setlike".as_ptr(),
                             }
                         }
                     }
@@ -986,12 +986,12 @@ impl<D: DomTypes> BindingTables<D> {
 pub fn GetProtoObject<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
     /* Get the interface prototype object for this class.  This will create the
-       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestSetlikeSetlike), CreateInterfaceObjects::<D>, rval)
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestSetOfNamesSetlike), CreateInterfaceObjects::<D>, rval)
 }
 
 
 pub(crate) static PrototypeClass: JSClass = JSClass {
-    name: c"TestSetlikeSetlikePrototype".as_ptr(),
+    name: c"TestSetOfNamesSetlikePrototype".as_ptr(),
     flags:
         // JSCLASS_HAS_RESERVED_SLOTS()
         (0 ) << JSCLASS_RESERVED_SLOTS_SHIFT,
@@ -1012,7 +1012,7 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
                             attrs: BindingTables::<D>::sAttributes,
                             consts: &[],
                             unscopables: &[],
-                            prototype_id: PrototypeList::ID::TestSetlikeSetlike,
+                            prototype_id: PrototypeList::ID::TestSetOfNamesSetlike,
                         };
                         // Safety rooting
                         rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
@@ -1027,6 +1027,6 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
 
 
         }
-        } // mod TestSetlikeSetlike_Binding
+        } // mod TestSetOfNamesSetlike_Binding
 
 

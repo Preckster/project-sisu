@@ -32,6 +32,13 @@ for path in (
 from boa import load_missing_names, stub_conversions  # noqa: E402
 
 STUB_COUNT = os.path.join(SCRIPT_BINDINGS, "..", "..", "docs", "design", "boa-swap", "measure", "stub_count.py")
+# The directories of the crate's own Rust code that `stub_count.py` reads: the crate's files, `boa/`, and the test
+# build of issue 7 (`tests/generator_tests/`, with `main.rs` and the files that it includes).
+CRATE_DIRECTORIES = (
+    SCRIPT_BINDINGS,
+    os.path.join(SCRIPT_BINDINGS, "boa"),
+    os.path.join(SCRIPT_BINDINGS, "tests", "generator_tests"),
+)
 
 TEXT = """
 impl ToJSValConvertible for Colour {
@@ -303,7 +310,15 @@ class LibraryTests(unittest.TestCase):
     def test_the_markers_of_a_library_are_counted_by_issue(self) -> None:
         with tempfile.TemporaryDirectory() as library:
             os.makedirs(os.path.join(library, "boa"))
+            os.makedirs(os.path.join(library, "tests", "generator_tests"))
+            os.makedirs(os.path.join(library, "tests", "webidls"))
             for path, text in {
+                # The test build of issue 7 is counted too: its root and the files that the root includes.
+                "tests/generator_tests/main.rs": '// not yet ported: issue 6\n#[cfg(feature = "spidermonkey")]\nmod dom;\n',
+                "tests/generator_tests/h.rs": 'fn s() { js::boa_stub!("in a test", "issue 9") }\n',
+                # Not counted: not Rust, or not a file of the test build.
+                "tests/webidls/i.rs": "// not yet ported: issue 9\n",
+                "tests/j.rs": "// not yet ported: issue 9\n",
                 "a.rs": '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn f() {}\n'
                 '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn g() {}\n'
                 '// not yet ported: issue 20\n#[cfg(feature = "spidermonkey")]\nmod m;\n',
@@ -320,20 +335,21 @@ class LibraryTests(unittest.TestCase):
                 with open(os.path.join(library, *path.split("/")), "w", encoding="utf-8") as file:
                     file.write(text)
             printed = run_stub_count({}, library)
-        self.assertIn("library not yet ported (// not yet ported): 4\n", printed)
+        self.assertIn("library not yet ported (// not yet ported): 5\n", printed)
         self.assertIn("       2  issue 9\n", printed)
         self.assertIn("       1  issue 20\n", printed)
         self.assertIn("       1  6e\n", printed)
+        self.assertIn("       1  issue 6\n", printed)
         self.assertIn(
-            "library stubs (js::boa_stub! in the crate's own files): 2\n       1  issue 9\n       1  issue 12\n",
+            "library stubs (js::boa_stub! in the crate's own files): 3\n       2  issue 9\n       1  issue 12\n",
             printed,
         )
         # The total holds the four kinds.
-        self.assertIn("total: 6\n", printed)
+        self.assertIn("total: 8\n", printed)
 
     def test_every_marker_of_the_crate_names_an_issue_and_has_its_cfg(self) -> None:
         markers = 0
-        for directory in (SCRIPT_BINDINGS, os.path.join(SCRIPT_BINDINGS, "boa")):
+        for directory in CRATE_DIRECTORIES:
             if not os.path.isdir(directory):
                 continue
             for name in sorted(os.listdir(directory)):
@@ -388,7 +404,7 @@ class LibraryTests(unittest.TestCase):
         assert stub_match is not None, printed
         total = 0
         stubs = 0
-        for directory in (SCRIPT_BINDINGS, os.path.join(SCRIPT_BINDINGS, "boa")):
+        for directory in CRATE_DIRECTORIES:
             if os.path.isdir(directory):
                 for name in os.listdir(directory):
                     if name.endswith(".rs"):

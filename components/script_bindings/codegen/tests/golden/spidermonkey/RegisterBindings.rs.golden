@@ -48,8 +48,8 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::TestOverloadsBinding::TestOverloads_Binding::init_statics::<D>();
         GenericBindings::TestPromisesBinding::TestPromises_Binding::init_statics::<D>();
         GenericBindings::TestSequencesBinding::TestSequences_Binding::init_statics::<D>();
-        GenericBindings::TestSetlikeBinding::TestSetlike_Binding::init_statics::<D>();
-        GenericBindings::TestSetlikeBinding::TestSetlikeSetlike_Binding::init_statics::<D>();
+        GenericBindings::TestSetOfNamesBinding::TestSetOfNames_Binding::init_statics::<D>();
+        GenericBindings::TestSetOfNamesBinding::TestSetOfNamesSetlike_Binding::init_statics::<D>();
         GenericBindings::TestUnionsBinding::TestUnions_Binding::init_statics::<D>();
         GenericBindings::URLBinding::URL_Binding::init_statics::<D>();
         GenericBindings::WindowBinding::Window_Binding::init_statics::<D>();

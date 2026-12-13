@@ -531,23 +531,24 @@ unsafe extern "C" fn _constructor<D: DomTypes>
                         "TestDictionaries",
                         CreateInterfaceObjects::<D>,
                         |cx: &mut JSContext, args: &CallArgs, global: &D::GlobalScope, desired_proto: HandleObject| {
-                            let arg0: RootedTraceableBox<crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions> = if args.get(0).is_undefined() {
-            crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions::empty()
-        } else {
-            match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), ()) {
-                Ok(ConversionResult::Success(value)) => value,
-                Ok(ConversionResult::Failure(error)) => {
-                    throw_type_error(cx, error.as_ref());
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestDictionaries.constructor\".");
             return false;
+        }
+        let arg0: RootedTraceableBox<crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions> = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
 
-                }
-                _ => {
-                    return false;
-
-                },
             }
+            _ => {
+                return false;
 
-        };
+            },
+        }
+        ;
         let result: DomRoot<D::TestDictionaries> = <D::TestDictionaries>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), &arg0);
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
@@ -613,7 +614,7 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
                                         &[],
                                         prototype.handle(),
                                         c"TestDictionaries",
-                                        0,
+                                        1,
                                         &[],
                                         interface.handle_mut());
     assert!(!interface.is_null());
