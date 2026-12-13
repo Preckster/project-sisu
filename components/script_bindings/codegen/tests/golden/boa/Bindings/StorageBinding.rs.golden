@@ -4,14 +4,185 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::Storage_Binding::{StorageMethods};
+pub use self::Storage_Binding::{Wrap, StorageMethods};
 pub mod Storage_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 9)
-// boa: not yet written: Wrap (issue 9)
 // boa: not yet written: interface object and prototype object (issue 10)
 // boa: not yet written: proxy handler (issue 20)
+fn getItem<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::Storage>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"Storage.getItem\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: Option<DOMString> = this.GetItem(arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn setItem<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::Storage>(this, args, context, 2, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 2 {
+            throw_type_error(cx, c"Not enough arguments to \"Storage.setItem\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let arg1: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(1), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.SetItem(arg0, arg1);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn removeItem<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::Storage>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"Storage.removeItem\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.RemoveItem(arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn get_length<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::Storage>(this, args, context, |cx, this, rval| {
+        let result: u32 = this.Length();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "getItem",
+            length: 1,
+            function: js::dom::interface::Function::Method(getItem::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "setItem",
+            length: 2,
+            function: js::dom::interface::Function::Method(setItem::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "removeItem",
+            length: 1,
+            function: js::dom::interface::Function::Method(removeItem::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "length",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_length::<D>,
+                setter: None,
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+    ];
+}
+
+/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
+///
+/// # Safety
+/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub unsafe fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    given_proto: Option<HandleObject>,
+    object: Box<D::Storage>,
+) -> DomRoot<D::Storage> {
+    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+}
+
 pub trait StorageMethods<D: DomTypes> {
     fn Length(&self, ) -> u32;
     fn GetItem(&self, r#key: DOMString) -> Option<DOMString>;

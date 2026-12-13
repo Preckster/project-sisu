@@ -24,6 +24,7 @@ pub mod glue;
 pub mod interop;
 pub mod jsapi;
 pub mod jsval;
+pub mod panic;
 pub mod realm;
 pub mod rust;
 

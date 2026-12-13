@@ -110,9 +110,6 @@ finalize_common  # crate::finalize::finalize_common: crate file finalize.rs name
 finalize_global  # crate::finalize::finalize_global: crate file finalize.rs names what is not on Boa
 finalize_weak_referenceable  # crate::finalize::finalize_weak_referenceable: crate file finalize.rs names what is not on Boa
 find_enum_value  # crate::utils::find_enum_value: crate file utils.rs names what is not on Boa
-generic_getter  # crate::utils::generic_getter: crate file utils.rs names what is not on Boa
-generic_method  # crate::utils::generic_method: crate file utils.rs names what is not on Boa
-generic_setter  # crate::utils::generic_setter: crate file utils.rs names what is not on Boa
 generic_static_promise_method  # crate::utils::generic_static_promise_method: crate file utils.rs names what is not on Boa
 get_array_index_from_id  # crate::utils::get_array_index_from_id: crate file utils.rs names what is not on Boa
 get_dictionary_property  # crate::utils::get_dictionary_property: crate file utils.rs names what is not on Boa
@@ -127,16 +124,13 @@ jsid  # js: js::jsapi::jsid, not on Boa
 jsid_to_string  # crate::conversions::jsid_to_string: crate file conversions.rs names what is not on Boa
 may_resolve_global  # crate::utils::may_resolve_global: crate file utils.rs names what is not on Boa
 may_resolve_window  # crate::utils::may_resolve_window: crate file utils.rs names what is not on Boa
-maybe_resume_unwind  # js: js::panic::maybe_resume_unwind, not on Boa
 native_from_handlevalue  # crate::conversions::native_from_handlevalue: crate file conversions.rs names what is not on Boa
 native_from_object_static  # crate::conversions::native_from_object_static: crate file conversions.rs names what is not on Boa
 resolve_global  # crate::utils::resolve_global: crate file utils.rs names what is not on Boa
 resolve_window  # crate::utils::resolve_window: crate file utils.rs names what is not on Boa
-root_from_handlevalue  # crate::conversions::root_from_handlevalue: crate file conversions.rs names what is not on Boa
 set_dictionary_property  # crate::utils::set_dictionary_property: crate file utils.rs names what is not on Boa
 set_property_descriptor  # crate::proxyhandler::set_property_descriptor: crate file proxyhandler.rs names what is not on Boa
 trace_global  # crate::utils::trace_global: crate file utils.rs names what is not on Boa
 typedarray  # js: js::typedarray, not on Boa
 windowproxy_from_handlevalue  # crate::conversions::windowproxy_from_handlevalue: crate file conversions.rs names what is not on Boa
 wrap_call_this_value  # crate::callback::wrap_call_this_value: crate file callback.rs names what is not on Boa
-wrap_panic  # js: js::panic::wrap_panic, not on Boa

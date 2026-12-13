@@ -147,6 +147,14 @@ pub fn JS_GetProperty(
     unsafe { js::rust::wrappers2::JS_GetProperty(cx, obj, name.as_ptr(), vp) }
 }
 
+/// Safe wrapper around [`js::rust::wrappers2::JS_SetProperty`]. It is on both engines: the generated glue's
+/// tests (`tests/generator_tests/`) put the objects that they make on the page's global with it.
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_SetProperty(cx: &mut JSContext, obj: HandleObject, name: &CStr, v: HandleValue) -> bool {
+    unsafe { js::rust::wrappers2::JS_SetProperty(cx, obj, name.as_ptr(), v) }
+}
+
 // not yet ported: issue 9
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetPrototype`].

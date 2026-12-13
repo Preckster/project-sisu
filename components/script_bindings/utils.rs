@@ -73,6 +73,13 @@ use crate::str::DOMString;
 #[cfg(feature = "spidermonkey")]
 use crate::trace::trace_object;
 
+// The generic accessors of the generated glue, written fresh over `js::dom::interface` (milestone 3, issue 9).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/utils.rs"]
+mod boa;
+#[cfg(not(feature = "spidermonkey"))]
+pub use self::boa::*;
+
 /// The struct that holds inheritance information for DOM object reflectors.
 #[derive(Clone, Copy)]
 pub struct DOMClass {
@@ -644,7 +651,7 @@ unsafe fn generic_call<D: DomTypes, const EXCEPTION_TO_REJECTION: bool>(
     unsafe { call(info, cx, obj.handle(), this as *mut libc::c_void, argc, vp) }
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's, which reads the `JSJitInfo` and the call policies; Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 /// Generic method of IDL interface.
 ///
@@ -669,7 +676,7 @@ pub(crate) unsafe extern "C" fn generic_method<
     }
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's, which reads the `JSJitInfo` and the call policies; Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 /// Generic getter of IDL interface.
 ///
@@ -694,7 +701,7 @@ pub(crate) unsafe extern "C" fn generic_getter<
     }
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: its setter's result is `undefined`, which Boa's `generic_setter` returns by itself.
 #[cfg(feature = "spidermonkey")]
 unsafe fn call_setter(
     info: *const JSJitInfo,
@@ -713,7 +720,7 @@ unsafe fn call_setter(
     true
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's, which reads the `JSJitInfo` and the call policies; Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 /// Generic setter of IDL interface.
 ///
