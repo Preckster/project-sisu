@@ -74,23 +74,25 @@ What the check does give: a page that was not taken over, and a process that ask
 
 ## 4. How each check was shown to work
 
-Each check must fail its own test when it alone is taken out, and no other. The mutation that was run is in the table; the results are in the pull request.
+Each check must fail its own test when it alone is taken out. The mutation that was run is in the table; the results are in the pull request.
 
-One piece was taken out at a time (`sed` on the source in the build container, undone after each run), and `cargo test -p preck-broker --no-fail-fast` was run. A test that fails for a piece that is not its own would show that the tests do not tell the checks apart; none did.
+One piece was taken out at a time (`sed` on the source in the build container, undone after each run), and `cargo test -p preck-broker --no-fail-fast` was run. A test that fails for a piece that is not its own would show that the tests do not tell the checks apart. One test has two checks to answer for, and it says so below: the worker test asks for another site's cookies (check 1) and storage (check 2) through a worker's channels.
 
 | Piece taken out | `tests/rules.rs` | `tests/asks.rs` (a real content process) |
 | --- | --- | --- |
-| Check 1: `cookies_of` always allows | `check_1_cookies_of_a_site_…` fails | fails |
-| Check 2: `storage_of` always allows | `check_2_storage_of_an_origin_…` fails | fails |
+| Check 1: `cookies_of` always allows | `check_1_cookies_of_a_site_…` fails, and so does the worker test (it asks for cookies) | fails |
+| Check 2: `storage_of` always allows | `check_2_storage_of_an_origin_…` fails, and so does the worker test (it asks for storage) | fails |
 | Check 3: `bottle_of` always allows | `check_3_a_bottle_that_the_first_process_did_not_give_…` fails | fails |
 | Check 4: `file_request` always allows | `check_4_a_file_request_from_a_page_…` fails | fails |
 | Check 5: `clipboard_read` always allows | `check_5_the_clipboard_is_read_only_after_a_user_action` fails | fails |
 | Check 6: `first_process_only` always allows (network and storage) | `check_6_what_only_the_first_process_sends_…` fails | fails |
 | Check 7: `made_for_a_held_origin` always allows | `check_7_a_request_made_for_an_origin_…` fails | **passes**: the child makes no request for another origin, so check 7 is shown by `rules.rs` alone |
 | Check 8: `navigation_to_a_held_site` always allows | `check_8_a_navigation_to_a_page_…` fails | fails |
+| Check 9: `mediator_for_a_held_origin` always allows | `check_9_a_mediator_for_an_origin_…` fails | **passes**: the child sends no `NetworkMediator`, so check 9 is shown by `rules.rs` alone |
 | The answer to a navigation is not watched (`observe_navigation` does not hold the site that the network says the page led to) | passes: the rules do not see it | fails: the process's navigation to the site that the redirect led to is refused |
+| A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | the worker test fails (its own cookies are refused) | passes: it does not use `admit_worker`; the unit test `a_worker_manager_holds_the_site_of_its_origin_and_no_other` of `src/record.rs` fails too |
 
-In each run only the tests of that piece failed: the other tests of `rules.rs` and the five unit tests of `src/record.rs` stayed green. With nothing removed all of them pass (5 unit tests, 9 in `rules.rs`, 1 in `asks.rs`).
+In each run only the tests named in the row failed: the other tests of `rules.rs` and the other unit tests of `src/record.rs` stayed green. With nothing removed all of them pass (6 unit tests, 11 in `rules.rs`, 1 in `asks.rs`).
 
 The same was done to the engine, with the whole of servoshell rebuilt and `preck-headless smoke` run (default, several processes):
 
@@ -98,8 +100,9 @@ The same was done to the engine, with the whole of servoshell rebuilt and `preck
 | --- | --- |
 | The answer to a navigation is not watched | 11 passed, 1 failed: *broker: a page that a redirect leads to another site has its cookies and storage* |
 | Check 4 (`file_request` always allows) | 11 passed, 1 failed: *broker: a file: request from an http page is refused, logged and answered* |
+| The shared worker manager is given the ungated channels (`Constellation::shared_worker_threads` returns the shared ones) | 12 passed, 1 failed: *broker: a file: request from a shared worker is refused under its manager's name* |
 
-With nothing removed: default 12 passed, `--single-process` 7 passed, `--sandbox` 14 passed. In the runs with several processes the refusal of the `file:` request is in servoshell's log as `preck-broker: content process ScriptEventLoopId(2): refused resource::Fetch: it asked for file:///preck-smoke-no-such-file, and it holds no file: page`.
+With nothing removed: default 13 passed, `--single-process` 7 passed, `--sandbox` 15 passed. In the runs with several processes the refusal of the `file:` request is in servoshell's log as `preck-broker: content process ScriptEventLoopId(2): refused resource::Fetch: it asked for file:///preck-smoke-no-such-file, and it holds no file: page`, and that of the shared worker as `preck-broker: content process SharedWorkerManager(http://127.0.0.1:<port>): refused resource::Fetch: …`. The service worker manager's wiring is not shown by any run (section 5.9).
 
 
 ## 5. Every message that crosses the boundary
