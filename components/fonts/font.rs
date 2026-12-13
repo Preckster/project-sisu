@@ -79,7 +79,7 @@ pub enum FontMetricsType {
 }
 
 // PlatformFont encapsulates access to the platform's font API,
-// e.g. quartz, FreeType. It provides access to metrics and tables
+// e.g. quartz, Skrifa. It provides access to metrics and tables
 // needed by the text shaper as well as access to the underlying font
 // resources needed by the graphics layer to draw glyphs.
 

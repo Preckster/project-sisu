@@ -70,7 +70,7 @@ What is **not** in the table, and why:
 
 - **Windows' own libraries** (`kernel32.dll` and the rest that `windows-sys` and the programs import) belong to Windows and are not copied.
 - **The OpenXR loader** (`openxr-sys`) is not in the download, and `servoshell.exe` starts without it (the release build starts it once from the unzipped copy), so it is loaded only if a program asks for WebXR.
-- **FreeType, libpng, jemalloc and fontconfig**: not on Windows. Servo's fonts on Windows come from the Rust shaper and rasteriser.
+- **jemalloc and fontconfig**: not on Windows. Servo's fonts on Windows come from the Rust shaper and rasteriser. FreeType and libpng, which a Linux build compiled in until issue #108, are in no build now (section 2.2).
 - **Zydis, NSPR and the other notice files in SpiderMonkey's source tree** (the Zydis disassembler, NSPR, the fuzzing and test tools, Python): their code has no object file in the build of a Linux debug build, or is a build tool or a test.
 
 ## 2. Linux (x86-64, glibc)
@@ -79,7 +79,7 @@ Linux builds are made by the `Linux build and test` check and by the team's buil
 
 ### 2.1 Libraries that the programs load from the system
 
-From `readelf -d` of a debug build of `servoshell` (`./mach build --media-stack dummy`) and of `preck-shell` (`./mach build -p preck-shell`), both built as a published build is, in the team's container on 11 December 2026. These are the ones the programs name; their own dependencies (about 50 more in `ldd`: Mesa, X11, Wayland, FreeType, libpng, brotli and others) come with them. Before issue #269 both programs also named GStreamer's seven libraries and GLib's three, which only a build made with GStreamer still does (the last two rows).
+From `readelf -d` of a debug build of `servoshell` (`./mach build --media-stack dummy`) and of `preck-shell` (`./mach build -p preck-shell`), both built as a published build is, in the team's container on 11 December 2026. These are the ones the programs name; their own dependencies (about 50 more in `ldd`: Mesa, X11, Wayland, brotli, and the system's FreeType and libpng, which Fontconfig itself needs; the programs do not use them) come with them. Before issue #269 both programs also named GStreamer's seven libraries and GLib's three, which only a build made with GStreamer still does (the last two rows).
 
 | Library (file) | Licence | Taken from | Named by |
 | --- | --- | --- | --- |
@@ -101,8 +101,6 @@ The same as [section 1.2](#12-code-compiled-into-the-programs), with these diffe
 | --- | --- | --- | --- | --- |
 | zlib | the system's | `libz-sys` | zlib licence | Not compiled in: the system's (2.1) |
 | jemalloc | 5.4.0 | `tikv-jemalloc-sys` 0.8.0 | BSD 2-clause | `servoshell` only; `preck-shell` uses the system allocator. The notice is on the page. |
-| FreeType | 2.13.2 | `freetype-sys` 0.23.0 (feature `bundled`), for WebRender's `freetype` crate | FreeType licence (or GPL 2.0, which we do not take) | Both programs. The FreeType licence is the first entry of the page. |
-| libpng | 1.6.44 | `freetype-sys` | PNG Reference Library licence | Both programs; the notice is on the page. |
 | ANGLE (shader translator only) | as on Windows | `mozangle` | BSD 3-clause | No DLLs on Linux |
 
 ## 3. macOS

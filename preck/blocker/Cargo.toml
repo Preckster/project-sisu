@@ -48,7 +48,6 @@ servo = { workspace = true, optional = true, features = [
     "harfrust",
     "js_jit",
     "multiprocess",
-    "skrifa_backend",
     "testbinding",
 ] }
 

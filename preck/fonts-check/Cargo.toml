@@ -9,7 +9,7 @@ name = "preck-fonts-check"
 version = "0.1.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/Preckster/project-sisu"
-description = "Measures what the FreeType font backend reports against what Skrifa reports, and compares screenshots of text."
+description = "Holds the Skrifa font backend to the figures that the FreeType backend gave for the test fonts, and compares screenshots of text."
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -29,9 +29,7 @@ skrifa = { workspace = true }
 
 [dev-dependencies]
 app_units = { workspace = true }
-# `bundled_freetype` makes the test use the FreeType that Servo's default build
-# uses, whatever version the machine has installed.
-fonts = { workspace = true, features = ["bundled_freetype", "harfrust", "skrifa_backend"] }
+fonts = { workspace = true, features = ["harfrust"] }
 uuid = { workspace = true }
 
 [lints]

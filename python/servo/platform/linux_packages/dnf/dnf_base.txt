@@ -1,7 +1,6 @@
 libtool
 gcc-c++
 libXi-devel
-freetype-devel
 libunwind-devel
 mesa-libGL-devel
 mesa-libEGL-devel

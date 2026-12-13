@@ -97,7 +97,6 @@ flate2 = "1.1"
 font-types = "0.12"
 fontconfig_sys = { package = "yeslogic-fontconfig-sys", version = "6" }
 fontsan = { version = "0.7", default-features = false, features = ["libz-sys", "wuff"] }
-freetype-sys = "0.23"
 fst = "0.4"
 futures = { version = "0.3", default-features = false }
 futures-core = { version = "0.3", default-features = false }
@@ -301,7 +300,7 @@ wasmtime = { version = "=48.0.11", default-features = false, features = ["cranel
 web_atoms = "0.3.0"
 webdriver = "0.54.0"
 webpki-roots = "1.0"
-webrender = { version = "0.70.1", features = ["serde", "fontations"] }
+webrender = { version = "0.70.1", features = ["serde"] }
 webrender_api = "0.70"
 wgpu-core = "31"
 wgpu-core-remote = "31"
@@ -497,10 +496,10 @@ codegen-units = 1
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "7b71dadd7d86b71679df035be6dedb2f79c84a09" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "7b71dadd7d86b71679df035be6dedb2f79c84a09" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "7b71dadd7d86b71679df035be6dedb2f79c84a09" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "7b71dadd7d86b71679df035be6dedb2f79c84a09" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
