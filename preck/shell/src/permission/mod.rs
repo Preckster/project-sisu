@@ -36,11 +36,13 @@ pub use world::{
 };
 
 /// The kinds that this build asks about (rule PQ3). The camera and the microphone wait for
-/// capture, which the engine does not ask the window about; the clipboard is not passed on by the
-/// window; and the question for the location must not ship before it is known and stated where
+/// capture, which the engine does not ask the window about; and the question for the location
+/// must not ship before it is known and stated where
 /// the position comes from on each system, and whether finding it sends anything from the
 /// computer (the owner's note 5 of section 17): the engine has a source on Linux only
-/// (`geoclue.rs`), which may. So only notifications have a question here, and a request for the
-/// location is refused without one. The rules of the other four are in `world.rs` and tested
-/// there; turning the location on is a change to this list and to nothing else.
-pub const OFFERED: [Kind; 1] = [Kind::Notifications];
+/// (`geoclue.rs`), which may. So notifications and the clipboard have a question here (the
+/// clipboard since issue #334: the window decides when a page reads it, `ClipboardGate` in
+/// `engine.rs`), and a request for the location is refused without one. The rules of the others
+/// are in `world.rs` and tested there; turning the location on is a change to this list and to
+/// nothing else.
+pub const OFFERED: [Kind; 2] = [Kind::Notifications, Kind::Clipboard];

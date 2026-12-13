@@ -501,8 +501,12 @@ pub enum EmbedderMsg {
     AllowUnload(WebViewId, GenericSender<AllowOrDeny>),
     /// Inform embedder to clear the clipboard
     ClearClipboard(WebViewId),
-    /// Gets system clipboard contents
-    GetClipboardText(WebViewId, GenericCallback<Result<String, String>>),
+    /// Gets system clipboard contents, for the reader named.
+    GetClipboardText(
+        WebViewId,
+        ClipboardReader,
+        GenericCallback<Result<String, String>>,
+    ),
     /// Sets system clipboard contents
     SetClipboardText(WebViewId, String),
     /// Changes the cursor.
@@ -671,6 +675,16 @@ pub enum PermissionFeature {
 pub struct PermissionSource {
     pub origin: String,
     pub is_frame: bool,
+}
+
+/// Who reads the system clipboard: the person, by pasting (in a field, or by a paste event that
+/// the browser made), or a page, by `navigator.clipboard.readText()`, which names the document
+/// that reads. The embedder may decide for a page, as the standard asks for a permission and a
+/// click first; it need not for the person, who did it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ClipboardReader {
+    Person,
+    Page(PermissionSource),
 }
 
 /// What the embedder answers to a request for a permission. `NotNow` refuses this one request

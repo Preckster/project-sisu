@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use embedder_traits::{
-    ClipboardAction, EditingAction, EditingDirection, EditingMotion, EmbedderMsg, InputEventResult,
-    ModifySelection, MouseButton,
+    ClipboardAction, ClipboardReader, EditingAction, EditingDirection, EditingMotion, EmbedderMsg,
+    InputEventResult, ModifySelection, MouseButton,
 };
 use js::context::{JSContext, NoGC};
 use keyboard_types::{
@@ -290,7 +290,11 @@ impl Document {
             ClipboardEventType::Paste => {
                 let (callback, receiver) =
                     GenericCallback::new_blocking().expect("Could not create callback");
-                self.send_to_embedder(EmbedderMsg::GetClipboardText(self.webview_id(), callback));
+                self.send_to_embedder(EmbedderMsg::GetClipboardText(
+                    self.webview_id(),
+                    ClipboardReader::Person,
+                    callback,
+                ));
                 let text_contents = receiver
                     .recv()
                     .map(Result::unwrap_or_default)

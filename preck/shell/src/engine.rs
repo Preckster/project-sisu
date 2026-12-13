@@ -27,12 +27,13 @@ use dpi::PhysicalSize;
 use euclid::Scale;
 use preck_blocker::hook::Hook;
 use servo::{
-    DeviceIntRect, DeviceIntSize, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker,
-    ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
-    PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo, ServoBuilder,
-    SoftwareRenderingContext, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
-    WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
+    DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, ImeEvent, InputEvent,
+    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, NavigationRequest, PermissionFeature, PermissionRequest,
+    PrefValue, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, StringRequest,
+    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
+    WheelMode,
 };
 use url::Url;
 
@@ -142,16 +143,31 @@ pub struct InputArea {
 /// `docs/design/ux/permission-prompts.md`). A request that is dropped without an answer is
 /// refused, and the page's document remembers that.
 pub struct PermissionAsk {
-    feature: Feature,
+    /// What the page asked for, or none for a read of the clipboard, which is not on the engine's
+    /// list.
+    feature: Option<Feature>,
     origin: String,
     is_frame: bool,
-    request: PermissionRequest,
+    reply: Reply,
+}
+
+/// How a request is answered: a permission of the engine's list, or a page's read of the
+/// clipboard (issue #334), which the engine hands over with the document that reads.
+enum Reply {
+    Permission(PermissionRequest),
+    Clipboard(WebView, StringRequest),
 }
 
 impl PermissionAsk {
-    /// What the page asked for, as the component names it.
-    pub fn feature(&self) -> Feature {
+    /// What the page asked for, as the component names it: none for the clipboard.
+    pub fn feature(&self) -> Option<Feature> {
         self.feature
+    }
+
+    /// What the component does with it: a question for a kind, or an answer without one.
+    pub fn route(&self) -> Route {
+        self.feature
+            .map_or(Route::Ask(Kind::Clipboard), Feature::route)
     }
 
     /// The origin of the document that asks, as the web writes it (scheme, host and port, or
@@ -165,22 +181,69 @@ impl PermissionAsk {
         self.is_frame
     }
 
-    /// The page is given what it asked for.
+    /// The page is given what it asked for: for the clipboard, its text.
     pub fn allow(self) {
-        self.request.allow();
+        match self.reply {
+            Reply::Permission(request) => request.allow(),
+            Reply::Clipboard(webview, request) => {
+                DefaultClipboardDelegate.get_text(webview, request);
+            },
+        }
     }
 
     /// The page is told that it was refused, and its document remembers it: a later request for
     /// the kind is refused by the engine, without the window being asked, until the window
-    /// takes the answer back ([`Engine::reset_permission`]).
+    /// takes the answer back ([`Engine::reset_permission`]). A read of the clipboard is
+    /// refused each time, and the page's document remembers nothing.
     pub fn deny(self) {
-        self.request.deny();
+        match self.reply {
+            Reply::Permission(request) => request.deny(),
+            Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+        }
     }
 
     /// The page is told that this request was refused, and nothing is remembered: the page may
     /// ask again (rules PG3 and PA7).
     pub fn not_now(self) {
-        self.request.not_now();
+        match self.reply {
+            Reply::Permission(request) => request.not_now(),
+            Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+        }
+    }
+}
+
+/// What a page's read of the clipboard is told when it is refused: the page's promise is
+/// rejected with `NotAllowedError`, and is given no text.
+const CLIPBOARD_REFUSED: &str = "The window did not allow the page to read the clipboard.";
+
+/// The clipboard, for a window that decides for pages (issue #334). The person's own paste is
+/// answered at once, from the system's clipboard; a page's read is put in the queue that the
+/// window takes (`Engine::take_permission_asks`) with the document that reads, and is answered
+/// when the window has decided. Writing and clearing are the system's.
+struct ClipboardGate(Rc<Shared>);
+
+impl ClipboardDelegate for ClipboardGate {
+    fn clear(&self, webview: WebView) {
+        DefaultClipboardDelegate.clear(webview);
+    }
+
+    fn get_text(&self, webview: WebView, request: StringRequest) {
+        match request.reader().clone() {
+            ClipboardReader::Person => DefaultClipboardDelegate.get_text(webview, request),
+            ClipboardReader::Page(source) => {
+                self.0.permissions.borrow_mut().push(PermissionAsk {
+                    feature: None,
+                    origin: source.origin,
+                    is_frame: source.is_frame,
+                    reply: Reply::Clipboard(webview, request),
+                });
+                self.0.changed();
+            },
+        }
+    }
+
+    fn set_text(&self, webview: WebView, new_contents: String) {
+        DefaultClipboardDelegate.set_text(webview, new_contents);
     }
 }
 
@@ -287,10 +350,10 @@ impl WebViewDelegate for Delegate {
         let feature = feature_of(request.feature());
         let source = request.source().clone();
         self.0.permissions.borrow_mut().push(PermissionAsk {
-            feature,
+            feature: Some(feature),
             origin: source.origin,
             is_frame: source.is_frame,
-            request,
+            reply: Reply::Permission(request),
         });
         self.0.changed();
     }
@@ -529,6 +592,8 @@ impl Engine {
             "dom_permissions_enabled",
             "dom_notification_enabled",
             "dom_geolocation_enabled",
+            // A page reads the clipboard only through the window (issue #334): `ClipboardGate`.
+            "dom_async_clipboard_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -539,6 +604,7 @@ impl Engine {
             .url(url)
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(Rc::new(Delegate(shared.clone(), blocker.clone())))
+            .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
             .build();
 
         Ok(Engine {
@@ -824,9 +890,13 @@ impl Held {
                 Outcome::NotThePage
             };
         }
-        let feature = ask.feature();
-        let outcome = permissions.request(feature);
-        let Route::Ask(kind) = feature.route() else {
+        let route = ask.route();
+        let outcome = match (ask.feature(), route) {
+            (Some(feature), _) => permissions.request(feature),
+            (None, Route::Ask(kind)) => permissions.request_kind(kind),
+            (None, _) => Outcome::NotOffered,
+        };
+        let Route::Ask(kind) = route else {
             if outcome.is_allowed() {
                 ask.allow();
             } else {
