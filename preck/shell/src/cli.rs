@@ -35,6 +35,15 @@ Options:
                        engine was asked for about:blank and nothing else, and reported nothing
                        else, all the way. Cannot be combined with an address, --check or
                        --welcome.
+  --check-tabs         Run the page test of the tabs: open three tabs on three pages, switch
+                       between them with the keys, close one, open it again, move one, and
+                       compare what the window shows with what each step should cause. It turns
+                       on \"the tabs from last time\" in the profile
+                       folder, which --profile must name, and writes its three pages there.
+                       Exit code 0 only if every step did what it should.
+  --check-tabs-again   The second half of that test, run after it with the same --profile: the
+                       window starts, and the three tabs must be there, in the order they were
+                       left. Cannot be combined with an address or another check.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
@@ -80,6 +89,10 @@ pub struct Options {
     pub welcome: bool,
     /// Run the check that opening the window's own pages causes no network request.
     pub check_start_pages: bool,
+    /// Run the page test of the tabs, or its second half, which is the start after it
+    /// (`check_tabs.rs`).
+    pub check_tabs: bool,
+    pub check_tabs_again: bool,
     pub screenshot: Option<PathBuf>,
     pub stats: bool,
     /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
@@ -103,6 +116,8 @@ impl Default for Options {
             check: false,
             welcome: false,
             check_start_pages: false,
+            check_tabs: false,
+            check_tabs_again: false,
             screenshot: None,
             stats: false,
             lists: None,
@@ -133,6 +148,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check" => options.check = true,
             "--welcome" => options.welcome = true,
             "--check-start-pages" => options.check_start_pages = true,
+            "--check-tabs" => options.check_tabs = true,
+            "--check-tabs-again" => options.check_tabs_again = true,
             "--stats" => options.stats = true,
             "--lists" => {
                 let path = args
@@ -192,6 +209,25 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
              --welcome out"
                 .to_string(),
         );
+    }
+    if options.check_tabs || options.check_tabs_again {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.licences ||
+            (options.check_tabs && options.check_tabs_again);
+        if others {
+            return Err("--check-tabs and --check-tabs-again open their own pages, and run alone: \
+                 leave the address, --check, --welcome, --check-start-pages and the other of the \
+                 two out"
+                .to_string());
+        }
+        if options.profile.is_none() {
+            return Err("--check-tabs and --check-tabs-again keep the tabs in a profile: give \
+                 --profile DIR"
+                .to_string());
+        }
     }
     if options.licences &&
         (options.address.is_some() ||
@@ -285,6 +321,32 @@ mod tests {
         assert!(!Options::default().welcome);
         assert!(parse_all(&["--welcome", "a.org"]).is_err());
         assert!(parse_all(&["--welcome", "--check"]).is_err());
+    }
+
+    #[test]
+    fn the_page_test_of_the_tabs_needs_a_profile_and_runs_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--check-tabs", "--profile", "folder"]) else {
+            panic!("--check-tabs with a profile is a run");
+        };
+        assert!(options.check_tabs && !options.check_tabs_again);
+        let Ok(Command::Run(again)) = parse_all(&["--check-tabs-again", "--profile", "folder"])
+        else {
+            panic!("--check-tabs-again with a profile is a run");
+        };
+        assert!(again.check_tabs_again && !again.check_tabs);
+        assert!(!Options::default().check_tabs && !Options::default().check_tabs_again);
+        assert!(parse_all(&["--check-tabs"]).is_err(), "no profile");
+        assert!(parse_all(&["--check-tabs-again"]).is_err(), "no profile");
+        for other in ["--check", "--welcome", "--check-start-pages", "--licences"] {
+            assert!(
+                parse_all(&["--check-tabs", "--profile", "folder", other]).is_err(),
+                "{other}"
+            );
+        }
+        assert!(parse_all(&["--check-tabs", "--profile", "folder", "a.org"]).is_err());
+        assert!(
+            parse_all(&["--check-tabs", "--check-tabs-again", "--profile", "folder"]).is_err()
+        );
     }
 
     #[test]

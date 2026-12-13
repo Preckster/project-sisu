@@ -327,11 +327,11 @@ pub enum LinePressed {
     Closed,
 }
 
-/// What the window keeps for the tab about this: what the engine told of the document, whether
-/// "Details" or "More" is open, what was closed and agreed to (in memory only, never written).
+/// What the window keeps for a tab about its document: what the engine told of it, whether
+/// "Details" or "More" is open (in memory only, never written). A tab that is not shown keeps its
+/// own ([`State::swap_page`]).
 #[derive(Debug, Default)]
-pub struct State {
-    memory: Memory,
+pub struct PageNotice {
     /// What the engine said of the document on screen, for the line (NM7, NM8). Cleared when the
     /// tab shows another document (NM5).
     events: Vec<Event>,
@@ -343,16 +343,15 @@ pub struct State {
     bare: Option<String>,
 }
 
-impl State {
-    /// The tab was sent to an address that the browser cannot open (NM8).
+impl PageNotice {
+    /// The tab was sent to an address that the browser cannot open (NM8): said to a tab that is
+    /// not shown too, so that its line is there when it is.
     pub fn sent_to(&mut self, address: String) {
         self.events.push(Event::SentTo(address));
     }
 
-    /// The tab shows another document (NM5): what the engine said of the last one is forgotten,
-    /// and nothing is open. `on_start_page` is for a tab that shows one of the window's own
-    /// pages, whose events (the address the window was started with, NM8) were not caused by a
-    /// document.
+    /// A new document started in the tab (NM5): what the engine said of the last one is
+    /// forgotten, and nothing is open. See [`State::document_started`].
     pub fn document_started(&mut self, on_start_page: bool) {
         self.open = false;
         self.copied = false;
@@ -360,15 +359,47 @@ impl State {
             self.events.clear();
         }
     }
+}
+
+/// What the window keeps about this: what was closed and agreed to (in memory only, never
+/// written), which is the window's, and what is known of the document of the tab that is shown.
+#[derive(Debug, Default)]
+pub struct State {
+    memory: Memory,
+    /// The tab that is shown.
+    page: PageNotice,
+}
+
+impl State {
+    /// The page of another tab is shown: what was kept for the tab that was shown is taken out
+    /// and returned, and what the other tab kept is put in its place. What was closed and agreed
+    /// to is the window's, and stays.
+    pub fn swap_page(&mut self, mut other: PageNotice) -> PageNotice {
+        std::mem::swap(&mut self.page, &mut other);
+        other
+    }
+
+    /// The tab was sent to an address that the browser cannot open (NM8).
+    pub fn sent_to(&mut self, address: String) {
+        self.page.sent_to(address);
+    }
+
+    /// The tab shows another document (NM5): what the engine said of the last one is forgotten,
+    /// and nothing is open. `on_start_page` is for a tab that shows one of the window's own
+    /// pages, whose events (the address the window was started with, NM8) were not caused by a
+    /// document.
+    pub fn document_started(&mut self, on_start_page: bool) {
+        self.page.document_started(on_start_page);
+    }
 
     /// Takes an address typed in the field, as parsed. Says whether it was typed with no
     /// scheme, for the page that asks, and loads `http:` straight away for a host that the
     /// person agreed to open without encryption in this kind of window (NH4). Returns the
     /// address to load.
     pub fn typed(&mut self, typed: &str, url: Url) -> Url {
-        self.events.clear();
+        self.page.events.clear();
         self.document_started(false);
-        self.bare = None;
+        self.page.bare = None;
         if !is_typed_bare(typed, &url) {
             return url;
         }
@@ -379,7 +410,7 @@ impl State {
         if self.memory.has_agreed(WINDOW, &host) {
             return without_encryption(&url);
         }
-        self.bare = Some(url.to_string());
+        self.page.bare = Some(url.to_string());
         url
     }
 
@@ -390,8 +421,8 @@ impl State {
         if page.url.as_deref() != Some(failure.address.as_str()) {
             return None;
         }
-        let typed_bare = self.bare.as_deref() == Some(failure.address.as_str());
-        Some(screen_for(failure, typed_bare, &self.memory, self.open))
+        let typed_bare = self.page.bare.as_deref() == Some(failure.address.as_str());
+        Some(screen_for(failure, typed_bare, &self.memory, self.page.open))
     }
 
     /// Presses the button with this number on `screen`, whose failed address is `address`.
@@ -403,7 +434,7 @@ impl State {
             Action::TryAgain => Pressed::TryAgain,
             Action::GoBack => Pressed::GoBack,
             Action::Details | Action::More => {
-                self.open = !self.open;
+                self.page.open = !self.page.open;
                 Pressed::Nothing
             },
             Action::OpenWithoutEncryption(host) => {
@@ -411,7 +442,7 @@ impl State {
                     return Pressed::Nothing;
                 };
                 self.memory.agree_without_encryption(WINDOW, host);
-                self.bare = None;
+                self.page.bare = None;
                 self.document_started(false);
                 Pressed::Load(without_encryption(&url))
             },
@@ -424,7 +455,7 @@ impl State {
     fn line(&self, host: &str) -> Option<line::Line> {
         line::line_shown(
             host,
-            &self.events,
+            &self.page.events,
             &line::copy_of(&line::LIST_COPY),
             &self.memory,
             WINDOW,
@@ -436,7 +467,7 @@ impl State {
         self.line(host).map(|line| Row {
             sentence: line.sentence,
             buttons: line.buttons,
-            copied: self.copied,
+            copied: self.page.copied,
         })
     }
 
@@ -448,14 +479,14 @@ impl State {
         match line.buttons.get(index) {
             Some(line::Button::Copy) => match line.copies {
                 Some(address) => {
-                    self.copied = true;
+                    self.page.copied = true;
                     LinePressed::Copy(address)
                 },
                 None => LinePressed::Nothing,
             },
             Some(line::Button::Close) => {
                 line::close_line(&mut self.memory, WINDOW, host, &line);
-                self.copied = false;
+                self.page.copied = false;
                 LinePressed::Closed
             },
             None => LinePressed::Nothing,
@@ -468,7 +499,7 @@ impl State {
             return false;
         };
         line::close_line(&mut self.memory, WINDOW, host, &line);
-        self.copied = false;
+        self.page.copied = false;
         true
     }
 }
@@ -809,10 +840,10 @@ mod tests {
         let mut state = State::default();
         let url = Url::parse("http://localhost:3000/").unwrap();
         assert_eq!(state.typed("localhost:3000", url.clone()), url);
-        assert!(state.bare.is_none());
+        assert!(state.page.bare.is_none());
         let https = Url::parse("https://printer/").unwrap();
         assert_eq!(state.typed("printer", https.clone()), https);
-        assert!(state.bare.is_none());
+        assert!(state.page.bare.is_none());
     }
 
     #[test]

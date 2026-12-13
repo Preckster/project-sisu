@@ -169,23 +169,22 @@ impl Loaded {
         }
     }
 
-    /// Remembers the address of the page on screen, for the setting `startup.open`. Only while
-    /// the setting asks for the tabs of last time: otherwise nothing of them is kept on disk, and
-    /// a file left from a time when it did is taken away. Nothing is touched where the file of the
-    /// settings could not be read.
-    pub fn remember_tab(&self, address: &str) {
+    /// Remembers the addresses of the tabs that show a page of the web, in the order of the row,
+    /// for the setting `startup.open` (rule TB11 of `docs/design/ux/tabs.md`). Only while the
+    /// setting asks for the tabs of last time: otherwise nothing of them is kept on disk, and a
+    /// file left from a time when it did is taken away, as it is when there is no tab to keep.
+    /// Nothing is touched where the file of the settings could not be read.
+    pub fn remember_tabs(&self, addresses: &[String]) {
         let Some(store) = &self.store else {
             return;
         };
         if self.unreadable.is_some() {
             return;
         }
-        if !opens_last_tabs(&self.profile, &context()) {
+        if !opens_last_tabs(&self.profile, &context()) || addresses.is_empty() {
             self.forget_tabs();
-        } else if address != "about:blank" &&
-            let Err(error) = store.write_last_tabs(&[address.to_owned()])
-        {
-            eprintln!("preck-shell: the tab could not be remembered: {error}");
+        } else if let Err(error) = store.write_last_tabs(addresses) {
+            eprintln!("preck-shell: the tabs could not be remembered: {error}");
         }
     }
 

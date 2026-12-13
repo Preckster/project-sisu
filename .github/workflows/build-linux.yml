@@ -170,6 +170,20 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
 
+      # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
+      # window, three tabs are opened on three pages with the keys that Firefox and Chrome share
+      # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
+      # one is closed (Ctrl+W) and opened again in its place (Ctrl+Shift+T), and one is moved
+      # (Ctrl+Shift+Page Down). The program is then started again on the same profile folder, with
+      # "the tabs from last time" on, and must find all three, in the order they were left. The
+      # pages are files, and nothing is fetched.
+      - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          profile="$RUNNER_TEMP/preck-tabs-profile"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
+
       # The second asks the kernel: `strace` records every network system call of the program and
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do
@@ -180,12 +194,15 @@ jobs:
       # The page of settings (issue #285, test ET2 of docs/design/ux/settings.md) is opened by its
       # address with a profile folder of its own, so that opening it, with its settings read from
       # the folder, must not need the network either.
+      # The page test of the tabs (issue #344) is run twice, the second time as the start after it,
+      # with its pages as files: three tabs opened, switched, closed, opened again and restored
+      # must not need the network either.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue report licences settings; do
+          for run in new-tab welcome continue report licences settings tabs tabs-again; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -193,6 +210,8 @@ jobs:
               report) args="about:report --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               settings) args="--profile $RUNNER_TEMP/preck-settings-profile about:settings --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
+              tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"
             # shellcheck disable=SC2086
@@ -364,6 +383,17 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test typing_page
+
+      # The page test of the tabs on the engine (issue #344, docs/checks.md): three tabs on three
+      # pages from a server on the loopback address, each a page of its own in the engine, switched,
+      # one closed and opened again in its place; what the site button counted belongs to the tab
+      # it was counted in; and the addresses of the tabs are written for the next start and read
+      # again. It needs no display.
+      - name: Three tabs on three pages (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test tabs_page
 
       # The tests of generated glue (issue #301, docs/checks.md): a build of `servo-script-bindings`
       # with the small set of WebIDL files (the feature `generator-tests`), and a harness that

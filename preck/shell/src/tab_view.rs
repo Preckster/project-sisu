@@ -1,0 +1,199 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! How the row of tabs is drawn, in Iced (`docs/design/ux/tabs.md`, rules TB1 to TB3).
+//!
+//! The row is one line under the system's title bar: the tabs side by side, each with its words
+//! and a button that closes it, and at the end of the row the button that opens a new tab. When
+//! the tabs do not fit, the tabs scroll and the button stays where it is. The sums (how wide a
+//! tab is, which is under the pointer) are in `tab_row.rs`; which tab is shown, which has the
+//! keyboard and what a press does are the window's (`app.rs`). Iced's buttons cannot take the
+//! keyboard (`docs/shell.md`), so the window keeps it itself and these functions only draw the
+//! ring round the control that has it.
+
+use iced::advanced::widget;
+use iced::font::Weight;
+use iced::widget::{
+    Space, button, center, column, container, mouse_area, row, scrollable, text, tooltip,
+};
+use iced::{Element, Fill, Font, Length, Point};
+
+use crate::commands::Command;
+use crate::look;
+use crate::paint::Paint;
+use crate::tab_row::Row;
+
+const BOLD: Font = Font {
+    weight: Weight::Bold,
+    ..Font::DEFAULT
+};
+
+/// The part of the row that scrolls.
+const SCROLL_ID: &str = "tabs";
+
+/// The id of the tab with this number, which the window's survey finds the place of.
+pub fn tab_id(index: usize) -> widget::Id {
+    widget::Id::from(format!("tab-{index}"))
+}
+
+/// The id of the part of the row that scrolls.
+pub fn scroll_id() -> widget::Id {
+    widget::Id::new(SCROLL_ID)
+}
+
+/// The id of the button that opens a new tab: the name of its command, as every button's is.
+pub fn new_tab_id() -> widget::Id {
+    widget::Id::new(Command::NewTab.name())
+}
+
+/// What the pointer on the row sends.
+pub struct Handlers<M> {
+    /// The pointer moved over the tabs: how far from their left edge.
+    pub moved: fn(Point) -> M,
+    /// The left button was pressed on a tab (not on its button).
+    pub pressed: M,
+    /// The middle button was let go over the tabs.
+    pub middle: M,
+    /// The button that closes the tab with this number was pressed.
+    pub close: fn(usize) -> M,
+    /// The tabs scrolled: how far.
+    pub scrolled: fn(f32) -> M,
+    /// The button that opens a new tab was pressed.
+    pub open: M,
+}
+
+/// What the row shows: the words of each tab, which is shown, and which has the keyboard.
+pub struct Tabs<'a> {
+    pub labels: &'a [String],
+    pub shown: usize,
+    /// The tab that has the keyboard, if one has.
+    pub keyboard: Option<usize>,
+    /// Whether the button that opens a tab has the keyboard.
+    pub button_keyboard: bool,
+}
+
+/// A ring round a control, drawn when it has the keyboard. The room for it is there all the time.
+fn ring<'a, M: 'a>(
+    paint: Paint,
+    control: impl Into<Element<'a, M>>,
+    focused: bool,
+) -> iced::widget::Container<'a, M> {
+    container(control)
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(paint.ring(focused))
+}
+
+/// One tab: a bar along its top when it is shown, its words, and the button that closes it.
+fn tab<'a, M: Clone + 'a>(
+    paint: Paint,
+    label: &str,
+    shown: bool,
+    keyboard: bool,
+    width: f32,
+    index: usize,
+    close: &fn(usize) -> M,
+) -> Element<'a, M> {
+    let close = button(center(text("\u{d7}").size(look::TEXT)))
+        .width(look::TARGET - 8.0)
+        .height(look::TARGET - 8.0)
+        .padding(0)
+        .style(paint.button())
+        .on_press(close(index));
+    let words = text(label.to_owned())
+        .size(look::SMALL_TEXT)
+        .font(if shown { BOLD } else { Font::DEFAULT })
+        .wrapping(text::Wrapping::None)
+        .width(Fill);
+    let face = container(
+        column![
+            container(Space::new())
+                .width(Fill)
+                .height(look::TAB_BAR)
+                .style(paint.tab_bar(shown)),
+            container(
+                row![words, close]
+                    .spacing(look::GAP)
+                    .align_y(iced::Center)
+                    .width(Fill)
+            )
+            .padding([0.0, look::GAP])
+            .center_y(Fill),
+        ]
+        .width(Fill)
+        .height(Fill),
+    )
+    .id(tab_id(index))
+    .width(width)
+    .height(look::TARGET)
+    .clip(true)
+    .style(paint.tab(shown));
+    ring(paint, face, keyboard).into()
+}
+
+/// The row of tabs, and at its end the button that opens one. `geometry` is how wide each tab is
+/// (`tab_row.rs`), from the room the window gives the tabs.
+pub fn tab_row<'a, M: Clone + 'a>(
+    paint: Paint,
+    tabs: &Tabs<'_>,
+    geometry: &Row,
+    handlers: &Handlers<M>,
+) -> Element<'a, M> {
+    let width = geometry.tab_width();
+    let list = row(tabs.labels.iter().enumerate().map(|(index, label)| {
+        tab(
+            paint,
+            label,
+            index == tabs.shown,
+            tabs.keyboard == Some(index),
+            width,
+            index,
+            &handlers.close,
+        )
+    }))
+    .spacing(0);
+    let moved = handlers.moved;
+    let scrolled = handlers.scrolled;
+    let strip = scrollable(list)
+        .id(scroll_id())
+        .direction(scrollable::Direction::Horizontal(
+            // No bar is drawn: the wheel and the keyboard move the row, and the tab that has the
+            // keyboard or is shown is brought into view (`app.rs`).
+            scrollable::Scrollbar::new()
+                .width(0.0)
+                .scroller_width(0.0)
+                .margin(0.0),
+        ))
+        .on_scroll(move |viewport| scrolled(viewport.absolute_offset().x))
+        .width(Fill);
+    let strip = mouse_area(strip)
+        .on_move(move |point| moved(point))
+        .on_press(handlers.pressed.clone())
+        .on_middle_release(handlers.middle.clone());
+    let open = ring(
+        paint,
+        container(tooltip(
+            button(center(text("+").size(look::TEXT)))
+                .width(look::TARGET)
+                .height(look::TARGET)
+                .padding(0)
+                .style(paint.button())
+                .on_press(handlers.open.clone()),
+            container(text(Command::NewTab.hint()).size(look::SMALL_TEXT))
+                .padding(look::GAP)
+                .style(paint.panel()),
+            tooltip::Position::Bottom,
+        ))
+        .id(new_tab_id()),
+        tabs.button_keyboard,
+    );
+    row![
+        container(strip).width(Length::Fill),
+        open
+    ]
+    .spacing(look::GAP)
+    .align_y(iced::Center)
+    .into()
+}

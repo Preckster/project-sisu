@@ -17,6 +17,7 @@
 
 use std::path::PathBuf;
 
+use crate::check_tabs::{self, TabFact};
 use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
 use crate::focus::Focus;
@@ -232,6 +233,7 @@ pub fn tour() -> Vec<TourStep> {
     };
     vec![
         tab(Focus::Tab(0), "tab"),
+        tab(Focus::Button(Command::NewTab), "new-tab"),
         tab(Focus::Button(Command::Back), "back"),
         tab(Focus::Button(Command::Forward), "forward"),
         tab(Focus::Button(Command::Reload), "reload"),
@@ -392,6 +394,12 @@ enum Stage {
     /// The screenshot was asked for.
     Shot,
     Done,
+    /// The page test of the tabs (`check_tabs.rs`): this step is next (`asked` is false) or was
+    /// asked and the window has not yet shown what it should.
+    Tabs {
+        step: usize,
+        asked: bool,
+    },
 }
 
 /// How many times the window must have been drawn, after the last step, before the screenshot
@@ -423,6 +431,15 @@ pub struct Script {
     tree: Option<PageFacts>,
     /// The report page, if the window shows it (`report_page.rs`), as it was last seen.
     report_page: Option<Screen>,
+    /// The addresses of the three pages of the page test of the tabs, and whether this is the run
+    /// after the first (`check_tabs.rs`).
+    tab_pages: Option<[String; 3]>,
+    tabs_again: bool,
+    /// What the window says of its tabs, which is shown, and the addresses written for the next
+    /// start, as it last saw them.
+    tabs: Vec<TabFact>,
+    active_tab: usize,
+    remembered: Vec<String>,
 }
 
 impl Script {
@@ -441,6 +458,11 @@ impl Script {
             tree_asked: false,
             tree: None,
             report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
         }
     }
 
@@ -459,6 +481,11 @@ impl Script {
             tree_asked: false,
             tree: None,
             report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
         }
     }
 
@@ -480,7 +507,57 @@ impl Script {
             tree_asked: false,
             tree: None,
             report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
         }
+    }
+
+    /// The page test of the tabs (`check_tabs.rs`), on the three pages at these addresses. `again`
+    /// is the run after the first one, at the start with the tabs of last time.
+    pub fn tabs(pages: [String; 3], again: bool, screenshot: Option<PathBuf>) -> Self {
+        Script {
+            stage: Stage::Tabs {
+                step: 0,
+                asked: false,
+            },
+            tab_pages: Some(pages),
+            tabs_again: again,
+            ..Script::screenshot_only_with(screenshot)
+        }
+    }
+
+    /// A script with nothing in it yet, for the others to start from.
+    fn screenshot_only_with(screenshot: Option<PathBuf>) -> Self {
+        Script {
+            stage: Stage::FirstLoad,
+            pages: None,
+            screenshot,
+            report: Vec::new(),
+            field: None,
+            requested: Vec::new(),
+            shown: None,
+            blank_only: false,
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
+            report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
+        }
+    }
+
+    /// Tells the script what the window says of its tabs, which is shown, and the addresses that
+    /// were written for the next start. Call it before [`Script::poll`].
+    pub fn see_tabs(&mut self, tabs: Vec<TabFact>, active: usize, remembered: Vec<String>) {
+        self.tabs = tabs;
+        self.active_tab = active;
+        self.remembered = remembered;
     }
 
     /// Tells the script what the window knows. Call it before every [`Script::poll`].
@@ -509,6 +586,14 @@ impl Script {
         &self.report
     }
 
+    /// What the window said of its tabs when the page test of the tabs last looked, for the
+    /// message of a step that never came true.
+    pub fn tabs_seen(&self) -> Option<String> {
+        self.tab_pages
+            .as_ref()
+            .map(|_| check_tabs::found(&self.tabs, self.active_tab, &self.remembered))
+    }
+
     /// The name of the step that is waiting, for a message when it never finishes.
     pub fn waiting_for(&self) -> &'static str {
         match self.stage {
@@ -535,6 +620,7 @@ impl Script {
             Stage::LinkPressed { .. } => "the page's link to lead to the other page",
             Stage::Settle { .. } => "the window to show the page",
             Stage::Shot => "the screenshot",
+            Stage::Tabs { .. } => "the tabs to show what the last step did to them",
             Stage::Done => "nothing",
         }
     }
@@ -1030,7 +1116,40 @@ impl Script {
                 }
             },
             Stage::Shot | Stage::Done => None,
+            Stage::Tabs { step, asked } => self.tabs_step(step, asked, redraws),
         }
+    }
+
+    /// One step of the page test of the tabs: it is asked, and then waits until the window shows
+    /// what it should ([`check_tabs::holds`]). After the last, the window settles for its
+    /// screenshot, as the other checks do.
+    fn tabs_step(&mut self, step: usize, asked: bool, redraws: u64) -> Option<Action> {
+        let pages = self.tab_pages.clone()?;
+        let plan = check_tabs::plan(&pages, self.tabs_again);
+        let Some(current) = plan.get(step) else {
+            return self.settle(redraws);
+        };
+        if !asked {
+            self.stage = Stage::Tabs { step, asked: true };
+            if let Some(action) = current.ask.clone() {
+                return Some(action);
+            }
+        }
+        if !check_tabs::holds(
+            current,
+            &pages,
+            &self.tabs,
+            self.active_tab,
+            &self.remembered,
+        ) {
+            return None;
+        }
+        self.report.push(current.said.to_owned());
+        self.stage = Stage::Tabs {
+            step: step + 1,
+            asked: false,
+        };
+        None
     }
 
     /// Why the run must fail, if the engine was asked for, or reports, anything but the blank

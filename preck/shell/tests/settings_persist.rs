@@ -219,7 +219,7 @@ fn the_address_of_the_page_is_written_to_disk_only_while_the_setting_asks_for_th
     let (mut loaded, mut page) = start(folder.path(), None, OpenAt::Menu);
 
     // The usual setting, "A new tab": a page was opened, and nothing of it is on disk.
-    loaded.remember_tab("https://example.org/two.html");
+    loaded.remember_tabs(&["https://example.org/two.html".to_owned()]);
     assert!(
         !file.exists(),
         "an address was written with nobody having asked for it"
@@ -228,7 +228,7 @@ fn the_address_of_the_page_is_written_to_disk_only_while_the_setting_asks_for_th
     // "The tabs of last time": the address is kept, and read back at the next start.
     page.choose("startup.open", "last_tabs");
     loaded.keep(&page.profile);
-    loaded.remember_tab("https://example.org/two.html");
+    loaded.remember_tabs(&["https://example.org/two.html".to_owned()]);
     assert_eq!(
         std::fs::read_to_string(&file).expect("the file").trim(),
         "https://example.org/two.html"
@@ -247,7 +247,7 @@ fn the_address_of_the_page_is_written_to_disk_only_while_the_setting_asks_for_th
         !file.exists(),
         "the file stayed after the setting was changed back"
     );
-    loaded.remember_tab("https://example.org/three.html");
+    loaded.remember_tabs(&["https://example.org/three.html".to_owned()]);
     assert!(!file.exists());
 }
 

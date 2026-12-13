@@ -392,6 +392,20 @@ jobs:
           target\debug\preck-shell.exe --check-start-pages --screenshot "$env:RUNNER_TEMP\preck-shell-start-pages.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-start-pages failed' }
 
+      # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): three
+      # tabs are opened on three pages with the keys that Firefox and Chrome share, switched,
+      # one is closed and opened again in its place, and one is moved; the program is then started
+      # again on the same profile folder, with "the tabs from last time" on, and must find all
+      # three, in the order they were left. The two pictures are kept with the others.
+      - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
+          target\debug\preck-shell.exe --check-tabs --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs failed' }
+          target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
+
       # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
@@ -601,6 +615,32 @@ jobs:
             'expect-value-has', 'The report, in full', 'Description: The outline in the settings is as thin as before.',
             'invoke', 'Copy the report', 'sleep', '1500',
             'expect', 'Text', 'Copied. Nothing was sent.',
+            'dump'
+          )
+
+          # The window started with "the tabs from last time" (issue #344, rule TB11 of
+          # docs/design/ux/tabs.md): the step above ran the page test of the tabs, which left a
+          # profile folder with three tabs. The row of tabs is a list, `Tab "Tabs"`, with a `TabItem`
+          # for each tab, named for its page, and after them the button that opens a tab; the tree
+          # is compared with the file. Each tab says its place in the list (1 of 3, 2 of 3, 3 of
+          # 3), the keyboard reaches a tab and the button (issue #117),
+          # and choosing another tab through UI Automation, as a screen reader's user does with
+          # the SelectionItem pattern, shows it: the window is then named for its page, which
+          # the second file compares. The addresses are files, so nothing is fetched.
+          $tabsProfile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
+          Read-Window 'tabs' @('--profile', $tabsProfile) @(
+            'expect', 'TabItem', 'Tab one',
+            'expect', 'TabItem', 'Tab three',
+            'expect', 'TabItem', 'Tab two',
+            'sleep', '3000',
+            'check-tree', 'preck\shell\uia-expected-tree-tabs.txt',
+            'expect-place', 'TabItem', 'Tab one', '1', '3',
+            'expect-place', 'TabItem', 'Tab three', '2', '3',
+            'expect-place', 'TabItem', 'Tab two', '3', '3',
+            'focus', 'Tab three', 'expect-focused', 'TabItem', 'Tab three',
+            'focus', 'Open a new tab', 'expect-focused', 'Button', 'Open a new tab',
+            'select', 'Tab two', 'sleep', '1500',
+            'check-tree', 'preck\shell\uia-expected-tree-tabs-chosen.txt',
             'dump'
           )
 
