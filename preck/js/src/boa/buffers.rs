@@ -249,8 +249,8 @@ pub(crate) fn accepts_array_buffer(object: &JsObject, _: &mut Context) -> bool {
 
 pub(crate) fn accepts_view(object: &JsObject, context: &mut Context) -> bool {
     let shape = shape(object);
-    matches!(shape, Shape::TypedArray(_) | Shape::DataView)
-        && !view_is_shared(object, shape, context)
+    matches!(shape, Shape::TypedArray(_) | Shape::DataView) &&
+        !view_is_shared(object, shape, context)
 }
 
 pub(crate) fn accepts_kind(kind: TypedArrayKind) -> fn(&JsObject, &mut Context) -> bool {

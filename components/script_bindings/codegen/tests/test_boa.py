@@ -419,7 +419,9 @@ class EntryPointTests(unittest.TestCase):
         self.assertIn('"union X: TryConvertToWindowProxy", "issue 22")', stubbed)
         # Since issue 19 a buffer source is `js::typedarray`'s: the conversion of it is the shared text, and so is
         # `to_jsval` of a union that has one.
-        self.assertIn("unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext) { typedarray::HeapArrayBuffer::from(1); }", stubbed)
+        self.assertIn(
+            "unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext) { typedarray::HeapArrayBuffer::from(1); }", stubbed
+        )
         self.assertIn("fn to_jsval(&self) { done(); }", stubbed)
         self.assertIn("unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }", stubbed)
         # A name that is not on the list of the issues leaves the label of the kind.
@@ -455,7 +457,9 @@ class EntryPointTests(unittest.TestCase):
         # A result is a rooted box of the heap type.
         self.assertIn("let result: RootedTraceableBox<HeapArrayBuffer> = this.Take(cx, arg0);", boa)
         spidermonkey = generate_small_set("spidermonkey")["Bindings/TestBuffersBinding.rs"]
-        self.assertIn("typedarray::ArrayBuffer::from(HandleValue::from_raw(args.get(0)).get().to_object())", spidermonkey)
+        self.assertIn(
+            "typedarray::ArrayBuffer::from(HandleValue::from_raw(args.get(0)).get().to_object())", spidermonkey
+        )
 
     def test_a_union_with_a_buffer_source_has_its_conversions(self) -> None:
         unions = generate_small_set("boa")["GenericUnionTypes.rs"]

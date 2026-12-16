@@ -11,7 +11,6 @@
 
 use std::ffi::{CStr, c_char, c_void};
 
-pub use super::context::RawJSContext as JSContext;
 // The functions on array buffers and views that take no context (milestone 3, issue 19).
 pub use super::buffers::jsapi::{
     GetArrayBufferByteLength, IsArrayBufferObject, IsDetachedArrayBufferObject,
@@ -19,6 +18,7 @@ pub use super::buffers::jsapi::{
     JS_GetTypedArrayLength, JS_GetTypedArraySharedness, JS_IsArrayBufferViewObject,
     JS_IsTypedArrayObject,
 };
+pub use super::context::RawJSContext as JSContext;
 pub use super::gc::Heap;
 pub use super::jsval::Value;
 

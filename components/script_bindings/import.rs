@@ -165,6 +165,11 @@ pub(crate) mod base {
         CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle, MutableHandleObject,
         MutableHandleValue,
     };
+    pub(crate) use js::typedarray;
+    pub(crate) use js::typedarray::{
+        HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
+        HeapUint8ClampedArray,
+    };
 
     // The buffer sources are `js::typedarray`'s, as on SpiderMonkey (issue 19).
     pub(crate) use crate::callback::{
@@ -186,11 +191,6 @@ pub(crate) mod base {
     pub(crate) use crate::str::{ByteString, DOMString, USVString};
     pub(crate) use crate::trace::RootedTraceableBox;
     pub(crate) use crate::utils::{get_dictionary_property, set_dictionary_property};
-    pub(crate) use js::typedarray;
-    pub(crate) use js::typedarray::{
-        HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
-        HeapUint8ClampedArray,
-    };
 }
 
 #[cfg(not(feature = "spidermonkey"))]
