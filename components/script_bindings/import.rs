@@ -224,6 +224,7 @@ pub(crate) mod module {
     };
     pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
     pub(crate) use crate::utils::{
-        generic_constructor, generic_getter, generic_method, generic_setter,
+        generic_constructor, generic_getter, generic_method, generic_promise_getter,
+        generic_promise_method, generic_setter,
     };
 }

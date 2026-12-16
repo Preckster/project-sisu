@@ -82,6 +82,10 @@ mod constructors;
 // Dictionaries (issue 14): the generated dictionaries of the set, and an interface written by hand that takes them.
 #[cfg(not(feature = "spidermonkey"))]
 mod dictionaries;
+// Promises (issue 18): an interface written by hand in the generated text, with a promise type of the test build
+// and the runtime's job executor and rejection hook (`js::jobs`).
+#[cfg(not(feature = "spidermonkey"))]
+mod promises;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.

@@ -27,7 +27,7 @@ use js::jsapi::{
     AtomToLinearString, CallArgs, GetLinearStringCharAt, GetLinearStringLength,
     GetNonCCWObjectGlobal, JSAtom, JSJitInfo, StringIsArrayIndex, jsid,
 };
-// not yet ported: issue 18
+// SpiderMonkey's: what its `exception_to_promise` uses (below); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{ExceptionStackBehavior, MutableHandleValue as RawMutableHandleValue};
 // SpiderMonkey's: the lazy hooks of a global (see `enumerate_global`).
@@ -58,7 +58,7 @@ use js::rust::wrappers2::JS_FreezeObject;
 use js::rust::wrappers2::{
     AppendToIdVector, CallJitGetterOp, CallJitMethodOp, CallJitSetterOp, JS_AtomizeStringN,
 };
-// not yet ported: issue 18
+// SpiderMonkey's: what its `exception_to_promise` uses (below); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{CallOriginalPromiseReject, JS_GetPendingException};
 use js::rust::wrappers2::{
@@ -86,7 +86,7 @@ use crate::js::JS_DefineProperty;
 // not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_GetPrototype;
-// not yet ported: issue 18
+// SpiderMonkey's: what its `exception_to_promise` uses (below); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_SetPendingException;
 use crate::js::{JS_GetProperty, JS_IsExceptionPending, PropertyFlags};
@@ -762,7 +762,9 @@ pub(crate) unsafe extern "C" fn generic_setter<D: DomTypes, Policy: CallPolicy>(
     }
 }
 
-// not yet ported: issue 18
+// Static members are issue 13's: this reads the `JSJitInfo`, and Boa's static entry points will turn an exception
+// into a rejection with `exception_to_promise` of `boa/utils.rs`.
+// not yet ported: issue 13
 #[cfg(feature = "spidermonkey")]
 /// <https://searchfox.org/mozilla-central/rev/7279a1df13a819be254fd4649e07c4ff93e4bd45/dom/bindings/BindingUtils.cpp#3300>
 /// # Safety
@@ -793,7 +795,7 @@ pub(crate) unsafe extern "C" fn generic_static_promise_method(
     }
 }
 
-// not yet ported: issue 18
+// SpiderMonkey's, with a raw handle (what its generated `…_promise_wrapper` passes); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 /// Coverts exception to promise rejection
 ///
