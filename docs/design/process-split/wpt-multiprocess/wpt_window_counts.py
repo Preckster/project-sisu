@@ -28,7 +28,7 @@ import sys
 COMBINATIONS = (("a", "single"), ("b", "single"), ("a", "multi"), ("b", "multi"))
 
 
-def read_pass(path, ids):
+def read_pass(path: str, ids: set[str]) -> tuple[dict[str, str], int, int, int]:
     """Returns (statuses of the test ids, \"Browser not responding\" lines for a test of the ids, the same
     for other tests of the run, CRASH results of other tests of the run).
 
@@ -59,12 +59,12 @@ def read_pass(path, ids):
     return statuses, here, other, other_crashes
 
 
-def fisher_two_sided(a, b, c, d):
+def fisher_two_sided(a: int, b: int, c: int, d: int) -> float:
     """Two-sided Fisher exact test on [[a, b], [c, d]]."""
     n = a + b + c + d
     row1, col1 = a + b, a + c
 
-    def prob(x):
+    def prob(x: int) -> float:
         return math.comb(col1, x) * math.comb(n - col1, row1 - x) / math.comb(n, row1)
 
     observed = prob(a)
@@ -72,7 +72,7 @@ def fisher_two_sided(a, b, c, d):
     return min(1.0, sum(prob(x) for x in range(low, high + 1) if prob(x) <= observed * (1 + 1e-9)))
 
 
-def main(ids_path, log_dir):
+def main(ids_path: str, log_dir: str) -> None:
     with open(ids_path, encoding="utf-8") as ids_file:
         ids = {line.strip() for line in ids_file if line.strip()}
     results = {}
@@ -84,7 +84,9 @@ def main(ids_path, log_dir):
                 passes[int(found.group(1))] = read_pass(os.path.join(log_dir, name), ids)
         results[(variant, mode)] = passes
 
-    print("| Build | Mode | Passes | Test results | CRASH | \"Browser not responding\" | Crashes per pass | Passes with a crash | Other non-pass results |")
+    print(
+        '| Build | Mode | Passes | Test results | CRASH | "Browser not responding" | Crashes per pass | Passes with a crash | Other non-pass results |'
+    )
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     summary = {}
     for (variant, mode), passes in results.items():
@@ -104,7 +106,9 @@ def main(ids_path, log_dir):
                     other[status] += 1
         label = "without #107" if variant == "a" else "with #107"
         mode_label = "one process" if mode == "single" else "several processes"
-        print(f"| {label} | {mode_label} | {len(passes)} | {results_count} | {crashes} | {not_responding} | {crashes / max(len(passes), 1):.2f} | {crash_passes} | {dict(sorted(other.items()))} |")
+        print(
+            f"| {label} | {mode_label} | {len(passes)} | {results_count} | {crashes} | {not_responding} | {crashes / max(len(passes), 1):.2f} | {crash_passes} | {dict(sorted(other.items()))} |"
+        )
         summary[(variant, mode)] = (len(passes), results_count, crashes, crash_passes, crashed_tests)
 
     print()
@@ -113,14 +117,20 @@ def main(ids_path, log_dir):
             print(f"{variant} {mode}: {test}: {len(numbers)} passes ({','.join(map(str, numbers))})")
 
     print()
-    for first, second in ((("a", "single"), ("b", "single")), (("a", "multi"), ("b", "multi")),
-                          (("a", "single"), ("a", "multi")), (("b", "single"), ("b", "multi"))):
+    for first, second in (
+        (("a", "single"), ("b", "single")),
+        (("a", "multi"), ("b", "multi")),
+        (("a", "single"), ("a", "multi")),
+        (("b", "single"), ("b", "multi")),
+    ):
         passes1, count1, crashes1, crash_passes1, _ = summary[first]
         passes2, count2, crashes2, crash_passes2, _ = summary[second]
         by_passes = fisher_two_sided(crash_passes1, passes1 - crash_passes1, crash_passes2, passes2 - crash_passes2)
         by_results = fisher_two_sided(crashes1, count1 - crashes1, crashes2, count2 - crashes2)
-        print(f"{first} against {second}: passes with a crash {crash_passes1}/{passes1} against {crash_passes2}/{passes2} "
-              f"(p = {by_passes:.3f}); crashed results {crashes1}/{count1} against {crashes2}/{count2} (p = {by_results:.3f})")
+        print(
+            f"{first} against {second}: passes with a crash {crash_passes1}/{passes1} against {crash_passes2}/{passes2} "
+            f"(p = {by_passes:.3f}); crashed results {crashes1}/{count1} against {crashes2}/{count2} (p = {by_results:.3f})"
+        )
 
 
 if __name__ == "__main__":
