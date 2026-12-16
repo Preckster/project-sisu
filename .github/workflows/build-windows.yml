@@ -406,6 +406,28 @@ jobs:
           target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
 
+      # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
+      # server of the program's own on the loopback address sends a file slowly; the window takes
+      # it into the folder it was given, the button appears, Enter on the button opens the panel
+      # (a picture), Escape closes it, Ctrl+J opens the page (a picture), Tab reaches "Clear the
+      # list", and Back leaves the page. The file must have the bytes the server sent.
+      - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP 'preck-downloads-profile'
+          $files = Join-Path $env:RUNNER_TEMP 'preck-downloads-files'
+          target\debug\preck-shell.exe --check-downloads --profile $profile --downloads-folder $files --screenshot "$env:RUNNER_TEMP\preck-shell-check-downloads.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-downloads failed' }
+
+      - name: Keep the pictures of the page test of downloads (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-downloads-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check-downloads*.png
+          retention-days: 14
+          if-no-files-found: warn
+
       # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
@@ -658,6 +680,58 @@ jobs:
             'check-tree', 'preck\shell\uia-expected-tree-tabs-chosen.txt',
             'dump'
           )
+
+          # The downloads button, its panel and the page of downloads (issue #348, rules DL5 to
+          # DL8 of docs/design/ux/downloads.md): the window is given the address of a small file
+          # (`tests/pages/download-sample.bin`) from a server on the loopback address, which it
+          # takes as a download into a folder of its own. The button `Downloads` is then after the
+          # address field; it is given the keyboard and opened through UI Automation, as a screen
+          # reader's user does, and its panel is a window of the same name with a list that has
+          # a row for the file and three buttons, each named for what it does and to which file.
+          # "Show all downloads" opens the page, which is compared with the file; "Clear the list"
+          # is pressed through UI Automation and the row is gone. After the window has ended, the
+          # file in the folder must carry the mark of the internet, the stream `Zone.Identifier`
+          # with `ZoneId=3` and the address of the file (rule DL12).
+          $downloadsFiles = Join-Path $env:RUNNER_TEMP 'uia-downloads-files'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsFiles
+          $downloadsProfile = Join-Path $env:RUNNER_TEMP 'uia-downloads-profile'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsProfile
+          $pages = Join-Path $PWD 'preck\shell\tests\pages'
+          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8732', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            Read-Window 'downloads' @('--profile', $downloadsProfile, '--downloads-folder', $downloadsFiles, 'http://127.0.0.1:8732/download-sample.bin') @(
+              'expect', 'Button', 'Downloads',
+              'sleep', '3000',
+              'focus', 'Downloads', 'expect-focused', 'Button', 'Downloads',
+              'expand', 'Downloads', 'sleep', '1500',
+              'expect', 'Window', 'Downloads',
+              'expect', 'List', 'Downloads',
+              'expect', 'ListItem', 'download-sample.bin',
+              'expect', 'Button', 'Open: download-sample.bin',
+              'expect', 'Button', 'Show in folder: download-sample.bin',
+              'expect', 'Button', 'Remove from the list: download-sample.bin',
+              'expect', 'Button', 'Show all downloads',
+              'expect', 'Button', 'Clear the list',
+              'invoke', 'Show all downloads', 'sleep', '1500',
+              'expect', 'Document', 'Downloads',
+              'check-tree', 'preck\shell\uia-expected-tree-downloads.txt',
+              'invoke', 'Clear the list', 'sleep', '1500',
+              'expect', 'Text', 'Nothing has been downloaded.',
+              'dump'
+            )
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+          $sample = Join-Path $downloadsFiles 'download-sample.bin'
+          if (-not (Test-Path -LiteralPath $sample)) { throw "the downloaded file is not in $downloadsFiles" }
+          if ((Get-Item -LiteralPath $sample).Length -ne 56) { throw 'the downloaded file is not the 56 bytes that the server sent' }
+          if (Test-Path -LiteralPath "$sample.part") { throw 'a .part file was left beside the downloaded file' }
+          $zone = Get-Content -LiteralPath $sample -Stream Zone.Identifier -Raw
+          "Zone.Identifier of the downloaded file:"
+          $zone
+          if ($zone -notmatch 'ZoneId=3') { throw 'the downloaded file has no ZoneId=3 in its Zone.Identifier stream' }
+          if ($zone -notmatch 'HostUrl=http://127\.0\.0\.1:8732/download-sample\.bin') { throw 'the Zone.Identifier stream does not name the address of the file' }
 
           # The census page (docs/design/accessibility-page-content/census/page.html, issue #121):
           # one of each kind of content, among them headings and links, a password field that

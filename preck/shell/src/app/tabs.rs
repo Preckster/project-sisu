@@ -84,6 +84,7 @@ impl App {
             Content::Report => Focus::Stop(0),
             Content::Start(_) if self.page_stops().is_empty() => Focus::Page,
             Content::Start(_) => Focus::Stop(0),
+            Content::Downloads => Focus::Page,
             Content::Web | Content::Settings | Content::Bookmarks => Focus::Page,
         }
     }
@@ -255,7 +256,7 @@ impl App {
                 let moved = self.move_to_place(closed.place);
                 Task::batch([shown, moved, self.open_bookmarks(BookmarkOpenAt::Top)])
             },
-            Content::Start(_) | Content::Report => Task::none(),
+            Content::Start(_) | Content::Report | Content::Downloads => Task::none(),
         }
     }
 
