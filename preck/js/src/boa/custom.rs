@@ -21,12 +21,13 @@
 //!
 //! This file does not name Boa's collector.
 
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 
 use super::context::RawJSContext;
 use super::gc::{Keep, RootKind};
 use super::jsapi::JSObject;
 use super::jsval::JSVal;
+use super::typedarray::{TypedArray, TypedArrayElement};
 
 /// A Rust value that a [`CustomAutoRooter`] can root: one that can say what it points at.
 ///
@@ -106,6 +107,16 @@ impl<'a, T: 'a> Deref for CustomAutoRooterGuard<'a, T> {
 
     fn deref(&self) -> &T {
         &self.rooter.data
+    }
+}
+
+/// A typed array is a pointer to an object, and nothing that a `&mut` can reach changes the pointer (it has
+/// `update`, which writes bytes), so the guard of one can be written through, as `mozjs`'s can.
+impl<'a, E: TypedArrayElement + 'a> DerefMut
+    for CustomAutoRooterGuard<'a, TypedArray<E, *mut JSObject>>
+{
+    fn deref_mut(&mut self) -> &mut TypedArray<E, *mut JSObject> {
+        &mut self.rooter.data
     }
 }
 

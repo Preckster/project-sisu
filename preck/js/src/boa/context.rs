@@ -88,6 +88,9 @@ thread_local! {
     /// How many calls of [`in_native_function`] are running on this thread, one inside the
     /// other. `const` and without a destructor, so it can be read at any time.
     static NATIVE_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// The context that the innermost native function that [`in_native_function`] runs is using,
+    /// for [`with_thread_context`]. `None` outside one.
+    static CURRENT: Cell<Option<NonNull<RawJSContext>>> = const { Cell::new(None) };
 }
 
 /// A wrapper for the pointer to the context of a [`Runtime`](super::rust::Runtime). Every
@@ -238,13 +241,14 @@ impl JSContext {
     }
 }
 
-/// Puts the thread's count of running native functions back to what it was before the call that
-/// this guards, also when the closure panics.
-struct NativeDepth(u32);
+/// Puts the thread's count of running native functions, and the context of the innermost, back to what
+/// they were before the call that this guards, also when the closure panics.
+struct NativeDepth(u32, Option<NonNull<RawJSContext>>);
 
 impl Drop for NativeDepth {
     fn drop(&mut self) {
         NATIVE_DEPTH.set(self.0);
+        CURRENT.set(self.1);
     }
 }
 
@@ -294,7 +298,7 @@ pub fn in_native_function<R>(
         .checked_add(1)
         .expect("fewer than 2^32 native functions run inside each other");
     NATIVE_DEPTH.set(depth);
-    let _restore = NativeDepth(below);
+    let _restore = NativeDepth(below, CURRENT.get());
     // The pointer is derived from `context`, the native function's own reborrow of the context,
     // and `RawJSContext` is `#[repr(transparent)]` over `Context`, so it reaches what `context`
     // reaches and nothing else. `context` is not used again here; `cx` lives in this frame and
@@ -304,6 +308,7 @@ pub fn in_native_function<R>(
         depth,
         no_gc: NoGC(()),
     };
+    CURRENT.set(Some(cx.ptr));
     let before = cx.take_pending();
     let value = body(&mut cx);
     let thrown = cx.take_pending();
@@ -314,6 +319,27 @@ pub fn in_native_function<R>(
         Some(error) => Err(error),
         None => Ok(value),
     }
+}
+
+/// Runs `body` with Boa's context of this thread, for the few things that need it where SpiderMonkey's
+/// interface gives no `JSContext`: reading the bytes of a typed array (`js::typedarray`) asks the array for
+/// its buffer, which the fork of Boa gives only through `&mut Context`. `None` if the thread has no context
+/// that this crate knows: no runtime and no native function running.
+///
+/// The context is the innermost native function's (what [`in_native_function`] was given), or else the
+/// runtime's. `body` is for a call that cannot run script, and must not make a `JSContext`.
+///
+/// # Safety
+/// The caller holds a `&NoGC` (or has no `JSContext` in use). A `&mut JSContext` for this context is then
+/// not in use: every use of one needs the `&mut`, which the `&NoGC` borrowed from it forbids, and a second
+/// `JSContext` for the thread is refused while a native function runs (see the module's documentation).
+/// So no other reference to the context is used while `body` runs, which is what the `&mut Context` says.
+pub(crate) unsafe fn with_thread_context<R>(body: impl FnOnce(&mut Context) -> R) -> Option<R> {
+    let pointer = CURRENT.get().or_else(super::rust::Runtime::get)?;
+    // SAFETY: `pointer` is the context of a native function that is running, or of this thread's runtime,
+    // and is alive for as long as either; `RawJSContext` is `repr(transparent)` over `Context`. The rest is
+    // for the caller, as above.
+    Some(body(unsafe { &mut (*pointer.as_ptr()).ctx }))
 }
 
 /// How many calls of [`in_native_function`] are running on this thread, one inside the other.

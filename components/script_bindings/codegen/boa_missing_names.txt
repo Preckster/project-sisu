@@ -18,12 +18,6 @@ GetProxyReservedSlot  # js: js::glue::GetProxyReservedSlot, not on Boa
 GetRealmFunctionPrototype  # js: js::rust::wrappers2::GetRealmFunctionPrototype, not on Boa
 GetWellKnownSymbol  # js: js::rust::wrappers2::GetWellKnownSymbol, not on Boa
 HandleValueArray  # js: js::jsapi::HandleValueArray, not on Boa
-HeapArrayBuffer  # js: js::typedarray::HeapArrayBuffer, not on Boa
-HeapArrayBufferView  # js: js::typedarray::HeapArrayBufferView, not on Boa
-HeapFloat32Array  # js: js::typedarray::HeapFloat32Array, not on Boa
-HeapFloat64Array  # js: js::typedarray::HeapFloat64Array, not on Boa
-HeapUint8Array  # js: js::typedarray::HeapUint8Array, not on Boa
-HeapUint8ClampedArray  # js: js::typedarray::HeapUint8ClampedArray, not on Boa
 IsCallable  # js: js::jsapi::IsCallable, not on Boa
 JSCLASS_DOM_GLOBAL  # crate::utils::JSCLASS_DOM_GLOBAL: crate file utils.rs names what is not on Boa
 JSCLASS_GLOBAL_SLOT_COUNT  # js: js::JSCLASS_GLOBAL_SLOT_COUNT, not on Boa
@@ -115,6 +109,5 @@ resolve_global  # crate::utils::resolve_global: crate file utils.rs names what i
 resolve_window  # crate::utils::resolve_window: crate file utils.rs names what is not on Boa
 set_property_descriptor  # crate::proxyhandler::set_property_descriptor: crate file proxyhandler.rs names what is not on Boa
 trace_global  # crate::utils::trace_global: crate file utils.rs names what is not on Boa
-typedarray  # js: js::typedarray, not on Boa
 windowproxy_from_handlevalue  # crate::conversions::windowproxy_from_handlevalue: crate file conversions.rs names what is not on Boa
 wrap_call_this_value  # crate::callback::wrap_call_this_value: crate file callback.rs names what is not on Boa

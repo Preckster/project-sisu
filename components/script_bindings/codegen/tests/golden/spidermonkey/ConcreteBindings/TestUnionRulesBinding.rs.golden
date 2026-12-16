@@ -23,6 +23,8 @@ pub(crate) type TestSequenceOfUnions = crate::dom::bindings::codegen::GenericBin
 
 pub(crate) type TestRecordOfUnionsOrBoolean = crate::dom::bindings::codegen::GenericBindings::TestUnionRulesBinding::TestRecordOfUnionsOrBoolean;
 
+pub(crate) type TestBufferOrString = crate::dom::bindings::codegen::GenericBindings::TestUnionRulesBinding::TestBufferOrString;
+
 pub(crate) type TestUnionOptions = crate::dom::bindings::codegen::GenericBindings::TestUnionRulesBinding::TestUnionOptions;
 
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestUnionRulesBinding as GenericBindings;

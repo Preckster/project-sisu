@@ -25,12 +25,6 @@ extern crate log;
 extern crate malloc_size_of_derive;
 
 pub mod assert;
-// not yet ported: issue 19
-#[cfg(feature = "spidermonkey")]
-pub mod buffer_source;
-// The names of the buffer sources, with nothing behind them, so that what mentions them compiles (issue 19).
-#[cfg(not(feature = "spidermonkey"))]
-#[path = "boa/buffer_source.rs"]
 pub mod buffer_source;
 pub mod callback;
 #[cfg(feature = "spidermonkey")]

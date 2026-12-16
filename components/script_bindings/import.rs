@@ -166,12 +166,7 @@ pub(crate) mod base {
         MutableHandleValue,
     };
 
-    // The names of the buffer sources, with nothing behind them until issue 19.
-    pub(crate) use crate::buffer_source::typedarray;
-    pub(crate) use crate::buffer_source::typedarray::{
-        HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
-        HeapUint8ClampedArray,
-    };
+    // The buffer sources are `js::typedarray`'s, as on SpiderMonkey (issue 19).
     pub(crate) use crate::callback::{
         CallbackContainer, CallbackFunction, CallbackInterface, CallbackObject, ExceptionHandling,
         HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback,
@@ -191,6 +186,11 @@ pub(crate) mod base {
     pub(crate) use crate::str::{ByteString, DOMString, USVString};
     pub(crate) use crate::trace::RootedTraceableBox;
     pub(crate) use crate::utils::{get_dictionary_property, set_dictionary_property};
+    pub(crate) use js::typedarray;
+    pub(crate) use js::typedarray::{
+        HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
+        HeapUint8ClampedArray,
+    };
 }
 
 #[cfg(not(feature = "spidermonkey"))]

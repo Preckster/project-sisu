@@ -31,7 +31,6 @@ mod harness;
 // of them, the memory files and what `#[dom_struct]` writes):
 //
 // - issue 9 (done): the concrete `Wrap` of each interface (`X_Binding::Wrap`) is written now;
-// - issue 19: `js::typedarray`, which the test methods of buffer sources use;
 // - issue 21: `DomObjectIteratorWrap::ITER_WRAP`, which `Headers`, `TestMaplike` and `TestSetOfNames` use.
 //
 // So the issue that removes this marker is issue 21, the last of them (the rule of the markers of issue 5: a
@@ -82,6 +81,10 @@ mod constructors;
 // Dictionaries (issue 14): the generated dictionaries of the set, and an interface written by hand that takes them.
 #[cfg(not(feature = "spidermonkey"))]
 mod dictionaries;
+// Buffer sources (issue 19): an interface written by hand in the generated text, over `js::typedarray`, with the
+// detaching and resizing of buffers.
+#[cfg(not(feature = "spidermonkey"))]
+mod buffers;
 // Promises (issue 18): an interface written by hand in the generated text, with a promise type of the test build
 // and the runtime's job executor and rejection hook (`js::jobs`).
 #[cfg(not(feature = "spidermonkey"))]

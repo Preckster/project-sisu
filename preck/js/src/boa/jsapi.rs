@@ -12,8 +12,37 @@
 use std::ffi::{CStr, c_char, c_void};
 
 pub use super::context::RawJSContext as JSContext;
+// The functions on array buffers and views that take no context (milestone 3, issue 19).
+pub use super::buffers::jsapi::{
+    GetArrayBufferByteLength, IsArrayBufferObject, IsDetachedArrayBufferObject,
+    JS_GetArrayBufferViewByteLength, JS_GetArrayBufferViewByteOffset, JS_GetArrayBufferViewType,
+    JS_GetTypedArrayLength, JS_GetTypedArraySharedness, JS_IsArrayBufferViewObject,
+    JS_IsTypedArrayObject,
+};
 pub use super::gc::Heap;
 pub use super::jsval::Value;
+
+/// The kind of element of a typed array: `js::Scalar::Type` of SpiderMonkey, with its numbers. `Int64` and
+/// `Simd128` are not kinds that script can make; they are there for the `match` of code that names them.
+#[repr(i32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum Type {
+    Int8 = 0,
+    Uint8 = 1,
+    Int16 = 2,
+    Uint16 = 3,
+    Int32 = 4,
+    Uint32 = 5,
+    Float32 = 6,
+    Float64 = 7,
+    Uint8Clamped = 8,
+    BigInt64 = 9,
+    BigUint64 = 10,
+    Float16 = 11,
+    MaxTypedArrayViewType = 12,
+    Int64 = 13,
+    Simd128 = 14,
+}
 
 /// An object. Only ever used behind a pointer; see `object.rs` for what the pointer is.
 #[repr(C)]

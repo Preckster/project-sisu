@@ -530,6 +530,9 @@ pub mod wrappers2 {
     use super::super::roots;
     use super::super::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
 
+    // The functions on array buffers and views that take the context (milestone 3, issue 19).
+    pub use super::super::buffers::wrappers2::*;
+
     fn property_key(name: *const c_char) -> JsString {
         // SAFETY: the caller of the public functions promises a valid C string.
         let name = unsafe { CStr::from_ptr(name) };
