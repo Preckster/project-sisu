@@ -82,17 +82,26 @@ fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
     let filled = fraction.map_or(0, |fraction| {
         (fraction * 100.0).round().clamp(0.0, 100.0) as u16
     });
-    row![
-        container(Space::new())
-            .width(Length::FillPortion(filled))
-            .height(LINE_HEIGHT)
-            .style(paint.loading()),
-        Space::new()
-            .width(Length::FillPortion(100 - filled.min(100)))
-            .height(LINE_HEIGHT),
-    ]
-    .width(Fill)
-    .into()
+    // A portion of nothing is drawn as a whole line by Iced, so the two ends are left out.
+    let mut parts: Vec<Element<'a, M>> = Vec::new();
+    if filled > 0 {
+        parts.push(
+            container(Space::new())
+                .width(Length::FillPortion(filled))
+                .height(LINE_HEIGHT)
+                .style(paint.loading())
+                .into(),
+        );
+    }
+    if filled < 100 {
+        parts.push(
+            Space::new()
+                .width(Length::FillPortion(100 - filled))
+                .height(LINE_HEIGHT)
+                .into(),
+        );
+    }
+    row(parts).width(Fill).into()
 }
 
 /// The downloads button, after the address field: its words and, under them, the line.
