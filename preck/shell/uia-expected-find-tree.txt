@@ -11,23 +11,30 @@
 # ("2 of 3"), and the buttons "Previous match", "Next match" and "Close find bar"; the zoom
 # indicator is a button named "Zoom 150%" inside the address field, before the star.
 #
+# The step of the Windows job (`Read-Window 'find'` in .github/workflows/build-windows.yml)
+# compares this file with the running preck-shell.exe, as for the other trees (see
+# uia-expected-tree.txt for the form of a line and docs/checks.md, "The window's tree on
+# Windows"): the page is preck/shell/tests/pages/find.html, served on the loopback address (port
+# 8733), the profile's zoom.json has the host at 150%, and the bar was opened with Ctrl+F, the
+# word `needle` typed and Enter pressed once, so that the count says "2 of 3". The page's own
+# tree is left out of the comparison: it is Servo's.
+#
 # The unit test `the_find_bar_and_the_zoom_indicator_are_in_the_tree` of `access.rs` compares
-# this file with the tree that the window builds for that state, in the same way as for the
-# page of settings (see uia-expected-tree.txt for the form of a line). The page's address and
-# title are those of the page test.
+# this file with the tree that the window builds for that state, so that it cannot drift before
+# the Windows run. The page's address and title are those of the Windows step.
 #
 # Change this file in the same pull request as a change to the words of the bar
 # (preck/shell/src/strings/find.rs) or to how the window describes it (preck/shell/src/access.rs).
-Window "Example Domain - Preck"
+Window "Find page - Preck"
   Tab "Tabs"
-    TabItem "Example Domain"
+    TabItem "Find page"
     Button "Open a new tab"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"
     Button "Reload"
     Button "Site information"
-    Edit "Address" value="https://example.org/"
+    Edit "Address" value="http://127.0.0.1:8733/find.html"
     Button "Zoom 150%"
     Button "Bookmark this page"
   Group "Find in page"

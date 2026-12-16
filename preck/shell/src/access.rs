@@ -2429,9 +2429,9 @@ mod tests {
     /// (`docs/design/ux/find-and-zoom.md`, rules FP3 and PZ5).
     fn find_state() -> State {
         State {
-            title: "Example Domain - Preck".to_owned(),
-            tabs: vec!["Example Domain".to_owned()],
-            address: "https://example.org/".to_owned(),
+            title: "Find page - Preck".to_owned(),
+            tabs: vec!["Find page".to_owned()],
+            address: "http://127.0.0.1:8733/find.html".to_owned(),
             focus: Focus::Find,
             find: Some(FindFacts {
                 query: "needle".to_owned(),

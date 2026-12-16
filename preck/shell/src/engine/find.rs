@@ -5,14 +5,42 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What the engine does for the find bar (rules FP5 and FP9 of
-//! `docs/design/ux/find-and-zoom.md`): the page is searched with a script
+//! `docs/design/ux/find-and-zoom.md`): the page is searched with two scripts
 //! ([`crate::find::script`]), run in the page of the tab that is shown. The engine has no call
 //! of its own for finding text, and none is added.
+//!
+//! A script's answer comes while the engine is spinning, and the engine cannot be given another
+//! script then (it is borrowed). So the step that follows an answer is put in a queue
+//! ([`Step`]) and is run when [`Engine::spin`] has come back.
 
 use std::rc::{Rc, Weak};
 
 use super::{Engine, JSValue, Shared, WebView};
+use crate::find::matcher::Place;
 use crate::find::{Answer, Ask, matcher, script};
+
+/// What is to be done next for a question, after an answer of the page.
+pub(super) enum Step {
+    /// Read the text of the page and look for the typed text in it.
+    Read {
+        webview: WebView,
+        document: u64,
+        ask: Ask,
+        /// Whether the page may be read again if it has changed in between.
+        may_retry: bool,
+    },
+    /// Select the match, which the page is told only by its place.
+    Select {
+        webview: WebView,
+        document: u64,
+        ask: Ask,
+        place: Place,
+        /// The number of the match that is selected, and how many there are.
+        index: usize,
+        total: usize,
+        may_retry: bool,
+    },
+}
 
 impl Engine {
     /// Searches the page that is shown for what the question says, selects the match and scrolls
@@ -33,6 +61,42 @@ impl Engine {
             ask.clone(),
             true,
         );
+    }
+
+    /// Runs the steps that answers of the page have asked for. Called when the engine has
+    /// spun, which is when it can be given a script again.
+    pub(super) fn run_find_steps(&self) {
+        for view in &self.views {
+            let steps = view.shared.find_steps.take();
+            for step in steps {
+                let shared = Rc::downgrade(&view.shared);
+                match step {
+                    Step::Read {
+                        webview,
+                        document,
+                        ask,
+                        may_retry,
+                    } => read_text(webview, shared, document, ask, may_retry),
+                    Step::Select {
+                        webview,
+                        document,
+                        ask,
+                        place,
+                        index,
+                        total,
+                        may_retry,
+                    } => select(
+                        webview,
+                        shared,
+                        document,
+                        ask,
+                        place,
+                        (index, total),
+                        may_retry,
+                    ),
+                }
+            }
+        }
     }
 
     /// The answers to the questions of [`Engine::find`] that the page of the shown tab has given
@@ -81,18 +145,23 @@ fn answer_with(shared: &Weak<Shared>, document: u64, id: u64, answer: Option<Ans
     shared.changed();
 }
 
+/// Puts the next step in the queue, unless the document it is for is gone.
+fn then(shared: &Weak<Shared>, document: u64, step: Step) {
+    let Some(shared) = shared.upgrade() else {
+        return;
+    };
+    if shared.document.get() != document {
+        return;
+    }
+    shared.find_steps.borrow_mut().push(step);
+    shared.changed();
+}
+
 /// The first step of a search: the page is asked for its text, with a script that has nothing of
 /// the question in it. The text is searched here; with a match, the second step selects it.
 fn read_text(webview: WebView, shared: Weak<Shared>, document: u64, ask: Ask, may_retry: bool) {
     let next = webview.clone();
     webview.evaluate_javascript(script::collect_source(), move |result| {
-        let Some(live) = shared.upgrade() else {
-            return;
-        };
-        if live.document.get() != document {
-            return;
-        }
-        drop(live);
         let Ok(JSValue::String(text)) = result else {
             answer_with(&shared, document, ask.id, None);
             return;
@@ -107,8 +176,18 @@ fn read_text(webview: WebView, shared: Weak<Shared>, document: u64, ask: Ask, ma
             return;
         }
         let index = matcher::choose(found.len(), ask.current, ask.step);
+        let place = found[index];
         let total = found.len();
-        select(next, shared, document, ask, found[index], (index, total), may_retry);
+        let step = Step::Select {
+            webview: next,
+            document,
+            ask,
+            place,
+            index,
+            total,
+            may_retry,
+        };
+        then(&shared, document, step);
     });
 }
 
@@ -118,7 +197,7 @@ fn select(
     shared: Weak<Shared>,
     document: u64,
     ask: Ask,
-    place: matcher::Place,
+    place: Place,
     (index, total): (usize, usize),
     may_retry: bool,
 ) {
@@ -138,7 +217,13 @@ fn select(
             },
             // The page changed between the two scripts: read it once more.
             script::Selected::Stale if may_retry => {
-                read_text(again, shared, document, ask, false);
+                let step = Step::Read {
+                    webview: again,
+                    document,
+                    ask,
+                    may_retry: false,
+                };
+                then(&shared, document, step);
             },
             script::Selected::Stale | script::Selected::No => {
                 answer_with(&shared, document, ask.id, None);

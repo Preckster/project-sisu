@@ -35,21 +35,14 @@ pub struct Place {
 pub fn is_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\r'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..=
+            '\u{200A}' |
+                '\u{2028}' |
+                '\u{2029}' |
+                '\u{202F}' |
+                '\u{205F}' |
+                '\u{3000}' |
+                '\u{FEFF}'
     )
 }
 
@@ -157,7 +150,7 @@ mod tests {
         let runs = "The needle\nA Needle in it, and NEEDLE\nnothing";
         assert_eq!(
             places(runs, "needle"),
-            [(0, 4, 6), (1, 2, 6), (1, 27, 6)],
+            [(0, 4, 6), (1, 2, 6), (1, 20, 6)],
             "{runs:?}"
         );
         assert_eq!(places(runs, "zebra"), []);
@@ -192,7 +185,11 @@ mod tests {
         assert_eq!(places("aaaa", "aa"), [(0, 0, 2), (0, 2, 2)]);
         assert_eq!(places("nee\ndle", "needle"), []);
         assert_eq!(places("nee\u{0}dle", "needle"), []);
-        assert_eq!(places("nee\u{0}dle", "nee\u{0}dle"), [], "no typed text has a break");
+        assert_eq!(
+            places("nee\u{0}dle", "nee\u{0}dle"),
+            [],
+            "no typed text has a break"
+        );
     }
 
     #[test]

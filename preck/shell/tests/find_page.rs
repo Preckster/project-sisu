@@ -323,10 +323,7 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
         );
     }
     // The spy does catch what is handed to it: a text that the page itself handles shows up.
-    assert_eq!(
-        read(&engine, "'Canary Text'.toLowerCase()"),
-        "canary text"
-    );
+    assert_eq!(read(&engine, "'Canary Text'.toLowerCase()"), "canary text");
     assert!(read(&engine, "window.spied()").contains("Canary Text"));
     let ask = bar.edit("needle".to_owned());
     settle(&engine, &mut bar, ask);

@@ -135,6 +135,8 @@ struct Shared {
     /// The answers of the page to the questions of the find bar that the window has not taken
     /// yet, in order (`engine/find.rs`).
     found: RefCell<Vec<(u64, Option<crate::find::Answer>)>>,
+    /// What a search does next, after an answer of the page (`engine/find.rs`).
+    find_steps: RefCell<Vec<find::Step>>,
     /// What scripts that the page tests asked the page to run answered (`Engine::read`).
     read: RefCell<Vec<String>>,
     /// The files that the page's navigations led to and that the window has not taken yet, in
@@ -977,6 +979,7 @@ impl Engine {
     /// Lets the engine do the work that is waiting. Call it after every wake-up.
     pub fn spin(&self) {
         self.servo.spin_event_loop();
+        self.run_find_steps();
     }
 
     /// What the engine knows about the page now.
