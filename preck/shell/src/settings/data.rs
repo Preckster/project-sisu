@@ -10,7 +10,7 @@
 
 use super::tree::{Back, Cat, Control, Kind, Thing, Usual};
 
-pub static THINGS: [Thing; 40] = [
+pub static THINGS: [Thing; 41] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -82,6 +82,28 @@ pub static THINGS: [Thing; 40] = [
         leaves: "Nothing",
         sent: false,
         words: &["directory", "location", "save", "where"],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "downloads.ask",
+        cat: Cat::General,
+        group: "Downloads",
+        kind: Kind::Setting,
+        control: Control::Switch,
+        name: "Ask where to save each file",
+        says: "Each file you download waits in the downloads panel, with its name and folder, until you choose Save. Nothing is fetched while it waits.",
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[("on", "On"), ("off", "Off")],
+        usual: Usual::Same("off"),
+        no_usual: false,
+        free: false,
+        leaves: "Nothing",
+        sent: false,
+        words: &["ask", "prompt", "save", "where", "choose", "folder", "download"],
         back: Back::Usual,
         hidden: false,
         check: false,

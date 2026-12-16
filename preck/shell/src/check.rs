@@ -17,6 +17,7 @@
 
 use std::path::PathBuf;
 
+use crate::check_downloads::{self, Facts as DownloadFacts};
 use crate::check_tabs::{self, TabFact};
 use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
@@ -304,6 +305,8 @@ fn describe(focus: Focus) -> String {
         Focus::Blocked => "the label beside the site button".to_owned(),
         Focus::Question(_) => "the question of a site".to_owned(),
         Focus::Notification => "the button of a notification".to_owned(),
+        Focus::Downloads => "the downloads button".to_owned(),
+        Focus::Download(_) => "a button of the downloads panel".to_owned(),
     }
 }
 
@@ -395,6 +398,16 @@ enum Stage {
     /// The screenshot was asked for.
     Shot,
     Done,
+    /// A picture of the window was asked for in the middle of the page test of downloads, and
+    /// the next step waits for it.
+    DownloadsShot {
+        step: usize,
+    },
+    /// The page test of downloads (`check_downloads.rs`), with the same two states as `Tabs`.
+    Downloads {
+        step: usize,
+        asked: bool,
+    },
     /// The page test of the tabs (`check_tabs.rs`): this step is next (`asked` is false) or was
     /// asked and the window has not yet shown what it should.
     Tabs {
@@ -436,6 +449,10 @@ pub struct Script {
     /// after the first (`check_tabs.rs`).
     tab_pages: Option<[String; 3]>,
     tabs_again: bool,
+    /// The page test of downloads (`check_downloads.rs`): where its server is and the folder the
+    /// files go to, and what the window said of downloads when it last looked.
+    download_plan: Option<(check_downloads::Server, PathBuf)>,
+    downloads: DownloadFacts,
     /// What the window says of its tabs, which is shown, and the addresses written for the next
     /// start, as it last saw them.
     tabs: Vec<TabFact>,
@@ -465,6 +482,8 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -490,6 +509,8 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -518,6 +539,8 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -557,12 +580,75 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
             wait_for_notification: false,
             notification_shown: false,
         }
+    }
+
+    /// The page test of downloads (`check_downloads.rs`): the window is on the page of the server,
+    /// and the files go to `folder`.
+    pub fn downloads(
+        server: check_downloads::Server,
+        folder: PathBuf,
+        screenshot: Option<PathBuf>,
+    ) -> Self {
+        Script {
+            stage: Stage::Downloads {
+                step: 0,
+                asked: false,
+            },
+            download_plan: Some((server, folder)),
+            ..Script::screenshot_only_with(screenshot)
+        }
+    }
+
+    /// Tells the script what the window says of downloads. Call it before [`Script::poll`].
+    pub fn see_downloads(&mut self, facts: DownloadFacts) {
+        self.downloads = facts;
+    }
+
+    /// What the window said of downloads when the page test last looked, for the message of a
+    /// step that never came true.
+    pub fn downloads_seen(&self) -> Option<String> {
+        self.download_plan
+            .as_ref()
+            .map(|_| check_downloads::found(&self.downloads))
+    }
+
+    /// One step of the page test of downloads: it is asked, and then waits until the window shows
+    /// what it should ([`check_downloads::holds`]). After the last, the window settles for its
+    /// screenshot, as the other checks do.
+    fn downloads_step(&mut self, step: usize, asked: bool, redraws: u64) -> Option<Action> {
+        let (server, folder) = self.download_plan.clone()?;
+        let plan = check_downloads::plan(&server);
+        let Some(current) = plan.get(step) else {
+            return self.settle(redraws);
+        };
+        if !asked {
+            self.stage = Stage::Downloads { step, asked: true };
+            if let Some(action) = current.ask.clone() {
+                return Some(action);
+            }
+        }
+        if !check_downloads::holds(current, &self.downloads, &folder) {
+            return None;
+        }
+        self.report.push(current.said.to_owned());
+        // A picture of the window at this step, beside the final one, if one was asked for.
+        if let Some(path) = current.shot.and_then(|word| self.tour_shot(word)) {
+            self.stage = Stage::DownloadsShot { step };
+            return Some(Action::Screenshot(path));
+        }
+        self.stage = Stage::Downloads {
+            step: step + 1,
+            asked: false,
+        };
+        None
     }
 
     /// Tells the script what the window says of its tabs, which is shown, and the addresses that
@@ -651,6 +737,9 @@ impl Script {
             Stage::Settle { .. } => "the window to show the page",
             Stage::Shot => "the screenshot",
             Stage::Tabs { .. } => "the tabs to show what the last step did to them",
+            Stage::Downloads { .. } | Stage::DownloadsShot { .. } => {
+                "downloads to show what the last step did to them"
+            },
             Stage::Done => "nothing",
         }
     }
@@ -658,6 +747,23 @@ impl Script {
     /// The screenshot was saved (or could not be). Says what to do next, if the script has
     /// something to say: the end, or, at a stop of the tour, nothing, and the next poll goes on.
     pub fn screenshot_taken(&mut self, result: Result<String, String>) -> Option<Action> {
+        // A picture in the middle of the page test of downloads: it goes on with the next step.
+        if let Stage::DownloadsShot { step } = self.stage {
+            return match result {
+                Ok(note) => {
+                    self.report.push(note);
+                    self.stage = Stage::Downloads {
+                        step: step + 1,
+                        asked: false,
+                    };
+                    None
+                },
+                Err(error) => {
+                    self.stage = Stage::Done;
+                    Some(Action::Finish(Err(error)))
+                },
+            };
+        }
         let tour = match self.stage {
             Stage::TourShot { index } => Some(index),
             _ => None,
@@ -969,7 +1075,7 @@ impl Script {
                     },
                 }
             },
-            Stage::TourShot { .. } => None,
+            Stage::TourShot { .. } | Stage::DownloadsShot { .. } => None,
             Stage::Edit { index, asked } => {
                 let restored = page.url.clone().unwrap_or_default();
                 let steps = edits(&restored);
@@ -1151,6 +1257,7 @@ impl Script {
             },
             Stage::Shot | Stage::Done => None,
             Stage::Tabs { step, asked } => self.tabs_step(step, asked, redraws),
+            Stage::Downloads { step, asked } => self.downloads_step(step, asked, redraws),
         }
     }
 

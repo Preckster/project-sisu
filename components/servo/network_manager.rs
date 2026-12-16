@@ -3,10 +3,18 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, channel};
 
-use net_traits::ResourceThreads;
-use servo_base::generic_channel;
+use http::header::{IF_RANGE, RANGE};
+use http::{HeaderMap, HeaderValue};
+use net::download::{DownloadEvent, DownloadHead};
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{CredentialsMode, Referrer, RequestBuilder, ServiceWorkersMode};
+use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
+use servo_base::generic_channel::{self, GenericCallback};
 use servo_constellation_traits::EmbedderToConstellationMessage;
+use servo_url::ServoUrl;
+use url::Url;
 
 use crate::proxies::ConstellationProxy;
 
@@ -101,5 +109,102 @@ impl NetworkManager {
         self.constellation_proxy
             .send(EmbedderToConstellationMessage::StoreCacheToDisk(sender));
         let _ = receiver.recv();
+    }
+}
+
+/// A file that the embedder asks for itself, as a download (`NetworkManager::fetch_download`):
+/// to resume one that stopped, or to start one again.
+#[derive(Clone, Debug)]
+pub struct DownloadFetch {
+    pub url: Url,
+    /// The page that the file was first asked from, if it is to be said again.
+    pub referrer: Option<Url>,
+    /// Ask for the file from this byte on (a range request), together with `validator`.
+    pub from_byte: Option<u64>,
+    /// The `ETag` or `Last-Modified` that the first answer gave: the file is only continued if it
+    /// is still the same (`If-Range`).
+    pub validator: Option<String>,
+}
+
+impl NetworkManager {
+    /// Asks for a file, with the cookies that the site has for the address, and with nothing of
+    /// any page. The answer arrives as events: first [`DownloadEvent::Answer`], then the bytes,
+    /// then `Done` or `Failed`. Dropping the receiver stops the transfer. `Err` says that the
+    /// address cannot be fetched this way (a `blob:` address).
+    pub fn fetch_download(&self, fetch: DownloadFetch) -> Result<Receiver<DownloadEvent>, String> {
+        let url = ServoUrl::from_url(fetch.url);
+        let requested = url.to_string();
+        let claim = UrlWithBlobClaim::for_url(url)
+            .map_err(|_| "a blob address cannot be fetched again".to_string())?;
+        let referrer_text = fetch.referrer.as_ref().map(Url::to_string);
+        let referrer = match fetch.referrer {
+            Some(url) => Referrer::ReferrerUrl(ServoUrl::from_url(url)),
+            None => Referrer::NoReferrer,
+        };
+        let mut headers = HeaderMap::new();
+        if let Some(from) = fetch.from_byte {
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes={from}-")) {
+                headers.insert(RANGE, value);
+            }
+            if let Some(value) = fetch
+                .validator
+                .as_deref()
+                .and_then(|validator| HeaderValue::from_str(validator).ok())
+            {
+                headers.insert(IF_RANGE, value);
+            }
+        }
+        let builder = RequestBuilder::new(None, claim, referrer)
+            .headers(headers)
+            .credentials_mode(CredentialsMode::Include)
+            .service_workers_mode(ServiceWorkersMode::None);
+        let id = builder.id;
+
+        let (events, receiver) = channel();
+        let core = self.public_resource_threads.core_thread.clone();
+        let cancel = core.clone();
+        let mut answered = false;
+        let callback = GenericCallback::new(move |message: Result<FetchResponseMsg, _>| {
+            let event = match message {
+                Ok(FetchResponseMsg::ProcessResponse(_, Ok(metadata))) => {
+                    let metadata = metadata.metadata();
+                    answered = true;
+                    let none = HeaderMap::new();
+                    let headers = metadata.headers.as_ref().map_or(&none, |headers| &**headers);
+                    DownloadEvent::Answer(
+                        DownloadHead::from_headers(
+                            headers,
+                            metadata.final_url.to_string(),
+                            requested.clone(),
+                            "GET".to_string(),
+                            referrer_text.clone(),
+                        ),
+                        metadata.status.raw_code(),
+                    )
+                },
+                Ok(FetchResponseMsg::ProcessResponse(_, Err(error))) => {
+                    DownloadEvent::Failed(format!("{error:?}"))
+                },
+                Ok(FetchResponseMsg::ProcessResponseChunk(_, chunk)) if answered => {
+                    DownloadEvent::Chunk(chunk)
+                },
+                Ok(FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)) => DownloadEvent::Done,
+                Ok(FetchResponseMsg::ProcessResponseEOF(_, Err(error), _)) => {
+                    DownloadEvent::Failed(format!("{error:?}"))
+                },
+                _ => return,
+            };
+            if events.send(event).is_err() {
+                // Nobody reads the file any more.
+                let _ = cancel.send(CoreResourceMsg::Cancel(vec![id]));
+            }
+        })
+        .map_err(|error| format!("{error:?}"))?;
+        core.send(CoreResourceMsg::Fetch(
+            builder,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .map_err(|error| format!("{error:?}"))?;
+        Ok(receiver)
     }
 }

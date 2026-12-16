@@ -1,0 +1,283 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Draws the downloads button, its panel and the page `about:downloads` (rules DL5 to DL8 of
+//! `docs/design/ux/downloads.md`).
+//!
+//! What is drawn is made from the same data that the accessibility tree is made from
+//! ([`crate::download_page`]). The face of the button is words, not a picture: "Downloads", with
+//! the share that has arrived beside it while a file comes, and a "!" while the last one did not
+//! finish, so that nothing is told by a colour alone; a line under the words fills as the files
+//! arrive. Iced's buttons cannot hold the keyboard, so a ring is drawn round the control that has
+//! it, as for every other control of the window.
+
+use iced::advanced::widget::Id;
+use iced::font::Weight;
+use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::{Element, Fill, Font, Length};
+
+use crate::download_page::{Bar, Screen, Stop};
+use crate::look;
+use crate::paint::Paint;
+use crate::strings::downloads as words;
+
+/// The ids that the survey finds the places of the button, the panel and the page by.
+pub const BUTTON_ID: &str = "downloads-button";
+pub const PANEL_ID: &str = "downloads-panel";
+pub const PAGE_ID: &str = "downloads-page";
+
+/// How wide the panel is, in logical pixels.
+const PANEL_WIDTH: f32 = 380.0;
+/// How wide the button is: room for "Downloads 100%" and the line under it.
+const BUTTON_WIDTH: f32 = 128.0;
+/// How tall the line of progress is.
+const LINE_HEIGHT: f32 = 3.0;
+
+const BOLD: Font = Font {
+    weight: Weight::Bold,
+    ..Font::DEFAULT
+};
+
+/// The id of the stop with this number of the panel.
+pub fn panel_stop_id(index: usize) -> Id {
+    Id::from(format!("downloads-panel-stop-{index}"))
+}
+
+/// The id of the stop with this number of the page.
+pub fn page_stop_id(index: usize) -> Id {
+    Id::from(format!("downloads-page-stop-{index}"))
+}
+
+fn ring<'a, M: 'a>(
+    paint: Paint,
+    control: impl Into<Element<'a, M>>,
+    focused: bool,
+) -> iced::widget::Container<'a, M> {
+    container(control)
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(paint.ring(focused))
+}
+
+/// The words on the button: "Downloads", the share that has arrived while files come, and "!"
+/// when the last to end did not finish.
+pub fn button_words(bar: &Bar) -> String {
+    let mut face = words::BUTTON.to_string();
+    if let Some(fraction) = bar.fraction.filter(|_| bar.running) {
+        face.push_str(&format!(" {}%", (fraction * 100.0).floor() as u32));
+    } else if bar.running {
+        face.push_str(" …");
+    }
+    if bar.failed && !bar.running {
+        face.push_str(" !");
+    }
+    face
+}
+
+/// A line that fills from the left as far as `fraction`, over a track of the same length. It is
+/// there, empty, when there is nothing to show, so that nothing moves when it fills.
+fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
+    let filled = fraction.map_or(0, |fraction| (fraction * 100.0).round().clamp(0.0, 100.0) as u16);
+    row![
+        container(Space::new())
+            .width(Length::FillPortion(filled))
+            .height(LINE_HEIGHT)
+            .style(paint.loading()),
+        Space::new()
+            .width(Length::FillPortion(100 - filled.min(100)))
+            .height(LINE_HEIGHT),
+    ]
+    .width(Fill)
+    .into()
+}
+
+/// The downloads button, after the address field: its words and, under them, the line.
+pub fn button_of<'a, M: Clone + 'a>(
+    paint: Paint,
+    bar: &Bar,
+    focused: bool,
+    press: M,
+) -> Element<'a, M> {
+    ring(
+        paint,
+        container(
+            button(
+                column![
+                    text(button_words(bar)).size(look::SMALL_TEXT),
+                    line(paint, bar.fraction.filter(|_| bar.running)),
+                ]
+                .spacing(2.0)
+                .width(Fill)
+                .align_x(iced::Center),
+            )
+            .width(BUTTON_WIDTH)
+            .height(look::TARGET)
+            .style(paint.button())
+            .on_press(press),
+        )
+        .id(Id::new(BUTTON_ID)),
+        focused,
+    )
+    .into()
+}
+
+/// The buttons of one row, each with its ring if it has the keyboard. `first` is the number of
+/// the row's first button among the screen's stops.
+fn row_buttons<'a, M: Clone + 'a>(
+    paint: Paint,
+    screen: &Screen,
+    row_at: usize,
+    first: usize,
+    focus: Option<usize>,
+    press: fn(usize) -> M,
+    id_of: fn(usize) -> Id,
+) -> Element<'a, M> {
+    let view = &screen.rows[row_at];
+    row(view.buttons.iter().enumerate().map(|(button_at, action)| {
+        let stop = first + button_at;
+        ring(
+            paint,
+            container(
+                button(text(action.label()).size(look::SMALL_TEXT))
+                    .height(look::TARGET)
+                    .style(paint.button())
+                    .on_press(press(stop)),
+            )
+            .id(id_of(stop)),
+            focus == Some(stop),
+        )
+        .into()
+    }))
+    .spacing(look::GAP)
+    .wrap()
+    .into()
+}
+
+/// The rows of a list of downloads and the buttons after them.
+fn list<'a, M: Clone + 'a>(
+    paint: Paint,
+    screen: &Screen,
+    focus: Option<usize>,
+    press: fn(usize) -> M,
+    id_of: fn(usize) -> Id,
+) -> Element<'a, M> {
+    let mut body = column![].spacing(look::GAP * 2.0).width(Fill);
+    if let Some(empty) = screen.empty_words() {
+        body = body.push(text(empty).size(look::TEXT));
+    }
+    let mut first = 0;
+    for (row_at, view) in screen.rows.iter().enumerate() {
+        let mut entry = column![
+            text(view.name.clone()).size(look::TEXT).font(BOLD),
+            text(view.description()).size(look::SMALL_TEXT),
+        ]
+        .spacing(2.0)
+        .width(Fill);
+        if let Some(fraction) = view.fraction {
+            entry = entry.push(line(paint, Some(fraction)));
+        }
+        entry = entry.push(row_buttons(paint, screen, row_at, first, focus, press, id_of));
+        first += view.buttons.len();
+        body = body.push(entry);
+    }
+    let mut foot = Vec::new();
+    for stop in screen.stops().into_iter().skip(first) {
+        let at = first;
+        first += 1;
+        foot.push(Element::from(ring(
+            paint,
+            container(
+                button(
+                    text(match stop {
+                        Stop::ShowAll => words::SHOW_ALL,
+                        _ => words::CLEAR,
+                    })
+                    .size(look::SMALL_TEXT),
+                )
+                .height(look::TARGET)
+                .style(paint.button())
+                .on_press(press(at)),
+            )
+            .id(id_of(at)),
+            focus == Some(at),
+        )));
+    }
+    body.push(row(foot).spacing(look::GAP).wrap()).into()
+}
+
+/// The panel that hangs from the button: the last five and the way to all of them (rule DL6).
+pub fn panel<'a, M: Clone + 'a>(
+    paint: Paint,
+    screen: &Screen,
+    focus: Option<usize>,
+    press: fn(usize) -> M,
+) -> Element<'a, M> {
+    container(
+        scrollable(
+            column![
+                text(screen.heading()).size(look::TEXT).font(BOLD),
+                list(paint, screen, focus, press, panel_stop_id),
+            ]
+            .spacing(look::GAP * 2.0)
+            .width(Fill),
+        )
+        .height(Length::Shrink),
+    )
+    .padding(look::PANEL_PADDING)
+    .width(PANEL_WIDTH)
+    .max_height(460.0)
+    .style(paint.panel())
+    .id(Id::new(PANEL_ID))
+    .into()
+}
+
+/// The page `about:downloads` (rule DL7): every row, with the same buttons, and a note under
+/// "Clear the list" that says what it does not do.
+pub fn page<'a, M: Clone + 'a>(
+    paint: Paint,
+    screen: &Screen,
+    focus: Option<usize>,
+    press: fn(usize) -> M,
+) -> Element<'a, M> {
+    let mut body = column![
+        text(screen.heading()).size(look::HEADING).font(BOLD),
+        list(paint, screen, focus, press, page_stop_id),
+    ]
+    .spacing(look::GAP * 2.0);
+    if !screen.rows.is_empty() {
+        body = body.push(text(words::CLEAR_NOTE).size(look::SMALL_TEXT));
+    }
+    container(
+        container(scrollable(body))
+            .max_width(look::PAGE_COLUMN)
+            .id(Id::new(PAGE_ID)),
+    )
+    .padding(look::PAGE_PADDING)
+    .width(Fill)
+    .height(Fill)
+    .into()
+}
+
+/// The parts whose place is asked for, each with the id it has in Iced.
+pub fn wanted(state: &crate::access::State) -> Vec<(Id, crate::access::Part)> {
+    use crate::access::Part;
+    let mut parts = Vec::new();
+    if let Some(bar) = &state.downloads {
+        parts.push((Id::new(BUTTON_ID), Part::Downloads));
+        if let Some(screen) = &bar.panel {
+            parts.push((Id::new(PANEL_ID), Part::DownloadsPanel));
+            for index in 0..screen.stops().len() {
+                parts.push((panel_stop_id(index), Part::DownloadsPanelStop(index)));
+            }
+        }
+    }
+    if let Some(screen) = &state.downloads_page {
+        parts.push((Id::new(PAGE_ID), Part::DownloadsPage));
+        for index in 0..screen.stops().len() {
+            parts.push((page_stop_id(index), Part::DownloadsPageStop(index)));
+        }
+    }
+    parts
+}

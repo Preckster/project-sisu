@@ -85,6 +85,7 @@ impl App {
             Content::Start(_) if self.page_stops().is_empty() => Focus::Page,
             Content::Start(_) => Focus::Stop(0),
             Content::Web | Content::Settings => Focus::Page,
+            Content::Downloads => Focus::Page,
         }
     }
 
@@ -247,7 +248,7 @@ impl App {
                 let moved = self.move_to_place(closed.place);
                 Task::batch([shown, moved, self.open_settings(OpenAt::Menu)])
             },
-            Content::Start(_) | Content::Report => Task::none(),
+            Content::Start(_) | Content::Report | Content::Downloads => Task::none(),
         }
     }
 

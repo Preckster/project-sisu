@@ -28,6 +28,10 @@ pub enum Content {
     /// The settings page (`about:settings`), drawn by the window like the pages above
     /// (`settings_view.rs`). The engine is not asked for anything.
     Settings,
+    /// The page of all downloads (`about:downloads`, rule DL7 of `docs/design/ux/downloads.md`),
+    /// drawn by the window (`download_view.rs`). The engine is asked for nothing, and the page
+    /// the tab was on stays behind it, as it does behind the report page.
+    Downloads,
 }
 
 impl Default for Content {
@@ -83,7 +87,7 @@ impl Tab {
                 (!address.is_empty()).then_some(address)
             },
             Content::Settings => Some(crate::strings::settings::ADDRESS.to_string()),
-            Content::Start(_) | Content::Report => None,
+            Content::Start(_) | Content::Report | Content::Downloads => None,
         }
     }
 
@@ -92,6 +96,7 @@ impl Tab {
         match self.content {
             Content::Start(page) => page.tab_label(empty),
             Content::Settings => crate::strings::settings::TITLE.to_string(),
+            Content::Downloads => crate::strings::downloads::TITLE.to_string(),
             // The heading of the page is the tab's title (NA5).
             Content::Report => match &self.report {
                 Some(report) => report.screen().heading.to_string(),
@@ -146,6 +151,7 @@ impl Tab {
             Content::Report => REPORT_ADDRESS.to_string(),
             // Rule EL9: the address field shows `about:settings` for every category.
             Content::Settings => crate::strings::settings::ADDRESS.to_string(),
+            Content::Downloads => crate::strings::downloads::ADDRESS.to_string(),
         };
         self.address_edited = false;
         self.notice = None;

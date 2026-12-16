@@ -44,6 +44,14 @@ Options:
   --check-tabs-again   The second half of that test, run after it with the same --profile: the
                        window starts, and the three tabs must be there, in the order they were
                        left. Cannot be combined with an address or another check.
+  --check-downloads    Run the page test of downloads: a small server on the loopback address
+                       sends a file, the window takes it, the button appears, the panel and
+                       the page `about:downloads` show it, and \"Clear the list\" empties the
+                       list. Needs --profile DIR and --downloads-folder DIR. Exit code 0 only if
+                       every step did what it should.
+  --downloads-folder DIR
+                       Put downloaded files in the folder DIR instead of the system's folder
+                       for downloads.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
@@ -115,6 +123,10 @@ pub struct Options {
     pub licences: bool,
     /// Write that page to this file, or to standard output for `-`, and exit with no window.
     pub write_licences: Option<String>,
+    /// The folder that downloads go to, instead of the system's (`--downloads-folder`).
+    pub downloads_folder: Option<PathBuf>,
+    /// Run the page test of downloads in the window (`check_downloads.rs`).
+    pub check_downloads: bool,
 }
 
 impl Default for Options {
@@ -135,6 +147,8 @@ impl Default for Options {
             colours: Choice::System,
             licences: false,
             write_licences: None,
+            downloads_folder: None,
+            check_downloads: false,
         }
     }
 }
@@ -159,6 +173,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-start-pages" => options.check_start_pages = true,
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
+            "--check-downloads" => options.check_downloads = true,
+            "--downloads-folder" => {
+                let path = args
+                    .next()
+                    .ok_or("--downloads-folder needs the path of a folder")?;
+                options.downloads_folder = Some(PathBuf::from(path));
+            },
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
             "--lists" => {
@@ -246,6 +267,29 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err(
                 "--check-tabs and --check-tabs-again keep the tabs in a profile: give \
                  --profile DIR"
+                    .to_string(),
+            );
+        }
+    }
+    if options.check_downloads {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.check_tabs ||
+            options.check_tabs_again ||
+            options.licences;
+        if others {
+            return Err(
+                "--check-downloads opens its own pages, and runs alone: leave the address, \
+                 --check, --welcome, --check-start-pages, --check-tabs and --licences out"
+                    .to_string(),
+            );
+        }
+        if options.profile.is_none() || options.downloads_folder.is_none() {
+            return Err(
+                "--check-downloads keeps its list in a profile and its files in a folder: give \
+                 --profile DIR and --downloads-folder DIR"
                     .to_string(),
             );
         }

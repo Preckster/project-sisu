@@ -1,0 +1,85 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Downloads
+
+- **Status:** specification, with the first build ([#348](https://github.com/Preckster/project-sisu/issues/348))
+- **Date:** 16 December 2026
+- **Builds on:** [the UX direction](../ux-direction.md), section 3.7 (what the browsers do), section 5.2 (the layout: "downloads; shown only when there is a download to show") and section 5.10; [the commands table](commands.md) (#73: the key); [the settings](settings.md) (#285: the folder and "ask each time"); [the site button](site-button.md) (#278: the panel's look); [the tabs](tabs.md) (#344)
+- **Not here:** the history of pages, the bookmarks manager, a warning for files that run (a follow-up, section 3), saving a page as a file, drag and drop of a file out of the window, and a separate window for downloads (the UX direction rules it out: the list is a tab).
+
+## In brief
+
+A download is something the person asked for: a link whose answer is a file, not a page. The window takes it, writes it to a folder, and says so in one small button that is there only while there is something to show. The button opens a short panel (the last five), and the panel leads to a page, `about:downloads`, with all of them. Nothing about a download is sent anywhere: no look-up of the file or its address, no count. On Windows the file keeps the mark that says it came from the internet, so the system's own checks apply.
+
+## 1. What the browsers do
+
+| Browser | What it does | Source |
+| --- | --- | --- |
+| Firefox | A toolbar button that is not there before the first download of the session; it fills with colour as a file arrives and turns blue for downloads not yet looked at. Its panel lists the five most recent with size and state; the rest are in the Library window. Each entry can be paused and resumed, cancelled (the button then becomes a retry), opened, shown in its folder, removed from the list (the file stays) or deleted. "Clear Downloads" empties the list and does not delete files. | [1] |
+| Chrome | An icon appears beside the address field when a download begins, and a tray opens when it ends. The list is a page, in the menu. Files go to the folder named "Downloads" of the account unless changed; the steps say "If asked, choose where you want to save the file", so asking is a setting. "Show in folder" is shown when the pointer is over the name. | [2] |
+| Safari | The button is "not shown if the downloads list is empty". A download can be stopped and resumed; a magnifying glass shows it in Finder; "Clear" empties the list. Files are removed from the list after a day unless changed. | [3] |
+| Windows (system) | A file that comes from the internet carries a stream called `Zone.Identifier` with `ZoneId=3`, which Windows reads before it opens the file. | [4][5] |
+
+What this tells us: the three browsers agree on a button that appears when there is something to show, a short list under it, pause, cancel and retry on each entry, a way to open the file and to see it in its folder, and a list that is cleared without touching the files. They differ on where the full list lives (a window, a page, a panel). Ours is a page in a tab, as the UX direction says (section 5.10).
+
+## 2. What we do, and why
+
+Each rule has an identifier, which the code names where it keeps the rule.
+
+**What is a download, and where it goes**
+
+- **DL1. A page of the web that the engine cannot show, or that its server says is an attachment, is a download.** That is a response with the status 200 to 299 to a navigation of a tab, with `Content-Disposition: attachment`, or with a type that is not text, an image, sound, video, JSON or XML. The tab stays on the page it was on. A file of an address that is not `http` or `https` is not taken (a follow-up).
+- **DL2. Files go to the system's folder for downloads, for this account** (the first of the account's `Downloads` folder, and the home folder if it has none), or to the folder in the settings. A name that is taken becomes `name (1).ext`, `name (2).ext`: no file is overwritten. The name is the server's (`filename*`, then `filename`), else the last part of the address, else `download`; path separators, control characters, the characters Windows does not allow, trailing dots and spaces and Windows' reserved names are taken out, and the name is at most 200 bytes. Reason: the server's name is text from a stranger and must not choose a folder or a device.
+- **DL3. The setting "Ask where to save each time"** (off by default) makes each new download wait in the panel with its name and folder, and two buttons, "Save" and "Cancel", before one byte is written; the folder can be changed there. Nothing is fetched while it waits (the engine stops the transfer with the first answer; section 3).
+- **DL4. While a file arrives it has the name `name.part`** and takes its own name when it is complete, so that a half file is never taken for a whole one.
+
+**The button, the panel, the page**
+
+- **DL5. The button is after the address field and is there from the first download of the session** (Firefox's rule; Safari's is the same for an empty list), and not before. A file arriving fills it from the bottom; a failed or unlooked-at one marks it by shape (a dot), not only by colour. It is named "Downloads" for a screen reader, with how many are running.
+- **DL6. The panel hangs from the button,** shows the five most recent, newest first, each with its name, the host it came from, and its state in words ("12 MB of 40 MB", "Paused", "Failed: the connection was cut", "40 MB, finished"). It has "Show all downloads" and "Clear the list" at the foot. Escape or a press elsewhere closes it, and the page does not lose the keyboard when it opens from a press.
+- **DL7. The page `about:downloads`** has the same rows without a limit, and the same buttons. Ctrl+J opens it, in this tab (the key of Firefox on Windows and of Chrome). It is the window's own page, like the settings: opening it asks the engine for nothing.
+- **DL8. What each row can do depends on its state.** Running: Pause, Cancel. Paused: Resume, Cancel. Finished: Open, Show in folder, Remove. Failed or cancelled: Retry, Remove. Waiting for an answer (DL3): Save, Cancel. **Remove** takes the row off the list and leaves the file. A file is never opened by itself, and "Open" asks the system to open it as it would from its own file manager.
+
+**Pause, resume, cancel, retry**
+
+- **DL9. Pause stops the transfer and keeps `name.part`; Resume asks the server again from where the file ended** (`Range`, with `If-Range` carrying the validator the server gave, RFC 9110). That is possible only if the server said it takes ranges and gave a validator (`ETag` or `Last-Modified`); if not, the row says "Cannot be resumed: start again" and offers Retry. Cancel stops the transfer and deletes `name.part`. Retry starts the same address again, from the start, as a new transfer, and replaces the row. A download that came from a form's `POST` cannot be retried and says so.
+- **DL10. Quitting the window ends the transfers.** A paused or failed row stays on the list and keeps its `.part` file; Resume at the next start asks the server again as in DL9. A running one is marked "Stopped" at the next start.
+
+**Privacy**
+
+- **DL11. Nothing is sent about a download.** The request that fetches the file is the person's own and goes to the site that offered it, with the cookies the site has for that request. There is no look-up of the file, its hash or its address at any service of ours or anyone's, no count and no "report". Resume and Retry go to the same site and nowhere else.
+- **DL12. On Windows the file carries the mark of the internet.** `name.part` is given the stream `Zone.Identifier` with `ZoneId=3` and `HostUrl=` the address it came from (without a user name, a query or a fragment) before the first byte is written, and the stream goes with the file when it takes its name. Windows then does what it does for a file from any browser (the Attachment Manager, SmartScreen); it is the system's check, not ours. A folder on a file system with no streams (FAT) cannot hold it; that is not an error, and the row does not say so. On other systems nothing is written.
+- **DL13. The list is kept in the profile, as long as the person keeps it:** the profile's `downloads.json` holds name, folder, address (as in DL12), size and state of each row. "Clear the list" is one button, on the panel and on the page, and empties `downloads.json`; the files themselves stay where they are (Firefox and Safari do the same). With no profile folder (`--profile` not given) the list is in memory only.
+
+## 3. What is not done yet
+
+- A warning before a file that runs is opened (the UX direction's "a download looks dangerous"): the system's own check on Windows (DL12) is all that exists. A follow-up, with the choice of what "dangerous" means.
+- A link's `download` attribute, `blob:` and `data:` addresses, and a file that a page builds itself and offers: the engine hands the window only a response of a navigation (DL1).
+- "Ask each time" (DL3) stops the transfer by cancelling the request while it waits and starting it again after "Save", because the engine cannot hold a response open without reading it. Servers that cannot repeat the answer (a one-time address) fail on "Save"; the row says so and offers Retry.
+- The progress is the bytes the window received; a file the server sends compressed has no known total.
+- The mark of the internet is written as a stream by the window, not through the system's `IAttachmentExecute`, which would also apply a person's policy for the zone. A follow-up if the system's policy matters.
+
+## 4. How it is tested
+
+- `download.rs` and `download_list.rs` have their tests without the window or the engine (`cargo test -p preck-shell --no-default-features`): the names (DL2), the states and what each can do (DL8, DL9), the list kept and cleared (DL13), the text of the mark, and on Windows the stream itself: a file is written and `name:Zone.Identifier` is read back with `ZoneId=3` and the host (DL12). The Windows job runs them.
+- The page test, `cargo test -p preck-shell --test downloads_page`, starts a local server that sends a file of known bytes slowly, takes it with the engine alone, and shows: a download starts and progress is reported; a cancelled one stops and leaves no `.part`; pause and resume continue from the byte where it stopped and end with the right bytes (the file's hash is compared); retry after a failure starts again and ends with the right bytes; the file ends in the chosen folder; and that a page that is not a download is still a page.
+- `preck-shell --check-downloads` (a real window): a download from a loopback server fills the button; Ctrl+L, Tab and Enter open the panel, which shows the row; Escape closes it; Ctrl+J opens the page; Tab reaches "Clear the list"; Enter empties the list and the file stays; Back leaves the page. The file has the bytes the server sent. The check of #78: on Linux the program is run under `strace -e trace=network` on `about:downloads` with a profile folder, and any internet socket is a failure; opening the page asks the engine for nothing.
+- UI Automation reads the button, the panel and the page (`uia-expected-tree-downloads.txt`, and `expect` lines for the panel), and the keyboard reaches the button and the buttons of the panel (#117). On Windows the same step reads the stream `Zone.Identifier` of the downloaded file and fails if it has no `ZoneId=3` or does not name the address of the file.
+
+## Sources
+
+Read on 16 December 2026.
+
+- [1] Mozilla Support: "Where to find and manage downloaded files in Firefox", https://support.mozilla.org/en-US/kb/where-find-and-manage-downloaded-files-firefox (the button and its colours, the panel of five, Pause, Cancel and Retry, Show in Finder, Remove, Clear Downloads).
+- [2] Google Chrome Help: "Download a file", https://support.google.com/chrome/answer/95759?hl=en&co=GENIE.Platform%3DDesktop (the icon, the tray, Show in Folder, the default folders, where "Downloads" in the menu lists all).
+- [3] Apple Support: "Download items from the web using Safari on Mac", https://support.apple.com/guide/safari/download-items-from-the-web-sfri40598/mac ("The button isn't shown if the downloads list is empty"; pause and resume; Clear; items removed after a day by default).
+- [4] Microsoft Learn: "[MS-FSCC]: Zone.Identifier Stream Name", https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/6e3f7352-d11c-4d76-8c39-2516a9df36e8 (the stream is `[ZoneTransfer]` and `ZoneId=3`).
+- [5] Microsoft Support: "Information about the Attachment Manager in Microsoft Windows", https://support.microsoft.com/en-us/windows/security/information-about-the-attachment-manager-in-microsoft-windows (what Windows does with the mark: a warning before opening, blocking, extra protection in other programs).
+- [6] The UX direction, [section 3.7 and 5.10](../ux-direction.md), whose own sources [10], [22] and [42] are [1] to [3] here.
+- Standards, named and not read again for this issue: RFC 6266 and RFC 8187 (the file name in `Content-Disposition`: `filename`, `filename*`); RFC 9110 sections on range requests and `If-Range` (DL9).
+
+What was not checked: that Firefox and Chrome have a setting that asks where to save each time (DL3 follows what the issue asks; neither page above was read for it); that the zone stream is accepted by the Windows shell the way `IAttachmentExecute` would write it (the test reads the stream back; it does not open the file in Explorer); how the other browsers word a failed download (the words in DL6 are ours).
