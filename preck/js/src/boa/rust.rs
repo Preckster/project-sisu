@@ -324,13 +324,14 @@ pub static SIMPLE_GLOBAL_CLASS: JSClass = JSClass {
 pub mod wrappers2 {
     use std::ffi::{CStr, c_char};
 
-    use boa_engine::JsString;
     use boa_engine::object::JsObject;
+    use boa_engine::{JsError, JsString};
 
     use super::super::context::JSContext;
     use super::super::gc::{HandleObject, HandleValue, MutableHandleValue};
     use super::super::jsapi::{
-        GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption, RealmOptions, Value,
+        ExceptionStackBehavior, GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption,
+        RealmOptions, Value,
     };
     use super::super::object::{ClassData, object_to_raw, register_realm};
     use super::super::roots;
@@ -469,6 +470,54 @@ pub mod wrappers2 {
     /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
     pub unsafe fn JS_ClearPendingException(cx: &JSContext) {
         cx.clear_pending();
+    }
+
+    /// Makes `v` the pending exception, in place of any that was: what script sees thrown when the native
+    /// function that is running returns. `behavior` is not used (Boa keeps no stack with the exception).
+    ///
+    /// # Safety
+    /// `v` must hold a live value; `unsafe` as on SpiderMonkey.
+    pub unsafe fn JS_SetPendingException(
+        cx: &mut JSContext,
+        v: HandleValue,
+        _behavior: ExceptionStackBehavior,
+    ) {
+        // SAFETY: the handle holds a live value.
+        let value = unsafe { from_jsval(v.get()) };
+        set_pending(cx, JsError::from_opaque(value));
+    }
+
+    /// The pending exception, as a value, in `vp`, and leaves it pending. Returns false, and leaves `vp`
+    /// as it was, if none is pending. An error that the engine made (a `TypeError` of a conversion, say) is
+    /// made an object here, and that object stays pending, so that a second call gives the same object.
+    ///
+    /// # Safety
+    /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
+    pub unsafe fn JS_GetPendingException(cx: &mut JSContext, mut vp: MutableHandleValue) -> bool {
+        let Some(error) = cx.take_pending() else {
+            return false;
+        };
+        let value = error.into_opaque(&mut cx.state().ctx);
+        let value = match value {
+            Ok(value) => value,
+            // An error that cannot be made a value (an engine error that script cannot catch) stays
+            // pending as it was, and there is no value to give.
+            Err(error) => {
+                set_pending(cx, error);
+                return false;
+            },
+        };
+        // The value is put back first: the pending slot roots it while it is converted.
+        set_pending(cx, JsError::from_opaque(value.clone()));
+        match to_jsval(cx, &value) {
+            Some(raw) => {
+                vp.set(raw);
+                true
+            },
+            // A symbol or a big integer that was thrown: the stand-in has no value for it, and the
+            // conversion has replaced the pending exception by its `TypeError`.
+            None => false,
+        }
     }
 
     /// Makes the location `vp` a root until [`RemoveRawValueRoot`]: the value in it is kept alive

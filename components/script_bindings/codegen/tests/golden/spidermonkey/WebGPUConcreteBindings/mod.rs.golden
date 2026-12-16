@@ -8,6 +8,7 @@ pub mod EventTargetBinding;
 pub mod HeadersBinding;
 pub mod NodeBinding;
 pub mod StorageBinding;
+pub mod TestArgumentsBinding;
 pub mod TestAttributeExtrasBinding;
 pub mod TestBuffersBinding;
 pub mod TestCallbacksBinding;

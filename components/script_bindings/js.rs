@@ -8,10 +8,7 @@ use std::ptr;
 
 use bitflags::bitflags;
 use js::context::JSContext;
-// not yet ported: issue 18
-#[cfg(feature = "spidermonkey")]
-use js::jsapi::ExceptionStackBehavior;
-use js::jsapi::{JSClass, JSObject};
+use js::jsapi::{ExceptionStackBehavior, JSClass, JSObject};
 // SpiderMonkey's: the attributes of its property API, which `as_jsprop_flags` writes.
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{JSPROP_ENUMERATE, JSPROP_PERMANENT, JSPROP_READONLY};
@@ -71,8 +68,6 @@ pub fn JS_DefineProperty(
     unsafe { js::rust::wrappers2::JS_DefineProperty(cx, obj, name.as_ptr(), value, attrs) }
 }
 
-// not yet ported: issue 18
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_SetPendingException`].
 #[allow(non_snake_case)]
 #[inline]

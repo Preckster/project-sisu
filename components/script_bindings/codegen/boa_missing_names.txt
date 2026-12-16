@@ -109,7 +109,6 @@ exception_to_promise  # crate::utils::exception_to_promise: crate file utils.rs 
 finalize_common  # crate::finalize::finalize_common: crate file finalize.rs names what is not on Boa
 finalize_global  # crate::finalize::finalize_global: crate file finalize.rs names what is not on Boa
 finalize_weak_referenceable  # crate::finalize::finalize_weak_referenceable: crate file finalize.rs names what is not on Boa
-find_enum_value  # crate::utils::find_enum_value: crate file utils.rs names what is not on Boa
 generic_static_promise_method  # crate::utils::generic_static_promise_method: crate file utils.rs names what is not on Boa
 get_array_index_from_id  # crate::utils::get_array_index_from_id: crate file utils.rs names what is not on Boa
 get_dictionary_property  # crate::utils::get_dictionary_property: crate file utils.rs names what is not on Boa
