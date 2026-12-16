@@ -48,6 +48,7 @@ use accesskit::{
     TreeInfo, TreeUpdate,
 };
 
+use crate::bookmarks::describe::{Item as BookmarkItem, Kind as BookmarkKind};
 use crate::commands::Command;
 use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
 use crate::field::{self, Caret};
@@ -173,6 +174,15 @@ const PANEL_OTHER: u64 = 5000;
 /// The items of the settings page are the nodes from this one on: `SETTINGS_FIRST + the place of
 /// the item in the list that `settings/describe.rs` makes`.
 pub const SETTINGS_FIRST: u64 = 20_000;
+/// The items of the bookmarks page are the nodes from this one on: `BOOKMARKS_FIRST + the place
+/// of the item in the list that `bookmarks/describe.rs` makes`.
+pub const BOOKMARKS_FIRST: u64 = 50_000;
+/// The rows of the address field's suggestions: `SUGGESTION_FIRST + the number of the row`.
+pub const SUGGESTION_FIRST: u64 = 60_000;
+/// The star in the address field (`docs/design/ux/bookmarks.md`, rule BK1), and the list of
+/// suggestions under it (rule BK11).
+pub const STAR: NodeId = NodeId(16);
+pub const SUGGESTIONS: NodeId = NodeId(17);
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
 pub const TAB_FIRST: u64 = 100;
 /// The text of the address field is in nodes of its own, from this one on: one for every
@@ -190,6 +200,7 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
         Focus::Site => SITE_BUTTON,
         Focus::Address => ADDRESS,
+        Focus::Star => STAR,
         Focus::Page | Focus::Stop(_) => PAGE,
         Focus::Line(index) => line_button_node(index),
         Focus::Heading => PANEL_HEADING,
@@ -329,6 +340,9 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     if node == SITE_BUTTON {
         return Some(Focus::Site);
     }
+    if node == STAR {
+        return Some(Focus::Star);
+    }
     if node == PAGE {
         return Some(Focus::Page);
     }
@@ -399,6 +413,8 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::ShowSiteInformation |
         Command::ToggleBlocking |
         Command::OpenSettings |
+        Command::BookmarkPage |
+        Command::ShowBookmarks |
         Command::CloseTab |
         Command::NextTab |
         Command::PreviousTab |
@@ -440,6 +456,13 @@ pub enum Part {
     /// The item with this number of the settings page's list. Only the items that are drawn as
     /// widgets have a place of their own.
     Settings(usize),
+    /// The star in the address field.
+    Star,
+    /// The item with this number of the bookmarks page's list, as for the settings page.
+    Bookmarks(usize),
+    /// The list of suggestions under the address field, and its row with this number.
+    Suggestions,
+    Suggestion(usize),
     /// The line under the toolbar, and its button with this number.
     Line,
     LineButton(usize),
@@ -517,9 +540,77 @@ pub fn settings_item_of(node: NodeId) -> Option<usize> {
         .and_then(|index| usize::try_from(index).ok())
 }
 
+/// The bookmarks page, when a tab shows it: the list of what it holds, and the item that has the
+/// keyboard (`bookmarks/describe.rs`), as for the settings page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookmarksTree {
+    pub items: Vec<BookmarkItem>,
+    pub keyboard: Option<usize>,
+}
+
+/// The node of an item of the bookmarks page.
+pub fn bookmarks_node(index: usize) -> NodeId {
+    NodeId(BOOKMARKS_FIRST + index as u64)
+}
+
+/// The item of the bookmarks page that a node stands for, if it is one.
+pub fn bookmarks_item_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(BOOKMARKS_FIRST)
+        .filter(|index| *index < SUGGESTION_FIRST - BOOKMARKS_FIRST)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+/// The node of a row of the suggestions.
+pub fn suggestion_node(index: usize) -> NodeId {
+    NodeId(SUGGESTION_FIRST + index as u64)
+}
+
+/// The row of the suggestions that a node stands for, if it is one.
+pub fn suggestion_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(SUGGESTION_FIRST)
+        .filter(|index| *index < 1000)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+/// The star of the address field: whether it can be pressed (the page is of a kind that is kept)
+/// and whether the page is kept (rule BK1).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Star {
+    pub available: bool,
+    pub kept: bool,
+}
+
+impl Star {
+    /// The name of the star: it changes with the page being kept, and never with its being
+    /// available (rule BK1); what it cannot do is in its description.
+    pub fn name(self) -> &'static str {
+        if self.kept {
+            strings::bookmarks::STAR_EDIT
+        } else {
+            strings::bookmarks::STAR_ADD
+        }
+    }
+}
+
+/// The suggestions under the address field while they are open (rule BK11): the name of each
+/// row, and the one that is highlighted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SuggestionList {
+    pub rows: Vec<String>,
+    pub highlighted: Option<usize>,
+}
+
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
+    /// The star in the address field.
+    pub star: Star,
+    /// The suggestions under the address field, while they are open.
+    pub suggestions: Option<SuggestionList>,
+    /// The bookmarks page, while a tab shows it.
+    pub bookmarks: Option<BookmarksTree>,
     /// The title of the window.
     pub title: String,
     /// The label of each tab, and the number of the active one.
@@ -594,6 +685,8 @@ impl State {
             Command::ShowSiteInformation |
             Command::ToggleBlocking |
             Command::OpenSettings |
+            Command::BookmarkPage |
+            Command::ShowBookmarks |
             Command::CloseTab |
             Command::NextTab |
             Command::PreviousTab |
@@ -639,6 +732,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         window.set_transform(Affine::scale(layout.scale));
     }
     let mut window_children = vec![TAB_LIST, TOOLBAR];
+    if state.suggestions.is_some() {
+        window_children.push(SUGGESTIONS);
+    }
     // The line stands between the toolbar and the page, and the page of ours is the page's
     // neighbour, where the engine's page is hidden (rule NA2 of the broken-site specification).
     if state.line.is_some() {
@@ -730,11 +826,25 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .filter_map(button_node)
         .chain([SITE_BUTTON])
         .chain(state.blocked.is_some().then_some(BLOCKED))
-        .chain([ADDRESS])
+        .chain([ADDRESS, STAR])
         .chain(state.downloads.is_some().then_some(DOWNLOADS_BUTTON))
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
+
+    // The star (rule BK1): a button named for what it does now. A page that is not kept by
+    // the browser has a disabled star, which says why.
+    let mut star = Node::new(Role::Button);
+    star.set_label(state.star.name());
+    set_bounds(&mut star, layout, Part::Star);
+    if state.star.available {
+        star.add_action(Action::Click);
+        star.add_action(Action::Focus);
+    } else {
+        star.set_disabled();
+        star.set_description(strings::bookmarks::STAR_NONE);
+    }
+    nodes.push((STAR, star));
 
     for command in BUTTONS {
         let Some(id) = button_node(command) else {
@@ -816,12 +926,21 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.settings.is_some() {
         page_children.push(settings_node(0));
     }
+    if state.bookmarks.is_some() {
+        page_children.push(bookmarks_node(0));
+    }
     if !page_children.is_empty() {
         page.set_children(page_children);
     }
     nodes.push((PAGE, page));
     if let Some(settings) = &state.settings {
         settings_nodes(settings, layout, &mut nodes);
+    }
+    if let Some(bookmarks) = &state.bookmarks {
+        bookmarks_nodes(bookmarks, layout, &mut nodes);
+    }
+    if let Some(list) = &state.suggestions {
+        suggestion_nodes(list, layout, &mut nodes);
     }
     if let Some(tree) = state.page_tree {
         let mut holder = Node::new(Role::GenericContainer);
@@ -1029,6 +1148,134 @@ fn settings_item_node(item: &SettingsItem) -> Node {
         },
         SettingsKind::Dialog => named(Role::Dialog),
         SettingsKind::Group => named(Role::Group),
+    }
+}
+
+/// The nodes of the bookmarks page: one for each item of the list, in the order it is read, put
+/// inside the item above that stands one step less far in (section 3 of
+/// `docs/design/ux/bookmarks.md`), as for the settings page.
+fn bookmarks_nodes(tree: &BookmarksTree, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let items = &tree.items;
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+    let mut open: Vec<(u8, usize)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        while open.last().is_some_and(|(depth, _)| *depth >= item.depth) {
+            open.pop();
+        }
+        if let Some((_, parent)) = open.last() {
+            children[*parent].push(index);
+        }
+        open.push((item.depth, index));
+    }
+    let page = layout.parts.get(&Part::Page).copied();
+    let mut places: Vec<Option<Rect>> = vec![None; items.len()];
+    for index in (0..items.len()).rev() {
+        let own = layout.parts.get(&Part::Bookmarks(index)).copied();
+        let within = children[index]
+            .iter()
+            .filter_map(|child| places[*child])
+            .reduce(|a, b| a.union(b));
+        places[index] = if matches!(items[index].kind, BookmarkKind::Document) {
+            page
+        } else {
+            own.or(within).or(page)
+        };
+    }
+    for (index, item) in items.iter().enumerate() {
+        let mut node = bookmark_item_node(item);
+        if !item.description.is_empty() {
+            node.set_description(item.description.join(" "));
+        }
+        if !children[index].is_empty() {
+            node.set_children(
+                children[index]
+                    .iter()
+                    .map(|child| bookmarks_node(*child))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if let Some((place, _)) = item.place {
+            node.set_position_in_set(place.saturating_sub(1));
+        }
+        if let Some((_, of)) = children[index].iter().find_map(|child| items[*child].place) {
+            node.set_size_of_set(of);
+        }
+        if let Some(rect) = places[index] {
+            node.set_bounds(rect);
+        }
+        if item.stop.is_some() {
+            node.add_action(Action::Focus);
+            if !matches!(item.kind, BookmarkKind::Search | BookmarkKind::Field) {
+                node.add_action(Action::Click);
+            }
+        }
+        nodes.push((bookmarks_node(index), node));
+    }
+}
+
+fn bookmark_item_node(item: &BookmarkItem) -> Node {
+    let named = |role: Role| {
+        let mut node = Node::new(role);
+        node.set_label(item.name.clone());
+        node
+    };
+    match item.kind {
+        BookmarkKind::Document => named(Role::Document),
+        BookmarkKind::Heading => {
+            let mut node = named(Role::Heading);
+            node.set_level(1);
+            node
+        },
+        BookmarkKind::Text | BookmarkKind::Name => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name.clone());
+            node
+        },
+        BookmarkKind::Status => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name.clone());
+            node.set_live(Live::Polite);
+            node
+        },
+        BookmarkKind::Search => {
+            let mut node = named(Role::SearchInput);
+            node.set_value(item.value.clone());
+            node
+        },
+        BookmarkKind::Field => {
+            let mut node = named(Role::TextInput);
+            node.set_value(item.value.clone());
+            node
+        },
+        BookmarkKind::Button => named(Role::Button),
+        BookmarkKind::List => named(Role::List),
+        BookmarkKind::Row => named(Role::ListItem),
+        BookmarkKind::Group => named(Role::Group),
+    }
+}
+
+/// The list of suggestions under the address field (rule BK11): a list box named
+/// "Suggestions", and an option for each row, named as rule A4 of the address field says.
+fn suggestion_nodes(list: &SuggestionList, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let mut node = Node::new(Role::ListBox);
+    node.set_label(strings::bookmarks::SUGGESTIONS);
+    node.set_children(
+        (0..list.rows.len())
+            .map(suggestion_node)
+            .collect::<Vec<_>>(),
+    );
+    node.set_size_of_set(list.rows.len());
+    set_bounds(&mut node, layout, Part::Suggestions);
+    nodes.push((SUGGESTIONS, node));
+    for (index, name) in list.rows.iter().enumerate() {
+        let mut row = Node::new(Role::ListBoxOption);
+        row.set_label(name.clone());
+        row.set_position_in_set(index);
+        row.set_size_of_set(list.rows.len());
+        row.set_selected(list.highlighted == Some(index));
+        row.add_action(Action::Click);
+        set_bounds(&mut row, layout, Part::Suggestion(index));
+        nodes.push((suggestion_node(index), row));
     }
 }
 
@@ -1644,6 +1891,12 @@ fn keyboard_node(state: &State) -> NodeId {
     {
         return settings_node(index);
     }
+    if focus == Focus::Page &&
+        let Some(bookmarks) = &state.bookmarks &&
+        let Some(index) = bookmarks.keyboard
+    {
+        return bookmarks_node(index);
+    }
     // A stop of the page of ours is one of its buttons, and a stop of the report page is one of
     // its controls.
     if let Focus::Stop(index) = focus &&
@@ -1846,6 +2099,9 @@ mod tests {
             notification: None,
             downloads: None,
             downloads_page: None,
+            star: Star::default(),
+            suggestions: None,
+            bookmarks: None,
         }
     }
 
@@ -1978,6 +2234,8 @@ mod tests {
                 Command::ShowSiteInformation,
                 Command::ToggleBlocking,
                 Command::OpenSettings,
+                Command::BookmarkPage,
+                Command::ShowBookmarks,
                 Command::CloseTab,
                 Command::NextTab,
                 Command::PreviousTab,
@@ -2117,7 +2375,7 @@ mod tests {
                 "the words are not an element of their own"
             );
         }
-        // The toolbar's order: Back, Forward, Reload, the site button, the address field.
+        // The toolbar's order: Back, Forward, Reload, the site button, the address field, the star.
         let toolbar = update
             .nodes
             .iter()
@@ -2125,7 +2383,7 @@ mod tests {
             .expect("the toolbar");
         assert_eq!(
             toolbar.1.children(),
-            [BACK, FORWARD, RELOAD, SITE_BUTTON, ADDRESS]
+            [BACK, FORWARD, RELOAD, SITE_BUTTON, ADDRESS, STAR]
         );
         // Whatever the page, the tree is one AccessKit's reader accepts.
         read(&state, &layout());
@@ -2372,7 +2630,8 @@ mod tests {
                 Role::Button,
                 Role::Button,
                 Role::Button,
-                Role::TextInput
+                Role::TextInput,
+                Role::Button
             ]
         );
     }
@@ -2955,6 +3214,9 @@ mod tests {
             notification: None,
             downloads: None,
             downloads_page: None,
+            star: Star::default(),
+            suggestions: None,
+            bookmarks: None,
         }
     }
 
@@ -2974,6 +3236,75 @@ mod tests {
             "the tree of the page of settings differs from preck/shell/uia-expected-settings-tree.txt; \
              this is what the tree says:\n{text}"
         );
+    }
+
+    /// A window with nothing on its page, to build the states of the tests of bookmarks from.
+    fn plain_state() -> State {
+        State {
+            settings: None,
+            ..settings_state()
+        }
+    }
+
+    /// The window as the Windows run starts it for the page of bookmarks, with a new profile
+    /// folder: no bookmarks yet (`preck-shell.exe --profile FOLDER about:bookmarks`, issue #345).
+    fn bookmarks_state() -> State {
+        use crate::bookmarks::describe::{describe, keyboard_index};
+        use crate::bookmarks::model::Bookmarks;
+        use crate::bookmarks::page::Page;
+        let page = Page::new(Bookmarks::default(), None);
+        let items = describe(&page);
+        let keyboard = keyboard_index(&page, &items);
+        State {
+            title: "Bookmarks - Preck".to_owned(),
+            tabs: vec!["Bookmarks".to_owned()],
+            address: "about:bookmarks".to_owned(),
+            focus: Focus::Page,
+            bookmarks: Some(BookmarksTree { items, keyboard }),
+            ..plain_state()
+        }
+    }
+
+    #[test]
+    fn the_page_of_bookmarks_is_a_document_in_the_page_group_with_its_search_and_its_list() {
+        let update = build(&bookmarks_state(), &Layout::default());
+        let text = uia_lines(&update);
+        // What the Windows run compares with what UI Automation reports of the window
+        // (`preck/shell/uia-expected-bookmarks-tree.txt`, issue #345).
+        let expected = include_str!("../uia-expected-bookmarks-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the page of bookmarks differs from preck/shell/uia-expected-bookmarks-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+    }
+
+    /// A page of the web that is kept has a star that says it can be edited, and one that is not
+    /// kept says it can be added; a page that cannot be kept has a star that is not pressable.
+    #[test]
+    fn the_star_is_named_for_what_it_does_and_is_off_for_a_page_that_cannot_be_kept() {
+        let mut state = State {
+            address: "https://example.org/".to_owned(),
+            star: Star {
+                available: true,
+                kept: false,
+            },
+            ..plain_state()
+        };
+        let add = build(&state, &Layout::default());
+        assert!(!node_named(&add, Role::Button, strings::bookmarks::STAR_ADD).is_disabled());
+        state.star.kept = true;
+        let edit = build(&state, &Layout::default());
+        assert!(!node_named(&edit, Role::Button, strings::bookmarks::STAR_EDIT).is_disabled());
+        state.star = Star::default();
+        let none = build(&state, &Layout::default());
+        let star = node_named(&none, Role::Button, strings::bookmarks::STAR_ADD);
+        assert!(star.is_disabled());
+        assert_eq!(star.description(), Some(strings::bookmarks::STAR_NONE));
     }
 
     /// The window as the Windows run starts it for the question: a page of a server on the

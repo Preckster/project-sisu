@@ -84,8 +84,8 @@ impl App {
             Content::Report => Focus::Stop(0),
             Content::Start(_) if self.page_stops().is_empty() => Focus::Page,
             Content::Start(_) => Focus::Stop(0),
-            Content::Web | Content::Settings => Focus::Page,
             Content::Downloads => Focus::Page,
+            Content::Web | Content::Settings | Content::Bookmarks => Focus::Page,
         }
     }
 
@@ -93,6 +93,8 @@ impl App {
     fn tab_shown(&mut self) -> Task<Message> {
         self.refresh_report_text();
         self.refresh_settings();
+        self.refresh_bookmarks();
+        self.suggestions = None;
         self.drag = None;
         // An assistive tool that has asked for the page's tree is given the tree of this page.
         if self.access.page_tree.is_some() &&
@@ -214,6 +216,7 @@ impl App {
             self.parked.remove(&gone);
             self.permissions.close_tab(gone);
         }
+        self.refresh_bookmarks();
         if had_settings {
             self.refresh_settings();
         }
@@ -247,6 +250,11 @@ impl App {
                 let shown = self.open_tab(None, true);
                 let moved = self.move_to_place(closed.place);
                 Task::batch([shown, moved, self.open_settings(OpenAt::Menu)])
+            },
+            Content::Bookmarks => {
+                let shown = self.open_tab(None, true);
+                let moved = self.move_to_place(closed.place);
+                Task::batch([shown, moved, self.open_bookmarks(BookmarkOpenAt::Top)])
             },
             Content::Start(_) | Content::Report | Content::Downloads => Task::none(),
         }

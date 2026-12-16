@@ -69,6 +69,9 @@ mod identity;
 // with an interface written by hand in the text that the generator writes.
 #[cfg(not(feature = "spidermonkey"))]
 mod interface;
+// Errors, overloads, optional arguments and enums (issue 12), with interfaces written by hand in the generated text.
+#[cfg(not(feature = "spidermonkey"))]
+mod arguments;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.

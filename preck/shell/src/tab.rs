@@ -32,6 +32,10 @@ pub enum Content {
     /// drawn by the window (`download_view.rs`). The engine is asked for nothing, and the page
     /// the tab was on stays behind it, as it does behind the report page.
     Downloads,
+    /// The bookmarks page (`about:bookmarks`, `docs/design/ux/bookmarks.md`, rule BK5), drawn by
+    /// the window like the settings page (`bookmarks_view.rs`). The engine is not asked for
+    /// anything.
+    Bookmarks,
 }
 
 impl Default for Content {
@@ -88,6 +92,7 @@ impl Tab {
             },
             Content::Settings => Some(crate::strings::settings::ADDRESS.to_string()),
             Content::Start(_) | Content::Report | Content::Downloads => None,
+            Content::Bookmarks => Some(crate::strings::bookmarks::ADDRESS.to_string()),
         }
     }
 
@@ -97,6 +102,7 @@ impl Tab {
             Content::Start(page) => page.tab_label(empty),
             Content::Settings => crate::strings::settings::TITLE.to_string(),
             Content::Downloads => crate::strings::downloads::TITLE.to_string(),
+            Content::Bookmarks => crate::strings::bookmarks::TITLE.to_string(),
             // The heading of the page is the tab's title (NA5).
             Content::Report => match &self.report {
                 Some(report) => report.screen().heading.to_string(),
@@ -170,6 +176,7 @@ impl Tab {
             // Rule EL9: the address field shows `about:settings` for every category.
             Content::Settings => crate::strings::settings::ADDRESS.to_string(),
             Content::Downloads => crate::strings::downloads::ADDRESS.to_string(),
+            Content::Bookmarks => crate::strings::bookmarks::ADDRESS.to_string(),
         };
         self.address_edited = false;
         self.notice = None;

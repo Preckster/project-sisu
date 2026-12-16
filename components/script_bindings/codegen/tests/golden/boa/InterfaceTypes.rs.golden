@@ -8,6 +8,7 @@ pub(crate) use crate::dom::eventtarget::EventTarget;
 pub(crate) use crate::dom::headers::Headers;
 pub(crate) use crate::dom::node::Node;
 pub(crate) use crate::dom::storage::Storage;
+pub(crate) use crate::dom::testarguments::TestArguments;
 pub(crate) use crate::dom::testattributeextras::TestAttributeExtras;
 pub(crate) use crate::dom::testbuffers::TestBuffers;
 pub(crate) use crate::dom::testcallbacks::TestCallbacks;
