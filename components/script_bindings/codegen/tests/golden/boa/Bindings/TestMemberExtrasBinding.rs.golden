@@ -8,7 +8,7 @@ pub use self::TestMemberExtras_Binding::{Wrap, TestMemberExtrasMethods, GetProto
 pub mod TestMemberExtras_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables of the members that need stringifiers, `toJSON`, static members or the small extended attributes, sequences, `any`, `object` or unions (issue 15)
+// boa: not yet written: entry points and member tables of the members that need stringifiers, `toJSON`, static members or the small extended attributes (issue 13)
 fn clear<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],

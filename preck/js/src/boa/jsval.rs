@@ -41,6 +41,11 @@ const fn build(tag: u64, payload: u64) -> JSVal {
     }
 }
 
+/// `null` and `undefined` at an address that lives for ever, for the handles `HandleValue::null()` and
+/// `HandleValue::undefined()`.
+pub(crate) static NULL_VALUE: JSVal = build(TAG_NULL, 0);
+pub(crate) static UNDEFINED_VALUE: JSVal = build(TAG_UNDEFINED, 0);
+
 /// `null`.
 pub fn NullValue() -> JSVal {
     build(TAG_NULL, 0)
