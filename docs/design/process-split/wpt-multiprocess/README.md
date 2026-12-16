@@ -4,24 +4,27 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# The web platform tests in several processes: part 1
+# The web platform tests in several processes
 
-- **Date:** 11 and 12 December 2026
-- **Issue:** [#86](https://github.com/Preckster/project-sisu/issues/86), **part 1 of 2** (the pull request says `Refs #86`, not `Closes`)
+- **Date:** 11 to 16 December 2026 (the whole-suite runs were made from 12 to 13 December)
+- **Issue:** [#86](https://github.com/Preckster/project-sisu/issues/86). Part 1 (the question of `--multiprocess`, the tools and a pilot slice) is merged; this is part 2, the whole suite.
 - **Builds on:** [the state of the process split](../../process-split.md) (#54), section 2.5 and section 6, step 2; the [SpiderMonkey baselines](../../boa-swap/baseline/README.md), whose slices, summary script and way of counting this directory reuses
 
-Issue #86 asks for the whole suite, 63,968 tests, run twice in one process and twice in several. That is about 12 hours of test time on a build system that lets one job work at a time, so it is split. **This part** answers the question the issue puts first (does `./mach test-wpt --multiprocess` start content processes?), makes the tools for the whole run, and runs one slice of four directories in both modes twice, to show that the tools work and what the difference looks like. **Part 2** is the whole suite, with the tools of this directory. Nothing in the acceptance criteria of #86 is claimed as done except the third.
+The whole suite, 63,968 tests, was run **twice in one process and twice in several**, in the 19 slices of the SpiderMonkey baselines, with one build. Every one of the 76 slice runs finished and every run has all 63,968 tests.
 
 ## In short
 
-- **`./mach test-wpt --multiprocess` does not start content processes.** The servoshell that the runner starts has no `--multiprocess` on its command line, and no process with `--content-process` appears in a run of 51 to 60 seconds, twice. The option `--binary-arg=--multiprocess` does: 31 content processes ten seconds in, at most 34 at one moment, 236 different ones in one run of 51 seconds. [Below](#does-mach-test-wpt---multiprocess-start-content-processes).
-- **The pilot slice** (`cookies`, `webmessaging`, `webstorage`, `workers`; 631 tests) was run in both modes twice, and then in both modes twice again. Both sets of four runs give the same count of passed tests in `cookies` and `webmessaging`, and in `workers` **13 fewer in several processes: 13 service worker tests that pass completely in both runs in one process and in neither run in several.** One more test, a local storage test that needs about 10 seconds, differs in the second set and not in the first: it is at the edge of its time limit in both modes and is not counted as broken by the mode. [Below](#the-pilot-slice).
-- **The service worker tests are still broken in several processes**, as [2.5](../../process-split.md#25-a-slice-of-the-web-platform-tests) found them. They now time out where they crashed then, with the same panic at `components/shared/base/id.rs`, and a fourteenth service worker test (`exposure.any.serviceworker.html`) goes from "1 of 2 subtests pass" to a timeout.
-- **The runner hung once** in about nine runs in several processes (and in none of ten in one process): six tests before its end were never started, and it had to be stopped after 25 minutes. [Below](#the-runner-that-did-not-end).
+- **`./mach test-wpt --multiprocess` still starts no content process; `--binary-arg=--multiprocess` does.** Counted in part 1 (0 against 31 ten seconds in) and again in all 38 slice runs in several processes: between 32 and 64 content processes at one moment in each slice, about 31,800 different ones sampled once a second over a whole run, and none in the 38 slice runs in one process. [Below](#does-mach-test-wpt---multiprocess-start-content-processes).
+- **The whole suite is almost the same in both modes.** One process: 40,904 and 40,903 tests passed completely. Several processes: 40,839 and 40,843. That is **60 to 65 fewer (0.1 % of the tests)**, 74 to 79 more timeouts, the same crashes (57 and 56 in both modes), and about 370 fewer subtests passed of 2.07 million. [Below](#the-four-runs).
+- **Six of 95 directories moved:** `IndexedDB`, `_webgl`, `cookiestore` and `css` have fewer tests that pass in several processes, `_mozilla` too by one or two. `fetch` has one more. [Below](#directories-whose-count-differs).
+- **25 tests pass completely in both runs in one process and in neither in several.** They are in a few groups (the cookie store, IndexedDB cursors, three WebGL tests, and 4 single ones). **2 tests go the other way.** [Below](#tests-that-differ-in-both-pairs-of-runs).
+- **The 13 service worker tests of part 1 are fixed.** `workers` has the same count of passed tests in all four runs (320), and the panic at `components/shared/base/id.rs` is gone. [#97](https://github.com/Preckster/project-sisu/issues/97) landed between the pilot and this run.
+- **Several processes are much noisier for reference tests.** 110 tests passed completely in one of the two runs in several processes and not in the other, 84 of them because of a `TIMEOUT` (86 of the 110 are in `css`, mostly `CSS2`, `css-flexbox` and `css-text`); in one process it is 27 tests, 3 of them timeouts. [Below](#the-noise-of-the-runs).
+- **Window, popup and fullscreen tests:** 228 tests in these areas gave the same result in all four runs, except one that crashed once (in one process) and timed out in the other three runs. No sign of a mode effect. The re-measure on dev with #107 is **not made** (see [below](#window-and-fullscreen-tests-the-question-from-107)).
 
 ## What was measured
 
-Commit `d74ed062bc3d7afe6e69f364add23e7c79674c2e`, the tip of `dev` when the work began. One **debug** build, `./mach build` with the default features, servoshell SHA-256 `e0d984f66e3642763e933edccdeeaae52f9fb2d8c9865283484ed29cc0acecc9`. A copy of the binary was given to `./mach test-wpt --binary` for every run, as in the [font baselines](../../fonts-skrifa/baseline/README.md#what-was-measured), so that the builds of other jobs in the shared tree could not change it. Every run used `--processes 8`. The machine is the one of the [SpiderMonkey baselines](../../boa-swap/baseline/README.md#web-platform-tests): a guest system with 8 cores, 12 GB of memory and 4 GB of swap, shared with other jobs that take turns, so it was not quiet.
+Commit `06876d9a4e172915f60af7e383930d38ed3e1a4e`, the tip of `dev` when the runs began (it has #97, service workers in several processes, and everything of part 1; it does **not** have #107, which was merged later). One **debug** build, `./mach build` with the default features, servoshell SHA-256 `dc1b2d784eaba48f0dda29426f9e6e372a4b9eb96e64c0498bfba018c0720311`. A copy of the binary was given to `./mach test-wpt --binary` for every run, so that the builds of other jobs in the shared tree could not change it. Every run used `--processes 8`. The runs were made in the order one process, several processes, one process, several processes, each as 19 slices (`slices.txt`), one after the other. The machine is the one of the [SpiderMonkey baselines](../../boa-swap/baseline/README.md#web-platform-tests): 8 cores, 12 GB of memory, shared with other jobs that take turns, so it was not quiet. The several-process runs add `--binary-arg=--multiprocess`.
 
 **What the build includes** of the work since the [state of the process split](../../process-split.md) was written:
 
@@ -30,91 +33,121 @@ Commit `d74ed062bc3d7afe6e69f364add23e7c79674c2e`, the tip of `dev` when the wor
 | #89, a content process that cannot start is an error | Yes | Yes, it is the start of every content process |
 | #90, processes started behind `preck-process` | Yes | Yes: every content process is started by it |
 | #87, content processes end with the first process | Yes | Yes (no content process was left behind after a run) |
-| #88, a dead content process is reported | Yes | Yes, in the sense that it is in the code that ran; no test made it fire |
+| #88, a dead content process is reported | Yes | Yes, in the sense that it is in the code that ran; no run was checked for the report |
+| #97, service workers in several processes | Yes | Yes, and it fixes the 13 service worker tests of part 1 |
 | #92, the test lockdown on Linux | Yes | **No.** It is switched on by `--sandbox`, and no run used that option. These runs are content processes with no lockdown. |
 | #91 and #243, the Windows transport | Yes | **No.** Linux only. |
 
+**A fix of the runner made while the runs were going.** Something on the shared build machine empties `/dev/shm` now and then, also in the middle of a run. The test runner keeps its named semaphores there, and when they go it cannot start new browsers (`sem_unlink` errors, then `Max restarts exceeded`) and the rest of the slice is never run, in one process as well as in several. It hit 4 slice runs; each was thrown away and made again, and [`run_slice.sh`](run_slice.sh) now runs a slice in a mount namespace with a `/dev/shm` of its own. The driver also refused any result that finished in under 30 seconds or says `Max restarts exceeded`. All 76 results used here have every test of their slice (each run has all 63,968 tests, and no result used says `Max restarts exceeded`). One of them (`single-2-d06`) has `sem_unlink` errors in the runner's output, but all 2,107 tests of its slice finished.
+
 ## Does `./mach test-wpt --multiprocess` start content processes?
 
-**No.** [`investigate/results.txt`](investigate/results.txt) has the figures; [`investigate.sh`](investigate.sh) makes them. The same slice (`cookies` and `webstorage`) was run three ways, twice each, and a sampler counted the processes whose command line has `--content-process`, once a second:
+**No.** This is the finding of part 1 and nothing since has changed it ([`investigate/results.txt`](investigate/results.txt), [`investigate.sh`](investigate.sh)). `python/wpt/run.py:112-113` reads `if multiprocess: kwargs.setdefault("binary_args", ["-M"])`; `setdefault` only sets a key that is not there, and the runner's own parser has already put an empty list under `binary_args` (`tests/wpt/tests/tools/wptrunner/wptrunner/wptcommandline.py:245-246`, `default=[]`). So `-M` is never added.
 
-| Command | `--multiprocess` on the command line of the servoshell the runner started | Content processes ten seconds in | Most at one moment (runs 1 and 2) |
+| Command | `--multiprocess` on the servoshell command line | Content processes ten seconds in | Most at one moment |
 | --- | --- | --- | --- |
 | `./mach test-wpt …` | no | 0 | 0 and 0 |
 | `./mach test-wpt --multiprocess …` | **no** | **0** | **0 and 0** |
 | `./mach test-wpt --binary-arg=--multiprocess …` | yes | 31 | 34 and 32 |
 
-**Why.** `python/wpt/run.py:112-113` reads `if multiprocess: kwargs.setdefault("binary_args", ["-M"])`. `setdefault` only sets a key that is not there, and the runner's own command line parser has already put an empty list under `binary_args` (`tests/wpt/tests/tools/wptrunner/wptrunner/wptcommandline.py:245-246`, `default=[]`). So `-M` is never added, with or without other arguments. (Section 2.5 of the design note said it was added "only if no arguments for the binary were set before"; it is not added at all.) The code after it appends `--pref=…` arguments to the same list, which is why those do arrive.
+**The way that does:** `--binary-arg=--multiprocess`. Every whole-suite run called "several processes" used it, and its sampler counted the processes of the tested servoshell whose command line has `--content-process` once a second ([`suite/slices-time.tsv`](suite/slices-time.tsv) has the most for every slice):
 
-**The way that does:** `--binary-arg=--multiprocess`. It is the option that the 2.5 runs used. Every run in this directory that says "several processes" used it, and the count of content processes in the table of the pilot slice is the evidence that it worked. A fix of `run.py` is a [follow-up](#follow-ups); it is one line, and it is Servo's file, so it was not made here.
+| | One process, run 1 | Several, run 1 | One process, run 2 | Several, run 2 |
+| --- | --- | --- | --- | --- |
+| Most content processes at one moment, over the slices | 0 | 64 | 0 | 58 |
+| Different content processes seen (sampled once a second, summed over the slices) | 0 | 31,990 | 0 | 31,579 |
+| Test time of the 19 slices, from start of the first test to the end of the run's command | 3.00 h | 3.13 h | 2.97 h | 3.13 h |
 
-## The pilot slice
+The sampler anchors its pattern to the servoshell that is being tested, so a `grep` or another sampler on the machine is not counted (a note of the review of part 1).
 
-The four directories of [2.5](../../process-split.md#25-a-slice-of-the-web-platform-tests): `cookies`, `webmessaging`, `webstorage` and `workers`, named on the command line of one `./mach test-wpt`. The tests that `tests/wpt/include.ini` selects are **631**; naming the directories also runs 22 that it skips, which the summaries leave out (`--only`), as the SpiderMonkey baselines do. The runs were made in this order: one process, several processes, one process, several processes, each run with the same binary. The command of the several-process runs adds `--binary-arg=--multiprocess`.
+## The four runs
 
 | | One process, run 1 | One process, run 2 | Several, run 1 | Several, run 2 |
 | --- | --- | --- | --- | --- |
-| Tests that finished | 631 | 631 | 631 | 631 |
-| Passed completely | 559 | 559 | 545 | 545 |
-| Subtests | 4,375 | 4,375 | 4,327 | 4,327 |
-| Subtests passed | 4,167 | 4,167 | 4,121 | 4,121 |
-| Timed out | 16 | 16 | 30 | 30 |
-| Crashed | 2 | 2 | 2 | 2 |
-| Elapsed, with the manifest update | 176 s | 189 s | 152 s | 208 s |
-| Most content processes at one moment | 0 | 0 | 44 | 39 |
-| Different content processes seen, sampled once a second | 0 | 0 | 578 | 576 |
+| Tests that finished | 63,968 | 63,968 | 63,968 | 63,968 |
+| Passed completely | 40,904 | 40,903 | 40,839 | 40,843 |
+| Timed out | 997 | 999 | 1,076 | 1,073 |
+| Crashed | 57 | 56 | 57 | 56 |
+| Subtests | 2,199,573 | 2,199,642 | 2,199,373 | 2,199,325 |
+| Subtests passed | 2,073,144 | 2,073,109 | 2,072,773 | 2,072,733 |
+| Sum of the tests' own running times | 55,537 s | 55,476 s | 61,254 s | 60,758 s |
 
-Files: [`pilot/wpt-single.tsv`](pilot/wpt-single.tsv), [`wpt-single-run2.tsv`](pilot/wpt-single-run2.tsv), [`wpt-multi.tsv`](pilot/wpt-multi.tsv), [`wpt-multi-run2.tsv`](pilot/wpt-multi-run2.tsv) (one line per directory, in the format of `wpt-default.tsv`); [`pilot/wpt-compare.txt`](pilot/wpt-compare.txt) (the output of `wpt_compare.py`, run 1 against run 1 and run 2 against run 2); [`pilot/mode-diff.txt`](pilot/mode-diff.txt) (the output of `wpt_mode_diff.py` over the four runs); [`pilot/logs/`](pilot/logs) (the logs, cut down by `slice_filter.py` and compressed with `xz`: 47 KB each). The figures can be made again from the logs with the commands [below](#how-to-repeat-it).
+(The totals of [`wpt-single.tsv`](suite/wpt-single.tsv) count every subtest result, as `wpt_summary.py` does, so they are a few more than these, which count subtests by name, as `wpt_compare.py` does.) The several-process runs take 4 to 5 % longer from the start of a slice to its end and the tests themselves about 10 % longer in their own time. Files: [`suite/wpt-single.tsv`](suite/wpt-single.tsv), [`wpt-single-run2.tsv`](suite/wpt-single-run2.tsv), [`wpt-multi.tsv`](suite/wpt-multi.tsv), [`wpt-multi-run2.tsv`](suite/wpt-multi-run2.tsv) (one line per directory, in the format of the baseline's `wpt-default.tsv`); [`suite/wpt-compare.txt`](suite/wpt-compare.txt) (`wpt_compare.py`, run 1 against run 1 and run 2 against run 2), [`wpt-compare-single.txt`](suite/wpt-compare-single.txt) and [`wpt-compare-multi.txt`](suite/wpt-compare-multi.txt) (the two runs of one mode against each other); [`suite/mode-diff.txt`](suite/mode-diff.txt) (`wpt_mode_diff.py`, the four runs); [`suite/slices-time.tsv`](suite/slices-time.tsv); [`suite/digests/`](suite/digests) (the runs, cut down to one line per test, 600 KB each). The figures can be made again from the digests with the commands [below](#how-to-repeat-it).
 
-**The first set of four runs.** The pilot was run once before, in the same order, with the same binary, and the runs of the table above are a repeat of it, made because the first set's logs did not keep the panic messages (the cut-down log has kept them since). The first set's logs are `pilot/logs/first-*.log.xz` and its comparison is [`pilot/mode-diff-first-set.txt`](pilot/mode-diff-first-set.txt). Its figures are the same, to one test: passed completely 558, 558, 546 and 545 (one process twice, several twice), timed out 16, 16, 29 and 30. The test that differs is the one in the last row of the next table. Everything below is true of both sets unless it says otherwise.
+## Directories whose count differs
 
-**Directories whose count of passed tests differs between the modes:**
+Directories (the first part of a test's path) whose count of tests that passed completely is not the same in all four runs. The first columns are the count of passed tests in run 1 and run 2 in one process, then in several processes.
 
-| Directory | Tests | Passed, one process (runs 1, 2) | Passed, several (runs 1, 2) | Subtests passed, one process | Subtests passed, several |
-| --- | --- | --- | --- | --- | --- |
-| `workers` | 340 | 320, 320 | 307, 307 | 1,579 | 1,533 |
-| `webstorage` | 54 | 48, 48 (first set 47, 47) | 47, 47 (first set 48, 47) | 1,273 | 1,273 |
-| `cookies` | 67 | 40, 40 | 40, 40 | 1,036 | 1,036 |
-| `webmessaging` | 170 | 151, 151 | 151, 151 | 279 | 279 |
+| Directory | Tests | One process (1, 2) | Several (1, 2) | Reading |
+| --- | --- | --- | --- | --- |
+| `IndexedDB` | 820 | 546, 545 | 536, 535 | fewer in several processes: 9 tests, [below](#tests-that-differ-in-both-pairs-of-runs) |
+| `_webgl` | 2,939 | 1,094, 1,094 | 1,091, 1,091 | fewer in several processes: 3 tests, and 300 fewer subtests |
+| `cookiestore` | 76 | 67, 67 | 58, 58 | fewer in several processes: 9 tests |
+| `css` | 30,430 | 19,771, 19,774 | 19,735, 19,733 | fewer in several processes: **36 to 41, nearly all sporadic timeouts** (one test is persistent, the rest is the [noise](#the-noise-of-the-runs) of several processes) |
+| `_mozilla` | 1,255 | 948, 948 | 946, 947 | fewer in several processes, by 1 to 2 (not persistent) |
+| `fetch` | 969 | 661, 661 | 662, 662 | one more in several processes (not persistent) |
 
-(The last two do not differ; they are in the table so that the slice adds up to its 631 tests.) `workers` is the one directory that the mode moved: its two runs of one mode agree, in both sets, and lie on one side of the other mode's. `webstorage` moves by one test in both directions between the sets, which is the noise of the runs.
+In 14 more directories the count moves by one or two tests with the runs of the two modes overlapping, or the passed tests are the same and a few subtests differ (`html`, `focus`, `beacon`, `xhr`, `mathml`, `intersection-observer`, `dom`, `preload`, `sanitizer-api`, `webdriver` and others; the verdicts are in [`mode-diff.txt`](suite/mode-diff.txt)). 75 directories have the same counts in all four runs; this includes `workers`, `cookies`, `webstorage` and `webmessaging`, the pilot's four.
 
-**Tests that differ in both pairs of runs** (passed completely in both runs in one process and in neither run in several processes; none the other way round, in either set): **13 in both sets**, and a fourteenth in the second set only.
+## Tests that differ in both pairs of runs
 
-| Test | Several processes | Likely cause |
+Tests that passed completely in **both** runs in one process and in **neither** in several processes: **25**. The reasons below are readings of the logs and times, not causes that were traced in the code; this ticket records and does not fix.
+
+| Tests | Several processes | Likely cause |
 | --- | --- | --- |
-| 13 tests named `*.any.serviceworker.html` in `workers` (`Worker-base64`, `Worker-constructor-proto`, `Worker-custom-event`, `Worker-replace-event-handler`, `Worker-replace-global-constructor`, `Worker-replace-self`, `WorkerNavigator-hardware-concurrency`, `WorkerNavigator`, `examples/general`, `importscripts_mime`, `interfaces/WorkerGlobalScope/location/returns-same-object`, `interfaces/WorkerGlobalScope/self`, `interfaces/WorkerUtils/importScripts/catch.sub`) | `TIMEOUT` in all four runs | The panic of proposed issue 13: "PipelineNamespaceInstaller should have a request_sender setup", thread `SvcWorkerManager`, `components/shared/base/id.rs:163`, 3 and 4 times in the two runs of the second set and never in one process. [The same 13 tests crashed in 2.5.](../../process-split.md#25-a-slice-of-the-web-platform-tests) In several processes the service worker manager runs in a process of its own, and it has nothing set up to ask the constellation for a namespace of ids. |
-| `/webstorage/storage_local_setitem_quotaexceedederr.window.html` (second set only) | `TIMEOUT` in both runs, with its one subtest passing | **Not broken by the mode.** The test fills `localStorage` until it is refused and needs about 10 s, which is its limit: in the second set it took 9.2 s in one process (run 1) and 10.9 s in several; in the first set it timed out in both one-process runs and in the second several-process run, and passed in the first. Eight runs, four of each mode: one process OK, OK, `TIMEOUT`, `TIMEOUT`; several processes OK, `TIMEOUT`, `TIMEOUT`, `TIMEOUT`. A mode could make it a little slower (that is a reading of the times, not a measured cause), but this slice cannot tell. |
+| 9 in `cookiestore` (`change_eventhandler_for_no_name_*` ×3, `cookieStore_delete_arguments` ×2, `cookieStore_set_limit` ×2, `cookieStore_special_names` ×2; `.https.any.html`, `.any.serviceworker.html` and `.window.html`) | `TIMEOUT`, always at the first subtest that uses a cookie with **no name** (for example "Set max-size name-less cookie"); the earlier subtests pass | A hang, not slowness: in one process these tests need 0.2 s and in several the subtest never answers (10 s limit reached, the later subtests `NOTRUN`). Name-less cookies may take another way through the cookie store or its change events than the others, so that a reply or an event is lost between the processes; this was not traced. |
+| 9 in `IndexedDB` (`interleaved-cursors-small` and `-large` as `.any.html`, `.worker`, `.sharedworker` and `.serviceworker`, and `idbcursor_iterating.any.sharedworker.html`) | `TIMEOUT`; `-large` runs the whole 60 s, `-small` leaves 2 of 3 subtests passing | For the interleaved-cursor tests probably **slowness**: they open 100 or 250 cursors and ask each for its next item, and in one process `-large` needs 24 to 27 s of its 60 s limit, so several round trips per item through a process boundary could be enough to miss the limit (not measured). `idbcursor_iterating.any.sharedworker.html` is different: 2.5 s in one process, a timeout at 10 s in several, so a hang of the shared worker (the same worker kind that passes in `workers`). |
+| 3 in `_webgl` (`conformance/state/gl-object-get-calls.html`, `conformance2/query/occlusion-query.html`, `conformance2/sync/sync-webgl-specific.html`) | `TIMEOUT`, with all subtests that ran passing but one | A WebGL call or an answer of the WebGL thread that does not come in several processes (the tests are about state queries, occlusion queries and sync objects). `gl-object-get-calls.html` needs 3 s in one process. Not looked at further. |
+| `/css/filter-effects/crashtests/fecomponenttransfer-tablevalues-crash.html` | `CRASH` in both runs | A crash test that passes in one process and crashes in several; the process that dies is not in the log. |
+| `/html/browsers/browsing-the-web/navigating-across-documents/refresh/same-document-refresh.html` | `OK` with its only subtest failing ("Same-Document Referrer from Refresh": the original page's load did not give the expected URL) | Not traced. The log has only the failing assertion (the original page loaded with another URL than expected). |
+| `/html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-nav-location-replace-cross-origin.html` | `OK`, its only subtest failing | Not traced. A cross-origin navigation of a lazy iframe; the log has only the failing assertion. |
+| `/html/webappapis/microtask-queuing/queue-microtask-exceptions.any.worker.html` | `ERROR` ("boo") with its one subtest passing | Not traced. The thrown error ("boo") reaches the harness of the worker as an uncaught error in several processes, and the test is `OK` in one. |
 
-One more test is lost without passing in one process: `/workers/semantics/multiple-workers/exposure.any.serviceworker.html` has one of two subtests passing in one process and times out in several (the same service worker cause). Nothing passes completely only in several processes. The panics at `id.rs` are the only ones in the logs of the second set.
+**2 tests go the other way** (pass completely in both runs in several processes, in neither in one): `/css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml` (`FAIL` in one process, twice) and `/html/browsers/browsing-the-web/navigating-across-documents/navigation-unload-same-origin-fragment.html` (`OK`, its subtest failing in one process). The first is an `.xhtml` reference test that the review of #107 also found flipping between two builds that should be the same; read it as noise. The second is a navigation test like the two `html` tests above, the other way round; the cause is not known.
 
-**What differs for 2.5's 653 tests:** the same 13 tests, but then they crashed (16 crashes in all) and now they time out (2 crashes, 30 timeouts). The crashes of 2.5 are gone and the timeouts are new, between commit `7a576a2` and this one. Which of the changes in between did it was not looked for. The other crashes, two in `webmessaging`, are the same in both modes.
+**One test passes fewer subtests in both runs in several processes** and in neither run completely in either mode (`/_webgl/conformance2/state/gl-object-get-calls.html`: 365 of 367 in one process, a timeout with 86 of 87 in several), the same WebGL cause as above. [`mode-diff.txt`](suite/mode-diff.txt) has all of it with the results of the other mode.
 
-### The runner that did not end
+## The noise of the runs
 
-In one attempt at the second several-process run of the second set, the runner stopped making progress near the end. 625 of the 631 tests had finished (the last started 193 s after the first); the last six, all in `workers`, were never started (`semantics/reporting-errors/002.html`, `semantics/structured-clone/shared.html`, `shared-worker-from-blob-url.window.html`, `shared-worker-in-data-url-context.window.html`, `shared-worker-partitioned.tentative.html`, `worker-request-animation-frame.html`), and `./mach test-wpt` did not end. Its servoshell was started again and again for the 25 minutes it was left running, until it was stopped by hand, and a servoshell that was left behind kept the build system's lock until it was ended too. The results of that run were thrown away and the run was made again (it ended in 208 s). The log of the stopped run is kept as [`pilot/logs/multi-stopped.log.xz`](pilot/logs/multi-stopped.log.xz). It happened **once in about nine runs in several processes** (the 5 attempts at the pilot's several-process runs, 3 of the investigation and one short run) **and in none of ten runs in one process** (4 of the pilot, 6 of the investigation, in which `--multiprocess` changes nothing). That is too little to say that the mode causes it. Part 2 needs a time limit for each slice for that reason, and [`run_slice.sh`](run_slice.sh) has one (`SLICE_TIMEOUT`, 30 minutes by default); it also ends a leftover servoshell, because one that stays behind keeps the lock of the build system.
+`wpt_mode_diff.py` counts the tests that did not give the same result in the two runs of one mode:
 
-## What part 2 has to do
+- **One process: 27 tests** passed completely in one run and not in the other (14 and 13), 3 of them by a timeout. It is spread over `html`, `css`, `fetch`, `xhr`, `_webgl`, `mathml` and a few more.
+- **Several processes: 110 tests** (53 and 57), **84 of them by a `TIMEOUT`**, 86 in `css`, among them 28 in `css/CSS2`, 16 in `css-flexbox`, 9 in `css-text` and 6 in `css-writing-modes`; those directories are almost all reference tests. A test that times out in one run passes in the next, and the tests are not the same, so this is a rate: **about 40 tests in a run of 64,000 time out at random in several processes, against 1 to 2 in one process.** This is the difference that matters most for using the mode in a regression run, because it hides the persistent differences (25 of them) in the totals: a run in several processes has 74 to 79 more timeouts than one in one process, and about half of them are this noise.
+- A possible cause is the wait of the runner for a reference test's screenshot, which in several processes needs a frame that comes from a content process, but nothing here shows it. It is the second follow-up.
 
-Run the 19 slices of [`slices.txt`](slices.txt) (the default slices of the SpiderMonkey baselines, `s01`, `s02`, `d01` to `d17`) four times: one process, several processes, one process, several processes, with [`run_slice.sh`](run_slice.sh), then make `wpt-single.tsv`, `wpt-single-run2.tsv`, `wpt-multi.tsv` and `wpt-multi-run2.tsv` with `wpt_summary.py`, the output of `wpt_compare.py` for the whole suite, and the output of `wpt_mode_diff.py`. What to expect from the pilot:
+## Window and fullscreen tests: the question from #107
 
-- **Test time:** the SpiderMonkey baseline took 2 h 52 min of test time over 19 slices. The pilot's several-process runs were no slower than its one-process runs (152 and 208 s against 176 and 189 s), so four runs are about 12 hours of test time, and more with the set-up of each slice (about a minute for the copy of the checkout, one to two for the update of the manifests).
-- **Elapsed time is much longer, because the build system is shared.** The pilot's four runs held the lock for about 12 minutes in all, and took about an hour from the first start to the last end, because each had to wait for other jobs. Four whole runs in 76 slices (19 × 4) will take days of elapsed time, not hours, unless the lock is given to them. The slices are the same size as the baseline's, 10 to 15 minutes each, so that no job waits long behind one.
-- **Disk:** the cut-down logs are small (47 KB for a slice of 631 tests; the raw logs of the baseline were 1.4 GB). For the whole suite the cut-down logs of one run are of the order of 50 to 100 MB, mostly `encoding`. Pull them out of the build system and delete them there after each slice.
+The review of #107 found that the window, popup and fullscreen tests lost the browser ("Browser not responding") 13 times against 4 in about 500 runs after and before its change, and asked whether that is real, in one process and in several. **This run answers the part that it can, and the rest is not made.**
+
+- **What this run has:** 228 tests whose path or name has `fullscreen`, `BarProp`, `window-open` or `popup` (the cut-down logs have no message text, so they are chosen by name). On dev **without** #107, in both modes and both runs, all 228 give the same status except `/html/browsers/the-window-object/window-open-windowfeatures-values.html`, which crashed once (one process, run 1) and timed out in the other three runs. No other crash among them in 912 test results. 17 of the 228 end in a timeout, an error or a crash in each run, the same ones every time apart from that test (popup tests that time out, and one `ERROR`).
+- **So there is no sign that several processes lose the browser more often in these tests**: no crash in either run in several processes. It is also a rate of 1 in 912 before #107, far below the 4 in 500 the reviewer saw (with the test set and repeats that review chose, which are not these).
+- **What is not made:** the run on dev **with** #107 (merged as `fc40bf5d`, after this build). It needs a new build and a repeat of these tests many times in both modes, to see a difference of 13 against 4; one pass of 228 tests has too few crashes to see it either way. It is the first follow-up below.
+
+## What part 1 found, kept
+
+The [pilot slice](pilot/) (`cookies`, `webmessaging`, `webstorage`, `workers`; 631 tests, built from `d74ed062`) found 13 `workers/*.any.serviceworker.html` tests that pass in one process and time out in several, with a panic at `components/shared/base/id.rs:163` (a service worker manager that had no namespace of ids in its own process). In this run they pass in both modes: **#97 fixed them**. The pilot's other findings are in [`pilot/mode-diff.txt`](pilot/mode-diff.txt) and are unchanged: `webstorage/storage_local_setitem_quotaexceedederr.window.html` needs about 10 s in a debug build, which is its limit, and flips in both modes. In the whole suite it passed in all four runs (8.4 to 8.7 s in each).
+
+**The runner that did not end** (part 1: one of about nine several-process runs stopped making progress near its end) was **not seen again** in 76 slice runs; no slice reached its time limit (the longest took 1,815 s of the 3,600 s given), so the limit of `run_slice.sh` was not used.
+
+**Panics in the process output** ([`mode-diff.txt`](suite/mode-diff.txt) section 6) are the same in both modes except for the name of the thread: 8 at `components/layout/flexbox/layout.rs` (in one process in a `StyleThread`, in several in a `Script` thread), 3 at `components/webgl/webgl_thread.rs`, and 1 at `components/webdriver_server/actions.rs` in three of four runs. None comes from the mode. The one `id.rs` panic of part 1 is gone.
 
 ## Follow-ups
 
 For the orchestrator to turn into tickets; none was created.
 
-1. **`./mach test-wpt --multiprocess` does nothing** (`python/wpt/run.py:112-113`, [above](#does-mach-test-wpt---multiprocess-start-content-processes)). A fix is to add `-M` to the list whatever it holds, and a test that counts the content processes of a short run belongs with it, so that it cannot go quiet again (design note G16).
-2. **The 14 service worker tests** of this slice (13 that passed in one process, and `exposure.any.serviceworker.html`): still the work of proposed issue 13 of the design note. Its criteria say the 14 tests that crashed "give the same results in several processes as in one"; they now time out instead, and the panic that the criteria name is unchanged.
-3. **`storage_local_setitem_quotaexceedederr.window.html`** needs about 10 s in a debug build, which is its time limit, in both modes. It will show up as a difference in any pair of runs. A longer limit for it in a debug build, or a look in a release build, would stop that.
-4. **The runner that did not end** in one of nine runs: if part 2 sees it again, look at what the servoshell that was started again and again is waiting for, and at why the last six tests were never started.
-5. **Part 2** itself (the whole suite) and the criteria of #86 that depend on it.
+1. **The re-measure on dev with #107**, asked for in the ticket: build `dev` with `fc40bf5d` and repeat the 228 window, popup and fullscreen tests (listed by the commands below) 20 times in each mode, one process first, and count crashes and "Browser not responding". Not made here (see [above](#window-and-fullscreen-tests-the-question-from-107)).
+2. **Reference tests time out at random in several processes** (about 40 a run, against 1 to 2 in one process; [above](#the-noise-of-the-runs)). Find what the runner waits for in these tests: the first thing to look at is the screenshot request. Until it is fixed, the mode cannot be used for a regression run of the suite without a rerun of every test that times out.
+3. **`cookiestore`: 9 tests hang on the first name-less cookie in several processes** (a lost reply or event). The smallest is `cookieStore_set_limit.https.any.html`, 7 of 10 subtests passing against 10 of 10.
+4. **`IndexedDB`: `idbcursor_iterating.any.sharedworker.html` hangs, and the interleaved-cursor tests (8) are slower than their limit**; time the cursor round trips in several processes.
+5. **`_webgl`: three tests time out in several processes** at a query or sync call (`gl-object-get-calls.html`, `occlusion-query.html`, `sync-webgl-specific.html`).
+6. **`fecomponenttransfer-tablevalues-crash.html` crashes in several processes** and passes in one; get the output of the content process that dies (design note G, the dead-process report of #88 should show it).
+7. **`./mach test-wpt --multiprocess` does nothing** (`python/wpt/run.py:112-113`): a fix is to add `-M` to the list whatever it holds, with a test that counts the content processes of a short run (design note G16). Servo's file, so not changed here.
+8. **A longer limit for `storage_local_setitem_quotaexceedederr.window.html` in a debug build**, or a look in a release build; it needs about 10 s, which is its limit.
+9. **The sandbox is not covered.** Run the same suite with `--sandbox` (the lockdown of #92), the next comparison of section 6 of the design note.
 
 ## How to repeat it
 
-From the root of a checkout of the commit above, after `./mach build`. `$OUT` is a directory for results, and `$OUT/bin/servoshell` a copy of the binary.
+From the root of a checkout of the commit above, after `./mach build`. `$OUT` is a directory for results, and `$OUT/bin/servoshell` a copy of the binary. `ids.txt` is the list of the 63,968 test ids of the default selection (4 MB, not in the directory).
 
 ```sh
 # the list of test ids for --only (a few minutes; it starts no browser)
@@ -123,25 +156,34 @@ From the root of a checkout of the commit above, after `./mach build`. `$OUT` is
 # does the option start content processes?
 bash docs/design/process-split/wpt-multiprocess/investigate.sh
 
-# one slice of a run, one process and then several (the second argument is the options of ./mach test-wpt)
-bash docs/design/process-split/wpt-multiprocess/run_slice.sh single-1-p01 '' cookies webmessaging webstorage workers
-bash docs/design/process-split/wpt-multiprocess/run_slice.sh multi-1-p01 '--binary-arg=--multiprocess' cookies webmessaging webstorage workers
+# one slice of a run, one process and then several (the slices are in slices.txt)
+M=docs/design/process-split/wpt-multiprocess
+bash $M/run_slice.sh single-1-d12 '' container-timing css/css-align css/css-fonts css/css-gaps css/cssom html/dom pointerevents workers
+bash $M/run_slice.sh multi-1-d12 '--binary-arg=--multiprocess' container-timing css/css-align css/css-fonts css/css-gaps css/cssom html/dom pointerevents workers
 
-# the comparison of four runs (a run in slices: give the logs of its slices separated by commas)
-python3 docs/design/process-split/wpt-multiprocess/wpt_mode_diff.py --only ids.txt \
-    pilot/logs/single-1.log.xz pilot/logs/single-2.log.xz pilot/logs/multi-1.log.xz pilot/logs/multi-2.log.xz
-python3 docs/design/process-split/probe/wpt_compare.py --only ids.txt 'one process' pilot/logs/single-1.log.xz 'several processes' pilot/logs/multi-1.log.xz
+# the cut-down logs of the slices of a run, put together as one line per test
+python3 $M/wpt_digest.py single-1-*.log.xz > single-1.digest
+
+# the figures, from the digests that are in the repository
+python3 $M/wpt_mode_diff.py --only ids.txt $M/suite/digests/single-1.digest.xz $M/suite/digests/single-2.digest.xz \
+    $M/suite/digests/multi-1.digest.xz $M/suite/digests/multi-2.digest.xz
+python3 $M/../probe/wpt_compare.py --only ids.txt 'one process, run 1' $M/suite/digests/single-1.digest.xz \
+    'several processes, run 1' $M/suite/digests/multi-1.digest.xz
+python3 docs/design/boa-swap/measure/wpt_summary.py --only ids.txt $M/suite/digests/multi-1.digest.xz
 ```
-
-`ids.txt` is not in the directory (4 MB); it holds the 63,968 ids of the default selection, as in the SpiderMonkey baselines. `./mach test-wpt` exits with 1 whenever a test has an unexpected result, which Servo's tree always has.
 
 | File | What it is |
 | --- | --- |
-| [`run_slice.sh`](run_slice.sh) | one slice of a run: the tests, the sampler of content processes, the cut-down compressed log |
+| [`run_slice.sh`](run_slice.sh) | one slice of a run: the tests (in a private `/dev/shm`), the sampler of content processes, the time limit, the cut-down compressed log |
 | [`slice_filter.py`](slice_filter.py) | cuts a raw log down to the test results and the panics |
+| [`wpt_digest.py`](wpt_digest.py) | cuts the logs of a run's slices down to one line per test (and its panics), 600 KB for the suite |
 | [`wpt_mode_diff.py`](wpt_mode_diff.py) | four runs against each other: directories, tests that differ in both pairs, noise, panics |
 | [`investigate.sh`](investigate.sh) | the question of whether `--multiprocess` starts content processes |
 | [`slices.txt`](slices.txt) | the slices of the whole suite |
-| [`../probe/wpt_compare.py`](../probe/wpt_compare.py) | two runs against each other (it now reads several logs for a run, compressed logs, and `--only`) |
+| [`suite/`](suite) | the figures of the whole suite: digests, tsv files, comparisons, time of each slice |
+| [`pilot/`](pilot) | part 1: the pilot slice |
+| [`../probe/wpt_compare.py`](../probe/wpt_compare.py) | two runs against each other (reads several logs for a run, compressed logs, digests and `--only`) |
 
-**Not measured:** the whole suite; a release build; any platform but Linux; a run with `--sandbox` (the test lockdown of #92), which the design note's section 6 asks for under issues 9 and 10 and which would be the next comparison.
+`./mach test-wpt` exits with 1 whenever a test has an unexpected result, which Servo's tree always has. The raw logs of the whole suite were not kept (the cut-down logs of one run are 20 MB compressed; the digests are the form that is kept).
+
+**Not measured:** a release build; any platform but Linux; a run with `--sandbox`; the window and fullscreen tests on dev with #107; the cause of any difference in the code (the reasons above are readings of the logs).

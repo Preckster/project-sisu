@@ -1,0 +1,27 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+slice	one process 1 (s)	several 1 (s)	one process 2 (s)	several 2 (s)	most content processes, several 1	most content processes, several 2
+s01	476	530	441	540	32	32
+s02	738	822	803	853	38	37
+d01	1304	1544	1535	1815	40	40
+d02	211	249	222	243	38	40
+d03	779	818	778	850	39	38
+d04	537	554	545	551	64	56
+d05	316	346	319	336	48	52
+d06	507	474	513	429	36	34
+d07	734	853	622	753	52	51
+d08	262	284	248	234	55	58
+d09	362	376	367	353	36	35
+d10	487	358	394	404	50	55
+d11	416	450	415	393	34	36
+d12	272	304	270	270	38	44
+d13	1273	1317	1255	1198	34	32
+d14	481	459	434	536	40	45
+d15	401	434	388	363	44	43
+d16	1111	954	961	1042	44	43
+d17	136	127	181	100	33	36
+TOTAL	10803	11253	10691	11263		

@@ -39,6 +39,7 @@ standard error, with the total.
 
 import collections
 import json
+import lzma
 import sys
 
 PASSING = {"PASS", "OK"}
@@ -49,7 +50,8 @@ def main(paths: list[str], only: set[str] | None, depth: int = 1) -> None:
     starts: dict[str, int] = {}
     for path in paths:
         first = last = None
-        with open(path, encoding="utf-8", errors="replace") as log:
+        opener = lzma.open if path.endswith(".xz") else open
+        with opener(path, "rt", encoding="utf-8", errors="replace") as log:
             for line in log:
                 try:
                     entry = json.loads(line)
@@ -57,9 +59,19 @@ def main(paths: list[str], only: set[str] | None, depth: int = 1) -> None:
                     continue
                 action = entry.get("action")
                 test = entry.get("test")
-                if action not in ("test_start", "test_status", "test_end") or not test:
+                if action not in ("test_start", "test_status", "test_end", "test_result") or not test:
                     continue
                 if only is not None and test not in only:
+                    continue
+                if action == "test_result":  # one test as wpt_digest.py cut it down
+                    passed = entry["events_passed"]
+                    failed = entry["events"] - passed
+                    record = {
+                        "subs": ["PASS"] * passed + ["FAIL"] * failed,
+                        "status": entry["status"],
+                        "ms": entry["ms"],
+                    }
+                    tests[test] = record
                     continue
                 stamp = entry["time"]
                 first = stamp if first is None else min(first, stamp)
