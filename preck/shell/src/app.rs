@@ -3538,17 +3538,26 @@ impl App {
         }
     }
 
-    /// "Continue" on the welcome page: the tab becomes a new tab page. What was chosen cannot be
-    /// done yet, and the window says so. Nothing is loaded.
+    /// "Continue" on the welcome page: the tab becomes a new tab page. Bringing bookmarks in from
+    /// a file (issue #83), if it was chosen, opens the page of bookmarks with the form of import
+    /// open. What cannot be done yet is said in a plain sentence. Nothing is loaded.
     fn proceed(&mut self) -> Task<Message> {
+        let wants_bookmarks = self.choices.is_chosen(Choice::Bookmarks);
         let notice = self.choices.cannot_yet();
         let opened = start_page::open(StartPage::NewTab);
         let tab = self.tabs.active_mut();
         tab.content = Content::Start(StartPage::NewTab);
         tab.address = opened.address;
         tab.address_edited = false;
-        tab.notice = notice;
+        tab.notice = notice.clone();
         self.choices = Choices::default();
+        if wants_bookmarks {
+            let shown = self.open_bookmarks(BookmarkOpenAt::Import);
+            // Showing the page clears the line under the toolbar; what is not possible yet is
+            // still said.
+            self.tabs.active_mut().notice = notice;
+            return shown;
+        }
         self.set_focus(Focus::Address)
     }
 
@@ -4397,6 +4406,9 @@ impl App {
     /// What the page changed: the bookmarks are written when they changed, a page that was
     /// pressed is opened, and the list shows the stop that has the keyboard.
     fn bookmarks_changed(&mut self) -> Task<Message> {
+        // A file that the page asked to read or write (rule BK13) is read or written first, so
+        // that what it brought in is saved with the rest.
+        bookmarks::transfer::run(&mut self.bookmarks, bookmarks::now());
         self.save_bookmarks();
         if let Some(address) = self.bookmarks.take_open() {
             self.tabs.active_mut().address = address;

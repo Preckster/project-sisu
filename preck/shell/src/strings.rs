@@ -108,11 +108,10 @@ pub const WELCOME_BOOKMARKS: &str = "Bring in my bookmarks from a file";
 pub const WELCOME_DEFAULT_BROWSER: &str = "Make this my default browser";
 pub const WELCOME_CONTINUE: &str = "Continue";
 pub const WELCOME_KEYS: &str = "Tab moves between the choices and Continue. Space or Enter ticks or clears a choice, or presses Continue.";
-pub const BOOKMARKS_NOT_YET: &str = "Bringing in bookmarks from a file is not possible yet.";
 pub const DEFAULT_NOT_YET: &str = "Making this the default browser is not possible yet.";
 
 /// Every sentence of the two pages, so that a test can look at all of them at once.
-pub const START_PAGE_TEXT: [&str; 15] = [
+pub const START_PAGE_TEXT: [&str; 14] = [
     NEW_TAB_SITES,
     NEW_TAB_NO_SITES,
     WELCOME_TAB,
@@ -126,7 +125,6 @@ pub const START_PAGE_TEXT: [&str; 15] = [
     WELCOME_DEFAULT_BROWSER,
     WELCOME_CONTINUE,
     WELCOME_KEYS,
-    BOOKMARKS_NOT_YET,
     DEFAULT_NOT_YET,
 ];
 
