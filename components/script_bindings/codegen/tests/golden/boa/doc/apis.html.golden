@@ -71,7 +71,11 @@
 
 <li><a href="#TestSetOfNamesSetlike">TestSetOfNamesSetlike</a></li>
 
+<li><a href="#TestUnforgeable">TestUnforgeable</a></li>
+
 <li><a href="#TestUnions">TestUnions</a></li>
+
+<li><a href="#UIEvent">UIEvent</a></li>
 
 <li><a href="#URL">URL</a></li>
 
@@ -572,6 +576,28 @@
 
 </table>
 
+<table id="TestUnforgeable">
+<tr>
+<th>TestUnforgeable</th>
+</tr>
+<tr>
+  <td>id</td>
+</tr>
+
+<tr>
+  <td>label</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
+  <td>ordinary</td>
+</tr>
+
+</table>
+
 <table id="TestUnions">
 <tr>
 <th>TestUnions</th>
@@ -586,6 +612,20 @@
 
 <tr>
   <td>find()</td>
+</tr>
+
+</table>
+
+<table id="UIEvent">
+<tr>
+<th>UIEvent</th>
+</tr>
+<tr>
+  <td>detail</td>
+</tr>
+
+<tr>
+  <td>isTrusted</td>
 </tr>
 
 </table>

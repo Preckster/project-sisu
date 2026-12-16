@@ -82,6 +82,10 @@ mod constructors;
 // Dictionaries (issue 14): the generated dictionaries of the set, and an interface written by hand that takes them.
 #[cfg(not(feature = "spidermonkey"))]
 mod dictionaries;
+// Unforgeable members (issue 16): `Event.isTrusted` and the like, as properties of each wrapper that script cannot
+// delete or redefine, with interfaces written by hand in the generated text.
+#[cfg(not(feature = "spidermonkey"))]
+mod unforgeable;
 // Promises (issue 18): an interface written by hand in the generated text, with a promise type of the test build
 // and the runtime's job executor and rejection hook (`js::jobs`).
 #[cfg(not(feature = "spidermonkey"))]

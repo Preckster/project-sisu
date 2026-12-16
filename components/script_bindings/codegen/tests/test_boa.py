@@ -177,11 +177,9 @@ class SmallSetTests(unittest.TestCase):
 
     def test_a_file_that_needs_glue_says_which(self) -> None:
         event = generate_small_set("boa")["Bindings/EventBinding.rs"]
-        for note in (
-            "// boa: not yet written: entry points and member tables of the members that need unforgeable members (issue 16)",
-            "// boa: not yet written: unforgeable members (issue 16)",
-        ):
-            self.assertIn(note, event)
+        # Nothing of the interface waits for issue 16 any more: the unforgeable member is written.
+        self.assertNotIn("issue 16", event)
+        self.assertNotIn("unforgeable members (", event)
         # Its constructor takes a dictionary, which issue 14 writes, so the constructor is written (issue 11).
         self.assertNotIn("not yet written: constructors", event)
         self.assertIn("fn _constructor<D: DomTypes>(", event)
@@ -304,6 +302,115 @@ class EntryPointTests(unittest.TestCase):
         # The Boa class while the call is made, and SpiderMonkey's again after it, even when it fails.
         self.assertEqual([BoaPerSignatureCall], seen)
         self.assertIs(original, codegen.CGPerSignatureCall)
+
+
+class UnforgeableTests(unittest.TestCase):
+    """What the Boa back end writes for `[LegacyUnforgeable]` members (issue 16): a table of them for each
+    interface of ordinary objects, the holder that is made from it with the interface's other objects, and the notes
+    for the interfaces whose members go somewhere else."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+        cls.real = generate_real_set("boa")
+
+    @staticmethod
+    def unforgeable_table(text: str) -> list[str] | None:
+        """The names in `UNFORGEABLE_MEMBERS`, in order, or None if the file has no such table."""
+        match = re.search(r"pub const UNFORGEABLE_MEMBERS: .*? = &\[\n(.*?)\n    \];", text, re.DOTALL)
+        return re.findall(r'name: "(\w+)"', match.group(1)) if match else None
+
+    def test_the_member_is_in_the_table_of_the_holder_and_not_in_the_prototype(self) -> None:
+        text = self.small["Bindings/EventBinding.rs"]
+        self.assertEqual(["isTrusted"], self.unforgeable_table(text))
+        members = re.search(r"pub const MEMBERS: .*? = &\[\n(.*?)\n    \];", text, re.DOTALL)
+        assert members is not None
+        self.assertEqual(["type"], re.findall(r'name: "(\w+)"', members.group(1)))
+        # Not configurable and not writable, enumerable: the attributes of `JSPROP_PERMANENT | JSPROP_ENUMERATE`.
+        self.assertIn(
+            'name: "isTrusted",\n            length: 0,\n            function: js::dom::interface::Function::Accessor {\n'
+            "                getter: get_isTrusted::<D>,\n                setter: None,\n            },\n"
+            "            attributes: js::dom::interface::Attributes::UNFORGEABLE_ATTRIBUTE,",
+            text,
+        )
+        self.assertIn("generic_getter::<D::Event>(this, args, context, |cx, this, rval| {", text)
+        self.assertIn("let result: bool = this.IsTrusted();", text)
+
+    def test_a_descendant_has_the_member_with_an_entry_point_and_a_holder_of_its_own(self) -> None:
+        text = self.small["Bindings/UIEventBinding.rs"]
+        self.assertEqual(["isTrusted"], self.unforgeable_table(text))
+        # The getter is the descendant's: it unwraps `this` as a `UIEvent`, as SpiderMonkey's does.
+        self.assertIn("generic_getter::<D::UIEvent>(this, args, context, |cx, this, rval| {", text)
+        self.assertIn("create_unforgeable_holder(\n        cx,\n        global,\n        PrototypeList::ID::UIEvent,", text)
+        self.assertNotIn("PrototypeList::ID::Event,\n        BindingTables", text)
+
+    def test_the_attributes_come_first_then_the_operations_each_with_its_own_conditions(self) -> None:
+        text = self.small["Bindings/TestUnforgeableBinding.rs"]
+        self.assertEqual(["id", "label", "hidden", "describe"], self.unforgeable_table(text))
+        # An attribute that is not read only has its setter in the holder too.
+        self.assertIn("getter: get_label::<D>,\n                setter: Some(set_label::<D>),", text)
+        # An operation is not writable and not configurable.
+        self.assertIn(
+            "function: js::dom::interface::Function::Method(describe::<D>),\n"
+            "            attributes: js::dom::interface::Attributes::UNFORGEABLE_OPERATION,",
+            text,
+        )
+        # A condition of a member decides whether the holder has it.
+        self.assertIn('Condition::Pref("dom_testbinding_enabled")', text)
+        self.assertIn("condition: Some(condition_0::<D>),", text)
+        # A member that is not unforgeable stays on the prototype object.
+        members = re.search(r"pub const MEMBERS: .*? = &\[\n(.*?)\n    \];", text, re.DOTALL)
+        assert members is not None
+        self.assertEqual(["ordinary"], re.findall(r'name: "(\w+)"', members.group(1)))
+        self.assertNotIn("not yet written", text)
+
+    def test_the_holder_is_made_after_the_objects_of_the_interface(self) -> None:
+        text = self.small["Bindings/TestUnforgeableBinding.rs"]
+        self.assertEqual(1, text.count("create_unforgeable_holder("))
+        self.assertLess(text.index("    create_interface("), text.index("    create_unforgeable_holder("))
+        self.assertIn("BindingTables::<D>::UNFORGEABLE_MEMBERS,", text)
+
+    def test_an_interface_that_has_none_has_no_table_and_no_holder(self) -> None:
+        for name in ("Node", "TestArguments", "EventTarget"):
+            with self.subTest(interface=name):
+                text = self.small[f"Bindings/{name}Binding.rs"]
+                self.assertNotIn("UNFORGEABLE_MEMBERS", text)
+                self.assertNotIn("create_unforgeable_holder", text)
+
+    def test_no_stub_or_note_of_the_real_set_waits_for_issue_16(self) -> None:
+        for path, text in self.real.items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 16")', text)
+                self.assertNotIn("(issue 16)", text)
+
+    def test_every_interface_of_ordinary_objects_has_its_holder_and_the_rest_say_where_they_wait(self) -> None:
+        holders = {
+            path
+            for path, text in self.real.items()
+            if path.startswith("Bindings/") and "create_unforgeable_holder(" in text
+        }
+        # The 61 descendants of `Event` and the ones of other interfaces that have no later feature in the way.
+        self.assertGreaterEqual(len(holders), 60)
+        for name in ("Event", "MouseEvent", "KeyboardEvent", "CustomEvent", "FontFaceSet"):
+            with self.subTest(interface=name):
+                self.assertIn(f"Bindings/{name}Binding.rs", holders)
+        # A file that has the call has the table that it is given, with the entry points of its members.
+        for path in holders:
+            with self.subTest(file=path):
+                names = self.unforgeable_table(self.real[path])
+                self.assertTrue(names)
+        # What other origins can reach has no holder, and says so; a global has its own `Wrap`; a proxy's go to
+        # its expando object. `Document` also waits for its forwarding setter, which is issue 13.
+        for name in ("Window", "Location", "DissimilarOriginWindow"):
+            with self.subTest(interface=name):
+                text = self.real[f"Bindings/{name}Binding.rs"]
+                self.assertNotIn("create_unforgeable_holder", text)
+                self.assertIn("(6e)", text)
+        for name in ("Document", "HTMLDocument", "XMLDocument"):
+            with self.subTest(interface=name):
+                text = self.real[f"Bindings/{name}Binding.rs"]
+                self.assertNotIn("create_unforgeable_holder", text)
+                self.assertIn("// boa: not yet written: unforgeable members (issue 20)", text)
 
 
 def unbalanced(text: str) -> str | None:

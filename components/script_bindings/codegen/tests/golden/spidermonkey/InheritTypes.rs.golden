@@ -6,6 +6,8 @@ pub union TopTypeId {
     pub abstract_: (),
     /// ID used by interfaces that are not castable.
     pub alone: (),
+    /// ID used by interfaces that derive from Event.
+    pub event: EventTypeId,
     /// ID used by interfaces that derive from EventTarget.
     pub eventtarget: EventTargetTypeId,
 }
@@ -18,5 +20,11 @@ impl Clone for TopTypeId {
 pub enum EventTargetTypeId {
     EventTarget,
     Node
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EventTypeId {
+    Event,
+    UIEvent
 }
 

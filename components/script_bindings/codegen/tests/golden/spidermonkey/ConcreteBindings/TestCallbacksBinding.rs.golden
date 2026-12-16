@@ -28,8 +28,8 @@ impl IDLInterface for TestCallbacks {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestCallbacks;
 
-    const PROTO_FIRST: u16 = 11;
-    const PROTO_LAST: u16 = 11;
+    const PROTO_FIRST: u16 = 12;
+    const PROTO_LAST: u16 = 12;
 }
 
 

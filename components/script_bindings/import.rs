@@ -212,7 +212,8 @@ pub(crate) mod module {
     pub(crate) use crate::interface::{
         CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
         create_callback_interface_objects, create_interface, create_namespace_interface_objects,
-        define_dom_interface, get_per_interface_object_handle, is_exposed_in,
+        create_unforgeable_holder, define_dom_interface, get_per_interface_object_handle,
+        is_exposed_in,
     };
     // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]

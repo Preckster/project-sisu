@@ -210,7 +210,9 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         # The constructors that wait for something are not written: the interface object throws `TypeError`.
         pieces.append(("constructors", issue_name(max(waiting))))
     if descriptor.hasLegacyUnforgeableMembers and not descriptor.isMaybeCrossOriginObject():
-        pieces.append(("unforgeable members", "issue 16"))
+        waits = unforgeable_issue(descriptor)
+        if waits is not None:
+            pieces.append(("unforgeable members", issue_name(waits)))
     if descriptor.isMaybeCrossOriginObject():
         pieces.append(("members that other origins reach", "6e"))
     if descriptor.proxy:
@@ -445,7 +447,6 @@ LATER_THAN_ALL = 99
 ISSUE_FEATURES = {
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
     15: "sequences, `any`, `object` or unions",
-    16: "unforgeable members",
     17: "callbacks",
     19: "buffer sources",
     20: "proxies or observable arrays",
@@ -513,6 +514,21 @@ def dictionary_issue(dictionary: Any, provider: DescriptorProvider | None = None
     return max(found) if found else None
 
 
+def unforgeable_issue(descriptor: Descriptor) -> int | None:
+    """The issue that gives the objects of an interface their `[LegacyUnforgeable]` members, or `None` if issue 16
+    does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's properties to. The other
+    places that the members would go are not issue 16's: the expando object of a proxy (issue 20), the global
+    object, which has its own `Wrap` (issue 22), and what other origins can reach (`Window`, `Location`,
+    `DissimilarOriginWindow`: milestone 6e), which has no holder at all, as `CGPrototypeJSClass` says."""
+    if descriptor.interface.hasCrossOriginMembers:
+        return LATER_THAN_ALL
+    if descriptor.isGlobal():
+        return 22
+    if descriptor.proxy:
+        return 20
+    return None
+
+
 def member_trivial_condition(descriptor: Descriptor, member: IDLInterfaceMember) -> bool:
     """Whether a member has no condition of its own: no preference, function or secure context, and it is exposed
     where its interface is (which the interface's own condition says, issue 10)."""
@@ -537,7 +553,7 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     if attr.type.isObservableArray():
         issues.append(20)
     if MemberIsLegacyUnforgeable(attr, descriptor):
-        issues.append(16)
+        issues.append(unforgeable_issue(descriptor))
     if attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable"):
         issues.append(LATER_THAN_ALL)
     found = [issue for issue in issues if issue is not None]
@@ -555,7 +571,7 @@ def method_issue(descriptor: Descriptor, method: IDLMethod) -> int | None:
     if method.isMaplikeOrSetlikeOrIterableMethod():
         issues.append(21)
     if MemberIsLegacyUnforgeable(method, descriptor):
-        issues.append(16)
+        issues.append(unforgeable_issue(descriptor))
     if method.getExtendedAttribute("CrossOriginCallable"):
         issues.append(LATER_THAN_ALL)
     # `[Throws]`, optional, default and variadic arguments, and overloads are written since issue 12.
@@ -704,6 +720,36 @@ def prototype_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDL
     return methods, attrs
 
 
+def unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
+    """The operations and the attributes that are `[LegacyUnforgeable]` and have a holder: those of a concrete
+    interface (`hasLegacyUnforgeableMembers`; the members of one that is abstract are in no table, as for
+    SpiderMonkey). Each is in the order of SpiderMonkey's `MethodDefiner` and `AttrDefiner` for them."""
+    if not descriptor.hasLegacyUnforgeableMembers:
+        return [], []
+    interface = descriptor.interface
+    methods = [
+        m
+        for m in interface.members
+        if m.isMethod()
+        and not m.isStatic()
+        and not m.isIdentifierLess()
+        and MemberIsLegacyUnforgeable(m, descriptor)
+    ]
+    attrs = [
+        m for m in interface.members if m.isAttr() and not m.isStatic() and MemberIsLegacyUnforgeable(m, descriptor)
+    ]
+    return methods, attrs
+
+
+def written_unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
+    """The unforgeable members that step i writes: the ones that no later issue is needed for."""
+    methods, attrs = unforgeable_members(descriptor)
+    return (
+        [m for m in methods if method_issue(descriptor, m) is None],
+        [a for a in attrs if attribute_issue(descriptor, a) is None],
+    )
+
+
 def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     """The note for the members of an interface that step a does not write: one, with the last of the issues that
     the members wait for, or none if every member is written."""
@@ -716,26 +762,30 @@ def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         issue = 21 if interface.isIteratorInterface() else 22
         return [("entry points and member tables", issue_name(issue))]
     methods, attrs = prototype_members(descriptor)
+    unforgeable_methods, unforgeable_attrs = unforgeable_members(descriptor)
     needs: set[int] = set()
-    for method in methods:
+    for method in [*methods, *unforgeable_methods]:
         # The methods that a maplike, setlike or iterable declaration makes have their own note (issue 21).
         if method.isMaplikeOrSetlikeOrIterableMethod():
             continue
         issue = method_issue(descriptor, method)
         if issue is not None:
             needs.add(issue)
-    for attr in attrs:
+    for attr in [*attrs, *unforgeable_attrs]:
         issue = attribute_issue(descriptor, attr)
         if issue is not None:
             needs.add(issue)
-    # Members that are not in the table at all: the static ones (issue 13) and the unforgeable ones (issue 16),
-    # and a stringifier (issue 13).
+    # Members that are not in a table at all: the static ones (issue 13), and the unforgeable ones of an
+    # interface that has no holder (an abstract one has none, which is as SpiderMonkey has it; one that waits for
+    # something else says so in its own note), and a stringifier (issue 13).
     for member in interface.members:
-        if not (member.isMethod() or member.isAttr()) or member in methods or member in attrs:
+        if not (member.isMethod() or member.isAttr()) or member in [*methods, *attrs]:
+            continue
+        if member in [*unforgeable_methods, *unforgeable_attrs]:
             continue
         if MemberIsLegacyUnforgeable(member, descriptor):
-            needs.add(16)
-        elif member.isStatic():
+            continue
+        if member.isStatic():
             needs.add(13)
     if descriptor.operations["Stringifier"]:
         needs.add(13)
@@ -992,51 +1042,68 @@ class CGBoaMembers(CGThing):
         CGThing.__init__(self)
         self.descriptor = descriptor
 
+    def method_rows(self, method: IDLMethod, conditions: BoaConditions, attributes: str, functions: list[str]) -> str:
+        """The row of an operation, and its entry point in `functions`."""
+        functions.append(CGBoaMethod(self.descriptor, method).define())
+        name = method.identifier.name
+        condition = conditions.reference(member_condition(self.descriptor, method))
+        return (
+            "        js::dom::interface::Member {\n"
+            f'            name: "{name}",\n'
+            f"            length: {methodLength(method)},\n"
+            f"            function: js::dom::interface::Function::Method({name}::<D>),\n"
+            f"            attributes: js::dom::interface::Attributes::{attributes},\n"
+            f"            condition: {condition},\n"
+            "        },\n"
+        )
+
+    def attribute_rows(
+        self, attr: IDLAttribute, conditions: BoaConditions, attributes: str, functions: list[str]
+    ) -> str:
+        """The rows of an attribute (one for each of its names), and its entry points in `functions`."""
+        descriptor = self.descriptor
+        internal = descriptor.internalNameFor(attr.identifier.name)
+        functions.append(CGBoaGetter(descriptor, attr).define())
+        setter = "None"
+        if not attr.readonly:
+            functions.append(CGBoaSetter(descriptor, attr).define())
+            setter = f"Some(set_{internal}::<D>)"
+        condition = conditions.reference(member_condition(descriptor, attr))
+        return "".join(
+            "        js::dom::interface::Member {\n"
+            f'            name: "{name}",\n'
+            "            length: 0,\n"
+            "            function: js::dom::interface::Function::Accessor {\n"
+            f"                getter: get_{internal}::<D>,\n"
+            f"                setter: {setter},\n"
+            "            },\n"
+            f"            attributes: js::dom::interface::Attributes::{attributes},\n"
+            f"            condition: {condition},\n"
+            "        },\n"
+            for name in [attr.identifier.name, *attr.bindingAliases]
+        )
+
     def define(self) -> str:
         descriptor = self.descriptor
         conditions = BoaConditions()
         functions: list[str] = []
         rows: list[str] = []
+        unforgeable_rows: list[str] = []
         if has_entry_points(descriptor):
             methods, attrs = prototype_members(descriptor)
             for method in methods:
-                if method_issue(descriptor, method) is not None:
-                    continue
-                functions.append(CGBoaMethod(descriptor, method).define())
-                name = method.identifier.name
-                condition = conditions.reference(member_condition(descriptor, method))
-                rows.append(
-                    "        js::dom::interface::Member {\n"
-                    f'            name: "{name}",\n'
-                    f"            length: {methodLength(method)},\n"
-                    f"            function: js::dom::interface::Function::Method({name}::<D>),\n"
-                    "            attributes: js::dom::interface::Attributes::OPERATION,\n"
-                    f"            condition: {condition},\n"
-                    "        },\n"
-                )
+                if method_issue(descriptor, method) is None:
+                    rows.append(self.method_rows(method, conditions, "OPERATION", functions))
             for attr in attrs:
-                if attribute_issue(descriptor, attr) is not None:
-                    continue
-                internal = descriptor.internalNameFor(attr.identifier.name)
-                functions.append(CGBoaGetter(descriptor, attr).define())
-                setter = "None"
-                if not attr.readonly:
-                    functions.append(CGBoaSetter(descriptor, attr).define())
-                    setter = f"Some(set_{internal}::<D>)"
-                condition = conditions.reference(member_condition(descriptor, attr))
-                for name in [attr.identifier.name, *attr.bindingAliases]:
-                    rows.append(
-                        "        js::dom::interface::Member {\n"
-                        f'            name: "{name}",\n'
-                        "            length: 0,\n"
-                        "            function: js::dom::interface::Function::Accessor {\n"
-                        f"                getter: get_{internal}::<D>,\n"
-                        f"                setter: {setter},\n"
-                        "            },\n"
-                        "            attributes: js::dom::interface::Attributes::ATTRIBUTE,\n"
-                        f"            condition: {condition},\n"
-                        "        },\n"
-                    )
+                if attribute_issue(descriptor, attr) is None:
+                    rows.append(self.attribute_rows(attr, conditions, "ATTRIBUTE", functions))
+            # The holder's table (issue 16): the attributes, then the operations, as `InitLegacyUnforgeable
+            # PropertiesOnHolder` defines them.
+            unforgeable_methods, unforgeable_attrs = written_unforgeable_members(descriptor)
+            for attr in unforgeable_attrs:
+                unforgeable_rows.append(self.attribute_rows(attr, conditions, "UNFORGEABLE_ATTRIBUTE", functions))
+            for method in unforgeable_methods:
+                unforgeable_rows.append(self.method_rows(method, conditions, "UNFORGEABLE_OPERATION", functions))
         groups: list[str] = []
         if has_interface_objects(descriptor):
             constants = [m for m in descriptor.interface.members if m.isConst()]
@@ -1070,6 +1137,15 @@ class CGBoaMembers(CGThing):
                 "    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).\n"
                 "    pub const MEMBERS: &'static [js::dom::interface::Member] = &[\n"
                 f"{''.join(rows)}"
+                "    ];\n"
+            )
+        if unforgeable_rows:
+            items.append(
+                "    /// The `[LegacyUnforgeable]` members: the properties that every wrapper of the interface has as its own,\n"
+                "    /// not configurable, copied from the holder that each realm makes once\n"
+                "    /// (`create_unforgeable_holder`). The attributes, then the operations.\n"
+                "    pub const UNFORGEABLE_MEMBERS: &'static [js::dom::interface::Member] = &[\n"
+                f"{''.join(unforgeable_rows)}"
                 "    ];\n"
             )
         if groups:
@@ -1184,6 +1260,18 @@ class CGBoaCreateInterfaceObjects(CGThing):
             if any(c.identifier.name != "constructor" for c in written)
             else "&[]"
         )
+        holder = ""
+        if has_entry_points(descriptor) and any(written_unforgeable_members(descriptor)):
+            # After the interface's own objects, and so before a wrapper of the interface can exist: the
+            # holder is the world's for this interface, and `wrap` copies its properties to each new wrapper.
+            holder = (
+                "    create_unforgeable_holder(\n"
+                "        cx,\n"
+                "        global,\n"
+                f"        PrototypeList::ID::{name},\n"
+                "        BindingTables::<D>::UNFORGEABLE_MEMBERS,\n"
+                "    );\n"
+            )
         return (
             f"{head}"
             f"{body}"
@@ -1206,6 +1294,7 @@ class CGBoaCreateInterfaceObjects(CGThing):
             f"            constants: {constants},\n"
             "        },\n"
             "    );\n"
+            f"{holder}"
             "}\n"
         )
 
@@ -1222,9 +1311,11 @@ class CGBoaWrap(CGThing):
     `DomObjectWrap::WRAP` of the concrete bindings points at, and what `reflect_dom_object` calls.
 
     It is `js::dom::reflect_dom_object` (`utils.rs`, `wrap_dom_object`), which makes the wrapper with the
-    prototype that the world has for the interface's id (issue 10 fills it), and nothing else yet: the class and
-    the proxy handler of SpiderMonkey's `Wrap` have no counterpart, the unforgeable members are issue 16, and a
-    prototype from `new.target` is `get_desired_proto`'s (issue 11), which `CGBoaConstructor` calls."""
+    the prototype that the world has for the interface's id (issue 10 fills it), and nothing else yet: the class and
+    the proxy handler of SpiderMonkey's `Wrap` have no counterpart. The unforgeable members are the library's too:
+    `wrap` copies the properties of the world's holder for the interface (`create_unforgeable_holder`, which
+    `CreateInterfaceObjects` calls), as `CopyLegacyUnforgeablePropertiesToInstance` does; and a prototype from
+    `new.target` is `get_desired_proto`'s (issue 11), which `CGBoaConstructor` calls."""
 
     def __init__(self, descriptor: Descriptor) -> None:
         CGThing.__init__(self)

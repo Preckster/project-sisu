@@ -26,8 +26,8 @@ impl IDLInterface for Headers {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::Headers;
 
-    const PROTO_FIRST: u16 = 5;
-    const PROTO_LAST: u16 = 5;
+    const PROTO_FIRST: u16 = 6;
+    const PROTO_LAST: u16 = 6;
 }
 
 

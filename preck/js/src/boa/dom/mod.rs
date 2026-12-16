@@ -166,8 +166,9 @@ pub use self::weak::{
 };
 pub use self::world::{
     ContextAccess, install_world, set_world_document, set_world_exposure,
-    set_world_interface_object, set_world_prototype, world_document, world_exposure,
-    world_interface_object, world_number, world_prototype,
+    set_world_interface_object, set_world_prototype, set_world_unforgeable_holder, world_document,
+    world_exposure, world_interface_object, world_number, world_prototype,
+    world_unforgeable_holder,
 };
 pub use self::wrap::{
     MaybeUnreflectedDom, reflect_dom_object, reflect_dom_object_with_proto, unwrap_dom,
