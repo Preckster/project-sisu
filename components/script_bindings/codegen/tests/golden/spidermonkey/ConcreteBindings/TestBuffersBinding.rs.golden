@@ -26,8 +26,8 @@ impl IDLInterface for TestBuffers {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestBuffers;
 
-    const PROTO_FIRST: u16 = 10;
-    const PROTO_LAST: u16 = 10;
+    const PROTO_FIRST: u16 = 11;
+    const PROTO_LAST: u16 = 11;
 }
 
 

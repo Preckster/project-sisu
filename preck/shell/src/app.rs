@@ -95,7 +95,9 @@ use crate::{
 };
 
 mod downloads;
+mod find;
 mod tabs;
+mod zoom;
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -377,6 +379,17 @@ fn page_ime_of(event: iced::Event, _status: event::Status, _window: window::Id) 
     }
 }
 
+/// Reads Ctrl being pressed or let go, which turns the wheel over the page into zoom (rule PZ1 of
+/// `docs/design/ux/find-and-zoom.md`).
+fn ctrl_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::CtrlHeld(modifiers.control()))
+        },
+        _ => None,
+    }
+}
+
 /// Reads the keys that only the settings page uses: Up and Down, Alt+Down, Ctrl+F, Backspace,
 /// and the characters that are typed into its fields. The window sends them to the page when the
 /// page has the keyboard, and drops them otherwise.
@@ -626,6 +639,12 @@ enum Message {
     TabsScrolled(f32),
     /// The button on the tab with this number was pressed.
     CloseTab(usize),
+    /// The text of the find bar's field was changed (`find.rs`).
+    FindEdited(String),
+    /// Whether Iced's find field has the keyboard, which is its own doing when it is clicked.
+    FindFocused(bool),
+    /// Ctrl was pressed or let go, which turns the wheel into zoom (`zoom.rs`).
+    CtrlHeld(bool),
     /// The downloads button was pressed: the panel opens, or closes if it was open.
     DownloadsButton,
     /// A button of the downloads panel was pressed, by its number among the panel's stops.
@@ -786,6 +805,10 @@ struct App {
     restore: Vec<String>,
     /// The addresses of the tabs that were last written for the next start (rule TB11).
     remembered: Vec<String>,
+    /// The find bar (`app/find.rs`).
+    find: find::FindState,
+    /// The zoom of pages (`app/zoom.rs`).
+    zoom: zoom::ZoomState,
     /// The files that were taken, and the list of them (`download_manager.rs`).
     downloads: Downloads,
     /// Whether the panel of the downloads button is open (rule DL6).
@@ -937,6 +960,8 @@ impl App {
             tab_scroll: 0.0,
             restore: Vec::new(),
             remembered: Vec::new(),
+            find: find::FindState::default(),
+            zoom: zoom::ZoomState::open(options.profile.as_deref()),
             downloads: Downloads::new(
                 options.profile.as_deref(),
                 downloads_folder,
@@ -1296,6 +1321,8 @@ impl App {
             settings: self.settings_for_tree(),
             bookmarks: self.bookmarks_for_tree(),
             star: self.star_state(),
+            find: self.find.bar.facts(),
+            zoom: self.zoom_indicator(),
             suggestions: self.suggestions.as_ref().map(|(rows, highlighted)| {
                 access::SuggestionList {
                     rows: rows.iter().map(Suggested::name).collect(),
@@ -1381,6 +1408,10 @@ impl App {
 
     /// Does what a key press asks, if it is one the window knows.
     fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
+        // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
+        if let Some(task) = self.find_key(shortcut) {
+            return task;
+        }
         // On the settings page, with the keyboard on it, the keys that move about it and press
         // are the page's (section 10.1 of its specification).
         if self.settings_has_the_keyboard() {
@@ -1501,6 +1532,7 @@ impl App {
             self.settings_items.len(),
         );
         wanted.extend(notice_view::wanted(&self.surveyable_state()));
+        wanted.extend(self.find_parts(&self.surveyable_state()));
         wanted.extend(question_view::wanted(&self.surveyable_state()));
         wanted.extend(notification_view::wanted(&self.surveyable_state()));
         wanted.extend(report_view::wanted(&self.surveyable_state()));
@@ -2043,6 +2075,7 @@ impl App {
         subscriptions.push(event::listen_with(input_seen));
         subscriptions.push(event::listen_with(page_key_of));
         subscriptions.push(event::listen_with(page_ime_of));
+        subscriptions.push(event::listen_with(ctrl_of));
         subscriptions.push(window::open_events().map(Message::Opened));
         if self.drag.is_some() {
             // The button may be let go anywhere: the drag of a tab ends where it is.
@@ -2085,6 +2118,10 @@ impl App {
         self.refresh_shape();
         self.refresh_star();
         self.refresh_bookmarks();
+        // What the page answered to the find bar, and the zoom that each page has (`app/find.rs`,
+        // `app/zoom.rs`).
+        self.find_follow();
+        self.zoom_follow();
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -2153,6 +2190,15 @@ impl App {
                 Task::none()
             },
             Message::CloseTab(index) => self.close_tab(index),
+            Message::FindEdited(text) => self.find_edited(text),
+            Message::FindFocused(focused) => {
+                self.find_focused(focused);
+                Task::none()
+            },
+            Message::CtrlHeld(held) => {
+                self.zoom.hold_ctrl(held);
+                Task::none()
+            },
             Message::Pressed(command) => {
                 // A click puts the keyboard on the button, and presses it. A click on another
                 // control closes the panel without taking the keyboard back to its own button
@@ -2207,6 +2253,8 @@ impl App {
                     self.focus = Focus::Page;
                 }
                 let address = operation::is_focused(ADDRESS_ID).map(Message::AddressFocused);
+                // The find bar's field is Iced's own as well: a click on it gives it the keyboard.
+                let address = Task::batch([address, self.find_probe()]);
                 // The description is Iced's own field too: a click on it gives it the keyboard.
                 if self.tabs.active().content == Content::Report {
                     Task::batch([
@@ -2533,7 +2581,13 @@ impl App {
                                 .on_submit(Message::Command(Command::GoToAddress))
                                 .size(look::TEXT)
                                 .padding(iced::Padding {
-                                    right: look::GAP + bookmarks_view::STAR_ROOM,
+                                    right: look::GAP +
+                                        bookmarks_view::STAR_ROOM +
+                                        if state.zoom.is_some() {
+                                            zoom::INDICATOR_ROOM
+                                        } else {
+                                            0.0
+                                        },
                                     ..iced::Padding::new(look::GAP)
                                 })
                                 .style(paint.field()),
@@ -2547,16 +2601,23 @@ impl App {
                         Some((cached, handle)) if *cached == star_key => handle.clone(),
                         _ => bookmarks_view::star_handle(star_key),
                     };
-                    Stack::new()
-                        .push(field)
-                        .push(bookmarks_view::star(
-                            paint,
-                            picture,
-                            state_star.available,
-                            focus == Focus::Star,
-                            Message::StarPressed,
-                        ))
-                        .width(Fill)
+                    let mut stack = Stack::new().push(field).push(bookmarks_view::star(
+                        paint,
+                        picture,
+                        state_star.available,
+                        focus == Focus::Star,
+                        Message::StarPressed,
+                    ));
+                    // The zoom, when the page is not at the default, stands left of the star
+                    // (rule PZ5).
+                    if let Some(indicator) = state.zoom {
+                        stack =
+                            stack.push(self.zoom_overlay(
+                                indicator,
+                                focus == Focus::Button(Command::ZoomReset),
+                            ));
+                    }
+                    stack.width(Fill)
                 },
                 outside.clone()
             ),
@@ -2724,6 +2785,7 @@ impl App {
                 .align_top(Fill),
             );
         }
+        let find_bar = self.find_row(&state);
         if let Some(status) = state.status {
             page = page.push(
                 container(
@@ -2778,6 +2840,11 @@ impl App {
                 },
                 Message::LinePressed,
             ));
+        }
+        // The find bar is the next row, under the line and over the page, and covers nothing
+        // (rule FP2).
+        if let Some(bar) = find_bar {
+            layout = layout.push(bar);
         }
         layout
             .push(page)
@@ -3167,6 +3234,13 @@ impl App {
             Command::MoveTabRight |
             Command::GoToTab(_) |
             Command::GoToLastTab => return self.run_tab_command(command),
+            Command::Find => return self.find_open(),
+            Command::FindNext => return self.find_step(true),
+            Command::FindPrevious => return self.find_step(false),
+            Command::FindClose => return self.find_close(),
+            Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => {
+                return self.run_zoom_command(command);
+            },
             Command::ToggleBlocking => {
                 if self.site.turn(&self.page_address()) &&
                     let Some(engine) = &self.engine
@@ -3549,11 +3623,10 @@ impl App {
         }
     }
 
-    /// The setting `accessibility.zoom`, for web pages.
-    fn apply_zoom(&self) {
-        if let Some(engine) = &self.engine {
-            engine.set_zoom(settings_window::zoom(&self.loaded.profile, &self.context));
-        }
+    /// The setting `accessibility.zoom`, for web pages: the zoom that a page has when none was
+    /// set for it (`app/zoom.rs`).
+    fn apply_zoom(&mut self) {
+        self.set_default_zoom();
     }
 
     /// Opens the panel of the site button, with the keyboard on its heading (rule SK1), or closes
@@ -3886,6 +3959,10 @@ impl App {
                 return moved;
             },
             PageEvent::Wheel { delta, point } => {
+                // With Ctrl held down the wheel zooms the page and does not scroll it (rule PZ1).
+                if self.zoom.ctrl {
+                    return self.zoom_wheel(delta);
+                }
                 let wheel = match delta {
                     mouse::ScrollDelta::Lines { x, y } => PageWheel::Lines { x, y },
                     mouse::ScrollDelta::Pixels { x, y } => PageWheel::Pixels { x, y },
@@ -4711,6 +4788,12 @@ fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Address => Task::batch([
             operation::focus(ADDRESS_ID),
             operation::select_all(ADDRESS_ID),
+        ]),
+        // The field of the find bar is Iced's too: the text of the last time is selected, so that
+        // typing replaces it (rule FP6).
+        Focus::Find => Task::batch([
+            operation::focus(find::FIELD_ID),
+            operation::select_all(find::FIELD_ID),
         ]),
         Focus::Tab(_) |
         Focus::Button(_) |

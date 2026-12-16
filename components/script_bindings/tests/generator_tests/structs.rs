@@ -42,7 +42,9 @@ pub(crate) mod types {
     pub(crate) use super::testpromises::TestPromises;
     pub(crate) use super::testsequences::TestSequences;
     pub(crate) use super::testsetofnames::TestSetOfNames;
+    pub(crate) use super::testunforgeable::TestUnforgeable;
     pub(crate) use super::testunions::TestUnions;
+    pub(crate) use super::uievent::UIEvent;
     pub(crate) use super::url::URL;
     pub(crate) use super::window::Window;
     pub(crate) use super::windowproxy::WindowProxy;
@@ -136,7 +138,9 @@ interfaces! {
     testpromises::TestPromises,
     testsequences::TestSequences,
     testsetofnames::TestSetOfNames,
+    testunforgeable::TestUnforgeable,
     testunions::TestUnions,
+    uievent::UIEvent: Event,
     url::URL,
     window::Window: GlobalScope,
     windowproxy::WindowProxy,

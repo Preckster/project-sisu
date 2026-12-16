@@ -85,6 +85,10 @@ mod dictionaries;
 // detaching and resizing of buffers.
 #[cfg(not(feature = "spidermonkey"))]
 mod buffers;
+// Unforgeable members (issue 16): `Event.isTrusted` and the like, as properties of each wrapper that script cannot
+// delete or redefine, with interfaces written by hand in the generated text.
+#[cfg(not(feature = "spidermonkey"))]
+mod unforgeable;
 // Promises (issue 18): an interface written by hand in the generated text, with a promise type of the test build
 // and the runtime's job executor and rejection hook (`js::jobs`).
 #[cfg(not(feature = "spidermonkey"))]

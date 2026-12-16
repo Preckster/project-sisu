@@ -26,6 +26,7 @@
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
 //! * [`counter`] counts what the blocker stopped on a page, and keeps the list behind "Show".
 //! * [`field`] is how the address field's text is counted, and where its caret is.
+//! * [`find`] is find in the page: the find bar as a machine, and the script that searches a page.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
@@ -51,6 +52,7 @@
 //!   scroll, and what dragging one does.
 //! * [`strings`] has every word the window shows.
 //! * [`stats`] is the report of `--stats`.
+//! * [`zoom`] is the zoom of pages: the steps, what is kept for each site, and the file.
 //!
 //! The rest is built with the `window` feature, which is on by default:
 //!
@@ -85,6 +87,7 @@ pub mod download_list;
 pub mod download_page;
 pub mod download_transfer;
 pub mod field;
+pub mod find;
 pub mod focus;
 pub mod licences;
 pub mod loading;
@@ -107,6 +110,7 @@ pub mod strings;
 pub mod switch;
 pub mod tab;
 pub mod tab_row;
+pub mod zoom;
 
 #[cfg(feature = "window")]
 pub mod app;
