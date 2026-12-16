@@ -341,7 +341,9 @@ class UnforgeableTests(unittest.TestCase):
         self.assertEqual(["isTrusted"], self.unforgeable_table(text))
         # The getter is the descendant's: it unwraps `this` as a `UIEvent`, as SpiderMonkey's does.
         self.assertIn("generic_getter::<D::UIEvent>(this, args, context, |cx, this, rval| {", text)
-        self.assertIn("create_unforgeable_holder(\n        cx,\n        global,\n        PrototypeList::ID::UIEvent,", text)
+        self.assertIn(
+            "create_unforgeable_holder(\n        cx,\n        global,\n        PrototypeList::ID::UIEvent,", text
+        )
         self.assertNotIn("PrototypeList::ID::Event,\n        BindingTables", text)
 
     def test_the_attributes_come_first_then_the_operations_each_with_its_own_conditions(self) -> None:

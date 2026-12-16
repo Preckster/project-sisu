@@ -730,10 +730,7 @@ def unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[I
     methods = [
         m
         for m in interface.members
-        if m.isMethod()
-        and not m.isStatic()
-        and not m.isIdentifierLess()
-        and MemberIsLegacyUnforgeable(m, descriptor)
+        if m.isMethod() and not m.isStatic() and not m.isIdentifierLess() and MemberIsLegacyUnforgeable(m, descriptor)
     ]
     attrs = [
         m for m in interface.members if m.isAttr() and not m.isStatic() and MemberIsLegacyUnforgeable(m, descriptor)
