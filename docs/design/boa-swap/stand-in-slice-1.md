@@ -61,6 +61,14 @@ Since issue 12 of [milestone 3](milestone-3.md) (errors, overloads, optional arg
 | `js::jsapi` | `ExceptionStackBehavior` (both values do the same on Boa: it keeps no stack with an exception) |
 | `js::rust::wrappers2` | `JS_SetPendingException`, `JS_GetPendingException` (an error that the engine made, a `TypeError` of a conversion say, is made an object when it is read, and that object stays pending, so two reads give the same object) |
 
+Since issue 18 of [milestone 3](milestone-3.md) (promises), for the members that return or take a promise and for the tests of the generated glue, tested on both engines in `preck-js-check` (`tests/promise_names.rs`):
+
+| Path | Names |
+| --- | --- |
+| `js::jsapi` | `PromiseState` |
+| `js::rust::wrappers2` | `CallOriginalPromiseResolve` (`Promise.resolve` with the realm's original `Promise`), `CallOriginalPromiseReject`, `NewPromiseObject`, `ResolvePromise`, `RejectPromise` and `GetPromiseState`. Boa settles a promise only through the resolving functions that were made with it, so `NewPromiseObject` keeps them in a `WeakMap` of the context, from the promise; `ResolvePromise` and `RejectPromise` settle only a promise that `NewPromiseObject` made, and give a `TypeError` for another (SpiderMonkey settles any promise). |
+| `js::jobs` | Not a name of `mozjs`: the job executor (`Jobs`) and the rejection hook (`Hooks`) that every runtime's context is built with, moved here from the trial (`preck/dom-trial`, which uses them). `run_jobs` runs the queued jobs, as a microtask checkpoint does; `take_rejections` gives what the hook was told (a promise rejected with no handler, a handler added later), and `unhandled` the rejections that no handler took. SpiderMonkey's job queue and rejection callback are `script`'s, milestone 4's. |
+
 ## How it is built
 
 Boa's collector needs no registration: a handle outside its heap is a root. So the rooting types of SpiderMonkey are the counted handles (plan, section 3):

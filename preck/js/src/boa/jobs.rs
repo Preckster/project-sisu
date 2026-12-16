@@ -1,0 +1,241 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `js::jobs`: the job executor and the host's rejection hook of a runtime on Boa.
+//!
+//! Both were written for the trial (`preck/dom-trial`, issue #148), which builds its own context with
+//! them, and moved here for the tests of promises in the generated glue (issue 18 of
+//! `docs/design/boa-swap/milestone-3.md`): every [`Runtime`](super::rust::Runtime) is built with
+//! them, and the trial uses these.
+//!
+//! - [`Jobs`] is a queue of the jobs that the engine enqueues, run by whoever calls [`run_jobs`] (the
+//!   page's microtask checkpoint), in order, and nothing else. Boa's own default runs the same queue
+//!   with more kinds of job; promise jobs and generic ones are all that is needed so far, and it says
+//!   so if it meets another.
+//! - [`Hooks`] writes down what the engine tells the host about rejected promises: a promise that is
+//!   rejected with no handler, and a handler that is added to a promise that was rejected
+//!   (HostPromiseRejectionTracker). [`take_rejections`] gives what it wrote for a runtime.
+//!
+//! SpiderMonkey has neither as such: `script` gives it a job queue of its own (`JS::SetJobQueue`) and a
+//! rejection callback (`SetPromiseRejectionTrackerCallback`), which are milestone 4's. So these are Boa's
+//! names, not `mozjs`'s.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
+use boa_engine::context::HostHooks;
+use boa_engine::job::{Job, JobExecutor};
+use boa_engine::object::JsObject;
+use boa_engine::object::builtins::JsPromise;
+use boa_engine::{Context, JsResult};
+
+use super::context::JSContext;
+
+/// A job executor: a queue of the jobs that the engine enqueues, run by whoever calls `run_jobs` (the
+/// page's microtask checkpoint), in order, and nothing else.
+#[derive(Default)]
+pub struct Jobs {
+    queue: RefCell<VecDeque<Job>>,
+    enqueued: Cell<usize>,
+    ran: Cell<usize>,
+}
+
+impl Jobs {
+    /// The number of jobs waiting.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        self.queue.borrow().len()
+    }
+
+    /// The number of jobs that the engine has enqueued, in all.
+    #[must_use]
+    pub fn enqueued(&self) -> usize {
+        self.enqueued.get()
+    }
+
+    /// The number of jobs that have run, in all.
+    #[must_use]
+    pub fn ran(&self) -> usize {
+        self.ran.get()
+    }
+}
+
+impl JobExecutor for Jobs {
+    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+        self.enqueued.set(self.enqueued.get() + 1);
+        self.queue.borrow_mut().push_back(job);
+    }
+
+    fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
+        loop {
+            // The borrow ends before the job runs: a job enqueues more jobs.
+            let job = self.queue.borrow_mut().pop_front();
+            let Some(job) = job else {
+                return Ok(());
+            };
+            match job {
+                Job::PromiseJob(job) => job.call(context)?,
+                Job::GenericJob(job) => job.call(context)?,
+                _ => panic!("the job executor of js::jobs runs promise jobs and generic jobs only"),
+            };
+            self.ran.set(self.ran.get() + 1);
+        }
+    }
+}
+
+/// What the host's rejection hook was told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// A promise was rejected with no handler.
+    Reject,
+    /// A handler was added to a promise that was rejected.
+    Handle,
+}
+
+/// One call of the host's rejection hook: what happened, and the reason of the promise as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rejection {
+    /// What happened.
+    pub operation: Operation,
+    /// The reason that the promise was rejected with (`Error: boom`).
+    pub reason: String,
+}
+
+/// Host hooks: the one that the unhandled rejections reach, which writes down what it was told. The
+/// other hooks are Boa's defaults.
+#[derive(Default)]
+pub struct Hooks {
+    log: RefCell<Vec<Rejection>>,
+}
+
+impl Hooks {
+    /// Every call of the rejection hook, in order.
+    #[must_use]
+    pub fn log(&self) -> Vec<Rejection> {
+        self.log.borrow().clone()
+    }
+
+    /// Every call of the rejection hook since the last time this was asked, in order.
+    #[must_use]
+    pub fn take_log(&self) -> Vec<Rejection> {
+        std::mem::take(&mut *self.log.borrow_mut())
+    }
+
+    /// The reasons of the promises that were rejected and had no handler by the time of the
+    /// last call (reasons are taken to be different from one another).
+    #[must_use]
+    pub fn unhandled(&self) -> Vec<String> {
+        unhandled(&self.log.borrow())
+    }
+}
+
+/// The reasons of the promises in `log` that were rejected and had no handler by the time of its last
+/// entry (reasons are taken to be different from one another).
+#[must_use]
+pub fn unhandled(log: &[Rejection]) -> Vec<String> {
+    log.iter()
+        .enumerate()
+        .filter(|(index, entry)| {
+            entry.operation == Operation::Reject &&
+                !log[*index..].iter().any(|later| {
+                    later.operation == Operation::Handle && later.reason == entry.reason
+                })
+        })
+        .map(|(_, entry)| entry.reason.clone())
+        .collect()
+}
+
+impl HostHooks for Hooks {
+    fn promise_rejection_tracker(
+        &self,
+        promise: &JsObject<Promise>,
+        operation: OperationType,
+        context: &mut Context,
+    ) {
+        let reason = JsPromise::from_object(promise.clone().upcast())
+            .ok()
+            .and_then(|promise| match promise.state() {
+                PromiseState::Rejected(reason) => Some(reason),
+                _ => None,
+            })
+            .and_then(|reason| reason.to_string(context).ok())
+            .map(|reason| reason.to_std_string_escaped())
+            .unwrap_or_default();
+        self.log.borrow_mut().push(Rejection {
+            operation: match operation {
+                OperationType::Reject => Operation::Reject,
+                OperationType::Handle => Operation::Handle,
+            },
+            reason,
+        });
+    }
+}
+
+/// The executor and the hooks that a runtime's context was built with, in the context's host data.
+pub(crate) struct RuntimeJobs {
+    pub(crate) jobs: Rc<Jobs>,
+    pub(crate) hooks: Rc<Hooks>,
+}
+
+impl RuntimeJobs {
+    /// A context with a new executor and new hooks, which it keeps in its host data.
+    pub(crate) fn context() -> Context {
+        let jobs = Rc::new(Jobs::default());
+        let hooks = Rc::new(Hooks::default());
+        let mut context = Context::builder()
+            .host_hooks(hooks.clone())
+            .job_executor(jobs.clone())
+            .build()
+            .expect("a context");
+        context.insert_data(RuntimeJobs { jobs, hooks });
+        context
+    }
+}
+
+fn runtime_jobs(cx: &mut JSContext) -> &RuntimeJobs {
+    cx.state()
+        .ctx
+        .get_data::<RuntimeJobs>()
+        .expect("the context is a runtime's, which has a job executor of js::jobs")
+}
+
+/// Runs the jobs that are queued, and the jobs that they queue, in order, as the page's microtask
+/// checkpoint does. Returns false, with the job's exception pending, if a job throws; the jobs after it
+/// stay queued.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s, or if a job is not a promise job or a
+/// generic one.
+pub fn run_jobs(cx: &mut JSContext) -> bool {
+    let result = cx.state().ctx.run_jobs();
+    // A Rust panic that a native function of the DOM caught goes on here, as after `evaluate_script`.
+    super::panic::maybe_resume_unwind();
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            super::value::set_pending(cx, error);
+            false
+        },
+    }
+}
+
+/// The number of jobs that are queued.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn pending_jobs(cx: &mut JSContext) -> usize {
+    runtime_jobs(cx).jobs.pending()
+}
+
+/// What the rejection hook of the runtime was told since the last call, in order.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn take_rejections(cx: &mut JSContext) -> Vec<Rejection> {
+    runtime_jobs(cx).hooks.take_log()
+}

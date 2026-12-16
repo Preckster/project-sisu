@@ -344,13 +344,20 @@ impl TestOverloadsMethods<DomTypeHolder> for TestOverloads {
 }
 
 impl TestPromisesMethods<DomTypeHolder> for TestPromises {
-    fn Flush(&self) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+    fn Flush(&self, _cx: &mut JSContext) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
         unused()
     }
     fn Read(&self, _size: &Promise) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
         unused()
     }
-    fn Ready(&self) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+    fn Ready(&self, _cx: &mut JSContext) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+        unused()
+    }
+    fn Measure(
+        &self,
+        _cx: &mut JSContext,
+        _size: i32,
+    ) -> Fallible<<Promise as PromiseHelpers<DomTypeHolder>>::StackRoot> {
         unused()
     }
 }

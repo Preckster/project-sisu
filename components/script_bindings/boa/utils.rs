@@ -15,11 +15,12 @@
 //! | `generic_method::<D, Policy, _>` | [`generic_method`]: the same as the getter, with the arguments as handles (`js::dom::interface::Arguments`) |
 //! | `generic_call`: `CallArgs::from_vp`, the `JSJitInfo`, the proto id and depth of the class | `js::dom::unwrap_dom_value`: the prototype id of the wrapper's object against the range of the interface's descendants (`derives`) |
 //! | `wrap_panic` around the body | `js::dom::interface::native_call`, which also makes the `JSContext` and turns what is pending into the error that the function returns |
+//! | `generic_method::<D, Policy, true>` and `generic_getter::<D, Policy, true>` (`EXCEPTION_TO_REJECTION`), and the `…_promise_wrapper` of a member that returns a promise | [`generic_promise_method`] and [`generic_promise_getter`]: the same, with a rejected promise as the result in place of every exception, by [`exception_to_promise`] (issue 18) |
+//! | `exception_to_promise(cx, rval)` | [`exception_to_promise`], with a handle of `js::rust` |
 //!
 //! Not matched: `CallPolicy` and the cross-origin security check (`TargetClassMaybeCrossOrigin`,
-//! `CrossOriginCallable`, which are 6e's), `[LegacyLenientThis]` (issue 13), the conversion of an exception to a
-//! rejected promise (`EXCEPTION_TO_REJECTION`, issue 18), and the `JSJitInfo` that SpiderMonkey's compiler
-//! reads (Boa has none).
+//! `CrossOriginCallable`, which are 6e's), `[LegacyLenientThis]` (issue 13), `generic_static_promise_method`
+//! (static members are issue 13's), and the `JSJitInfo` that SpiderMonkey's compiler reads (Boa has none).
 
 use std::rc::Rc;
 
@@ -29,11 +30,16 @@ use js::dom::{
     DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
     reflect_dom_object, unwrap_dom_value,
 };
-use js::jsval::UndefinedValue;
+use js::jsapi::ExceptionStackBehavior;
+use js::jsval::{ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::{HandleObject, MutableHandleValue};
 
 use crate::error::throw_invalid_this;
+use crate::js::{
+    CallOriginalPromiseReject, JS_ClearPendingException, JS_GetPendingException,
+    JS_SetPendingException,
+};
 
 /// The `T` that `this` is, or `None` with the `TypeError` pending: the check that `generic_getter` and
 /// `generic_method` of SpiderMonkey do first.
@@ -110,6 +116,88 @@ pub fn generic_method<T: DomObject + HasPrototype>(
             value_of(rval.handle())
         } else {
             JsValue::undefined()
+        }
+    })
+}
+
+/// The exception that is pending, cleared and made the reason of a new promise, which is put in `rval`
+/// (`exception_to_promise` of `utils.rs`, with a handle of `js::rust`). Returns false, with the exception
+/// pending again, if no promise can be made; false as well if no exception is pending, or if the stand-in has
+/// no value for it (a symbol or a big integer that was thrown, whose `TypeError` is then pending).
+///
+/// <https://searchfox.org/mozilla-central/rev/b220e40ff2ee3d10ce68e07d8a8a577d5558e2a2/dom/bindings/BindingUtils.cpp#3315>
+pub fn exception_to_promise(cx: &mut JSContext, mut rval: MutableHandleValue) -> bool {
+    rooted!(&in(cx) let mut exception = UndefinedValue());
+    if !JS_GetPendingException(cx, exception.handle_mut()) {
+        return false;
+    }
+    JS_ClearPendingException(cx);
+    let promise = CallOriginalPromiseReject(cx, exception.handle());
+    if promise.is_null() {
+        // We just give up. Put the exception back.
+        JS_SetPendingException(cx, exception.handle(), ExceptionStackBehavior::Capture);
+        return false;
+    }
+    rval.set(ObjectValue(promise));
+    true
+}
+
+/// What a member that returns a promise gives for an exception: a promise rejected with it, in place of the
+/// exception (WebIDL: such an operation, getter or setter rejects and does not throw). Undefined, with the
+/// exception still pending, if no promise can be made.
+fn rejection(cx: &mut JSContext) -> JsValue {
+    rooted!(&in(cx) let mut rval = UndefinedValue());
+    if exception_to_promise(cx, rval.handle_mut()) {
+        value_of(rval.handle())
+    } else {
+        JsValue::undefined()
+    }
+}
+
+/// [`generic_method`] for an operation that returns a promise (SpiderMonkey's `generic_method` with
+/// `EXCEPTION_TO_REJECTION`, and the `…_promise_wrapper` of `CGMethodPromiseWrapper`): a `this` that is not a
+/// `T`, too few arguments, an argument that does not convert and an error of the method all give a rejected
+/// promise, which is what the call returns.
+pub fn generic_promise_method<T: DomObject + HasPrototype>(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+    used: usize,
+    body: impl FnOnce(&mut JSContext, &T, &Arguments, MutableHandleValue) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        let Some(this) = unwrap_this::<T>(cx, this) else {
+            return rejection(cx);
+        };
+        let Some(args) = Arguments::new(cx, args, used) else {
+            return rejection(cx);
+        };
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        if body(cx, &this, &args, rval.handle_mut()) {
+            value_of(rval.handle())
+        } else {
+            rejection(cx)
+        }
+    })
+}
+
+/// [`generic_getter`] for an attribute whose type is a promise (`CGGetterPromiseWrapper`): a `this` that is
+/// not a `T` and an error of the getter give a rejected promise.
+pub fn generic_promise_getter<T: DomObject + HasPrototype>(
+    this: &JsValue,
+    _args: &[JsValue],
+    context: &mut Context,
+    body: impl FnOnce(&mut JSContext, &T, MutableHandleValue) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        let Some(this) = unwrap_this::<T>(cx, this) else {
+            return rejection(cx);
+        };
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        if body(cx, &this, rval.handle_mut()) {
+            value_of(rval.handle())
+        } else {
+            rejection(cx)
         }
     })
 }

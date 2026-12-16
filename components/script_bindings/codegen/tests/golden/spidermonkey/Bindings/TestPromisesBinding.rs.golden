@@ -20,7 +20,7 @@ unsafe extern "C" fn flush<D: DomTypes>
         let this = &*(this as *const D::TestPromises);
         let args = &*args;
         let argc = args.argc_;
-        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = this.Flush();
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = this.Flush(cx);
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
         return true;
@@ -158,7 +158,7 @@ unsafe extern "C" fn get_ready<D: DomTypes>
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
         let this = &*(this as *const D::TestPromises);
-        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = this.Ready();
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = this.Ready(cx);
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
         return true;
@@ -200,6 +200,93 @@ impl<D: DomTypes> BindingTables<D> {
             JSJitInfo_AliasSet::AliasEverything as u8,
             JSValueType::JSVAL_TYPE_OBJECT as u8,
             true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn measure<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestPromises);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestPromises.measure\".");
+            return false;
+        }
+        let arg0: i32 = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), ConversionBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: Result<<D::Promise as PromiseHelpers<D>>::StackRoot, Error> = this.Measure(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+unsafe extern "C" fn measure_promise_wrapper<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let ok = measure::<D>(cx, _obj, this, args);
+        if ok {
+          return true;
+        }
+
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        return exception_to_promise(cx, (*args).rval());
+
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const measure_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(measure_promise_wrapper::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestPromises as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_OBJECT as u8,
+            false,
             false,
             false,
             false,
@@ -274,9 +361,10 @@ DOMClass {
 }
 
 pub trait TestPromisesMethods<D: DomTypes> {
-    fn Flush(&self, ) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
+    fn Flush(&self, r#cx: &mut JSContext) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
     fn Read(&self, r#size: &D::Promise) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
-    fn Ready(&self, ) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
+    fn Ready(&self, r#cx: &mut JSContext) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
+    fn Measure(&self, r#cx: &mut JSContext, r#size: i32) -> Fallible<<D::Promise as PromiseHelpers<D>>::StackRoot>;
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -291,6 +379,13 @@ impl<D: DomTypes> BindingTables<D> {
     JSFunctionSpec {
         name: JSPropertySpec_Name { string_: c"read".as_ptr() },
         call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, true>), info: Self::read_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"measure".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, true>), info: Self::measure_methodinfo as *const _ as *const JSJitInfo },
         nargs: 1,
         flags: (JSPROP_ENUMERATE) as u16,
         selfHostedName: ptr::null()
