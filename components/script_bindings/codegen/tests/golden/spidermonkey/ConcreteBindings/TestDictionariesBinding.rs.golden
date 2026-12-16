@@ -30,8 +30,8 @@ impl IDLInterface for TestDictionaries {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestDictionaries;
 
-    const PROTO_FIRST: u16 = 12;
-    const PROTO_LAST: u16 = 12;
+    const PROTO_FIRST: u16 = 13;
+    const PROTO_LAST: u16 = 13;
 }
 
 

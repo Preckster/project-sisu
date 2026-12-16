@@ -507,13 +507,13 @@ fn constants_are_on_both_objects_and_script_cannot_change_them() {
 /// The preferences are the process's: a test that sets one takes its lock, and the tests that read it by defining
 /// the interface that has it take the lock as well.
 static BLUETOOTH: Mutex<()> = Mutex::new(());
-static TESTBINDING: Mutex<()> = Mutex::new(());
+pub(crate) static TESTBINDING: Mutex<()> = Mutex::new(());
 
 /// Sets a preference now, and turns it off again when dropped.
-struct Preference(fn(&mut prefs::Preferences, bool));
+pub(crate) struct Preference(pub(crate) fn(&mut prefs::Preferences, bool));
 
 impl Preference {
-    fn set(&self, value: bool) {
+    pub(crate) fn set(&self, value: bool) {
         let mut preferences = (*prefs::get()).clone();
         (self.0)(&mut preferences, value);
         prefs::set(preferences);

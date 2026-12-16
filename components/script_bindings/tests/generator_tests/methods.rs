@@ -53,7 +53,9 @@ use crate::dom::bindings::codegen::GenericBindings::{
     TestPromisesBinding::TestPromises_Binding::TestPromisesMethods,
     TestSequencesBinding::TestSequences_Binding::TestSequencesMethods,
     TestSetOfNamesBinding::TestSetOfNames_Binding::TestSetOfNamesMethods,
-    TestUnionsBinding::TestUnions_Binding::TestUnionsMethods, URLBinding::URL_Binding::URLMethods,
+    TestUnforgeableBinding::TestUnforgeable_Binding::TestUnforgeableMethods,
+    TestUnionsBinding::TestUnions_Binding::TestUnionsMethods,
+    UIEventBinding::UIEvent_Binding::UIEventMethods, URLBinding::URL_Binding::URLMethods,
     WindowBinding::Window_Binding::WindowMethods,
 };
 use crate::dom::types::*;
@@ -413,6 +415,27 @@ impl TestSetOfNamesMethods<DomTypeHolder> for TestSetOfNames {
     }
 }
 
+impl TestUnforgeableMethods<DomTypeHolder> for TestUnforgeable {
+    fn Id(&self) -> i32 {
+        unused()
+    }
+    fn Label(&self) -> DOMString {
+        unused()
+    }
+    fn SetLabel(&self, _value: DOMString) {
+        unused()
+    }
+    fn Describe(&self, _prefix: DOMString) -> DOMString {
+        unused()
+    }
+    fn Hidden(&self) -> bool {
+        unused()
+    }
+    fn Ordinary(&self) -> i32 {
+        unused()
+    }
+}
+
 impl TestUnionsMethods<DomTypeHolder> for TestUnions {
     fn Value(&self) -> GenericUnionTypes::StringOrLong {
         unused()
@@ -428,6 +451,15 @@ impl TestUnionsMethods<DomTypeHolder> for TestUnions {
         unused()
     }
     fn Find(&self, _name: DOMString) -> Option<GenericUnionTypes::NodeOrString<DomTypeHolder>> {
+        unused()
+    }
+}
+
+impl UIEventMethods<DomTypeHolder> for UIEvent {
+    fn IsTrusted(&self) -> bool {
+        unused()
+    }
+    fn Detail(&self) -> i32 {
         unused()
     }
 }

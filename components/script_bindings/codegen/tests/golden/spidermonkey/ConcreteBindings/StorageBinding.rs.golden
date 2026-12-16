@@ -26,8 +26,8 @@ impl IDLInterface for Storage {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::Storage;
 
-    const PROTO_FIRST: u16 = 7;
-    const PROTO_LAST: u16 = 7;
+    const PROTO_FIRST: u16 = 8;
+    const PROTO_LAST: u16 = 8;
 }
 
 

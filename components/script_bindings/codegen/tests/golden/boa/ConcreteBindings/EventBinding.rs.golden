@@ -31,3 +31,11 @@ pub(crate) use self::Event_Binding::EventMethods as EventMethods;
 
 pub(crate) use self::Event_Binding::Wrap;
 
+
+pub(crate) fn GetConstructorObject(
+    cx: &mut JSContext, global: HandleObject, rval: MutableHandleObject
+) {
+    self::Event_Binding::GetConstructorObject::<crate::DomTypeHolder>(cx, global, rval)
+}
+
+
