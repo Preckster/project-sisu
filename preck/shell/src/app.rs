@@ -96,6 +96,7 @@ use crate::{
 
 mod downloads;
 mod find;
+mod location;
 mod tabs;
 mod zoom;
 
@@ -2931,6 +2932,7 @@ impl App {
         tab.adopt(page);
         // What the tabs that are behind were told, and what they asked.
         self.pump_behind();
+        self.location_follow();
         self.pump_downloads();
         self.permissions_step(asks);
         for notification in incoming {
