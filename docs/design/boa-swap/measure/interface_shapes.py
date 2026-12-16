@@ -35,6 +35,13 @@ The program under `preck/js/examples/define_interfaces.rs` reads this file and d
 import os
 import sys
 
+# The licence header of the table, as comment lines: `define_interfaces.rs` skips the lines that start with `#`.
+HEADER = """# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/."""
+
 
 def main(root: str, css_json: str) -> None:
     root = os.path.abspath(root)
@@ -99,6 +106,7 @@ def main(root: str, css_json: str) -> None:
                 conditional,
             )
         )
+    print(HEADER)
     for row in sorted(rows):
         print("\t".join(str(field) for field in row))
 

@@ -111,7 +111,7 @@ mod measure {
     fn parse(text: &str) -> Vec<Shape> {
         let rows: Vec<Vec<&str>> = text
             .lines()
-            .filter(|line| !line.is_empty())
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .map(|line| line.split('\t').collect())
             .collect();
         let index: HashMap<&str, usize> = rows
