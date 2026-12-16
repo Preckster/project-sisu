@@ -1,0 +1,433 @@
+
+== Section 5.2: the keys statement that the browser carries ==
+
+{
+ "kind": "keys",
+ "number": 1,
+ "issued": "2026-12-01",
+ "good_until": "2028-01-05",
+ "root": {
+  "root-a": "mSEvk13cnuDvW9g5G3EdTO4C0ImN94dO4ax6XqGTtPo=",
+  "root-b": "rqocdsoIhOSHA6IF7bPHS3RKIxXVHcRNXpsIMbk6l4E=",
+  "root-c": "WRf8V4FGPQT7KAk9YfhLTMr6p4fBqBqzZ4a3BrOO8OM="
+ },
+ "root_needed": 2,
+ "release": {
+  "release-1": "Kn0KTiTzYlKgQFppPuTYy7zScBIlatIPq3hP6RSBJdw="
+ },
+ "daily": {
+  "daily-1": "KzPV2Z5QthUw1Mv6QthjD+CJG+Du5QNH++Sfj3XbBfM="
+ }
+}
+
+== Section 6.2: an index ==
+
+signed-index 1
+keys 457
+{
+ "kind": "keys",
+ "number": 1,
+ "issued": "2026-12-01",
+ "good_until": "2028-01-05",
+ "root": {
+  "root-a": "mSEvk13cnuDvW9g5G3EdTO4C0ImN94dO4ax6XqGTtPo=",
+  "root-b": "rqocdsoIhOSHA6IF7bPHS3RKIxXVHcRNXpsIMbk6l4E=",
+  "root-c": "WRf8V4FGPQT7KAk9YfhLTMr6p4fBqBqzZ4a3BrOO8OM="
+ },
+ "root_needed": 2,
+ "release": {
+  "release-1": "Kn0KTiTzYlKgQFppPuTYy7zScBIlatIPq3hP6RSBJdw="
+ },
+ "daily": {
+  "daily-1": "KzPV2Z5QthUw1Mv6QthjD+CJG+Du5QNH++Sfj3XbBfM="
+ }
+}
+
+sig root-a eAyG9IckDu+geYWYe1HeOt+TxowZA6H3Z7Jsyu8tFeqhBSP0/dSh3q+bcunyLw+wnKylzPNOzP4Aw0gV/nKYCg==
+sig root-b X2XjCwJ1HgAPdqKTV7wiCaRmLUZFCnxAuFnj8KpfZFrAo2MhjNXHbVyV23ZOh51CLVww4tEWynz4LAPtYJUQDQ==
+release 600
+{
+ "kind": "release",
+ "number": 57,
+ "issued": "2027-03-02",
+ "good_until": "2027-04-16",
+ "browser": {
+  "windows-x86_64": {
+   "version": "1.4.2",
+   "file": "browser-1.4.2-windows-x86_64.zip",
+   "length": 61234567,
+   "sha256": "0ba0c7e643ec5fd56e91e38041a90b1eaff38c70845b18e5f4f611d230e6a97a",
+   "unpacked": 187654321,
+   "urgent": false
+  },
+  "linux-x86_64": {
+   "version": "1.4.2",
+   "file": "browser-1.4.2-linux-x86_64.tar.gz",
+   "length": 58765432,
+   "sha256": "d7c3c8c839f3be2d29c6522cecf5a5c4c3b6044ea265d5a58a6fd6c1c21348a9",
+   "unpacked": 176543210,
+   "urgent": false
+  }
+ }
+}
+
+sig release-1 nQWR9RL+DVEhasF5z/t05nJkp+gGaPsQNs06eeINJUNe+s0UPoj6IjFfwk7Jj3jyP6EvIKvTbGvN24vKCwbRBg==
+daily 4762
+{
+ "kind": "daily",
+ "serial": 412,
+ "issued": "2027-03-02",
+ "good_until": "2027-03-16",
+ "keys": {
+  "number": 1,
+  "sha256": "8d625285a383bfcb9ea52bf1b4c36879af7c50ca0de4cd6460ecc146b00e6010"
+ },
+ "release": {
+  "number": 57,
+  "sha256": "a8fa5777d4c5e9263a5bbf1a66de2cc0226967dcaf65fda5c3d0280f31d35cc5"
+ },
+ "lists": {
+  "date": "2027-03-02",
+  "length": 4002000,
+  "sha256": "1c313efb6f2447effc213b2fba4a777c1d2577914db3ef26c35ce6f6293f4803"
+ },
+ "before": {
+  "from": 352,
+  "sha256": [
+   "1d807a5caf272b6fccc6e9a1a8552519216268edcf9f24c1bfb1303f5865c2e6",
+   "ada92636f4026ee1d607e80ab38178398d8cdb3fae9e0dc5e1d5a8f45671a8a4",
+   ... (56 more lines like these, left out of this page) ...
+   "574319cb5c3ef3e99a1cde7d69dbba517101bfc2431c6e11fc1f5e2ba6248a27",
+   "2084174763ecc6455f3a14532a120ad7bf6d7b14fdf7aeb45d4ffc37adbdaf56"
+  ]
+ }
+}
+
+sig daily-1 B58OYC4OzkwLVd0M//SO+yiZtd0hFcBjhrBMYoUDZfbJc7bo1Is4pQQ36nsgSOVTo+0kCSHRwz7OkCYPpYI0CQ==
+
+== Section 7.2: answers, worked ==
+
+| # | The host answers | The index | What it says about the browser | Why |
+| --- | --- | --- | --- | --- |
+| 1 | The index of section 6.2 | used | version 1.4.2 is offered | Signed, not older than the one held, and still good |
+| 2 | The same, with the number in its daily statement changed to 413 and the signature left as it was | not used | not read | The daily statement is not signed by a daily key that is in force (VC4) |
+| 3 | Index number 409, properly signed: an old one, sent again | not used | not read | It is older than the index already held (VC6) |
+| 4 | A properly signed index number 412 whose last day was 1 March 2027 | not used | not read | Its last day has passed (VC7) |
+| 5 | A properly signed index that says it is good for 90 days | not used | not read | It claims to be good for longer than an index may be (VC7) |
+| 6 | The index of section 6.2 with two million spaces after it | not used | not read | The answer is larger than an index may be (VC1) |
+| 7 | The same index under the first line `signed-index 2` | not used | not read | Its first line is not the one this version knows (VC2) |
+| 8 | The index of section 6.2, cut off 200 bytes before its end | not used | not read | A statement is not as long as its line says (VC2) |
+| 9 | The index of section 6.2 with its release statement and its daily statement in each other's place | not used | not read | Its parts are not keys statements, one release statement and one daily statement, in that order (VC2) |
+| 10 | An index number 412 signed with a key of the sender's own, under the name `daily-1` | not used | not read | The daily statement is not signed by a daily key that is in force (VC4) |
+| 11 | The daily statement of section 6.2 beside release statement 56, which it was not made for | not used | not read | The daily statement was not made for the release statement beside it (VC5) |
+| 12 | An index with a properly signed daily statement that lacks its lists | not used | not read | The daily statement does not hold what one must hold (VC5) |
+| 13 | A properly signed index whose release statement is signed with the daily key | used | not usable | The release statement is not signed by a release key that is in force (VC9) |
+| 14 | A properly signed index number 413 that holds release statement 56 again, for a copy that has used 57 | used | not usable | The release statement is older than one this copy has used (VC10) |
+| 15 | A properly signed index of 20 April 2027 that still holds release statement 57, whose last day was 16 April | used | not usable | The last day of the release statement has passed (VC10) |
+| 16 | A properly signed index whose release statement says it is good for 90 days | used | not usable | The release statement claims to be good for longer than one may be (VC10) |
+| 17 | A properly signed index whose release statement names the file `../browser.exe` for this kind of computer | used | not usable | The entry for this kind of computer does not hold what one must hold (VC11) |
+| 18 | The index of section 6.2, in a copy whose switch for updates is off | used | not read | This copy does not look for a newer version |
+| 19 | The index of section 6.2, in a copy for linux-x86_64 that runs 1.4.2 | used | nothing newer | The version it names is not newer than the one that is running (VC11) |
+| 20 | The index of section 6.2, in a copy for a kind of computer that it does not name | used | nothing newer | The release statement names no package for this kind of computer |
+| 21 | A properly signed index with a member that this version does not know in its release statement and in its daily statement | used | version 1.4.2 is offered | Signed, not older than the one held, and still good |
+| 22 | The index of section 6.2, in a new copy that has kept no index yet | used | version 1.4.2 is offered | Signed, not older than the one held, and still good |
+| 23 | A properly signed index that says it was made on 10 March 2027, a week after today | not used | not read | It says that it was made on a later day than today (VC7) |
+| 24 | A properly signed index whose release statement says it was made on 10 March 2027 | used | not usable | The release statement says that it was made on a later day than today (VC10) |
+| 25 | A properly signed index whose daily statement gives its number twice, as 412 and then as 9999 | not used | not read | The daily statement does not hold what one must hold (VC5) |
+
+== Section 7.3: versions, compared ==
+
+| The release statement names | The version that is running | Offered? |
+| --- | --- | --- |
+| `1.4.2` | `1.4.1` | yes |
+| `1.4.2` | `1.4.2` | no |
+| `1.4.1` | `1.4.2` | no |
+| `1.10.0` | `1.9.9` | yes |
+| `2.0.0` | `1.99.99` | yes |
+| `0.2.0` | `0.2.0-rc.1` | yes |
+| `0.2.0` | `0.3.0-rc.1` | no |
+| `1.4` | `1.3.0` | no |
+| `1.4.2-rc.1` | `1.4.1` | no |
+| `01.4.2` | `1.4.1` | no |
+| `1.4.2` | `one` | no |
+| `99999.0.0` | `1.4.1` | yes |
+| `100000.0.0` | `1.4.1` | no |
+| `1.4.2` | `1.4.1+build5` | no |
+
+== Section 5.3: replacing a key, worked ==
+
+| # | What happens | The copy has kept keys statement | The index | Keys statement kept afterwards | What the copy lets go | Why |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | The daily key is replaced: keys statement 2 names `daily-2` in the place of `daily-1`, and index 414 is signed with `daily-2` | 1, and index 412 | used | 2 | the number and the fingerprint of the index it kept | Signed, not older than the one held, and still good |
+| 2 | After that, somebody who holds the old daily key sends index 412 again, which holds keys statement 1 alone | 2 | not used | 2 | nothing | Its newest keys statement is older than the one that is kept (VC3) |
+| 3 | After that, the same sender makes a new index, signs it with `daily-1` and puts keys statements 1 and 2 in it | 2 | not used | 2 | nothing | The daily statement is not signed by a daily key that is in force (VC4) |
+| 4 | Keys statement 2 is signed by one root key | 1 | not used | 1 | nothing | A keys statement is not signed by enough of the root keys before it (VC3) |
+| 5 | Keys statement 2 carries the signature of one root key twice | 1 | not used | 1 | nothing | A keys statement is not signed by enough of the root keys before it (VC3) |
+| 6 | A keys statement 2 that names keys of the sender's own, signed by one true root key and one key of the sender's under a root key's name | 1 | not used | 1 | nothing | A keys statement is not signed by enough of the root keys before it (VC3) |
+| 7 | A keys statement 2 that names three new root keys, signed by two of the old ones and by none of the new | 1 | not used | 1 | nothing | A keys statement is not signed by enough of its own root keys (VC3) |
+| 8 | A root key was lost: keys statement 3 names `root-d` in the place of `root-c`, signed by `root-a` and `root-b` | 2 | used | 3 | nothing | Signed, not older than the one held, and still good |
+| 9 | The release key is replaced: keys statement 4 names `release-2`, signed by `root-b` and `root-d`. The copy holds a package that came under `release-1` | 3, and a package that waits | used | 4 | the number of the release statement it kept; the package that waited | Signed, not older than the one held, and still good |
+| 10 | A copy that was not used for nine months gets the index of 2 September, which holds keys statements 1 to 4 | 1, and index 412 | used | 4 | the number and the fingerprint of the index it kept; the number of the release statement it kept | Signed, not older than the one held, and still good |
+| 11 | The same copy gets an index that holds keys statements 2 to 4 | 1, and index 412 | used | 4 | the number and the fingerprint of the index it kept; the number of the release statement it kept | Signed, not older than the one held, and still good |
+| 12 | The same copy gets an index that holds keys statements 3 and 4 alone | 1, and index 412 | not used | 1 | nothing | A keys statement is missing between the one that is kept and the one in the index (VC3) |
+| 13 | The keys statement was not renewed: on 1 February 2028 the index still holds keys statement 1, whose last day was 5 January | 1, and index 412 | not used | 1 | nothing | The last day of the keys statement has passed (VC3) |
+| 14 | Somebody who holds the daily key sends an index with the highest number there is | 1, and index 412 | used | 1 | nothing | Signed, not older than the one held, and still good |
+| 15 | After that, the makers' index 413 | 1, and the highest number | not used | 1 | nothing | It is older than the index already held (VC6) |
+| 16 | After that, keys statement 2 replaces the daily key, and index 414 is signed with `daily-2`. The copy holds lists that came under `daily-1` | 1, the highest number, and fetched lists | used | 2 | the number and the fingerprint of the index it kept; the lists file it had fetched | Signed, not older than the one held, and still good |
+| 17 | A copy gets an index that holds keys statement 2, properly signed, and a daily statement that is signed with the old daily key | 1, and index 412 | not used | 2 | the number and the fingerprint of the index it kept | The daily statement is not signed by a daily key that is in force (VC4) |
+| 18 | An index holds keys statement 2, properly signed, and a keys statement 3 that one root key has signed | 1, and index 412 | not used | 2 | the number and the fingerprint of the index it kept | A keys statement is not signed by enough of the root keys before it (VC3) |
+| 19 | Keys statement 2 takes `daily-1` out, and a keys statement 3 in the same index names it again. The index is signed with `daily-1` | 1, and index 412 | used | 3 | the number and the fingerprint of the index it kept | Signed, not older than the one held, and still good |
+
+== Section 5.5: a build and a profile, worked ==
+
+| # | What happens | The profile keeps keys statement | The build carries | In force afterwards | taken from | What the copy lets go | Why |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | A new profile | nothing yet | 1 | 1 | either: they are the same | nothing | The keys statement that is kept is the one inside the build (VK7) |
+| 2 | The copy followed keys statement 2 from an index. The build still carries 1 | 2, and the step from 1 to it | 1 | 2 | the profile | nothing | The keys statement that is kept follows from the one inside the build, step by step (VK7) |
+| 3 | The browser was updated, and the new build carries keys statement 2, which the copy had followed already | 2, and the step from 1 to it | 2 | 2 | either: they are the same | nothing | The keys statement that is kept is the one inside the build (VK7) |
+| 4 | The copy followed keys statements 2 to 4. The build carries 2 | 4, and the steps from 1 to it | 2 | 4 | the profile | nothing | The keys statement that is kept follows from the one inside the build, step by step (VK7) |
+| 5 | A newer version was installed by hand over a copy that had been away. The profile keeps index 412, fetched lists and a package that waits | 1 | 2 | 2 | the build | the number and the fingerprint of the index it kept; the lists file it had fetched; the number of the release statement it kept; the package that waited | The keys statement inside the build is newer than the one that is kept (VK7) |
+| 6 | The copy of rows 14 and 15 of section 5.3, which holds the highest number there is, gets a build by hand that carries keys statement 2 | 1, and the highest number | 2 | 2 | the build | the number and the fingerprint of the index it kept; the number of the release statement it kept | The keys statement inside the build is newer than the one that is kept (VK7) |
+| 7 | The profile holds a keys statement 2 that names somebody else's keys and that one root key has signed, with that step | a false 2 | 1 | 1 | the build | the number and the fingerprint of the index it kept; the lists file it had fetched; the number of the release statement it kept; the package that waited | The keys statement that is kept does not follow from the one inside the build (VK7) |
+| 8 | The profile holds the true keys statement 3 and no step that leads to it | 3, and no steps | 1 | 1 | the build | the number and the fingerprint of the index it kept; the number of the release statement it kept | The keys statement that is kept does not follow from the one inside the build (VK7) |
+| 9 | The profile holds the true keys statement 3 and only the step from 2 to it | 3, and one step | 1 | 1 | the build | the number and the fingerprint of the index it kept; the number of the release statement it kept | The keys statement that is kept does not follow from the one inside the build (VK7) |
+| 10 | Two root keys were stolen. The profile holds keys statements 2 to 4 of the thieves, each properly signed with those two keys. The makers' new build carries a keys statement 3 with three new root keys | the thieves' 4, and the steps to it | 3 | 3 | the build | the number and the fingerprint of the index it kept; the lists file it had fetched; the number of the release statement it kept; the package that waited | The keys statement that is kept does not follow from the one inside the build (VK7) |
+| 11 | The same profile, and a build that still carries keys statement 1 | the thieves' 4, and the steps to it | 1 | 4 | the profile | nothing | The keys statement that is kept follows from the one inside the build, step by step (VK7) |
+| 12 | What the profile keeps of the keys cannot be read | bytes that are no statement | 1 | 1 | the build | the number and the fingerprint of the index it kept; the lists file it had fetched; the number of the release statement it kept; the package that waited | What is kept cannot be read, and the copy begins again like a new profile (VC12) |
+| 13 | The profile holds the thieves' keys statement 2, with its step. The build carries the makers' keys statement 2 | the thieves' 2 | 2 | 2 | the build | the number and the fingerprint of the index it kept; the lists file it had fetched; the number of the release statement it kept; the package that waited | The keys statement that is kept has the number of the one inside the build and is another (VK7) |
+| 14 | The copy followed keys statements 2 to 4 and was then updated to a build that carries 4. A build that carries 1 is started again: the browser went back (VA5), or somebody put the old version there | 4, and the steps from 1 to it | 1 | 4 | the profile | nothing | The keys statement that is kept follows from the one inside the build, step by step (VK7) |
+| 15 | A copy on a build that carries 1 followed keys statements 2 and 3. A build that carries 4 was installed by hand and took over. Then the build that carries 1 was put back | 4, and the steps that the newer build carries | 1 | 4 | the profile | nothing | The keys statement that is kept follows from the one inside the build, step by step (VK7) |
+
+== Section 4.2: who can do what ==
+
+| Whoever holds | can make the browser use lists of their own | can make the browser install a program of their own | can put keys of their own in the place of the makers' |
+| --- | --- | --- | --- |
+| The host alone | no | no | no |
+| The host and the daily key | yes | no | no |
+| The host and the release key | no | no | no |
+| The host, the daily key and the release key | yes | yes | no |
+| The host, the daily key and one root key | yes | no | no |
+| The host and two root keys | yes | yes | yes |
+| The host and all three root keys | yes | yes | yes |
+
+== Section 8.2: two answers, worked ==
+
+| # | What happens | The index | Noticed? | What the copy lets go | Why |
+| --- | --- | --- | --- | --- | --- |
+| 1 | A copy that kept index 411 gets the makers' index 412, which names the fingerprint of 411 as the copy has it | used | no | nothing | Signed, not older than the one held, and still good |
+| 2 | A copy that kept index 411 gets an index 413 that names another fingerprint for 411 | not used | yes: the line of section 13 is shown, and both answers are kept | the fingerprint of the index it kept | It disagrees with the index that is kept about what index number 411 was (VS3) |
+| 3 | A copy that kept index 412 gets another index 412 | not used | yes: the line of section 13 is shown, and both answers are kept | the fingerprint of the index it kept | It disagrees with the index that is kept about what index number 412 was (VS3) |
+| 4 | A copy that kept index 411 gets an index 412 that was made for it alone, by somebody who holds the daily key. It follows on 411 as the true one does | used | no | nothing | Signed, not older than the one held, and still good |
+| 5 | A day later that copy reaches the makers' host and gets index 413, which names the true 412. A package is waiting in the copy | not used | yes: the line of section 13 is shown, and both answers are kept | the fingerprint of the index it kept | It disagrees with the index that is kept about what index number 412 was (VS3) |
+| 6 | At its next check the copy gets index 413 again | used | no | nothing | Signed, not older than the one held, and still good |
+| 7 | A copy that kept index 340 and was not used for ten weeks gets index 412, which names the 60 before it | used | no | nothing | Signed, not older than the one held, and still good |
+| 8 | After row 5, the host sends index 406 again: true, and old | not used | no | nothing | It is older than the index already held (VC6) |
+| 9 | A copy that kept index 412 is sent an index 410 that is properly signed and is not the 410 that index 412 names | not used | yes: the line of section 13 is shown, and both answers are kept | the fingerprint of the index it kept | It disagrees with the index that is kept about what index number 410 was (VS3) |
+| 10 | A copy that kept index 411 gets an index 480 from somebody who holds the daily key. It names 420 to 479 and none of the numbers that the copy knows | used | no | nothing | Signed, not older than the one held, and still good |
+| 11 | After that, the makers' index 413 reaches that copy. It was made on the same day as the index 480 | not used | no | nothing | It is older than the index already held (VC6) |
+| 12 | A day later the makers' index 414 reaches it: a lower number than 480, and made on a later day | not used | yes: the line of section 13 is shown, and both answers are kept | the number and the fingerprint of the index it kept | It has a lower number than index number 480, which is kept, and says that it was made on a later day (VS3) |
+| 13 | At its next check the copy gets index 414 again | used | no | nothing | Signed, not older than the one held, and still good |
+
+== Section 8.3: what a monitor finds ==
+
+| The host answers the monitor with | The monitor finds |
+| --- | --- |
+| The index of section 6.2 | The same as the log |
+| The index of section 6.2 with a second signature line under its daily statement, made with a key that is no key of the makers | The same as the log |
+| The other index 412 of row 3 above | Another index than the one the log holds under this number |
+| The index 413 of row 2 above, which names another 411 | It names another index number 411 than the log holds |
+| The makers' index 413, before it has reached the log | Not in the log |
+| An index 413 of somebody who holds the daily key, which follows on the true 412 | Not in the log |
+| A page that says the host is being looked after | It is not an index |
+
+== Section 9.2: packages, worked ==
+
+| # | What arrives | Used | Fetched again later? | Why |
+| --- | --- | --- | --- | --- |
+| 1 | The package that release statement 57 names | yes | no: it waits | It is the file the release statement names, and it unpacks, says what it is and starts |
+| 2 | The same file, cut off after 40 MB | no | yes, by the timing of own requests, and not by itself within 24 hours (VD4) | Its length is not the one the release statement names (VP1) |
+| 3 | A file of the right length with another SHA-256 | no | yes, by the timing of own requests, and not by itself within 24 hours (VD4) | Its SHA-256 is not the one the release statement names (VP2) |
+| 4 | The file that is named, and it cannot be unpacked | no | yes: by itself after 14 days, and at once when the person asks | It cannot be unpacked (VP3) |
+| 5 | A file in it is named `../outside.dll` | no | no: it is the file the makers published, and its bytes are at fault | A name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) |
+| 6 | A file in it is named `licences/../../outside.dll` | no | no: it is the file the makers published, and its bytes are at fault | A name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) |
+| 7 | A file in it is named `/etc/outside` | no | no: it is the file the makers published, and its bytes are at fault | A name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) |
+| 8 | A file in it is named `C:/outside.dll` | no | no: it is the file the makers published, and its bytes are at fault | A name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) |
+| 9 | A file in it is named `licences\outside.dll`, with a backslash | no | no: it is the file the makers published, and its bytes are at fault | A name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) |
+| 10 | A file in it is named `nul.txt`, a name that Windows keeps for itself | no | no: it is the file the makers published, and its bytes are at fault | A name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) |
+| 11 | It holds a link to another file | no | no: it is the file the makers published, and its bytes are at fault | It holds something that is neither a file nor a folder (VP3) |
+| 12 | It holds `Readme.TXT` beside `README.txt` | no | no: it is the file the makers published, and its bytes are at fault | Two names in it are the same, capitals apart (VP3) |
+| 13 | Its files add up to more than the 187,654,321 bytes that the release statement names | no | no: it is the file the makers published, and its bytes are at fault | It unpacks to more than the release statement names (VP3) |
+| 14 | It holds 20,001 files and folders | no | no: it is the file the makers published, and its bytes are at fault | It holds more files and folders than a package may (VP3) |
+| 15 | Its `package-info.json` says version 1.4.1 | no | no: it is the file the makers published, and its bytes are at fault | It does not say that it is this version for this kind of computer (VP4) |
+| 16 | Its `package-info.json` says linux-x86_64 | no | no: it is the file the makers published, and its bytes are at fault | It does not say that it is this version for this kind of computer (VP4) |
+| 17 | It holds a file that its `package-info.json` does not list | no | no: it is the file the makers published, and its bytes are at fault | Its list of files is not the files in it (VP4) |
+| 18 | It lacks `LICENCES.html` | no | no: it is the file the makers published, and its bytes are at fault | It lacks a file that every package holds: LICENCES.html (VP5) |
+| 19 | It lacks the lists file | no | no: it is the file the makers published, and its bytes are at fault | It lacks a file that every package holds: lists/blocker-lists.gz (VP5) |
+| 20 | It lacks the program | no | no: it is the file the makers published, and its bytes are at fault | It lacks a file that every package holds: browser.exe (VP5) |
+| 21 | It holds a `fixed-settings.json` | no | no: it is the file the makers published, and its bytes are at fault | It holds what a package never holds: fixed-settings.json (VP5) |
+| 22 | It holds a file in a folder `update` | no | no: it is the file the makers published, and its bytes are at fault | It holds what a package never holds: update/waiting.json (VP5) |
+| 23 | The program in it does not start | no | yes: by itself after 14 days, and at once when the person asks | The program in it does not start and say its version (VP6) |
+| 24 | The program in it starts and says 1.4.1 | no | yes: by itself after 14 days, and at once when the person asks | The program in it does not start and say its version (VP6) |
+| 25 | A file in it is named `LICENC~1.HTM`, as Windows shortens a long name | no | no: it is the file the makers published, and its bytes are at fault | A name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) |
+| 26 | It holds a file `licences/index.txt/more.txt`, under a name that is a file | no | no: it is the file the makers published, and its bytes are at fault | A name in it lies under a name that is a file (VP3) |
+
+== Section 10.2: starts, worked ==
+
+| # | What happens | What each start does | The version in the end | Held back afterwards |
+| --- | --- | --- | --- | --- |
+| 1 | A package waits. The browser is started, and the new version shows its window | 1. Put 1.4.2 in place, and kept 1.4.1 beside it (VA1, VA3). 2. It shows its first window | 1.4.2 | nothing |
+| 2 | Another window of this copy is open at the start; at a later start none is | 1. Started 1.4.1: another window of this copy is open (VA1). 2. It shows its first window. 3. Put 1.4.2 in place, and kept 1.4.1 beside it (VA1, VA3). 4. It shows its first window | 1.4.2 | nothing |
+| 3 | What waits is no longer what was checked | 1. What waited no longer was what had been checked, and was deleted (VA2). 2. It shows its first window | 1.4.1 | nothing |
+| 4 | The new version does not come up at its first start, and does at its second | 1. Put 1.4.2 in place, and kept 1.4.1 beside it (VA1, VA3). 2. Started 1.4.2 again, which has not come up yet. 3. It shows its first window | 1.4.2 | nothing |
+| 5 | The new version comes up at neither start, and the browser is started a third time | 1. Put 1.4.2 in place, and kept 1.4.1 beside it (VA1, VA3). 2. Started 1.4.2 again, which has not come up yet. 3. Went back to 1.4.1: 1.4.2 did not come up in 2 starts (VA5). 4. It shows its first window | 1.4.1 | version 1.4.2, for 14 days |
+| 6 | The power is cut straight after the new version was put in place, and the browser is started again | 1. Put 1.4.2 in place, and kept 1.4.1 beside it (VA1, VA3). 2. Started 1.4.2 again, which has not come up yet. 3. It shows its first window | 1.4.2 | nothing |
+| 7 | The folder can no longer be changed by this account when the browser is started | 1. Started 1.4.1: this account may not change the folder (VO3). 2. It shows its first window | 1.4.1 | nothing |
+| 8 | What waits is version 1.4.0: somebody has put 1.4.1 in place by hand since it was fetched | 1. What waited was version 1.4.0, which is not newer than the one in place, and was deleted (VA1). 2. It shows its first window | 1.4.1 | nothing |
+| 9 | What waits is version 1.4.1, the version that is in place | 1. What waited was version 1.4.1, which is not newer than the one in place, and was deleted (VA1). 2. It shows its first window | 1.4.1 | nothing |
+
+== Section 10.3: what an update replaces, and what it leaves ==
+
+| File in the folder | Before | After the update | Why |
+| --- | --- | --- | --- |
+| `LICENCES.html` | there | there, new | Replaced by the new version's file of that name |
+| `LICENSE` | there | there, new | Replaced by the new version's file of that name |
+| `PRIVACY.txt` | there | there, new | Replaced by the new version's file of that name |
+| `README.txt` | there | there, new | Replaced by the new version's file of that name |
+| `SOURCE.txt` | there | there, new | Replaced by the new version's file of that name |
+| `TERMS.txt` | there | there, new | Replaced by the new version's file of that name |
+| `angle.dll` | there | there, new | Replaced by the new version's file of that name |
+| `browser.exe` | there | there, new | Replaced by the new version's file of that name |
+| `fixed-settings.json` | there | there | Left where it is: it is no file of a version (VA4) |
+| `licences/index.txt` | there | there, new | Replaced by the new version's file of that name |
+| `licences/media.txt` | there | gone | A file of the old version, which the new one does not have |
+| `licences/runtime.txt` | there | there, new | Replaced by the new version's file of that name |
+| `lists/blocker-lists.gz` | there | there, new | Replaced by the new version's file of that name |
+| `media-a.dll` | there | gone | A file of the old version, which the new one does not have |
+| `media-b.dll` | there | gone | A file of the old version, which the new one does not have |
+| `notes of my own.txt` | there | there | Left where it is: it is no file of a version (VA4) |
+| `package-info.json` | there | there, new | Replaced by the new version's file of that name |
+| `runtime.dll` | there | there, new | Replaced by the new version's file of that name |
+| `update/state.json` | there | there | The updater's own folder (VA2) |
+| `what-is-new.txt` | not there | there | A file of the new version |
+
+== Section 11.2: which copy does what ==
+
+| # | The copy | Reads what the index says about versions | Fetches the package | Puts it in place at the next start | "Check now" | About says, once a newer version is known |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Installed for one account, in a folder that the account may change; the switch for updates is on | yes | yes | yes | there | "Version {version} has been downloaded. It is installed when you next start the browser." |
+| 2 | Unpacked from the zip into a folder of the person's own; the switch is on | yes | yes | yes | there | "Version {version} has been downloaded. It is installed when you next start the browser." |
+| 3 | Either of the two, with the switch off | no | no | no | there | "Automatic checks are off. This browser learns of security fixes only when you press "Check now"." |
+| 4 | Either of the two, with the switch off, and the person presses "Check now" | yes | yes | yes | there | "Version {version} has been downloaded. It is installed when you next start the browser." |
+| 5 | Installed for every account, in a folder that only an administrator may change; the switch is on | yes | no | no | there | "Version {version} is available. This copy cannot install it: your account may not change the folder the browser is in. Whoever installed the browser can install the newer version." |
+| 6 | Unpacked from the zip into a folder that the account may not change, or onto a medium that cannot be written; the switch is on | yes | no | no | there | "Version {version} is available. This copy cannot install it: your account may not change the folder the browser is in. Whoever installed the browser can install the newer version." |
+| 7 | A copy that someone else updates (rule UO8 of own requests) | no | no | no | not there | "Updates for this copy come from where you installed it." |
+| 8 | A copy whose `fixed-settings.json` fixes updates to off (rule EA5 of settings) | no | no | no | not there | "This copy does not check for updates." |
+
+== Section 12.2: before a package is fetched ==
+
+| # | The moment | Fetched? | About says | Why |
+| --- | --- | --- | --- | --- |
+| 1 | A newer version is named, and nothing holds it back | yes | nothing new | It is newer, and nothing holds it back |
+| 2 | The system says that the connection is paid for by volume | no | "Version 1.4.2 is available (61 MB). It has not been downloaded, because this connection is paid for by volume." | The system says that this connection is paid for by volume, and nobody asked (VD1) |
+| 3 | The same, and the version is marked as urgent | no | "Version 1.4.2 mends a security flaw that is being attacked (61 MB). It has not been downloaded, because this connection is paid for by volume." | The system says that this connection is paid for by volume, and nobody asked (VD1) |
+| 4 | The same, and the person presses "Download now" | yes | nothing new | The person asked for it |
+| 5 | The account may not change the folder the browser is in | no | "Version 1.4.2 is available. This copy cannot install it: your account may not change the folder the browser is in. Whoever installed the browser can install the newer version." | This account may not change the folder the browser is in (VO3) |
+| 6 | The same, on a connection that is paid for by volume | no | "Version 1.4.2 is available. This copy cannot install it: your account may not change the folder the browser is in. Whoever installed the browser can install the newer version." | This account may not change the folder the browser is in (VO3) |
+| 7 | The computer has 200 MB of room left | no | "Version 1.4.2 is available (61 MB). There is not enough room on this computer to download it." | There is not room for the package and what it unpacks to (VD6) |
+| 8 | A download of a package broke off three hours ago | no | nothing new | A download of a package broke off within the last 24 hours, and nobody asked (VD4) |
+| 9 | The same, and the person presses "Check now" | yes | nothing new | The person asked for it |
+| 10 | This package arrived once as named, and its bytes are at fault | no | "Version 1.4.2 could not be installed on this computer. The next version will be tried." | It arrived once as the release statement names it, and its bytes are at fault (VP7) |
+| 11 | The same, and the person presses "Check now" | no | "Version 1.4.2 could not be installed on this computer. The next version will be tried." | It arrived once as the release statement names it, and its bytes are at fault (VP7) |
+| 12 | This package has been fetched and checked, and waits | no | "Version 1.4.2 has been downloaded. It is installed when you next start the browser." | It is the package that waits to be put in place |
+| 13 | This package arrived as named today, and its program did not start on this computer | no | "Version 1.4.2 could not be installed on this computer. It will be tried again on 17 March 2027." | It arrived as named and could not be used on this computer; it is tried again from 2027-03-17, and nobody asked (VP7) |
+| 14 | The same, and the person presses "Download now" | yes | nothing new | The person asked for it |
+| 15 | The same, fourteen days later: it is fetched again, and the line says since when it has not arrived | yes | "Version 1.4.2 is available. It could not be downloaded since 3 March 2027." | It is newer, and nothing holds it back |
+| 16 | The version has been known for fourteen days, and a download broke off three hours ago | no | "Version 1.4.2 is available. It could not be downloaded since 17 February 2027." | A download of a package broke off within the last 24 hours, and nobody asked (VD4) |
+| 17 | The same, and the next download is about to begin | yes | "Version 1.4.2 is available. It could not be downloaded since 17 February 2027." | It is newer, and nothing holds it back |
+| 18 | An urgent version has been known for two days, and a download broke off three hours ago | no | "Version 1.4.2 mends a security flaw that is being attacked. It could not be downloaded since 1 March 2027." | A download of a package broke off within the last 24 hours, and nobody asked (VD4) |
+
+== Section 12.3: a version that does not arrive ==
+
+| # | What the host does, from 3 March 2027 | The first day on which About says so | With the line |
+| --- | --- | --- | --- |
+| 1 | The makers' index every day, and the package arrives | 3 March 2027 | `about_waiting` |
+| 2 | The makers' index every day, and every download of the package breaks off or is another file | 17 March 2027 | `about_not_downloaded` |
+| 3 | The same, and the version is marked as urgent | 5 March 2027 | `about_not_downloaded_urgent` |
+| 4 | The same index 412 every day, and no package | 17 March 2027; then 30 March 2027 | `about_not_downloaded`; then `about_failed` |
+| 5 | A new index every day from somebody who holds the daily key, with release statement 57 never renewed | 17 March 2027; then 30 April 2027 | `about_not_downloaded`; then `about_failed` |
+| 6 | No answer at all | 17 March 2027 | `about_failed` |
+| 7 | To a new profile, which has used no release statement yet: the makers' index every day, with another signature line under its release statement | 17 March 2027 | `about_failed` |
+
+== Section 13: the words ==
+
+| Name | Text | Where |
+| --- | --- | --- |
+| `about_index` | Update information number {serial}, fingerprint {fingerprint} | About, under the version, in small type: the index that was last used (VS4). The fingerprint is shown in groups of four characters |
+| `about_metered` | Version {version} is available ({size}). It has not been downloaded, because this connection is paid for by volume. | About, and the line in the menu, while a package waits to be fetched (VD1, VD2) |
+| `about_metered_urgent` | Version {version} mends a security flaw that is being attacked ({size}). It has not been downloaded, because this connection is paid for by volume. | The same, for a version that the release statement marks as urgent (VD2) |
+| `download_now` | Download now | About, and the line in the menu: the button beside the two lines above, the two lines below, and the lines `about_held_back` and `about_went_back` (VD3, VD9, VP7, VA5) |
+| `about_not_downloaded` | Version {version} is available. It could not be downloaded since {date}. | About, and the line in the menu, when a newer version has been known for 14 days and has not arrived (VD9) |
+| `about_not_downloaded_urgent` | Version {version} mends a security flaw that is being attacked. It could not be downloaded since {date}. | The same, for a version that is marked as urgent, after 2 days; the dot is shown at once (VD9) |
+| `about_urgent` | Version {version} mends a security flaw that is being attacked. It is installed when you next start the browser. | About, and the line in the menu, when a package that is marked as urgent waits to be put in place (VA7); the dot is shown at once |
+| `restart_now` | Restart now | The button beside the line above, and beside the line of own requests for a package that waits (VA7) |
+| `about_cannot_install` | Version {version} is available. This copy cannot install it: your account may not change the folder the browser is in. Whoever installed the browser can install the newer version. | About, and the line in the menu, in a copy whose folder the account may not change (VO3) |
+| `about_no_space` | Version {version} is available ({size}). There is not enough room on this computer to download it. | About, while there is not room (VD6) |
+| `about_not_usable` | Version {version} could not be installed on this computer. The next version will be tried. | About, after a package that arrived as named and whose bytes are at fault (VP7) |
+| `about_held_back` | Version {version} could not be installed on this computer. It will be tried again on {date}. | About, and the line in the menu, after a package that arrived as named and failed in a way that may be this computer's (VP7) |
+| `about_went_back` | Version {version} did not start. This is version {previous} again. Version {version} will be tried again on {date}. | About, and the line in the menu, after the browser has gone back (VA5) |
+| `about_two_answers` | On {date} the update server gave this browser two answers that cannot both be true (update information number {serial}). It may have been a fault, or an attack. The browser has kept both answers. | About, until the person removes it, and a line in the menu for 14 days, once two answers have disagreed (VS3) |
+| `about_evidence` | Show the two answers | About: a button under the line above. It opens the folder in which the browser has kept them, and sends nothing (VS3) |
+| `about_remove_note` | Remove this note and the kept answers | About: the second button under that line (VS3) |
+
+== Section 3.2: the threats, tried ==
+
+| Threat | Whoever holds | sends, or does | What the browser does | So the attack is |
+| --- | --- | --- | --- | --- |
+| VT1 | the host | An index of their own making, signed with a key of their own | Does not use the index: the daily statement is not signed by a daily key that is in force (VC4) | stopped |
+| VT1 | the host | The true index, and under the package's address a program of their own of the same length | Does not use the file: its SHA-256 is not the one the release statement names (VP2) | stopped |
+| VT5 | the host | Index 409 again, to a copy that has used 411 | Does not use the index: it is older than the index already held (VC6) | stopped |
+| VT5 | the host | Under the package's address, the package of version 1.4.1 | Does not use the file: its SHA-256 is not the one the release statement names (VP2) | stopped |
+| VT6 | the host | The same index 412, day after day | Used until 16 March 2027, its last day, and on no day after it. From 30 March 2027 About says that updates could not be checked | limited |
+| VT6 | the host | The true index every day, and under the package's address a file that breaks off, every time | Uses each index, fetches the package once a day and uses none of what arrives. From 17 March 2027 About says that the version could not be downloaded, with a button to try at once | not stopped, and said |
+| VT8 | the host, or a poor connection | The package, cut off after 40 MB | Does not use the file: its length is not the one the release statement names (VP1) | stopped |
+| VT2 | the host and the daily key | An index that names lists of their own | Uses the index, and with it the lists that it names, if they pass the checks of the blocker's lists. What it says about the browser is still the makers' release statement | not stopped |
+| VT2 | the host and the daily key | An index with a release statement of their own, which names a program of their own | Uses the index for the lists. The half about the browser is not usable: the release statement is not signed by a release key that is in force (VC9) | stopped |
+| VT5 | the host and the daily key | A new index each day that holds release statement 56, to a copy that runs 1.4.0 and has seen no release statement | Version 1.4.1 is offered, a true and older version, until 27 March 2027, the last day of that release statement, and on no day after it | limited |
+| VT10 | the host and the daily key | An index with the highest number there is | Uses the index. After it the makers' indexes are refused as older, until one arrives that says it was made on a later day than this one | not stopped |
+| VT10 | nothing more: the same copy, a day later | The makers' index 414, made on 4 March, reaches that copy | Does not use the index: it has a lower number than index number 9007199254740991, which is kept, and says that it was made on a later day (VS3) | noticed |
+| VT10 | nothing more: the same copy, at its next check | The makers' index 414 again | Uses the index: the copy goes on from the number of the index that was made later | mended |
+| VT10 | nothing more: a copy that holds the highest number, and is not started for a while | The person installs a newer version by hand, which carries keys statement 2 | The keys statement inside the build takes over, and the copy lets go of the number and the fingerprint of the index it kept and of the number of the release statement it kept. The makers' next index is used | mended |
+| VT7 | the host and the daily key | An index 412 for one person, which follows on the true 411 | Uses the index. Nothing shows at that moment that it is not the one everybody else got | not stopped |
+| VT7 | nothing more: the same person, a day later | The makers' index 413 reaches that copy | Does not use the index: it disagrees with the index that is kept about what index number 412 was (VS3) | noticed |
+| VT3 | the host, the daily key and the release key | An index with a release statement of their own, which names a program of their own | Uses the index, and takes the program it names as version 1.4.3. The package then passes every check that a package of the makers passes | not stopped |
+| VT4 | the host, the daily key and one root key | A keys statement that names keys of their own | Does not use the index: a keys statement is not signed by enough of the root keys before it (VC3) | stopped |
+| VT4 | the host and two root keys | A keys statement that names keys of their own | Follows the keys statement, and from then on takes the sender's keys for the makers' | not stopped |
+| VT4 | the host and two root keys, one of which the makers took out of force with keys statement 3 | A keys statement 3 of their own, to a copy that has followed the makers' keys statement 3 | Does not use the index: it holds another keys statement under the number of the one that is kept (VC3) | stopped |
+| VT4 | the same | The same, to a copy of an old build that carries keys statement 2 and has not been started since | Follows the keys statement, as that build must follow any that two of its root keys have signed, and takes the program it names as version 9.9.9 | not stopped |
+| VT9 | nothing: a mistake of the makers | A package, properly named, in which a file is called `../outside.dll` | Does not use the file: a name in it would be written outside the folder it is unpacked into, or cannot be written everywhere (VP3) | stopped |
+| VT9 | nothing: a mistake of the makers | A version that does not start on this computer | Went back to 1.4.1: 1.4.2 did not come up in 2 starts (VA5) | stopped |
+
+== Section 3.1: the threats, their answers and their tests ==
+
+| Threat | What it is | Whoever makes it holds | Answered by | Shown by |
+| --- | --- | --- | --- | --- |
+| VT1 | A host that has been taken over | Whoever can answer in the host's place: an intruder on its machines, the company that runs them, or a network on the way that holds a wrongly issued certificate. No key of the makers | VK5, VC4, VC6, VC7, VP1, VP2, VD9 | VX1, VX2, VX3 |
+| VT2 | A stolen daily key | The key that signs the daily statement, and the means to answer for the host | VK4, VC8, VC9, VC10, VK8, VS3 | VX1, VX4 |
+| VT3 | A stolen release key | The key that signs release statements, the daily key, and the means to answer for the host | VK3, VK8, VS5 | VX4, VX5 |
+| VT4 | A stolen root key | One of the three root keys | VK2, VC3, VK10 | VX4 |
+| VT5 | A rollback | Something old and properly signed, sent again: an index, a release statement, a package, a keys statement | VC3, VC6, VC10, VC11, VA1 | VX1, VX3, VX7 |
+| VT6 | A freeze | Nothing new arrives: the same index for ever, no answer, a half that is never renewed, or a package that never arrives | VC7, VC10, VK6, VC8, VD9 | VX1, VX3 |
+| VT7 | An index for one person | Another index for one asker than for everybody else, properly signed | VS1, VS2, VS3, VS4, VS5, VS6 | VX5, VX10 |
+| VT8 | A broken download | A file that is cut short, changed on the way, without end, very slow, or another file | VP1, VP2, VD4, VD5, VD9 | VX3, VX6, VX8 |
+| VT9 | A package that is signed and wrong | A mistake of the makers, or an archive made to do harm when it is unpacked | VP3, VP4, VP5, VP6, VP7, VA5 | VX6, VX7 |
+| VT10 | Numbers pushed so high that nothing true is taken afterwards | A stolen daily key, used once | VS3, VK8, VK7 | VX4, VX5 |
+| VT11 | A key that is lost, or a renewal that is missed | Nobody: the makers do it to themselves | VK2, VK6, VH7 | VX1, VX9, VX10, VX11 |
+| VT12 | Somebody else on the same computer | Another account, which may write where every account may write | VA2, VO3, VA8 | VX7 |
+| VT13 | A power cut while a version is put in place | Nobody | VA3, VA5 | VX7 |
+
+== Check ==
+
+Answers worked: 25. Rows about keys: 19. Rows about a build and a profile: 15. Rows about two answers: 13; false fingerprints tried: 420. Packages worked: 26. Runs of starts worked: 9; runs tried in the sweep: 73311.
+Copies: 8. Moments before a package: 18. Hosts watched: 7. Strings: 16. Threats: 13; rows tried: 23. Names put together: 224.
+Bytes of the index: 6273; changes tried: 18819, of which 155 left the index usable for the lists alone and 304 changed nothing that is read.
+All checks passed.
