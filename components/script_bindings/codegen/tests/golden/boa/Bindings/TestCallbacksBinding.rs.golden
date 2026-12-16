@@ -60,14 +60,36 @@ impl<D: DomTypes> ToJSValConvertible for TestCallback<D> {
 }
 
 
-pub use self::TestCallbacks_Binding::{TestCallbacksMethods};
+pub use self::TestCallbacks_Binding::{Wrap, TestCallbacksMethods};
 pub mod TestCallbacks_Binding {
 pub(crate) use crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 9)
-// boa: not yet written: Wrap (issue 9)
+// boa: not yet written: entry points and member tables of the members that need callbacks (issue 17)
 // boa: not yet written: interface object and prototype object (issue 10)
+pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+    ];
+}
+
+/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
+///
+/// # Safety
+/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub unsafe fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    given_proto: Option<HandleObject>,
+    object: Box<D::TestCallbacks>,
+) -> DomRoot<D::TestCallbacks> {
+    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+}
+
 pub trait TestCallbacksMethods<D: DomTypes> {
     fn Each(&self, r#callback: RootedCallback<TestCallback<D>>);
     fn Observe(&self, r#observer: RootedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>>);

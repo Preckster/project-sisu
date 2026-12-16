@@ -30,8 +30,7 @@ mod harness;
 // not have yet (found by taking the `cfg`s below away, which gives 117 errors on Boa; issue 6 has done its part
 // of them, the memory files and what `#[dom_struct]` writes):
 //
-// - issue 9: the concrete `Wrap` of each interface (`X_Binding::Wrap`), which the generated
-//   `ConcreteBindings/*Binding.rs` import;
+// - issue 9 (done): the concrete `Wrap` of each interface (`X_Binding::Wrap`) is written now;
 // - issue 19: `js::typedarray`, which the test methods of buffer sources use;
 // - issue 21: `DomObjectIteratorWrap::ITER_WRAP`, which `Headers`, `TestMaplike` and `TestSetOfNames` use.
 //
@@ -66,6 +65,10 @@ mod memory;
 // `ConcreteInheritTypes.rs` and the structs of `dom_boa.rs`.
 #[cfg(not(feature = "spidermonkey"))]
 mod identity;
+// The first interface (issue 9): the native functions, the table of members and the prototype object made from it,
+// with an interface written by hand in the text that the generator writes.
+#[cfg(not(feature = "spidermonkey"))]
+mod interface;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.

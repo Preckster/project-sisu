@@ -282,6 +282,20 @@ impl FromJSValConvertible for String {
     }
 }
 
+/// The Rust string for a string of the engine (`mozjs::conversions::jsstr_to_string`). Code units that are not
+/// valid UTF-16 (a lone surrogate) become U+FFFD.
+///
+/// # Safety
+/// `jsstr` must point to a live string, which something roots.
+pub unsafe fn jsstr_to_string(
+    _cx: &JSContext,
+    jsstr: std::ptr::NonNull<super::jsapi::JSString>,
+) -> String {
+    // SAFETY: the caller promises that the string is alive.
+    let string = unsafe { super::object::string_from_raw(jsstr) };
+    string.to_std_string_lossy()
+}
+
 impl ToJSValConvertible for () {
     #[inline]
     fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {

@@ -130,6 +130,7 @@ mod cell;
 mod conversions;
 mod handle;
 mod inherit;
+pub mod interface;
 mod live;
 mod macros;
 mod mutable;

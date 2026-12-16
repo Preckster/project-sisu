@@ -235,6 +235,21 @@ impl Page<'_> {
         self.global
     }
 
+    /// Makes `object` the property `name` of the page's global, as script sees it. The caller keeps the object
+    /// alive until this returns (a root, or a table that holds it).
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn define_object(&mut self, name: &str, object: *mut js::jsapi::JSObject) {
+        let cx = &mut *self.cx;
+        rooted!(&in(cx) let value = js::jsval::ObjectValue(object));
+        let name = CString::new(name).expect("no nul");
+        assert!(script_bindings::js::JS_SetProperty(
+            cx,
+            self.global,
+            &name,
+            value.handle()
+        ));
+    }
+
     /// Evaluates `code` in the page's global and gives what it returns to `read`, while it is rooted.
     #[track_caller]
     fn evaluate<R>(&mut self, code: &str, read: impl FnOnce(JSVal) -> R) -> R {
