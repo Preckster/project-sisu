@@ -76,6 +76,9 @@ mod arguments;
 // the conditions, the exposure, a second world.
 #[cfg(not(feature = "spidermonkey"))]
 mod interface_objects;
+// The constructors (issue 11): `new X()`, `new.target`, subclassing, legacy factory functions, HTML constructors.
+#[cfg(not(feature = "spidermonkey"))]
+mod constructors;
 // Dictionaries (issue 14): the generated dictionaries of the set, and an interface written by hand that takes them.
 #[cfg(not(feature = "spidermonkey"))]
 mod dictionaries;

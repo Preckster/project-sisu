@@ -157,7 +157,7 @@ class SmallSetTests(unittest.TestCase):
         stubs = sum(text.count("js::boa_stub!(") for text in boa.values())
         notes = sum(text.count("// boa: not yet written: ") for text in boa.values())
         self.assertGreater(stubs, 10)
-        self.assertGreater(notes, 30)
+        self.assertGreater(notes, 20)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
         self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)
@@ -179,10 +179,12 @@ class SmallSetTests(unittest.TestCase):
         event = generate_small_set("boa")["Bindings/EventBinding.rs"]
         for note in (
             "// boa: not yet written: entry points and member tables of the members that need unforgeable members (issue 16)",
-            "// boa: not yet written: constructors (issue 11)",
             "// boa: not yet written: unforgeable members (issue 16)",
         ):
             self.assertIn(note, event)
+        # Its constructor takes a dictionary, which issue 14 writes, so the constructor is written (issue 11).
+        self.assertNotIn("not yet written: constructors", event)
+        self.assertIn("fn _constructor<D: DomTypes>(", event)
         # What both engines write is there: the trait, and the dictionary of the constructor.
         self.assertIn("pub trait EventMethods<D: DomTypes> {", event)
         self.assertIn("pub struct EventInit {", event)
@@ -660,7 +662,9 @@ class LibraryTests(unittest.TestCase):
                         )
         self.assertEqual(total, int(match.group(1)))
         self.assertEqual(stubs, int(stub_match.group(1)))
-        self.assertGreater(stubs, 0)
+        # Issue 11 wrote the last of the library's own stubs, so the count is not above 0 any more; what is
+        # checked is that the script counts what the files say.
+        self.assertGreaterEqual(stubs, 0)
 
 
 if __name__ == "__main__":

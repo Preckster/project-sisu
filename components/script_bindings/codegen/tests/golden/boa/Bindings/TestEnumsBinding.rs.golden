@@ -226,6 +226,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             has_interface_object: true,
             length: 0,
             constructor: None,
+            factory_functions: &[],
             members: BindingTables::<D>::MEMBERS,
             static_members: &[],
             constants: &[],

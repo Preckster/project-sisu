@@ -22,18 +22,18 @@
 //! Not matched: the classes (`NonCallbackInterfaceObjectClass`, `InterfaceConstructorBehavior`, `JSClass`, the
 //! `funToString` hook, which gives an interface object the text `function Node() { [native code] }` on
 //! SpiderMonkey; Boa gives a native function its own), the global object (`create_global_object`,
-//! `select_compartment`, issue 22), `get_desired_proto` and the named constructors (issue 11), unscopables and
+//! `select_compartment`, issue 22), unscopables and
 //! the aliases on the global (issue 13), and the named properties object of a global (issues 20 and 22).
 
 use std::ptr::NonNull;
 
 use js::context::JSContext;
 use js::dom::interface::{
-    ConstantGroup, InterfaceSpec, JsObject, Member, NativeFn, PrototypeBase,
-    create_callback_interface_object, create_interface as create_interface_objects,
-    create_namespace_object,
+    ConstantGroup, FactoryFunction, InterfaceSpec, JsObject, JsValue, Member, NativeFn,
+    PrototypeBase, create_callback_interface_object, create_interface as create_interface_objects,
+    create_namespace_object, prototype_of_new_target,
 };
-use js::dom::{world_exposure, world_interface_object, world_prototype};
+use js::dom::{ContextAccess, world_exposure, world_interface_object, world_prototype};
 use js::interop::{object_to_pointer, pointer_to_object};
 use js::rust::{HandleObject, MutableHandleObject};
 
@@ -138,6 +138,48 @@ pub fn is_exposed_in(cx: &mut JSContext, _global: HandleObject, globals: Globals
     !world.is_empty() && globals.contains(world)
 }
 
+/// What `new` makes the object with: the prototype for the object of a constructor, `new_target.prototype`
+/// (`GetPrototypeFromConstructor`, which is step 3 of [creating a new object implementing the
+/// interface](https://heycam.github.io/webidl/#internally-create-a-new-object-implementing-the-interface)), or, if
+/// that is not an object, the world's prototype of the interface `proto_id`. SpiderMonkey's `get_desired_proto`,
+/// less the fast path for a DOM constructor (a read of `prototype` of an interface object, which is not writable and
+/// not configurable, is as safe as the table) and less the realm of `new_target`: `GetFunctionRealm` has no
+/// counterpart in the stand-in, so the fallback is the world of the current realm, which is the realm of the
+/// interface object that is running (the same realm as `new_target` unless a function of another realm that is a
+/// subclass of this one has a `prototype` that is not an object).
+///
+/// `this` of the native constructor is `new_target` (`js::dom::interface::interface_object` makes the function a
+/// constructor, and Boa passes `new.target` as `this` to a native constructor called with `new`).
+///
+/// # Errors
+/// When reading `prototype` throws; the exception is pending on `cx`.
+#[allow(clippy::result_unit_err)]
+pub fn get_desired_proto(
+    cx: &mut JSContext,
+    new_target: &JsValue,
+    proto_id: PrototypeList::ID,
+    creator: fn(&mut JSContext, HandleObject),
+    mut desired_proto: MutableHandleObject,
+) -> Result<(), ()> {
+    if let Some(prototype) = prototype_of_new_target(cx, new_target)? {
+        desired_proto.set(object_to_pointer(cx, &prototype));
+        return Ok(());
+    }
+    let global_object = cx.boa_context().global_object();
+    let global_pointer = object_to_pointer(cx, &global_object);
+    js::rooted!(&in(cx) let global = global_pointer);
+    js::rooted!(&in(cx) let mut found = std::ptr::null_mut::<js::jsapi::JSObject>());
+    get_per_interface_object_handle(
+        cx,
+        global.handle(),
+        ProtoOrIfaceIndex::ID(proto_id),
+        creator,
+        found.handle_mut(),
+    );
+    desired_proto.set(found.get());
+    Ok(())
+}
+
 /// What an interface is made from: the generated table, and the handles of the objects that it extends.
 pub struct InterfaceInit<'a> {
     /// The name of the interface.
@@ -158,8 +200,11 @@ pub struct InterfaceInit<'a> {
     pub has_interface_object: bool,
     /// The `length` of the interface object.
     pub length: u32,
-    /// The function that `new` calls (issue 11), or `None` for an interface object that throws.
+    /// The function that `new` calls (issue 11): the entry point of the interface's `constructor`, which treats its
+    /// `this` as `new.target`. `None` for an interface object that throws.
     pub constructor: Option<NativeFn>,
+    /// The `[LegacyFactoryFunction]`s: functions that are defined on the global by their own names.
+    pub factory_functions: &'static [FactoryFunction],
     /// The operations and attributes of the prototype object.
     pub members: &'static [Member],
     /// The static operations and attributes of the interface object.
@@ -190,6 +235,7 @@ pub fn create_interface(cx: &mut JSContext, global: HandleObject, init: Interfac
             has_interface_object: init.has_interface_object,
             length: init.length,
             constructor: init.constructor,
+            factory_functions: init.factory_functions,
         },
     );
 }

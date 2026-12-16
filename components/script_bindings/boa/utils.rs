@@ -28,14 +28,14 @@ use js::context::JSContext;
 use js::dom::interface::{Arguments, Context, JsResult, JsValue, native_call, value_of};
 use js::dom::{
     DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
-    reflect_dom_object, unwrap_dom_value,
+    reflect_dom_object_with_proto, unwrap_dom_value,
 };
 use js::jsapi::ExceptionStackBehavior;
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::{HandleObject, MutableHandleValue};
 
-use crate::error::throw_invalid_this;
+use crate::error::{throw_constructor_without_new, throw_invalid_this};
 use crate::js::{
     CallOriginalPromiseReject, JS_ClearPendingException, JS_GetPendingException,
     JS_SetPendingException,
@@ -113,6 +113,41 @@ pub fn generic_method<T: DomObject + HasPrototype>(
         };
         rooted!(&in(cx) let mut rval = UndefinedValue());
         if body(cx, &this, &args, rval.handle_mut()) {
+            value_of(rval.handle())
+        } else {
+            JsValue::undefined()
+        }
+    })
+}
+
+/// The generic constructor of an interface, which every generated constructor and legacy factory function goes
+/// through. Boa passes `new.target` as the `this` of a native function that is called with `new` (which
+/// `interface_object` and the factory functions make constructors) and `undefined` as the `this` of one that is
+/// called without it, so `this` is the `new.target` here: if it is not an object, the function was called without
+/// `new`, which is a `TypeError` for every interface (`throw_constructor_without_new`). `name` is the name that the
+/// message says (the interface's, or the factory function's). `used` is how many arguments the body reads.
+/// `body` gets `new.target`, the arguments and a rooted slot for the result.
+pub fn generic_constructor(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+    name: &str,
+    used: usize,
+    body: impl FnOnce(&mut JSContext, &JsValue, &Arguments, MutableHandleValue) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        // `new` gives the `new.target`, an object. A call of a native function that is a constructor gets
+        // `undefined` whatever `this` the caller wrote (`Foo()`, `Foo.call({})`; `native_function_call` in
+        // `Preckster/boa`), so `this` is an object exactly when the function was constructed.
+        if !this.is_object() {
+            throw_constructor_without_new(cx, name);
+            return JsValue::undefined();
+        }
+        let Some(args) = Arguments::new(cx, args, used) else {
+            return JsValue::undefined();
+        };
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        if body(cx, this, &args, rval.handle_mut()) {
             value_of(rval.handle())
         } else {
             JsValue::undefined()
@@ -215,10 +250,7 @@ pub unsafe fn wrap_dom_rc<T>(
 where
     T: DomObject + HasPrototype + PrototypeInitializer,
 {
-    if given_proto.is_some() {
-        js::boa_stub!("the wrapper of a constructor's `new.target`", "issue 11")
-    }
-    MaybeUnreflectedDom::from_rc(object).reflect_in(cx, global)
+    MaybeUnreflectedDom::from_rc(object).reflect_in_with_proto(cx, global, given_proto)
 }
 
 /// What the generated `Wrap` of a concrete interface does: makes the wrapper of the page world in the realm of
@@ -238,8 +270,5 @@ pub unsafe fn wrap_dom_object<T>(
 where
     T: DomObject + HasPrototype + PrototypeInitializer,
 {
-    if given_proto.is_some() {
-        js::boa_stub!("the wrapper of a constructor's `new.target`", "issue 11")
-    }
-    reflect_dom_object(cx, object, global)
+    reflect_dom_object_with_proto(cx, object, global, given_proto)
 }

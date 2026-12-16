@@ -205,6 +205,7 @@ pub(crate) mod module {
     pub(crate) use crate::codegen::Globals::Globals;
     pub(crate) use crate::codegen::{PrototypeList, RegisterBindings};
     pub(crate) use crate::constant::{ConstantSpec, ConstantVal};
+    pub(crate) use crate::constructor::call_default_constructor;
     pub(crate) use crate::error::{Error, ErrorResult};
     pub(crate) use crate::guard::{Condition, Guard};
     pub(crate) use crate::inheritance::Castable;
@@ -223,7 +224,7 @@ pub(crate) mod module {
     };
     pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
     pub(crate) use crate::utils::{
-        generic_getter, generic_method, generic_promise_getter, generic_promise_method,
-        generic_setter,
+        generic_constructor, generic_getter, generic_method, generic_promise_getter,
+        generic_promise_method, generic_setter,
     };
 }
