@@ -37,6 +37,8 @@
 
 <li><a href="#Storage">Storage</a></li>
 
+<li><a href="#TestArguments">TestArguments</a></li>
+
 <li><a href="#TestAttributeExtras">TestAttributeExtras</a></li>
 
 <li><a href="#TestBuffers">TestBuffers</a></li>
@@ -220,6 +222,40 @@
 
 <tr>
   <td>removeItem()</td>
+</tr>
+
+</table>
+
+<table id="TestArguments">
+<tr>
+<th>TestArguments</th>
+</tr>
+<tr>
+  <td>fail()</td>
+</tr>
+
+<tr>
+  <td>limit</td>
+</tr>
+
+<tr>
+  <td>sum()</td>
+</tr>
+
+<tr>
+  <td>greet()</td>
+</tr>
+
+<tr>
+  <td>scale()</td>
+</tr>
+
+<tr>
+  <td>clamped()</td>
+</tr>
+
+<tr>
+  <td>enforced()</td>
 </tr>
 
 </table>

@@ -19,6 +19,7 @@ use js::typedarray;
 use js::typedarray::{HeapArrayBuffer, HeapFloat32Array, HeapUint8Array};
 use script_bindings::callback::RootedCallback;
 use script_bindings::codegen::GenericUnionTypes;
+use script_bindings::error::{ErrorResult, Fallible};
 use script_bindings::interfaces::PromiseHelpers;
 use script_bindings::record::Record;
 use script_bindings::root::DomRoot;
@@ -36,6 +37,7 @@ use crate::dom::bindings::codegen::GenericBindings::{
     EventTargetBinding::EventTarget_Binding::EventTargetMethods,
     HeadersBinding::Headers_Binding::HeadersMethods, NodeBinding::Node_Binding::NodeMethods,
     StorageBinding::Storage_Binding::StorageMethods,
+    TestArgumentsBinding::TestArguments_Binding::TestArgumentsMethods,
     TestAttributeExtrasBinding::TestAttributeExtras_Binding::TestAttributeExtrasMethods,
     TestBuffersBinding::TestBuffers_Binding::TestBuffersMethods,
     TestCallbacksBinding::TestCallbacks_Binding::TestCallbacksMethods,
@@ -230,6 +232,33 @@ impl TestCallbacksMethods<DomTypeHolder> for TestCallbacks {
         unused()
     }
     fn SetOnmessage(&self, _value: Option<RootedCallback<TestCallback<DomTypeHolder>>>) {
+        unused()
+    }
+}
+
+impl TestArgumentsMethods<DomTypeHolder> for TestArguments {
+    fn Fail(&self, _cx: &mut JSContext, _kind: DOMString) -> Fallible<()> {
+        unused()
+    }
+    fn GetLimit(&self) -> Fallible<i32> {
+        unused()
+    }
+    fn SetLimit(&self, _value: i32) -> ErrorResult {
+        unused()
+    }
+    fn Sum(&self, _first: i32, _rest: Vec<i32>) -> i32 {
+        unused()
+    }
+    fn Greet(&self, _name: Option<DOMString>) -> DOMString {
+        unused()
+    }
+    fn Scale(&self, _value: i32, _factor: i32, _negate: bool) -> i32 {
+        unused()
+    }
+    fn Clamped(&self, _value: u8) -> u8 {
+        unused()
+    }
+    fn Enforced(&self, _value: i32) -> i32 {
         unused()
     }
 }
