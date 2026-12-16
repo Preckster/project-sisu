@@ -87,7 +87,8 @@ fn proxy(bottle_id: i64) -> StorageProxyMap {
     }
 }
 
-/// One message of the network for each kind that asks for the cookies of an address.
+/// One message of the network for each kind that asks for the cookies of an address. (Not
+/// `DeleteCookie`: check 6 refuses it from a content process whatever the address.)
 fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, CoreResourceMsg)> {
     let (string_reply, _a) = channel().expect("a channel");
     let (list_reply, _b) = channel().expect("a channel");
@@ -131,10 +132,6 @@ fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, Co
         (
             "GetAllCookieDataForUrlAsync",
             CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id(), of.clone(), None),
-        ),
-        (
-            "DeleteCookie",
-            CoreResourceMsg::DeleteCookie(of.clone(), "a".to_owned()),
         ),
         (
             "NewCookieListener",
@@ -587,10 +584,30 @@ fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refuse
     assert!(
         resource::check(
             &record,
-            &fetch(no_client.client(client_of(Origin::Origin(origin(&own())))))
+            &fetch(
+                no_client
+                    .clone()
+                    .client(client_of(Origin::Origin(origin(&own()))))
+            )
         )
         .is_ok()
     );
+
+    // The origin of a client is an origin, never "the client's": the network panics on a request
+    // whose client says `Origin::Client`, so it is refused in both shapes, whatever the request
+    // says its own origin is (and the same request with an origin as the client's is passed).
+    for (shape, builder) in [
+        ("origin of the request is the client's", no_client.clone()),
+        ("origin of the request is its own", request_for(&own())),
+    ] {
+        let refused = resource::check(&record, &fetch(builder.client(client_of(Origin::Client))))
+            .expect_err(&format!("a client whose origin is the client's: {shape}"));
+        assert!(
+            refused.reason.contains("which no client has"),
+            "{shape}: {}",
+            refused.reason
+        );
+    }
 
     // The origin of the client is held to the same rule, whatever the origin of the request says.
     let own_request = request_for(&own());
@@ -697,6 +714,10 @@ fn check_6_what_only_the_first_process_sends_is_refused_from_a_content_process()
             "DeleteCookiesForSites",
             CoreResourceMsg::DeleteCookiesForSites(vec!["x".to_owned()], sites),
         ),
+        (
+            "DeleteCookie",
+            CoreResourceMsg::DeleteCookie(own(), "a".to_owned()),
+        ),
         ("DeleteCookies", CoreResourceMsg::DeleteCookies(None, None)),
         ("ClearCache", CoreResourceMsg::ClearCache(None)),
     ] {
@@ -726,6 +747,69 @@ fn check_6_what_only_the_first_process_sends_is_refused_from_a_content_process()
         storage::check_client_storage(&record, &ClientStorageThreadMessage::Exit(client_exit))
             .is_err()
     );
+}
+
+/// Check 6, `DeleteCookie`: `first_process_only` in `src/resource.rs`. The network deletes the
+/// cookie of that name from the jar whatever it is, an `HttpOnly` one too, and the message has no
+/// source to refuse it by. A content process that could send it for a site that it holds could
+/// delete the site's `HttpOnly` session cookie and then set one of its own of the same name as a
+/// script (`NonHTTP`), which is allowed. So the delete is refused, for its own site as for
+/// another's, and through the channel it never reaches the network, while the set that a script
+/// is entitled to does.
+#[test]
+fn check_6_a_content_process_cannot_delete_a_cookie_even_of_a_site_it_holds() {
+    let record = holding_one_site();
+    for of in [own(), other(), url("data:text/plain,hi")] {
+        let refused = resource::check(
+            &record,
+            &CoreResourceMsg::DeleteCookie(of.clone(), "session".to_owned()),
+        )
+        .expect_err(&format!("DeleteCookie for {of}"));
+        assert_eq!(refused.message, "DeleteCookie");
+        assert!(
+            refused.reason.contains("only the first process"),
+            "{}",
+            refused.reason
+        );
+    }
+
+    let (core, core_port) = channel::<CoreResourceMsg>().expect("a channel");
+    let worker = admit_worker(
+        "test delete cookie".to_owned(),
+        &origin(&own()),
+        &ResourceThreads::new(core),
+    );
+    let patience = Duration::from_secs(60);
+    worker
+        .resource_threads
+        .core_thread
+        .send(CoreResourceMsg::DeleteCookie(own(), "session".to_owned()))
+        .expect("the gate takes the message");
+    // The same process's set of a cookie of that name, as a script does it, is passed on; the
+    // delete before it was not, or it would have been received first.
+    let (confirm, _confirmed) = channel().expect("a channel");
+    worker
+        .resource_threads
+        .core_thread
+        .send(CoreResourceMsg::SetCookieForUrl(
+            own(),
+            Serde(Cookie::new("session", "mine")),
+            CookieSource::NonHTTP,
+            Some(confirm),
+        ))
+        .expect("the gate takes the message");
+    match core_port.try_recv_timeout(patience) {
+        Ok(CoreResourceMsg::SetCookieForUrl(asked, cookie, source, _)) => {
+            assert_eq!(asked, own());
+            assert_eq!(cookie.0.name(), "session");
+            assert_eq!(source, CookieSource::NonHTTP);
+        },
+        Ok(CoreResourceMsg::DeleteCookie(..)) => {
+            panic!("a content process's delete of a cookie reached the network")
+        },
+        _ => panic!("the network was not asked to set the process's own cookie"),
+    }
+    assert_eq!(worker.record.refused(), 1);
 }
 
 /// Check 9, the mediator of a service worker's manager: `mediator_for_a_held_origin` in

@@ -27,8 +27,9 @@ use crate::record::ProcessRecord;
 /// The channel's name in the log.
 pub const CHANNEL: &str = "resource";
 
-/// **Check 1, cookies.** A process may ask for, set and delete the cookies of an address only if
-/// it holds the address's site, and only as a script does: never as the network's own HTTP API.
+/// **Check 1, cookies.** A process may ask for, set and listen to the cookies of an address only
+/// if it holds the address's site, and only as a script does: never as the network's own HTTP
+/// API. (`DeleteCookie` is not among them: see [`check`].)
 fn cookies_of(
     record: &ProcessRecord,
     message: &'static str,
@@ -100,7 +101,8 @@ fn file_request(
 /// (section 3 of `docs/design/process-broker.md` says what that leaves open). A process may make
 /// a request for an origin only if it holds that origin's site: the origin of the request, and
 /// the origin of the client that the request names. A request whose origin is its client's must
-/// name one: the network panics on it otherwise.
+/// name a client, and a client's own origin must be an origin: the network panics on either
+/// otherwise.
 fn made_for_a_held_origin(
     record: &ProcessRecord,
     message: &'static str,
@@ -110,6 +112,19 @@ fn made_for_a_held_origin(
         return Err(Refused::new(
             message,
             "it made a request whose origin is that of its client, and named no client".to_owned(),
+        ));
+    }
+    // The origin of a client is never "the client's": it is the origin of the settings object
+    // (`Origin::Origin`, opaque or not). The network panics on a request whose client says
+    // `Origin::Client` (`do_settings_prohibit_mixed_security_contexts`), whatever the request's
+    // own origin is, so this is refused for both.
+    if let Some(client) = &builder.client &&
+        matches!(client.origin, Origin::Client)
+    {
+        return Err(Refused::new(
+            message,
+            "it made a request whose client has the origin \"client\", which no client has"
+                .to_owned(),
         ));
     }
     let named = [
@@ -227,7 +242,6 @@ pub fn check(record: &ProcessRecord, message: &CoreResourceMsg) -> Result<(), Re
         CoreResourceMsg::GetAllCookieDataForUrlAsync(_, url, _) => {
             cookies_of(record, "GetAllCookieDataForUrlAsync", url)
         },
-        CoreResourceMsg::DeleteCookie(url, _) => cookies_of(record, "DeleteCookie", url),
         CoreResourceMsg::NewCookieListener(_, _, url) => {
             cookies_of(record, "NewCookieListener", url)
         },
@@ -238,6 +252,11 @@ pub fn check(record: &ProcessRecord, message: &CoreResourceMsg) -> Result<(), Re
         },
 
         // Not a content process's to send: the embedder's and the first process's own.
+        // `DeleteCookie` is here although it names an address: it has no source, and the network
+        // deletes the cookie of that name whatever it is, an `HttpOnly` one too, after which a
+        // script's own set of the same name takes its place (session fixation). Only WebDriver
+        // sends it (follow-up F16).
+        CoreResourceMsg::DeleteCookie(..) => first_process_only("DeleteCookie"),
         CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
             first_process_only("EmbedderGetCookiesForUrl")
         },

@@ -559,6 +559,10 @@ fn network_arms_of_the_first_process() -> Vec<(&'static str, CoreResourceMsg)> {
             CoreResourceMsg::EmbedderClearSessionCookies(id),
         ),
         (
+            "DeleteCookie",
+            CoreResourceMsg::DeleteCookie(url("http://www.own.example/"), "a".to_owned()),
+        ),
+        (
             "DeleteCookiesForSites",
             CoreResourceMsg::DeleteCookiesForSites(Vec::new(), sender()),
         ),
@@ -681,8 +685,8 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     }
 
     let network = network_arms_of_the_first_process();
-    // 13 of the 35 messages of the network.
-    assert_eq!(network.len(), 13);
+    // 14 of the 35 messages of the network.
+    assert_eq!(network.len(), 14);
     for (name, message) in &network {
         let refused = resource::check(&record, message)
             .expect_err(&format!("network::{name} must be refused"));
