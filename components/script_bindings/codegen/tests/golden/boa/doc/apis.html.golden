@@ -514,6 +514,26 @@
   <td>describe()</td>
 </tr>
 
+<tr>
+  <td>echo()</td>
+</tr>
+
+<tr>
+  <td>keep()</td>
+</tr>
+
+<tr>
+  <td>continue()</td>
+</tr>
+
+<tr>
+  <td>adopt()</td>
+</tr>
+
+<tr>
+  <td>gather()</td>
+</tr>
+
 </table>
 
 <table id="TestSetOfNames">

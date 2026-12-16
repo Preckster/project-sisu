@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `js::conversions`: Rust values to and from `JSVal`, for the types of WebIDL that this slice
-//! covers: booleans, numbers and strings, and `Option` of them.
+//! `js::conversions`: Rust values to and from `JSVal`, for the types of WebIDL that the stand-in covers:
+//! booleans, numbers and strings, `Option` of them, `object` and `any` as bare pointers and as `Heap` slots,
+//! and sequences (read through the iterator protocol, written as arrays).
 //!
 //! The rules are those of WebIDL, as `mozjs` writes them: `boolean` is `ToBoolean`; the integer
 //! types wrap, throw or clamp as `ConversionBehavior` says; `USVString` replaces lone
@@ -13,16 +14,24 @@
 
 use std::borrow::Cow;
 use std::ffi::CStr;
+use std::ops::ControlFlow;
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use boa_engine::JsValue;
+use boa_engine::object::JsObject;
+use boa_engine::object::builtins::JsArray;
 
 use super::context::JSContext;
 use super::error::throw_type_error;
-use super::gc::{HandleValue, Heap, MutableHandleValue};
+use super::gc::{GCMethods, HandleValue, Heap, MutableHandleValue};
 use super::jsapi::JSObject;
 use super::jsval::{
-    BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, ObjectOrNullValue, StringValue,
-    UInt32Value, UndefinedValue,
+    BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, ObjectOrNullValue, ObjectValue,
+    StringValue, UInt32Value, UndefinedValue,
 };
-use super::object::string_to_raw;
+use super::object::{object_to_raw, string_to_raw};
+use super::rust::{ForOfIterationFailure, for_of};
 use super::value::{from_jsval, set_pending};
 
 /// Converts a Rust value into a `JSVal`.
@@ -333,6 +342,13 @@ impl FromJSValConvertible for JSVal {
     }
 }
 
+impl<'a> ToJSValConvertible for HandleValue<'a> {
+    #[inline]
+    fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {
+        rval.set(self.get());
+    }
+}
+
 impl ToJSValConvertible for Heap<JSVal> {
     #[inline]
     fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {
@@ -373,5 +389,175 @@ impl<T: ToJSValConvertible + ?Sized> ToJSValConvertible for &'_ T {
     #[inline]
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
         (**self).to_jsval(cx, rval)
+    }
+}
+
+impl<T: ToJSValConvertible> ToJSValConvertible for Box<T> {
+    #[inline]
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        (**self).to_jsval(cx, rval)
+    }
+}
+
+impl<T: ToJSValConvertible> ToJSValConvertible for Rc<T> {
+    #[inline]
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        (**self).to_jsval(cx, rval)
+    }
+}
+
+// https://webidl.spec.whatwg.org/#es-sequence
+//
+// A new array of the current realm with one element for each item, each defined on the array itself (no
+// setter of `Array.prototype` runs). The converted items are held as counted handles, outside Boa's heap,
+// until the array holds them.
+impl<T: ToJSValConvertible> ToJSValConvertible for [T] {
+    fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
+        let mut items = Vec::with_capacity(self.len());
+        {
+            // SAFETY: the slot does not use the raw context.
+            crate::rooted!(in(unsafe { cx.raw_cx_no_gc() }) let mut item = UndefinedValue());
+            for value in self {
+                value.to_jsval(cx, item.handle_mut());
+                // SAFETY: the slot holds a live value.
+                items.push(unsafe { from_jsval(item.get()) });
+            }
+        }
+        let array = JsArray::from_iter(items, &mut cx.state().ctx);
+        rval.set(ObjectValue(object_to_raw(&JsObject::from(array))));
+    }
+}
+
+// https://webidl.spec.whatwg.org/#es-sequence
+impl<T: ToJSValConvertible> ToJSValConvertible for Vec<T> {
+    #[inline]
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        <[_]>::to_jsval(self, cx, rval)
+    }
+}
+
+// https://webidl.spec.whatwg.org/#es-sequence
+//
+// As in `mozjs`: a value that is not an object, or that has no `Symbol.iterator` method, is a failure with no
+// exception (the caller throws the `TypeError`, or a union tries its next member); an item that does not
+// convert is a `TypeError` with the item's reason.
+//
+// One thing is added to what `mozjs` does. The items are converted one at a time, and converting one can run
+// script and so a collection (`sequence<DOMString>` calls `toString`). An item that is a bare pointer when
+// converted (`sequence<any>` is a `Vec<JSVal>`, `sequence<object>` a `Vec<*mut JSObject>`) has nothing to keep
+// what it points at alive once the loop has moved on, if the iterator made the value and nothing else holds
+// it. So every value that the iterator gave is kept here until the last one is converted. The caller roots the
+// result before anything else can allocate (`auto_root!` in the generated code), as on SpiderMonkey.
+//
+// A sequence inside a sequence is as in `mozjs`: what the inner iterator gave is kept while the inner sequence
+// is read, and no longer.
+impl<C: Clone, T: FromJSValConvertible<Config = C>> FromJSValConvertible for Vec<T> {
+    type Config = C;
+
+    fn from_jsval(
+        cx: &mut JSContext,
+        value: HandleValue,
+        option: C,
+    ) -> Result<ConversionResult<Vec<T>>, ()> {
+        if !value.is_object() {
+            return Ok(ConversionResult::Failure(c"Value is not an object".into()));
+        }
+
+        let mut return_value = vec![];
+        let mut given = vec![];
+        let result = for_of(cx, value, |cx, iterator_element| {
+            // SAFETY: a handle holds a live value.
+            given.push(unsafe { from_jsval(iterator_element.get()) });
+            let conversion_result = T::from_jsval(cx, iterator_element, option.clone())
+                .map_err(|_| ForOfIterationFailure::JSFailed)?;
+            return_value.push(match conversion_result {
+                ConversionResult::Success(value) => value,
+                ConversionResult::Failure(error) => {
+                    return Err(ForOfIterationFailure::Other(error));
+                },
+            });
+
+            Ok(ControlFlow::Continue(()))
+        });
+
+        match result {
+            Ok(_) => {
+                // A string among the items is counted, not collected, and `given` holds the count until this
+                // function returns. After that a `JSVal` that points at the string is good only while the
+                // thread's list of young strings holds it (`string_to_raw`), and that list is emptied by the
+                // first string made after a collection, which may have been a later item. So each string goes
+                // on the list again, to be there until the caller has rooted the result.
+                for string in given.iter().filter_map(JsValue::as_string) {
+                    string_to_raw(string);
+                }
+                Ok(ConversionResult::Success(return_value))
+            },
+            Err(ForOfIterationFailure::ValueIsNotIterable) => {
+                Ok(ConversionResult::Failure(c"Value is not iterable".into()))
+            },
+            Err(ForOfIterationFailure::JSFailed) => Err(()),
+            Err(ForOfIterationFailure::Other(error)) => {
+                throw_type_error(cx, error.as_ref());
+                Err(())
+            },
+        }
+    }
+}
+
+// https://webidl.spec.whatwg.org/#es-object
+impl ToJSValConvertible for NonNull<JSObject> {
+    #[inline]
+    fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {
+        rval.set(ObjectValue(self.as_ptr()));
+    }
+}
+
+// https://webidl.spec.whatwg.org/#es-object
+impl ToJSValConvertible for Heap<*mut JSObject> {
+    #[inline]
+    fn to_jsval(&self, _cx: &mut JSContext, mut rval: MutableHandleValue) {
+        rval.set(ObjectOrNullValue(self.get()));
+    }
+}
+
+// https://webidl.spec.whatwg.org/#es-object
+//
+// As in `mozjs`: a value that is not an object is a `TypeError` that is thrown here, not a failure.
+impl FromJSValConvertible for *mut JSObject {
+    type Config = ();
+
+    #[inline]
+    fn from_jsval(
+        cx: &mut JSContext,
+        value: HandleValue,
+        _option: (),
+    ) -> Result<ConversionResult<*mut JSObject>, ()> {
+        if !value.is_object() {
+            throw_type_error(cx, c"value is not an object");
+            return Err(());
+        }
+
+        Ok(ConversionResult::Success(value.to_object()))
+    }
+}
+
+// A value in a slot that keeps what it points at alive wherever the box goes: what a member of a dictionary
+// or of a union of type `any` or `object` is converted to.
+impl<T> FromJSValConvertible for Box<Heap<T>>
+where
+    T: FromJSValConvertible + GCMethods + Copy,
+    Heap<T>: Default,
+{
+    type Config = T::Config;
+
+    fn from_jsval(
+        cx: &mut JSContext,
+        value: HandleValue,
+        config: Self::Config,
+    ) -> Result<ConversionResult<Self>, ()> {
+        T::from_jsval(cx, value, config).map(|result| match result {
+            ConversionResult::Success(inner) => ConversionResult::Success(Heap::boxed(inner)),
+            ConversionResult::Failure(msg) => ConversionResult::Failure(msg),
+        })
     }
 }
