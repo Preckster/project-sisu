@@ -23,6 +23,7 @@ pub mod TestOverloadsBinding;
 pub mod TestPromisesBinding;
 pub mod TestSequencesBinding;
 pub mod TestSetOfNamesBinding;
+pub mod TestUnionRulesBinding;
 pub mod TestUnionsBinding;
 pub mod URLBinding;
 pub mod WindowBinding;

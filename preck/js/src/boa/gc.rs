@@ -25,8 +25,9 @@ use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 
-use boa_engine::JsString;
 use boa_engine::object::JsObject;
+use boa_engine::value::raw_handles;
+use boa_engine::{JsString, JsSymbol};
 pub use boa_gc::Trace;
 // What `js::custom_trace!` and `js::impl_finalize!` name through `$crate::gc`. Not for other code.
 #[doc(hidden)]
@@ -56,8 +57,9 @@ mod boa_traceable {
 
 pub use super::collections::{RootableVec, RootedTraceableBox, RootedVec};
 use super::context::{NoGC, RawJSContext};
-use super::jsapi::{JSObject, JSString};
-use super::jsval::JSVal;
+pub use super::custom::{CustomAutoRooter, CustomAutoRooterGuard, CustomTrace};
+use super::jsapi::{JSObject, JSString, PropertyDescriptor, Symbol, jsid};
+use super::jsval::{JSVal, NULL_VALUE, UNDEFINED_VALUE};
 use super::object::{object_from_raw, string_from_raw};
 use super::roots;
 
@@ -72,12 +74,37 @@ enum KeepInner {
     Nothing,
     Object { held: JsObject },
     String { held: JsString },
+    // A symbol is counted, like a string, and is nothing that the collector frees.
+    Symbol { held: JsSymbol },
+    // What a `PropertyDescriptor` points at: its value, its getter and its setter.
+    Several { held: Vec<Keep> },
 }
 
 impl Keep {
     pub(crate) fn nothing() -> Keep {
         Keep {
             kept: KeepInner::Nothing,
+        }
+    }
+
+    /// The handles of several values, as one.
+    pub(crate) fn several(held: Vec<Keep>) -> Keep {
+        Keep {
+            kept: KeepInner::Several { held },
+        }
+    }
+
+    /// # Safety
+    /// `symbol` must be null or a live symbol.
+    pub(crate) unsafe fn symbol(symbol: *mut Symbol) -> Keep {
+        match NonNull::new(symbol) {
+            // SAFETY: the caller promises that the symbol is alive.
+            Some(symbol) => Keep {
+                kept: KeepInner::Symbol {
+                    held: unsafe { raw_handles::symbol_ref_from_raw(symbol.cast()) },
+                },
+            },
+            None => Keep::nothing(),
         }
     }
 
@@ -112,8 +139,8 @@ impl Keep {
 
 impl Finalize for Keep {}
 
-// SAFETY: a `Keep` holds at most one handle, and each method hands the call on to that handle's
-// own implementation. That is what lets Boa's collector count the handle as owned by its heap
+// SAFETY: a `Keep` holds one handle, none, or a list of `Keep`s, and each method hands the call on to
+// the implementation of what it holds. That is what lets Boa's collector count the handle as owned by its heap
 // when the `Keep` is reached by tracing.
 unsafe impl Trace for Keep {
     unsafe fn trace(&self, tracer: &mut Tracer) {
@@ -123,6 +150,10 @@ unsafe impl Trace for Keep {
             KeepInner::Object { held } => unsafe { Trace::trace(held, tracer) },
             // SAFETY: as above.
             KeepInner::String { held } => unsafe { Trace::trace(held, tracer) },
+            // SAFETY: as above.
+            KeepInner::Symbol { held } => unsafe { Trace::trace(held, tracer) },
+            // SAFETY: as above.
+            KeepInner::Several { held } => unsafe { Trace::trace(held, tracer) },
         }
     }
 
@@ -133,6 +164,10 @@ unsafe impl Trace for Keep {
             KeepInner::Object { held } => unsafe { Trace::trace_non_roots(held) },
             // SAFETY: as above.
             KeepInner::String { held } => unsafe { Trace::trace_non_roots(held) },
+            // SAFETY: as above.
+            KeepInner::Symbol { held } => unsafe { Trace::trace_non_roots(held) },
+            // SAFETY: as above.
+            KeepInner::Several { held } => unsafe { Trace::trace_non_roots(held) },
         }
     }
 
@@ -142,6 +177,8 @@ unsafe impl Trace for Keep {
             KeepInner::Nothing => {},
             KeepInner::Object { held } => Trace::run_finalizer(held),
             KeepInner::String { held } => Trace::run_finalizer(held),
+            KeepInner::Symbol { held } => Trace::run_finalizer(held),
+            KeepInner::Several { held } => Trace::run_finalizer(held),
         }
     }
 }
@@ -183,6 +220,34 @@ impl RootKind for JSVal {
     }
 }
 
+impl RootKind for jsid {
+    fn keep(value: &Self) -> Keep {
+        // SAFETY: a value in a slot is live, by the rules of rooting.
+        unsafe {
+            if value.is_string() {
+                Keep::string(value.to_string())
+            } else if value.is_symbol() {
+                Keep::symbol(value.to_symbol())
+            } else {
+                Keep::nothing()
+            }
+        }
+    }
+}
+
+impl RootKind for PropertyDescriptor {
+    fn keep(value: &Self) -> Keep {
+        // SAFETY: a value in a slot is live, by the rules of rooting.
+        let (getter, setter) =
+            unsafe { (Keep::object(value.getter_), Keep::object(value.setter_)) };
+        Keep::several(vec![
+            <JSVal as RootKind>::keep(&value.value_),
+            getter,
+            setter,
+        ])
+    }
+}
+
 impl<T: Rootable> RootKind for T {
     fn keep(_: &Self) -> Keep {
         // What a `Rootable` struct points at is kept alive by its own `Heap` fields.
@@ -214,6 +279,12 @@ impl GCMethods for *mut JSString {
 impl GCMethods for JSVal {
     unsafe fn initial() -> Self {
         JSVal::default()
+    }
+}
+
+impl GCMethods for jsid {
+    unsafe fn initial() -> Self {
+        jsid::default()
     }
 }
 
@@ -395,6 +466,25 @@ pub type MutableHandleObject<'a> = MutableHandle<'a, *mut JSObject>;
 pub type MutableHandleString<'a> = MutableHandle<'a, *mut JSString>;
 /// A mutable handle to a value.
 pub type MutableHandleValue<'a> = MutableHandle<'a, JSVal>;
+/// A handle to the key of a property.
+pub type HandleId<'a> = Handle<'a, jsid>;
+/// A mutable handle to the key of a property.
+pub type MutableHandleId<'a> = MutableHandle<'a, jsid>;
+
+impl Handle<'static, JSVal> {
+    /// A handle to `null`, for a value that is not there (`mozjs`'s `HandleValue::null()`).
+    pub fn null() -> Self {
+        // SAFETY: a static is a location that lives for ever, and a read-only handle never looks for a counted
+        // handle beside the value; `null` points at nothing.
+        unsafe { Handle::from_marked_location(&raw const NULL_VALUE) }
+    }
+
+    /// A handle to `undefined` (`mozjs`'s `HandleValue::undefined()`).
+    pub fn undefined() -> Self {
+        // SAFETY: as for `null`.
+        unsafe { Handle::from_marked_location(&raw const UNDEFINED_VALUE) }
+    }
+}
 
 impl<'a, T> Handle<'a, T> {
     /// The value.
