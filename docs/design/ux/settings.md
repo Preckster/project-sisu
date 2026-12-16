@@ -29,10 +29,10 @@ It is a specification for a browser that has no settings, no profile, no blocker
 | --- | --- |
 | What is it? | A tab, `about:settings`, with a search field at the top, a list of seven categories, and one category shown at a time ([section 3](#3-the-page)). Opening it, or any part of it, sends nothing. |
 | Which categories? | The seven of the UX direction, in its order: General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. There is no account category, nothing asks for anything, and nothing mentions donations ([EL5](#32-the-rules)). |
-| How many settings? | Twenty-five settings and four lists, with nine lines, buttons and pages beside them: thirty-eight things in all. Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
+| How many settings? | Twenty-six settings and four lists, with nine lines, buttons and pages beside them: thirty-nine things in all. Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
 | What does a setting say? | Its name, one sentence about what it does, and its state in words. If the browser sends something because of it, the sentence says what and to whom, in both states ([section 4](#4-every-setting)). |
 | What is the usual value in each mode? | The same in both, except for the three settings that the mode itself sets. The tables of [section 5](#5-the-seven-categories) give both columns for every setting. |
-| What leaves the computer? | Seventeen of the thirty-eight things can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
+| What leaves the computer? | Seventeen of the thirty-nine things can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
 | How does the search work? | As the person types, on the computer. Every word typed has to begin a word of the setting: of its name, its sentence, its values, its category, or of a short list of other words such as "third party" and "IP". Any word of a name or a description therefore finds its setting ([section 6](#6-search)). |
 | What if there is no such setting? | The page says so, and for eight subjects it says why: there is no language setting, no telemetry, no account, and so on ([EF7](#61-the-rules)). |
 | How is everything put back? | One button under the list of categories. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, and the three lists. "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
@@ -214,6 +214,7 @@ General
     Default browser  [line]
   Downloads
     Save downloaded files in  [folder, `downloads.folder`]
+    Ask where to save each file  [switch, `downloads.ask`]
   New tab page
     Show how much was blocked  [switch, `new_tab.blocked_count`]
 Privacy and protection
@@ -272,7 +273,7 @@ About
 Put all settings back  [button, under the list of categories]
 ```
 
-Thirty-eight things have a place on the page: twenty-five settings, four lists, and nine lines, buttons and pages. The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the thirty-eight that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Thirty-nine things have a place on the page: twenty-six settings, four lists, and nine lines, buttons and pages. The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the thirty-nine that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 
@@ -337,7 +338,7 @@ Every thing on the page because of which something leaves the computer, or becau
 | About | Check for updates automatically | The browser sends | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed |
 | About | Report a problem | The browser sends | Nothing when the button is pressed. A report goes out only when you send it, as #77 specifies |
 
-Seventeen of thirty-eight. The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
+Seventeen of thirty-nine. The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
 
 ## 5. The seven categories
 
@@ -350,6 +351,7 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 | `startup.open` | When the browser starts, open (choice) | Sets what the browser opens when you start it; with the tabs of last time, their pages are loaded again, so those sites are contacted at every start. | `new_tab`: A new tab | `new_tab`: A new tab | With "A new tab": nothing. With "The tabs of last time": the pages of those tabs are asked for again from their sites when the browser starts | [the UX direction](../ux-direction.md#53-the-tab-model), section 5.3: "whether an ordinary start reopens yesterday's tabs is a setting"; section 5.9, "start-up" |
 | default browser | Default browser (line) | The default browser is the one that opens when you click a link in another program. |  |  | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "default browser", and section 4.1: "it stays available in settings" |
 | `downloads.folder` | Save downloaded files in (folder) | Files you download are saved in this folder. | the system's folder for downloads, for this account | the system's folder for downloads, for this account | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "downloads folder" |
+| `downloads.ask` | Ask where to save each file (switch) | Each file you download waits in the downloads panel, with its name and folder, until you choose Save. Nothing is fetched while it waits. | `off`: Off | `off`: Off | Nothing | [Downloads](downloads.md), rule DL3 (issue #348) |
 | `new_tab.blocked_count` | Show how much was blocked (switch) | The new tab page shows one line that counts the requests blocked in the last 7 days, counted on this computer and sent nowhere. | `on`: On | `on`: On | Nothing | [the UX direction](../ux-direction.md#55-the-new-tab-page), section 5.5: the line "can be hidden". Shown when the new tab page has that line, which waits for the blocker |
 
 **EG1. What the browser opens when it starts.** A new tab, or the tabs of last time; [section 5.3 of the UX direction](../ux-direction.md#53-the-tab-model) makes it a setting and leaves the usual value to a specification. It is "A new tab", in both modes, which is a judgement. Bringing back yesterday's tabs loads their pages again without the person having asked for them that day, and shows them to whoever starts the browser next; Mozilla's help says of the like in Firefox: "If someone else uses your computer, they may be able to access sites you were logged into."[11] Firefox restores a session "automatically when it starts or only when you request it", as the person chooses;[11] Chrome offers "Continue where you left off" beside opening the New Tab page;[12] Brave and Vivaldi came set to continue (seen). Whether a tab that is brought back loads its page at once or when it is first shown belongs to the row of tabs ([follow-up 13](#17-proposed-follow-ups)); the sentence is true either way for the tab in front.
@@ -661,7 +663,6 @@ Settings that nobody asks for are left out. These are things a reader might look
 | Fonts for web pages, a home page, a second search engine for private windows, zoom for single sites | No specification asks | When one does |
 | A page of every hidden setting of the engine | No specification asks, and a setting without a sentence breaks EE2 | |
 | Saving the settings to a file, or reading them from one | No specification asks. The settings are in one readable file in the profile (EN2) | |
-| "Ask where to save each file" | No specification asks | With downloads |
 
 ## 6. Search
 
@@ -920,6 +921,7 @@ Rows 7, 12 and 14 are the cases in which the question has no rows: only a settin
 | `startup.open` | Put back to its usual value |
 | default browser | Nothing to put back |
 | `downloads.folder` | Put back to its usual value |
+| `downloads.ask` | Put back to its usual value |
 | `new_tab.blocked_count` | Put back to its usual value |
 | `protection.mode` | Left alone: the mode stays what it is |
 | `cookies.third_party` | Put back to the value of the mode that is on |
@@ -1145,6 +1147,7 @@ The other specifications proposed names "for #79, which owns how settings are na
 | --- | --- | --- | --- | --- |
 | `startup.open` | `new_tab`, `last_tabs` | `new_tab` | `new_tab` | this document |
 | `downloads.folder` | a folder | the system's folder for downloads, for this account | the system's folder for downloads, for this account | this document |
+| `downloads.ask` | `on`, `off` | `off` | `off` | this document |
 | `new_tab.blocked_count` | `on`, `off` | `on` | `on` | this document |
 | `protection.mode` | `user-friendly`, `privacy-first` | none | none | the first-run screen, section 15 |
 | `cookies.third_party` | `partitioned`, `blocked` | `partitioned` | `blocked` | the first-run screen, section 15 |

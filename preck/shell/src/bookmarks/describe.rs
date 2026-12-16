@@ -10,7 +10,7 @@
 //! screen reader cannot differ.
 
 use super::model::Item as Kept;
-use super::page::{Page, Stop};
+use super::page::{Mode, Page, Stop};
 use crate::strings::bookmarks as words;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +87,26 @@ pub fn describe(page: &Page) -> Vec<Item> {
     search.value = page.search.clone();
     items.push(search);
     items.push(Item::new(1, Kind::Button, words::NEW_FOLDER).stop(Stop::NewFolder));
+    items.push(Item::new(1, Kind::Button, words::IMPORT).stop(Stop::Import));
+    items.push(Item::new(1, Kind::Button, words::EXPORT).stop(Stop::Export));
+    if let Some(transfer) = &page.transfer {
+        let importing = transfer.mode == Mode::Import;
+        let (group, hint, go) = if importing {
+            (words::IMPORT_GROUP, words::IMPORT_HINT, words::IMPORT_FILE)
+        } else {
+            (words::EXPORT_GROUP, words::EXPORT_HINT, words::EXPORT_FILE)
+        };
+        items.push(Item::new(1, Kind::Group, group));
+        items.push(Item::new(2, Kind::Text, hint));
+        let mut file = Item::new(2, Kind::Field, words::FILE_FIELD).stop(Stop::File);
+        file.value = transfer.file.clone();
+        items.push(file);
+        items.push(Item::new(2, Kind::Button, go).stop(Stop::Go));
+        items.push(Item::new(2, Kind::Button, words::CANCEL).stop(Stop::Leave));
+        if let Some(error) = &transfer.error {
+            items.push(Item::new(2, Kind::Status, error.clone()));
+        }
+    }
     if let Some(line) = &page.line {
         items.push(Item::new(1, Kind::Status, line.clone()));
     }
@@ -225,6 +245,33 @@ mod tests {
 
     fn names(items: &[Item]) -> Vec<String> {
         items.iter().map(|item| item.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_form_of_import_is_a_group_with_its_field_and_buttons_in_the_order_of_tab() {
+        let mut page = page();
+        page.click(Stop::Import);
+        let items = describe(&page);
+        let in_items: Vec<Stop> = items.iter().filter_map(|item| item.stop.clone()).collect();
+        assert_eq!(in_items, page.stops());
+        let group = items
+            .iter()
+            .position(|item| item.kind == Kind::Group)
+            .unwrap();
+        assert_eq!(items[group].name, "Import bookmarks from a file");
+        assert_eq!(items[group].depth, 1);
+        assert!(
+            items[group + 1..group + 5]
+                .iter()
+                .all(|item| item.depth == 2)
+        );
+        assert_eq!(items[keyboard_index(&page, &items).unwrap()].name, "File");
+        // Export has its own words.
+        page.click(Stop::Export);
+        let items = describe(&page);
+        assert!(names(&items).contains(&"Export bookmarks to a file".to_owned()));
+        assert!(names(&items).contains(&"Export file".to_owned()));
+        assert!(!names(&items).contains(&"Import file".to_owned()));
     }
 
     #[test]
