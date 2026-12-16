@@ -103,6 +103,9 @@ struct Shared {
     /// The count of finished loads (`loads`) at the time the page was last read for a failure, so
     /// that one page is read once.
     failure_read_at: Cell<Option<u64>>,
+    /// The count of finished loads at the time a reading of the page for a failure came back
+    /// (whatever it found), so that the window can tell a reading that is still open (rule HI1).
+    failure_read_done: Cell<Option<u64>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -482,6 +485,7 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         return;
     }
     let document = shared.document.get();
+    let loads = shared.loads.get();
     let shared: Weak<Shared> = Rc::downgrade(shared);
     webview.evaluate_javascript(FAILURE_SCRIPT, move |result| {
         let Some(shared) = shared.upgrade() else {
@@ -494,8 +498,11 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
             let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
         {
             *shared.failure.borrow_mut() = Some(failure);
-            shared.changed();
         }
+        // The reading is closed, whatever it found: a page with the engine's title that is not
+        // the engine's page is a page again (rule HI1).
+        shared.failure_read_done.set(Some(loads));
+        shared.changed();
     });
 }
 
@@ -645,7 +652,24 @@ impl View {
             loads: self.shared.loads.get(),
             crashed: self.shared.crashed.borrow().clone(),
             failure: self.shared.failure.borrow().clone(),
+            reading_failure: self.reading_failure(),
         }
+    }
+
+    /// Whether the page that finished loading has the title of one of the engine's pages for a
+    /// failure and has not been read yet to see whether it is one. The window holds the page
+    /// back from the history until then (rule HI1).
+    fn reading_failure(&self) -> bool {
+        let shared = &self.shared;
+        let loads = Some(shared.loads.get());
+        shared.status.get() == Some(LoadStatus::Complete) &&
+            shared.failure.borrow().is_none() &&
+            shared.failure_read_done.get() != loads &&
+            shared
+                .title
+                .borrow()
+                .as_deref()
+                .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE)
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.

@@ -193,11 +193,15 @@ impl Tab {
     /// What the tab's page gives the history now, once (rule HI1): a visit when a page of the web
     /// finished loading and is not the one the tab was on (a reload is not a visit), and the
     /// title of that page when it is set later. Nothing for the window's own pages, for a page
-    /// that failed or crashed, or for the engine's blank page.
+    /// that failed or crashed, or for the engine's blank page. The engine says that a load failed
+    /// only after it has said that the load is complete (`PageState::failure`), so a page that
+    /// may still turn out to be a failure is held back until that is known: a failed load is
+    /// never a visit.
     pub fn take_visited(&mut self) -> Option<Visited> {
         if self.content != Content::Web ||
             self.page.failure.is_some() ||
-            self.page.crashed.is_some()
+            self.page.crashed.is_some() ||
+            self.page.reading_failure
         {
             return None;
         }
@@ -429,6 +433,7 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::{LoadFailure, LoadFailureKind};
 
     #[test]
     fn there_is_one_active_tab_from_the_start() {
@@ -719,5 +724,166 @@ mod tests {
         assert_eq!(tabs.place_by_number(Some(4)), None);
         assert_eq!(tabs.place_by_number(Some(0)), None);
         assert_eq!(tabs.place_by_number(None), Some(2));
+    }
+
+    /// A page of the web as the engine reports it: loaded, the `loads`-th time.
+    fn loaded(url: &str, title: &str, loads: u64) -> PageState {
+        PageState {
+            url: Some(url.to_string()),
+            title: Some(title.to_string()),
+            loaded: true,
+            loads,
+            ..PageState::default()
+        }
+    }
+
+    fn on_the_web() -> Tab {
+        Tab {
+            content: Content::Web,
+            ..Tab::default()
+        }
+    }
+
+    fn visit_of(url: &str, title: &str) -> Visited {
+        Visited::Visit {
+            url: url.to_string(),
+            title: Some(title.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_page_that_finished_loading_is_one_visit() {
+        // Rule HI1.
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://one.example/", "One"))
+        );
+        // Told once: the same page again gives nothing.
+        assert_eq!(tab.take_visited(), None);
+        // A page that is still loading is not a visit yet.
+        let mut loading = on_the_web();
+        let mut page = loaded("https://two.example/", "Two", 0);
+        page.loaded = false;
+        loading.adopt(page);
+        assert_eq!(loading.take_visited(), None);
+    }
+
+    #[test]
+    fn a_reload_of_the_page_the_tab_is_on_is_not_a_visit() {
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert!(tab.take_visited().is_some());
+        tab.adopt(loaded("https://one.example/", "One", 2));
+        assert_eq!(tab.take_visited(), None);
+        // Another page is a visit, and going back to the first is another.
+        tab.adopt(loaded("https://two.example/", "Two", 3));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://two.example/", "Two"))
+        );
+        tab.adopt(loaded("https://one.example/", "One", 4));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://one.example/", "One"))
+        );
+    }
+
+    #[test]
+    fn a_failed_load_is_never_a_visit() {
+        // The engine says that the load is complete, and that it failed on a later update.
+        let mut tab = on_the_web();
+        let mut page = loaded("http://127.0.0.1:1/refused", "Error loading page", 1);
+        page.reading_failure = true;
+        tab.adopt(page.clone());
+        assert_eq!(tab.take_visited(), None);
+        page.reading_failure = false;
+        page.failure = Some(LoadFailure {
+            kind: LoadFailureKind::Error,
+            reason: "connection refused".to_string(),
+            address: "http://127.0.0.1:1/refused".to_string(),
+        });
+        tab.adopt(page);
+        assert_eq!(tab.take_visited(), None);
+        assert_eq!(tab.take_visited(), None);
+        // A page that has the engine's title but is not the engine's page is a visit once it
+        // has been read.
+        let mut like = on_the_web();
+        let mut page = loaded("https://one.example/", "Error loading page", 1);
+        page.reading_failure = true;
+        like.adopt(page.clone());
+        assert_eq!(like.take_visited(), None);
+        page.reading_failure = false;
+        like.adopt(page);
+        assert_eq!(
+            like.take_visited(),
+            Some(visit_of("https://one.example/", "Error loading page"))
+        );
+    }
+
+    #[test]
+    fn a_failure_after_a_page_does_not_make_the_next_load_of_it_a_reload() {
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert!(tab.take_visited().is_some());
+        let mut failed = loaded("https://two.example/", "Error loading page", 2);
+        failed.failure = Some(LoadFailure {
+            kind: LoadFailureKind::Certificate,
+            reason: "expired".to_string(),
+            address: "https://two.example/".to_string(),
+        });
+        tab.adopt(failed);
+        assert_eq!(tab.take_visited(), None);
+        // The address works the next time: that is a visit.
+        tab.adopt(loaded("https://two.example/", "Two", 3));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://two.example/", "Two"))
+        );
+    }
+
+    #[test]
+    fn a_crashed_page_and_the_blank_page_are_not_visits() {
+        let mut crashed = on_the_web();
+        let mut page = loaded("https://one.example/", "One", 1);
+        page.crashed = Some("gone".to_string());
+        crashed.adopt(page);
+        assert_eq!(crashed.take_visited(), None);
+        let mut blank = on_the_web();
+        blank.adopt(loaded("about:blank", "", 1));
+        assert_eq!(blank.take_visited(), None);
+        // A page of the window's own is none either, whatever the engine holds behind it.
+        let mut settings = Tab {
+            content: Content::Settings,
+            ..Tab::default()
+        };
+        settings.page = loaded("https://one.example/", "One", 1);
+        assert_eq!(settings.take_visited(), None);
+    }
+
+    #[test]
+    fn a_title_set_after_the_load_retitles_the_visit_and_is_not_a_visit() {
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "", 1));
+        assert_eq!(
+            tab.take_visited(),
+            Some(Visited::Visit {
+                url: "https://one.example/".to_string(),
+                title: Some(String::new()),
+            })
+        );
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert_eq!(
+            tab.take_visited(),
+            Some(Visited::Retitled {
+                url: "https://one.example/".to_string(),
+                title: "One".to_string(),
+            })
+        );
+        // Told once, and a blank title is not one.
+        assert_eq!(tab.take_visited(), None);
+        tab.adopt(loaded("https://one.example/", "  ", 1));
+        assert_eq!(tab.take_visited(), None);
     }
 }

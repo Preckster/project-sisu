@@ -78,7 +78,8 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
         "Example Domain: the guide",
         NOW - 60,
     );
-    // A page of the browser's own, a page that is no page, and a reload are not visits.
+    // A page of the browser's own and a page that is no page are not visits. (A reload, a failed
+    // load, a crashed page and a later title are the unit tests of `Tab::take_visited`.)
     visit(&store, &mut page, "about:settings", "Settings", NOW);
     visit(&store, &mut page, "mailto:a@example.org", "x", NOW);
     assert!(folder.path().join(FILE).exists());

@@ -1439,6 +1439,7 @@ mod tests {
             can_go_forward: true,
             crashed: None,
             failure: None,
+            reading_failure: false,
         }
     }
 
