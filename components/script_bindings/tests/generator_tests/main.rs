@@ -79,6 +79,9 @@ mod interface_objects;
 // The constructors (issue 11): `new X()`, `new.target`, subclassing, legacy factory functions, HTML constructors.
 #[cfg(not(feature = "spidermonkey"))]
 mod constructors;
+// Dictionaries (issue 14): the generated dictionaries of the set, and an interface written by hand that takes them.
+#[cfg(not(feature = "spidermonkey"))]
+mod dictionaries;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.
