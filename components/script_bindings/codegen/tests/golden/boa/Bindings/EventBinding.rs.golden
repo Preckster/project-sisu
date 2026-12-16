@@ -17,8 +17,60 @@ impl EventInit {
 
     pub fn new(cx: &mut JSContext, val: HandleValue)
                       -> Result<ConversionResult<EventInit>, ()> {
-    js::boa_stub!("dictionary EventInit: new", "issue 14")
-}
+            let object = if val.get().is_null_or_undefined() {
+                ptr::null_mut()
+            } else if val.get().is_object() {
+                val.get().to_object()
+            } else {
+                return Ok(ConversionResult::Failure(c"Value is not an object.".into()));
+            };
+            rooted!(&in(cx) let object = object);
+        let dictionary = EventInit {
+                bubbles: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: bool = if get_dictionary_property(cx, object.handle(), c"bubbles", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            false
+                    };
+                    value
+                },
+                cancelable: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: bool = if get_dictionary_property(cx, object.handle(), c"cancelable", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            false
+                    };
+                    value
+                },
+        };
+            Ok(ConversionResult::Success(dictionary))
+        }
 }
 
 impl FromJSValConvertible for EventInit {
@@ -32,14 +84,23 @@ impl FromJSValConvertible for EventInit {
 impl EventInit {
     #[allow(clippy::wrong_self_convention)]
     pub fn to_jsobject(&self, cx: &mut JSContext, mut obj: MutableHandleObject) {
-    js::boa_stub!("dictionary EventInit: to_jsobject", "issue 14")
-}
+        let bubbles = &self.bubbles;
+        rooted!(&in(cx) let mut bubbles_js = UndefinedValue());
+        bubbles.to_jsval(cx, bubbles_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"bubbles", bubbles_js.handle()).unwrap();
+        let cancelable = &self.cancelable;
+        rooted!(&in(cx) let mut cancelable_js = UndefinedValue());
+        cancelable.to_jsval(cx, cancelable_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"cancelable", cancelable_js.handle()).unwrap();
+    }
 }
 
 impl ToJSValConvertible for EventInit {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
-    js::boa_stub!("dictionary EventInit: to_jsval", "issue 14")
-}
+        rooted!(&in(cx) let mut obj = JS_NewObject(cx, None));
+        self.to_jsobject(cx, obj.handle_mut());
+        rval.set(ObjectOrNullValue(obj.get()))
+    }
 }
 
 
