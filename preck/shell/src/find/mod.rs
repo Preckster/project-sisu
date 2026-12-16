@@ -7,15 +7,17 @@
 //! Find in the page (issue #365; `docs/design/ux/find-and-zoom.md`, rules FP1 to FP9).
 //!
 //! Everything here is plain data and rules: the find bar as a machine that takes what is typed
-//! and what the page answered ([`bar`]), and the script that the page is searched with
+//! and what the page answered ([`bar`]), where the text is in the page ([`matcher`]), and the
+//! scripts that the page is searched with
 //! ([`script`]). Nothing knows of Iced or of the engine, so the page test
 //! (`tests/find_page.rs`) and the unit tests need neither.
 
 pub mod bar;
+pub mod matcher;
 pub mod script;
 
 /// One question to the page: find this text and say where the match is. The window makes it and
-/// the engine runs it ([`script::source`]).
+/// the engine runs it ([`matcher::search`] and [`script`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Ask {
     /// The number of the question. An answer to any but the last one asked is thrown away, so that

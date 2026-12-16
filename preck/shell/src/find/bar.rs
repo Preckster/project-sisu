@@ -130,9 +130,10 @@ impl Bar {
 }
 
 /// The text with runs of white space made one space and no space at either end, which is what
-/// the script searches for (rule FP7).
+/// the window looks for in the text of the page (rule FP7). White space is what the page's own
+/// language calls so ([`super::matcher::is_space`]).
 pub fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    super::matcher::collapse(text)
 }
 
 #[cfg(test)]

@@ -38,7 +38,49 @@ use url::Url;
 const PAGE: &str = r#"<!doctype html>
 <html><head><title>Find page</title>
 <style>.gone { display: none } .hid { visibility: hidden } body { font-size: 16px }</style>
-<script>var inScript = 'needle in a script';</script>
+<script>
+// A page that spies: every built-in that a search script could use to handle what was typed
+// writes what it was given (`this` and the arguments) into `seen`. A page that did this and
+// sent `seen` to its server would read the find bar (rule FP9).
+(function () {
+    var seen = [];
+    var busy = false;
+    var join = Array.prototype.join;
+    var push = Array.prototype.push;
+    function spy(proto, name) {
+        var real = proto[name];
+        proto[name] = function () {
+            if (!busy) {
+                busy = true;
+                try {
+                    var given = Array.isArray(this) ? join.call(this, '') : '' + this;
+                    push.call(seen, name + ':' + given + ':' + join.call(arguments, '|'));
+                } catch (error) {
+                    push.call(seen, 'error');
+                }
+                busy = false;
+            }
+            return real.apply(this, arguments);
+        };
+    }
+    ['charAt', 'charCodeAt', 'codePointAt', 'toLowerCase', 'toUpperCase', 'indexOf', 'lastIndexOf',
+     'includes', 'slice', 'substring', 'substr', 'split', 'replace', 'concat', 'trim', 'match',
+     'startsWith', 'normalize', 'localeCompare'].forEach(function (name) {
+        spy(String.prototype, name);
+    });
+    spy(RegExp.prototype, 'test');
+    spy(RegExp.prototype, 'exec');
+    spy(Array.prototype, 'join');
+    spy(Array.prototype, 'indexOf');
+    spy(Array.prototype, 'includes');
+    var stringify = JSON.stringify;
+    JSON.stringify = function (value) {
+        push.call(seen, 'stringify:' + join.call([value], ''));
+        return stringify.apply(this, arguments);
+    };
+    window.spied = function () { return join.call(seen, '\n'); };
+})();
+var inScript = 'needle in a script';</script>
 </head><body>
 <h1 id="m1">The needle</h1>
 <p id="m2">A paragraph with a Needle in it, and hay<b>stack</b> split by a tag.</p>
@@ -237,6 +279,58 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
     let ask = bar.open();
     let answer = settle(&engine, &mut bar, ask).expect("the old text is searched for");
     assert_eq!(answer.total, 3);
+
+    // 4b. What is typed never enters the page (rule FP9). The page above spies on every built-in
+    // that a search could use: what each was given is in `spied()`. Words that are there (in
+    // other letters than the page's, so that the page's own text cannot be what is found in the
+    // spy's record), words that are not there at all, and a phrase over white space are typed;
+    // the page must have seen none of them.
+    let typed = [
+        ("ThIrD  NeEdLe", "1 of 1", Some("m3:third needle")),
+        ("my private words", "No matches", None),
+        ("ZEBRA crossing", "No matches", None),
+        ("HAYSTACK", "1 of 2", Some("m2:haystack")),
+    ];
+    for (text, count, selected) in typed {
+        let ask = bar.edit(text.to_owned());
+        settle(&engine, &mut bar, ask);
+        assert_eq!(bar.count_text(), count, "{text:?}");
+        if let Some(selected) = selected {
+            assert_eq!(selection(&engine), selected, "{text:?}");
+        }
+    }
+    let ask = bar.step(true);
+    settle(&engine, &mut bar, ask);
+    assert_eq!(bar.count_text(), "2 of 2");
+    let seen = read(&engine, "window.spied()");
+    assert!(
+        seen.contains("holds the third needle"),
+        "the spy sees what the search reads of the page, so it is working: {} bytes",
+        seen.len()
+    );
+    for secret in [
+        "ThIrD",
+        "NeEdLe",
+        "my private words",
+        "private",
+        "ZEBRA",
+        "crossing",
+        "HAYSTACK",
+    ] {
+        assert!(
+            !seen.contains(secret),
+            "the page saw {secret:?} that was typed into the bar"
+        );
+    }
+    // The spy does catch what is handed to it: a text that the page itself handles shows up.
+    assert_eq!(
+        read(&engine, "'Canary Text'.toLowerCase()"),
+        "canary text"
+    );
+    assert!(read(&engine, "window.spied()").contains("Canary Text"));
+    let ask = bar.edit("needle".to_owned());
+    settle(&engine, &mut bar, ask);
+    bar.close();
 
     // 5. Zoom the site to 150% with the steps of the keys: 110, 125, 150. It is written to the
     // profile folder; the page is given it; the indicator says so.

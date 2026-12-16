@@ -4,135 +4,107 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The script that a page is searched with (rules FP5, FP7 and FP9 of
+//! The scripts that a page is searched with (rules FP5, FP7 and FP9 of
 //! `docs/design/ux/find-and-zoom.md`).
 //!
-//! The engine has no call for finding text, so the window runs a script in the page
-//! (`WebView::evaluate_javascript`). The script reads the text that the page shows, finds the
-//! query in it, selects the match that was asked for and scrolls to it, and answers two numbers:
-//! how many matches there are and which one it selected. It has no network call and changes
-//! nothing of the page but its selection and its scroll.
+//! The engine has no call for finding text, so the window runs scripts in the page
+//! (`WebView::evaluate_javascript`), and they run in the page's own world. **What the person
+//! typed is never put into either of them.** The first script takes no argument: it reads the text
+//! that the page shows and gives it back in runs. The window finds the typed text in those runs
+//! ([`super::matcher`]). The second script is given the number of a run and two places in it and
+//! selects those characters and scrolls to them. Neither has a network call, and neither changes
+//! anything of the page but its selection and its scroll.
 
-use super::{Answer, Ask};
+use super::matcher::Place;
 
 /// The most matches counted. A page with more says as many as this (rule FP7).
 pub const MOST_MATCHES: usize = 10_000;
 
-/// The body of the script. `QUERY`, `CURRENT` and `STEP` are replaced by [`source`].
-const BODY: &str = r#"(function (query, current, step, most) {
-    var none = '0\n-1';
-    var body = document.body;
-    if (!body || !query) { return none; }
-    var skipped = {
-        SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1,
-        HEAD: 1, TITLE: 1, IFRAME: 1, OBJECT: 1, CANVAS: 1
-    };
-    var blank = /\s/;
-    function fold(letter) {
-        var low = letter.toLowerCase();
-        return low.length === 1 ? low : letter;
-    }
-    // The query as it is looked for: white space as one space, letters in lower case.
-    var wanted = '';
-    for (var q = 0; q < query.length; q++) {
-        var l = query.charAt(q);
-        if (blank.test(l)) {
-            if (wanted.length && wanted.charAt(wanted.length - 1) !== ' ') { wanted += ' '; }
-        } else {
-            wanted += fold(l);
-        }
-    }
-    wanted = wanted.replace(/ $/, '');
-    if (!wanted) { return none; }
-
-    // The text of the page in runs: the text nodes that stand one after another in one block,
-    // so that a word split by a tag is one word, and a match never crosses two blocks.
-    var displays = new Map();
-    function display(element) {
-        var known = displays.get(element);
-        if (known === undefined) {
-            known = window.getComputedStyle(element).display;
-            displays.set(element, known);
-        }
-        return known;
-    }
-    var walker = document.createTreeWalker(body, 4, null);
+/// Reads the text that the page shows into runs, in the same way for both scripts, so that the
+/// number of a run and a place in it mean the same in the second as in the first. Defines `runs`:
+/// each has the text as a list of units (white space of any kind as one space), and for each unit
+/// the text node and the place in it.
+const WALK: &str = r#"var body = document.body;
     var runs = [];
-    var run = null;
-    var node;
-    while ((node = walker.nextNode())) {
-        var parent = node.parentElement;
-        if (!parent) { continue; }
-        var hidden = false;
-        for (var up = parent; up; up = up.parentElement) {
-            if (skipped[up.tagName]) { hidden = true; break; }
-        }
-        if (hidden) { continue; }
-        if (parent.getClientRects().length === 0) { continue; }
-        if (window.getComputedStyle(parent).visibility !== 'visible') { continue; }
-        var block = parent;
-        while (block && block !== body) {
-            var kind = display(block);
-            if (kind !== 'inline' && kind !== 'contents') { break; }
-            block = block.parentElement;
-        }
-        if (!run || run.block !== block) {
-            run = { block: block, text: [], nodes: [], offsets: [] };
-            runs.push(run);
-        }
-        // A line break is not a space the page's text has, and no match crosses it.
-        var before = node.previousSibling;
-        if (before && before.nodeName === 'BR' && run.text.length) {
-            run.text.push('\u0000');
-            run.nodes.push(node);
-            run.offsets.push(0);
-        }
-        var data = node.data;
-        for (var i = 0; i < data.length; i++) {
-            var c = data.charAt(i);
-            if (blank.test(c)) {
-                if (run.text.length && run.text[run.text.length - 1] === ' ') { continue; }
-                run.text.push(' ');
-            } else {
-                run.text.push(fold(c));
+    if (body) {
+        var skipped = {
+            SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1,
+            HEAD: 1, TITLE: 1, IFRAME: 1, OBJECT: 1, CANVAS: 1
+        };
+        var blank = /\s/;
+        // The text of the page in runs: the text nodes that stand one after another in one
+        // block, so that a word split by a tag is one word, and a match never crosses two blocks.
+        var displays = new Map();
+        var display = function (element) {
+            var known = displays.get(element);
+            if (known === undefined) {
+                known = window.getComputedStyle(element).display;
+                displays.set(element, known);
             }
-            run.nodes.push(node);
-            run.offsets.push(i);
+            return known;
+        };
+        var walker = document.createTreeWalker(body, 4, null);
+        var run = null;
+        var node;
+        while ((node = walker.nextNode())) {
+            var parent = node.parentElement;
+            if (!parent) { continue; }
+            var hidden = false;
+            for (var up = parent; up; up = up.parentElement) {
+                if (skipped[up.tagName]) { hidden = true; break; }
+            }
+            if (hidden) { continue; }
+            if (parent.getClientRects().length === 0) { continue; }
+            if (window.getComputedStyle(parent).visibility !== 'visible') { continue; }
+            var block = parent;
+            while (block && block !== body) {
+                var kind = display(block);
+                if (kind !== 'inline' && kind !== 'contents') { break; }
+                block = block.parentElement;
+            }
+            if (!run || run.block !== block) {
+                run = { block: block, text: [], nodes: [], offsets: [] };
+                runs.push(run);
+            }
+            // A line break is not a space the page's text has, and no match crosses it.
+            var before = node.previousSibling;
+            if (before && before.nodeName === 'BR' && run.text.length) {
+                run.text.push('\u0000');
+                run.nodes.push(node);
+                run.offsets.push(0);
+            }
+            var data = node.data;
+            for (var i = 0; i < data.length; i++) {
+                var c = data.charAt(i);
+                if (blank.test(c)) {
+                    if (run.text.length && run.text[run.text.length - 1] === ' ') { continue; }
+                    run.text.push(' ');
+                } else {
+                    run.text.push(c);
+                }
+                run.nodes.push(node);
+                run.offsets.push(i);
+            }
         }
-    }
+    }"#;
 
-    // Every place the query is, in the order of the page.
-    var found = [];
-    for (var r = 0; r < runs.length && found.length < most; r++) {
-        var haystack = runs[r].text.join('');
-        var from = 0;
-        for (;;) {
-            var at = haystack.indexOf(wanted, from);
-            if (at < 0) { break; }
-            found.push({ run: runs[r], at: at });
-            from = at + wanted.length;
-            if (found.length >= most) { break; }
-        }
-    }
-    var count = found.length;
-    if (count === 0) { return none; }
+/// What the first script does with the runs: the text of each, one after the other, with a line
+/// feed between them (white space has been made one space, so a run has none of its own).
+const COLLECT: &str = r#"var texts = [];
+    for (var r = 0; r < runs.length; r++) { texts.push(runs[r].text.join('')); }
+    return texts.join('\n');"#;
 
-    // The match to select: the first, or the one after or before the one that was current.
-    var index = 0;
-    if (step !== 0) {
-        if (current === null || current < 0 || current >= count) {
-            index = step > 0 ? 0 : count - 1;
-        } else {
-            index = (((current + step) % count) + count) % count;
-        }
+/// What the second script does: selects the characters from `start` for `len` units of run
+/// number `which`, if the run is still as long as it was (`total`), and scrolls to them.
+const SELECT: &str = r#"var r = runs[which];
+    if (!r || r.text.length !== total || len < 1 || start < 0 || start + len > total) {
+        return 'stale';
     }
-    var match = found[index];
-    var last = match.at + wanted.length - 1;
-    var first = match.run.nodes[match.at];
-    var end = match.run.nodes[last];
+    var last = start + len - 1;
+    var first = r.nodes[start];
     var range = document.createRange();
-    range.setStart(first, match.run.offsets[match.at]);
-    range.setEnd(end, match.run.offsets[last] + 1);
+    range.setStart(first, r.offsets[start]);
+    range.setEnd(r.nodes[last], r.offsets[last] + 1);
     var selection = window.getSelection();
     if (selection) {
         selection.removeAllRanges();
@@ -143,37 +115,39 @@ const BODY: &str = r#"(function (query, current, step, most) {
     if (place && place.scrollIntoView) {
         place.scrollIntoView({ block: 'center', inline: 'nearest' });
     }
-    return count + '\n' + index;
-})"#;
+    return 'selected';"#;
 
-/// The script for a question, as the text to give the engine.
-pub fn source(ask: &Ask) -> String {
+/// The first script, as the text to give the engine. It has no argument: nothing that was typed
+/// is in it. It answers the text of the page, run by run, with a line feed between runs.
+pub fn collect_source() -> String {
+    format!("(function () {{\n    {WALK}\n    {COLLECT}\n}})()")
+}
+
+/// The second script. It is given the place of a match (numbers only) and selects it.
+pub fn select_source(place: &Place) -> String {
     format!(
-        "{BODY}({}, {}, {}, {MOST_MATCHES})",
-        // JSON writes a text as a string that JavaScript reads as the same text.
-        serde_json::to_string(&ask.query).unwrap_or_else(|_| "\"\"".to_owned()),
-        match ask.current {
-            Some(index) => index.to_string(),
-            None => "null".to_owned(),
-        },
-        ask.step,
+        "(function (which, start, len, total) {{\n    {WALK}\n    {SELECT}\n}})({}, {}, {}, {})",
+        place.run, place.start, place.len, place.of
     )
 }
 
-/// What the script answered: the count, a line break and the number of the match it selected
-/// (-1 for none). Anything else is not an answer.
-pub fn parse(answer: &str) -> Option<Answer> {
-    let (total, index) = answer.split_once('\n')?;
-    let total: usize = total.parse().ok()?;
-    let index: i64 = index.parse().ok()?;
-    let index = usize::try_from(index).ok();
-    match (total, index) {
-        (0, None) => Some(Answer { total, index: None }),
-        (total, Some(index)) if index < total => Some(Answer {
-            total,
-            index: Some(index),
-        }),
-        _ => None,
+/// What the second script answered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Selected {
+    /// The match is selected.
+    Yes,
+    /// The page is not as it was when its text was read; the window reads it again.
+    Stale,
+    /// Anything else: the script failed, or a page tampered with the answer.
+    No,
+}
+
+/// Reads the answer of the second script.
+pub fn parse_selected(answer: &str) -> Selected {
+    match answer {
+        "selected" => Selected::Yes,
+        "stale" => Selected::Stale,
+        _ => Selected::No,
     }
 }
 
@@ -181,83 +155,61 @@ pub fn parse(answer: &str) -> Option<Answer> {
 mod tests {
     use super::*;
 
-    fn ask(query: &str, current: Option<usize>, step: i32) -> Ask {
-        Ask {
-            id: 1,
-            query: query.to_owned(),
-            current,
-            step,
+    #[test]
+    fn the_first_script_has_no_argument_and_the_second_only_numbers() {
+        let first = collect_source();
+        assert!(first.starts_with("(function () {"), "{first}");
+        assert!(first.ends_with("})()"), "{first}");
+        let second = select_source(&Place {
+            run: 4,
+            start: 17,
+            len: 6,
+            of: 90,
+        });
+        assert!(second.starts_with("(function (which, start, len, total) {"));
+        assert!(second.ends_with("})(4, 17, 6, 90)"), "{second}");
+        // Nothing else comes in: no word of the typed text can be in a script, since a script
+        // is made from constants and four numbers.
+        assert_eq!(
+            second.matches("})(").count(),
+            1,
+            "one call with the numbers"
+        );
+    }
+
+    #[test]
+    fn what_the_second_script_said_is_read_strictly() {
+        assert_eq!(parse_selected("selected"), Selected::Yes);
+        assert_eq!(parse_selected("stale"), Selected::Stale);
+        for text in ["", "Selected", "selected ", "undefined", "3\n0", "0"] {
+            assert_eq!(parse_selected(text), Selected::No, "{text:?}");
         }
     }
 
     #[test]
-    fn the_answer_is_a_count_and_the_place_of_the_match() {
-        assert_eq!(
-            parse("3\n0"),
-            Some(Answer {
-                total: 3,
-                index: Some(0)
-            })
-        );
-        assert_eq!(
-            parse("3\n2"),
-            Some(Answer {
-                total: 3,
-                index: Some(2)
-            })
-        );
-        assert_eq!(
-            parse("0\n-1"),
-            Some(Answer {
-                total: 0,
-                index: None
-            })
-        );
-    }
-
-    #[test]
-    fn what_is_not_an_answer_is_refused() {
-        for text in [
-            "", "3", "3\n", "x\n1", "3\n3", "0\n0", "2\n-1", "-1\n0", "3 0", "3\n1\n", "\n",
-        ] {
-            assert_eq!(parse(text), None, "{text:?}");
+    fn the_scripts_send_nothing_and_change_only_the_selection_and_the_scroll() {
+        // A check of the words of the scripts, since they cannot be run here: the page test
+        // (`tests/find_page.rs`) runs them in the engine.
+        for source in [WALK, COLLECT, SELECT] {
+            for forbidden in [
+                "fetch",
+                "XMLHttpRequest",
+                "WebSocket",
+                "sendBeacon",
+                "innerHTML",
+                "textContent =",
+                "appendChild",
+                "insertBefore",
+                "createElement",
+                "document.write",
+                "eval(",
+                "localStorage",
+                "cookie",
+                "query",
+            ] {
+                assert!(!source.contains(forbidden), "{forbidden}");
+            }
         }
-    }
-
-    #[test]
-    fn the_script_carries_the_query_as_a_string_whatever_it_holds() {
-        let source = source(&ask("say \"hi\"\n</script>\u{2028}", Some(2), -1));
-        assert!(source.ends_with(", 2, -1, 10000)"), "{source}");
-        assert!(
-            source.contains(r#"("say \"hi\"\n</script>"#),
-            "the query is a JSON string"
-        );
-        assert!(source.starts_with("(function (query, current, step, most)"));
-        let first = super::source(&ask("needle", None, 0));
-        assert!(first.ends_with("(\"needle\", null, 0, 10000)"), "{first}");
-    }
-
-    #[test]
-    fn the_script_sends_nothing_and_changes_only_the_selection_and_the_scroll() {
-        // A check of the words of the script, since it cannot be run here: the page test
-        // (`tests/find_page.rs`) runs it in the engine.
-        for forbidden in [
-            "fetch",
-            "XMLHttpRequest",
-            "WebSocket",
-            "sendBeacon",
-            "innerHTML",
-            "textContent =",
-            "appendChild",
-            "insertBefore",
-            "createElement",
-            "document.write",
-            "eval(",
-            "localStorage",
-            "cookie",
-        ] {
-            assert!(!BODY.contains(forbidden), "{forbidden}");
-        }
-        assert!(BODY.contains("removeAllRanges"));
+        assert!(SELECT.contains("removeAllRanges"));
     }
 }
