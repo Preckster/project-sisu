@@ -307,17 +307,25 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
         ]
     );
 
-    // Chrome's file: a second folder, and the empty folder of the file stays empty.
+    // Chrome's file, as Chrome writes it: lines end with CR LF (the copy in the repository has
+    // LF, so the test makes the other), the items of "Other bookmarks" come loose after the
+    // bar folder with no heading, and an address holds a raw &. The empty folder stays empty.
+    let chrome_text = std::fs::read_to_string(CHROME_FILE).expect("the Chrome file");
+    assert!(!chrome_text.contains('\r'));
+    let crlf_folder = folder.path().join("crlf");
+    std::fs::create_dir(&crlf_folder).expect("a folder");
+    let crlf_file = crlf_folder.join("bookmarks-chrome.html");
+    std::fs::write(&crlf_file, chrome_text.replace('\n', "\r\n")).expect("a file");
     page.open(OpenAt::Top);
-    through_the_form(&mut page, Stop::Import, CHROME_FILE);
+    through_the_form(&mut page, Stop::Import, &crlf_file.display().to_string());
     assert_eq!(
         page.line.as_deref(),
-        Some("Imported 3 bookmarks into the folder Imported from bookmarks-chrome.html.")
+        Some("Imported 4 bookmarks into the folder Imported from bookmarks-chrome.html.")
     );
     assert_eq!(page.bookmarks.items.len(), 3);
     assert_eq!(
         folder_names(&page, &[2]),
-        ["Bookmarks bar", "Other bookmarks"]
+        ["Bookmarks bar", "A page of Other bookmarks", "Empty folder"]
     );
     assert_eq!(folder_names(&page, &[2, 0]), ["Example Domain", "News"]);
     assert_eq!(folder_names(&page, &[2, 0, 1]), ["News & weather", "Local"]);
@@ -325,20 +333,28 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
         folder_names(&page, &[2, 0, 1, 1]),
         ["A page on this computer"]
     );
-    assert_eq!(folder_names(&page, &[2, 1]), Vec::<String>::new());
+    let Some(Kept::Link(loose)) = page.bookmarks.get(&[2, 1]) else {
+        panic!("a page");
+    };
+    assert_eq!(loose.url, "https://other.example.net/?a=1&b=2");
+    let Some(Kept::Link(raw)) = page.bookmarks.get(&[2, 0, 1, 0]) else {
+        panic!("a page");
+    };
+    assert_eq!(raw.url, "https://news.example.org/world?edition=uk&ref=bar");
+    assert_eq!(folder_names(&page, &[2, 2]), Vec::<String>::new());
     write_changes(&mut page, Some(&store)).expect("written");
     drop(page);
 
     // Export: the file is written once, is never replaced, and imports as what was exported.
     let (_store, mut page) = start(folder.path());
-    assert_eq!(page.bookmarks.count(), 9);
+    assert_eq!(page.bookmarks.count(), 10);
     let out = folder.path().join("out.html");
     through_the_form(&mut page, Stop::Export, &out.display().to_string());
     assert!(page.transfer.is_none());
     assert_eq!(
         page.line
             .as_deref()
-            .map(|line| line.starts_with("Exported 9 bookmarks to ")),
+            .map(|line| line.starts_with("Exported 10 bookmarks to ")),
         Some(true)
     );
     let text = std::fs::read_to_string(&out).expect("the exported file");
@@ -347,7 +363,7 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
     assert!(text.contains("Tom &amp; Jerry: the &quot;A&quot; page"));
     let again = transfer::read(&out).expect("our file is read");
     assert_eq!(again.items, page.bookmarks.items);
-    assert_eq!((again.links, again.skipped), (9, 0));
+    assert_eq!((again.links, again.skipped), (10, 0));
     through_the_form(&mut page, Stop::Export, &out.display().to_string());
     assert_eq!(
         page.transfer.as_ref().and_then(|t| t.error.as_deref()),
@@ -361,7 +377,7 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
     page.click(Stop::Delete(vec![2]));
     assert_eq!(page.bookmarks.count(), 6);
     page.click(Stop::Undo);
-    assert_eq!(page.bookmarks.count(), 9);
+    assert_eq!(page.bookmarks.count(), 10);
 }
 
 #[test]

@@ -455,6 +455,9 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         seen: false,
     };
     let mut at = 0;
+    // Lower case, made once and only if a script or style turns up (the same length, so the
+    // same places); lowering the rest of the text at each script would be quadratic.
+    let mut lower: Option<String> = None;
     while let Some(found) = text[at..].find('<') {
         let start = at + found;
         reader.text(&text[at..start]);
@@ -475,8 +478,8 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         // What is inside a script or a style is not read at all.
         if !tag.closing && matches!(tag.name.as_str(), "script" | "style") {
             let closing = format!("</{}", tag.name);
-            at = text[end..]
-                .to_ascii_lowercase()
+            let lower = lower.get_or_insert_with(|| text.to_ascii_lowercase());
+            at = lower[end..]
                 .find(&closing)
                 .map_or(text.len(), |close| end + close);
         }
@@ -607,35 +610,58 @@ mod tests {
 
     #[test]
     fn a_file_in_the_form_chrome_writes_is_read_with_its_folders() {
-        let text = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n\
-            <!-- This is an automatically generated file.\n     It will be read and overwritten.\n     DO NOT EDIT! -->\n\
-            <META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n\
-            <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n\
-            \x20   <DT><H3 ADD_DATE=\"1700000000\" LAST_MODIFIED=\"1700000100\" PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks bar</H3>\n\
-            \x20   <DL><p>\n\
-            \x20       <DT><A HREF=\"https://www.example.com/\" ADD_DATE=\"1700000000\" ICON=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQ\">Example</A>\n\
-            \x20       <DT><H3 ADD_DATE=\"1700000001\" LAST_MODIFIED=\"1700000002\">News</H3>\n\
-            \x20       <DL><p>\n\
-            \x20           <DT><A HREF=\"https://news.example.org/\" ADD_DATE=\"1700000003\">News &amp; weather</A>\n\
-            \x20       </DL><p>\n\
-            \x20   </DL><p>\n\
-            \x20   <DT><H3 ADD_DATE=\"1700000000\" LAST_MODIFIED=\"1700000100\">Other bookmarks</H3>\n\
-            \x20   <DL><p>\n\
-            \x20   </DL><p>\n\
-            </DL><p>\n";
-        let parsed = parse(text).unwrap();
-        assert_eq!(parsed.links, 2);
-        assert_eq!(names(&parsed.items), ["Bookmarks bar", "Other bookmarks"]);
+        // As Chrome 156 writes it: CR LF line ends, the bookmarks bar as a folder, the items of
+        // "Other bookmarks" loose after it with no heading, an empty folder, and a raw & in an
+        // address.
+        let lines = [
+            "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+            "<!-- This is an automatically generated file.",
+            "     It will be read and overwritten.",
+            "     DO NOT EDIT! -->",
+            "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">",
+            "<TITLE>Bookmarks</TITLE>",
+            "<H1>Bookmarks</H1>",
+            "<DL><p>",
+            "    <DT><H3 ADD_DATE=\"1700000000\" LAST_MODIFIED=\"1700000100\" PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks bar</H3>",
+            "    <DL><p>",
+            "        <DT><A HREF=\"https://www.example.com/\" ADD_DATE=\"1700000000\" ICON=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQ\">Example</A>",
+            "        <DT><H3 ADD_DATE=\"1700000001\" LAST_MODIFIED=\"1700000002\">News</H3>",
+            "        <DL><p>",
+            "            <DT><A HREF=\"https://news.example.org/?a=1&b=2\" ADD_DATE=\"1700000003\">News &amp; weather</A>",
+            "        </DL><p>",
+            "    </DL><p>",
+            "    <DT><A HREF=\"https://other.example.net/\" ADD_DATE=\"1700000004\">Loose</A>",
+            "    <DT><H3 ADD_DATE=\"1700000005\" LAST_MODIFIED=\"1700000006\">Empty folder</H3>",
+            "    <DL><p>",
+            "    </DL><p>",
+            "</DL><p>",
+        ];
+        let text = lines.join("\r\n") + "\r\n";
+        let parsed = parse(&text).unwrap();
+        assert_eq!(parsed.links, 3);
+        assert_eq!(parsed.skipped, 0);
+        assert_eq!(
+            names(&parsed.items),
+            ["Bookmarks bar", "Loose", "Empty folder"]
+        );
         let Item::Folder(bar) = &parsed.items[0] else {
             panic!("a folder");
         };
         assert_eq!(names(&bar.items), ["Example", "News"]);
-        assert_eq!(parsed.items[1].links(), 0);
+        assert_eq!(parsed.items[2].links(), 0);
         let Item::Folder(news) = &bar.items[1] else {
             panic!("a folder");
         };
         assert_eq!(news.added, 1_700_000_001);
         assert_eq!(names(&news.items), ["News & weather"]);
+        let Item::Link(link) = &news.items[0] else {
+            panic!("a page");
+        };
+        assert_eq!(link.url, "https://news.example.org/?a=1&b=2");
+        let Item::Link(loose) = &parsed.items[1] else {
+            panic!("a page");
+        };
+        assert_eq!(loose.url, "https://other.example.net/");
     }
 
     #[test]
