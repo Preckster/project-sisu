@@ -52,6 +52,7 @@ use crate::bookmarks::describe::{Item as BookmarkItem, Kind as BookmarkKind};
 use crate::commands::Command;
 use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
 use crate::field::{self, Caret};
+use crate::find::Facts as FindFacts;
 use crate::focus::{Focus, QuestionStop};
 use crate::notice::{Row as LineRow, Screen};
 use crate::notification::Shown as NotificationCard;
@@ -62,8 +63,9 @@ use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
 use crate::strings::{
     self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
-    permission as strings_permission,
+    find as strings_find, permission as strings_permission,
 };
+use crate::zoom::Indicator as ZoomIndicator;
 
 /// The window itself: the root of the tree.
 pub const WINDOW: NodeId = NodeId(1);
@@ -79,6 +81,17 @@ pub const ADDRESS: NodeId = NodeId(13);
 pub const SITE_BUTTON: NodeId = NodeId(14);
 /// The button at the end of the row of tabs, which opens a tab: a child of the list of tabs.
 pub const NEW_TAB: NodeId = NodeId(15);
+/// The find bar (`docs/design/ux/find-and-zoom.md`, rule FP3): a group between the toolbar and the
+/// page that holds its field, the count and three buttons; and the zoom indicator, a button
+/// inside the address field (rule PZ5).
+pub const FIND_BAR: NodeId = NodeId(20);
+pub const FIND_FIELD: NodeId = NodeId(21);
+const FIND_COUNT: NodeId = NodeId(22);
+const FIND_COUNT_TEXT: NodeId = NodeId(23);
+pub const FIND_PREVIOUS: NodeId = NodeId(24);
+pub const FIND_NEXT: NodeId = NodeId(25);
+pub const FIND_CLOSE: NodeId = NodeId(26);
+pub const ZOOM: NodeId = NodeId(27);
 /// The area of the window where the page is: a group named "Page". The page's own tree hangs
 /// below it, at [`PAGE_GRAFT`], when there is one.
 pub const PAGE: NodeId = NodeId(30);
@@ -201,6 +214,7 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Site => SITE_BUTTON,
         Focus::Address => ADDRESS,
         Focus::Star => STAR,
+        Focus::Find => FIND_FIELD,
         Focus::Page | Focus::Stop(_) => PAGE,
         Focus::Line(index) => line_button_node(index),
         Focus::Heading => PANEL_HEADING,
@@ -343,6 +357,9 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     if node == STAR {
         return Some(Focus::Star);
     }
+    if node == FIND_FIELD {
+        return Some(Focus::Find);
+    }
     if node == PAGE {
         return Some(Focus::Page);
     }
@@ -403,6 +420,10 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::Forward => Some(FORWARD),
         Command::Reload => Some(RELOAD),
         Command::NewTab => Some(NEW_TAB),
+        Command::FindPrevious => Some(FIND_PREVIOUS),
+        Command::FindNext => Some(FIND_NEXT),
+        Command::FindClose => Some(FIND_CLOSE),
+        Command::ZoomReset => Some(ZOOM),
         Command::GoToAddress |
         Command::FocusAddress |
         Command::Cancel |
@@ -423,7 +444,10 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::MoveTabRight |
         Command::GoToTab(_) |
         Command::OpenDownloads |
-        Command::GoToLastTab => None,
+        Command::GoToLastTab |
+        Command::Find |
+        Command::ZoomIn |
+        Command::ZoomOut => None,
     }
 }
 
@@ -431,7 +455,13 @@ pub fn button_node(command: Command) -> Option<NodeId> {
 pub fn command_of(node: NodeId) -> Option<Command> {
     BUTTONS
         .into_iter()
-        .chain([Command::NewTab])
+        .chain([
+            Command::NewTab,
+            Command::FindPrevious,
+            Command::FindNext,
+            Command::FindClose,
+            Command::ZoomReset,
+        ])
         .find(|command| button_node(*command) == Some(node))
 }
 
@@ -458,6 +488,11 @@ pub enum Part {
     Settings(usize),
     /// The star in the address field.
     Star,
+    /// The find bar, its field, and one of its buttons; the zoom indicator in the address field.
+    Find,
+    FindField,
+    FindButton(Command),
+    Zoom,
     /// The item with this number of the bookmarks page's list, as for the settings page.
     Bookmarks(usize),
     /// The list of suggestions under the address field, and its row with this number.
@@ -607,6 +642,10 @@ pub struct SuggestionList {
 pub struct State {
     /// The star in the address field.
     pub star: Star,
+    /// The find bar, while it is open (`docs/design/ux/find-and-zoom.md`, rule FP3).
+    pub find: Option<FindFacts>,
+    /// The zoom indicator in the address field, while the page is not at the default (rule PZ5).
+    pub zoom: Option<ZoomIndicator>,
     /// The suggestions under the address field, while they are open.
     pub suggestions: Option<SuggestionList>,
     /// The bookmarks page, while a tab shows it.
@@ -695,7 +734,18 @@ impl State {
             Command::MoveTabRight |
             Command::GoToTab(_) |
             Command::OpenDownloads |
-            Command::GoToLastTab => false,
+            Command::GoToLastTab |
+            Command::Find |
+            Command::ZoomIn |
+            Command::ZoomOut => false,
+            // The buttons of the find bar are there while it is open: the two that step have
+            // something to step through when there is text in the field.
+            Command::FindNext | Command::FindPrevious => self
+                .find
+                .as_ref()
+                .is_some_and(|find| !find.query.is_empty()),
+            Command::FindClose => self.find.is_some(),
+            Command::ZoomReset => self.zoom.is_some(),
         }
     }
 }
@@ -739,6 +789,10 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     // neighbour, where the engine's page is hidden (rule NA2 of the broken-site specification).
     if state.line.is_some() {
         window_children.push(LINE);
+    }
+    // The find bar is the next row, between the line and the page (rule FP2).
+    if state.find.is_some() {
+        window_children.push(FIND_BAR);
     }
     window_children.push(PAGE);
     if state.ours.is_some() {
@@ -826,11 +880,25 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .filter_map(button_node)
         .chain([SITE_BUTTON])
         .chain(state.blocked.is_some().then_some(BLOCKED))
-        .chain([ADDRESS, STAR])
+        .chain([ADDRESS])
+        .chain(state.zoom.map(|_| ZOOM))
+        .chain([STAR])
         .chain(state.downloads.is_some().then_some(DOWNLOADS_BUTTON))
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
+
+    // The zoom indicator (rule PZ5): a button that is there while the page is not at the
+    // default, named for the zoom and saying what pressing it does.
+    if let Some(indicator) = state.zoom {
+        let mut zoom = Node::new(Role::Button);
+        zoom.set_label(indicator.name());
+        zoom.set_description(indicator.description());
+        zoom.add_action(Action::Click);
+        zoom.add_action(Action::Focus);
+        set_bounds(&mut zoom, layout, Part::Zoom);
+        nodes.push((ZOOM, zoom));
+    }
 
     // The star (rule BK1): a button named for what it does now. A page that is not kept by
     // the browser has a disabled star, which says why.
@@ -980,6 +1048,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     notification_nodes(state, layout, &mut nodes);
     downloads_nodes(state, layout, &mut nodes);
     notice_nodes(state, layout, &mut nodes);
+    find_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);
 
     TreeUpdate {
@@ -1923,6 +1992,64 @@ fn set_bounds(node: &mut Node, layout: &Layout, part: Part) {
     }
 }
 
+/// The find bar (rule FP3 of `docs/design/ux/find-and-zoom.md`): a group named "Find in page"
+/// that holds the field, the count (a polite status, so that a screen reader says "2 of 3" when
+/// it changes, with the text a child as for the line) and the buttons "Previous match", "Next
+/// match" and "Close find bar".
+fn find_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let Some(find) = &state.find else {
+        return;
+    };
+    let mut bar = Node::new(Role::Group);
+    bar.set_label(strings_find::BAR);
+    set_bounds(&mut bar, layout, Part::Find);
+    bar.set_children(vec![
+        FIND_FIELD,
+        FIND_COUNT,
+        FIND_PREVIOUS,
+        FIND_NEXT,
+        FIND_CLOSE,
+    ]);
+    nodes.push((FIND_BAR, bar));
+
+    let mut field = Node::new(Role::TextInput);
+    field.set_label(strings_find::FIELD);
+    field.set_value(find.query.clone());
+    field.set_placeholder(strings_find::PLACEHOLDER);
+    field.add_action(Action::Focus);
+    set_bounds(&mut field, layout, Part::FindField);
+    nodes.push((FIND_FIELD, field));
+
+    let mut count = Node::new(Role::Status);
+    count.set_label(strings_find::COUNT);
+    count.set_live(Live::Polite);
+    set_bounds(&mut count, layout, Part::Find);
+    if !find.count.is_empty() {
+        count.set_children(vec![FIND_COUNT_TEXT]);
+        let mut text = Node::new(Role::Label);
+        text.set_value(find.count.clone());
+        set_bounds(&mut text, layout, Part::Find);
+        nodes.push((FIND_COUNT_TEXT, text));
+    }
+    nodes.push((FIND_COUNT, count));
+
+    for command in [Command::FindPrevious, Command::FindNext, Command::FindClose] {
+        let Some(id) = button_node(command) else {
+            continue;
+        };
+        let mut button = Node::new(Role::Button);
+        button.set_label(command.label());
+        set_bounds(&mut button, layout, Part::FindButton(command));
+        if state.enabled(command) {
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+        } else {
+            button.set_disabled();
+        }
+        nodes.push((id, button));
+    }
+}
+
 /// The text of a field as AccessKit wants it: runs of text, each with the length of every
 /// character and with where its words start. There is always at least one run, an empty one for
 /// an empty field.
@@ -2100,6 +2227,8 @@ mod tests {
             downloads: None,
             downloads_page: None,
             star: Star::default(),
+            find: None,
+            zoom: None,
             suggestions: None,
             bookmarks: None,
         }
@@ -2251,13 +2380,24 @@ mod tests {
                 Command::GoToTab(7),
                 Command::GoToTab(8),
                 Command::GoToLastTab,
+                Command::Find,
+                Command::ZoomIn,
+                Command::ZoomOut,
                 Command::OpenDownloads
             ]
         );
         for command in Command::ALL {
             assert_eq!(
                 button_node(command).is_some(),
-                BUTTONS.contains(&command) || command == Command::NewTab,
+                BUTTONS.contains(&command) ||
+                    [
+                        Command::NewTab,
+                        Command::FindPrevious,
+                        Command::FindNext,
+                        Command::FindClose,
+                        Command::ZoomReset
+                    ]
+                    .contains(&command),
                 "{command:?}"
             );
         }
@@ -2269,8 +2409,89 @@ mod tests {
             let node = button_node(command).expect("a button");
             assert_eq!(command_of(node), Some(command));
         }
+        for command in [
+            Command::FindPrevious,
+            Command::FindNext,
+            Command::FindClose,
+            Command::ZoomReset,
+        ] {
+            let node = button_node(command).expect("a button");
+            assert_eq!(command_of(node), Some(command));
+            assert_eq!(focus_of(node, 1), Some(Focus::Button(command)));
+        }
+        assert_eq!(focus_of(FIND_FIELD, 1), Some(Focus::Find));
+        assert_eq!(node_of(Focus::Find), FIND_FIELD);
         assert_eq!(command_of(ADDRESS), None);
         assert_eq!(command_of(PAGE), None);
+    }
+
+    /// A page of the web with the find bar open and the page zoomed to 150%
+    /// (`docs/design/ux/find-and-zoom.md`, rules FP3 and PZ5).
+    fn find_state() -> State {
+        State {
+            title: "Find page - Preck".to_owned(),
+            tabs: vec!["Find page".to_owned()],
+            address: "http://127.0.0.1:8733/find.html".to_owned(),
+            focus: Focus::Find,
+            find: Some(FindFacts {
+                query: "needle".to_owned(),
+                count: "2 of 3".to_owned(),
+            }),
+            zoom: Some(ZoomIndicator {
+                percent: 150,
+                default_percent: 100,
+            }),
+            ..plain_state()
+        }
+    }
+
+    #[test]
+    fn the_find_bar_and_the_zoom_indicator_are_in_the_tree() {
+        let update = build(&find_state(), &Layout::default());
+        let text = uia_lines(&update);
+        let expected = include_str!("../uia-expected-find-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the find bar differs from preck/shell/uia-expected-find-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+        // The zoom button says what it does, the field has the keyboard, and the count is a
+        // polite status.
+        let found = build(&find_state(), &Layout::default());
+        let zoom = node_named(&found, Role::Button, "Zoom 150%");
+        assert_eq!(zoom.description(), Some("Press to go back to 100%"));
+        assert_eq!(keyboard_node(&find_state()), FIND_FIELD);
+        let count = node_named(&found, Role::Status, strings_find::COUNT);
+        assert_eq!(count.live(), Some(Live::Polite));
+        // With no text typed there is nothing to count and the steps cannot be pressed.
+        let mut empty = find_state();
+        empty.find = Some(FindFacts::default());
+        let tree = build(&empty, &Layout::default());
+        assert!(node_named(&tree, Role::Button, strings_find::NEXT).is_disabled());
+        assert!(!node_named(&tree, Role::Button, strings_find::CLOSE).is_disabled());
+        assert_eq!(
+            Focus::order(&empty)
+                .into_iter()
+                .filter(|focus| matches!(focus, Focus::Find | Focus::Button(_)))
+                .collect::<Vec<_>>(),
+            [
+                Focus::Button(Command::NewTab),
+                Focus::Button(Command::ZoomReset),
+                Focus::Find,
+                Focus::Button(Command::FindClose),
+            ]
+        );
+        // Closed again, neither is in the tree.
+        let none = build(&plain_state(), &Layout::default());
+        assert!(
+            none.nodes
+                .iter()
+                .all(|(id, _)| *id != FIND_BAR && *id != ZOOM)
+        );
     }
 
     #[test]
@@ -3215,6 +3436,8 @@ mod tests {
             downloads: None,
             downloads_page: None,
             star: Star::default(),
+            find: None,
+            zoom: None,
             suggestions: None,
             bookmarks: None,
         }
