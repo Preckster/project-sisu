@@ -52,6 +52,11 @@ Options:
   --downloads-folder DIR
                        Put downloaded files in the folder DIR instead of the system's folder
                        for downloads.
+  --check-location     Run the page test of the location: the engine, with no window, is given
+                       a place, and pages of a small server on the loopback address that ask
+                       for the position are told the place and nothing else. Prints one line
+                       per step. Exit code 0 only if every step did what it should. Runs
+                       alone.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
@@ -127,6 +132,8 @@ pub struct Options {
     pub downloads_folder: Option<PathBuf>,
     /// Run the page test of downloads in the window (`check_downloads.rs`).
     pub check_downloads: bool,
+    /// Run the page test of the location on the engine, with no window (`check_location.rs`).
+    pub check_location: bool,
 }
 
 impl Default for Options {
@@ -149,6 +156,7 @@ impl Default for Options {
             write_licences: None,
             downloads_folder: None,
             check_downloads: false,
+            check_location: false,
         }
     }
 }
@@ -174,6 +182,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
             "--check-downloads" => options.check_downloads = true,
+            "--check-location" => options.check_location = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -290,6 +299,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err(
                 "--check-downloads keeps its list in a profile and its files in a folder: give \
                  --profile DIR and --downloads-folder DIR"
+                    .to_string(),
+            );
+        }
+    }
+    if options.check_location {
+        let alone = Options {
+            check_location: true,
+            ..Options::default()
+        };
+        if options != alone {
+            return Err(
+                "--check-location starts the engine with no window and runs alone: leave every \
+                 other option and the address out"
                     .to_string(),
             );
         }
@@ -426,6 +448,18 @@ mod tests {
         }
         assert!(parse_all(&["--check-tabs", "--profile", "folder", "a.org"]).is_err());
         assert!(parse_all(&["--check-tabs", "--check-tabs-again", "--profile", "folder"]).is_err());
+    }
+
+    #[test]
+    fn the_page_test_of_the_location_runs_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--check-location"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.check_location);
+        assert!(!Options::default().check_location);
+        for other in ["--check", "--welcome", "--stats", "a.org"] {
+            assert!(parse_all(&["--check-location", other]).is_err(), "{other}");
+        }
     }
 
     #[test]

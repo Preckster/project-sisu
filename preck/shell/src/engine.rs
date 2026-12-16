@@ -48,6 +48,7 @@ use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
 mod find;
+mod location;
 mod zoom;
 
 /// A mouse button on the page.
@@ -142,6 +143,9 @@ struct Shared {
     /// The files that the page's navigations led to and that the window has not taken yet, in
     /// order (`Engine::take_downloads`).
     downloads: RefCell<Vec<Download>>,
+    /// The watches of the page's document for its position, and whether the window shows
+    /// something in front of the page (`engine/location.rs`).
+    location: location::Tab,
 }
 
 /// The field of the page that has the keyboard, as the engine says where it is, in physical
@@ -682,6 +686,9 @@ pub struct Engine {
     scale: Cell<f32>,
     zoom: Cell<f32>,
     keyboard: Cell<bool>,
+    /// The place that pages that are allowed to know the location are told, for every page
+    /// (`engine/location.rs`).
+    place: location::SharedPlace,
 }
 
 impl Engine {
@@ -746,6 +753,7 @@ impl Engine {
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
+            place: Rc::default(),
         };
         let first = engine.make_view(url);
         // The first page is the one that is shown.
@@ -763,6 +771,12 @@ impl Engine {
             .hidpi_scale_factor(Scale::new(self.scale.get()))
             .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
             .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
+            // Positions come from the window's own place and from nowhere else (issue #372,
+            // LO3): the engine's own source is never reached.
+            .geolocation_delegate(Rc::new(location::LocationGate::new(
+                shared.clone(),
+                self.place.clone(),
+            )))
             .build();
         if (self.zoom.get() - 1.0).abs() > f32::EPSILON {
             webview.set_page_zoom(self.zoom.get());
@@ -836,6 +850,8 @@ impl Engine {
         view.webview.set_focused(self.keyboard.get());
         view.shared.frame_ready.set(true);
         view.shared.changed();
+        // A page that watches and was told nothing while it was behind is told now (LP3).
+        self.follow_location();
     }
 
     /// Moves the page with this number to another place in the list. The one that is shown stays
@@ -980,6 +996,7 @@ impl Engine {
     pub fn spin(&self) {
         self.servo.spin_event_loop();
         self.run_find_steps();
+        self.follow_location();
     }
 
     /// What the engine knows about the page now.
