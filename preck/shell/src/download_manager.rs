@@ -77,7 +77,14 @@ impl Manager {
     /// for "Save" if the person asked to be asked (rule DL3). Answers the number of its row.
     pub fn accept(&mut self, offered: Offered) -> u64 {
         let head = offered.head.clone();
-        let id = self.add_row(&head, if self.ask { State::Waiting } else { State::Running });
+        let id = self.add_row(
+            &head,
+            if self.ask {
+                State::Waiting
+            } else {
+                State::Running
+            },
+        );
         if self.ask {
             // Nothing is fetched while it waits (rule DL3): the transfer is stopped by dropping
             // the file, and asked for again after "Save".
@@ -113,7 +120,10 @@ impl Manager {
     }
 
     fn job_for(&self, id: u64, start_at: u64, expect_answer: bool, partial: bool) -> Job {
-        let entry = self.list.get(id).expect("the row of a download that starts");
+        let entry = self
+            .list
+            .get(id)
+            .expect("the row of a download that starts");
         Job {
             part: entry.part_path(),
             path: entry.path(),
@@ -223,12 +233,20 @@ impl Manager {
             return;
         };
         let range = (from > 0).then_some(from);
-        let ask_url = if entry.ask_url.is_empty() { &entry.url } else { &entry.ask_url };
+        let ask_url = if entry.ask_url.is_empty() {
+            &entry.url
+        } else {
+            &entry.ask_url
+        };
         match engine.fetch_download(
             ask_url,
             entry.referrer.as_deref(),
             range,
-            if from > 0 { entry.validator.as_deref() } else { None },
+            if from > 0 {
+                entry.validator.as_deref()
+            } else {
+                None
+            },
         ) {
             Ok(source) => {
                 if let Some(row) = self.list.get_mut(id) {

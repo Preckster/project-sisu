@@ -222,7 +222,11 @@ impl Focus {
                 .as_ref()
                 .is_some_and(|bar| bar.panel.is_some())
         {
-            return if by > 0 { order[0] } else { order[order.len() - 1] };
+            return if by > 0 {
+                order[0]
+            } else {
+                order[order.len() - 1]
+            };
         }
         if state.panel.is_some() {
             // The heading is where the keyboard starts, and is not in the round: Tab goes to the

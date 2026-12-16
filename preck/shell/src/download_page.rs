@@ -177,7 +177,11 @@ fn row_of(entry: &crate::download::Entry) -> RowView {
             words::fill(words::FROM, &[("host", &entry.host)])
         },
         state: entry.state_words(),
-        fraction: if entry.is_running() { entry.fraction() } else { None },
+        fraction: if entry.is_running() {
+            entry.fraction()
+        } else {
+            None
+        },
         buttons: entry.actions(),
     }
 }
@@ -230,7 +234,12 @@ mod tests {
             panel.action_of(Stop::Row { row: 1, button: 0 }),
             Some((6, Action::Open))
         );
-        assert!(Screen::page(&list).stops().iter().all(|stop| *stop != Stop::ShowAll));
+        assert!(
+            Screen::page(&list)
+                .stops()
+                .iter()
+                .all(|stop| *stop != Stop::ShowAll)
+        );
     }
 
     #[test]
@@ -249,6 +258,9 @@ mod tests {
         let page = Screen::page(&list);
         assert_eq!(page.rows[0].fraction, Some(0.1));
         assert_eq!(page.rows[0].from, "From example.org");
-        assert_eq!(page.rows[0].description(), "10 B of 100 B. From example.org");
+        assert_eq!(
+            page.rows[0].description(),
+            "10 B of 100 B. From example.org"
+        );
     }
 }

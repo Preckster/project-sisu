@@ -30,12 +30,11 @@ use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
-    EventLoopWaker, ImeEvent, InputEvent,
-    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, PermissionFeature,
-    PermissionRequest, PrefValue, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WheelDelta, WheelEvent, WheelMode,
+    EventLoopWaker, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus,
+    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
+    Notification, PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
+    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -917,15 +916,12 @@ impl Engine {
     ) -> Result<Source, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
-        let events = self
-            .servo
-            .network_manager()
-            .fetch_download(DownloadFetch {
-                url,
-                referrer,
-                from_byte,
-                validator: validator.map(str::to_owned),
-            })?;
+        let events = self.servo.network_manager().fetch_download(DownloadFetch {
+            url,
+            referrer,
+            from_byte,
+            validator: validator.map(str::to_owned),
+        })?;
         Ok(Box::new(source_of(events)))
     }
 

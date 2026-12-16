@@ -169,6 +169,15 @@ impl App {
             .ok_or("the page test of downloads needs a folder for the files")?;
         std::fs::create_dir_all(&folder)
             .map_err(|error| format!("the folder of the files could not be made: {error}"))?;
+        // A run starts from nothing: what an earlier run left of its file, and of its list, is
+        // taken away, so that the file has its own name.
+        for name in [
+            check_downloads::FILE_NAME.to_string(),
+            format!("{}.part", check_downloads::FILE_NAME),
+        ] {
+            let _ = std::fs::remove_file(folder.join(name));
+        }
+        self.downloads.clear();
         let server = check_downloads::serve()
             .map_err(|error| format!("the server of the test could not start: {error}"))?;
         self.script = Some(Script::downloads(

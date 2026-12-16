@@ -103,7 +103,9 @@ pub static THINGS: [Thing; 41] = [
         free: false,
         leaves: "Nothing",
         sent: false,
-        words: &["ask", "prompt", "save", "where", "choose", "folder", "download"],
+        words: &[
+            "ask", "prompt", "save", "where", "choose", "folder", "download",
+        ],
         back: Back::Usual,
         hidden: false,
         check: false,

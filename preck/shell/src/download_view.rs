@@ -79,7 +79,9 @@ pub fn button_words(bar: &Bar) -> String {
 /// A line that fills from the left as far as `fraction`, over a track of the same length. It is
 /// there, empty, when there is nothing to show, so that nothing moves when it fills.
 fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
-    let filled = fraction.map_or(0, |fraction| (fraction * 100.0).round().clamp(0.0, 100.0) as u16);
+    let filled = fraction.map_or(0, |fraction| {
+        (fraction * 100.0).round().clamp(0.0, 100.0) as u16
+    });
     row![
         container(Space::new())
             .width(Length::FillPortion(filled))
@@ -178,7 +180,9 @@ fn list<'a, M: Clone + 'a>(
         if let Some(fraction) = view.fraction {
             entry = entry.push(line(paint, Some(fraction)));
         }
-        entry = entry.push(row_buttons(paint, screen, row_at, first, focus, press, id_of));
+        entry = entry.push(row_buttons(
+            paint, screen, row_at, first, focus, press, id_of,
+        ));
         first += view.buttons.len();
         body = body.push(entry);
     }

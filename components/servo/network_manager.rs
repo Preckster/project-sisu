@@ -134,6 +134,7 @@ impl NetworkManager {
     pub fn fetch_download(&self, fetch: DownloadFetch) -> Result<Receiver<DownloadEvent>, String> {
         let url = ServoUrl::from_url(fetch.url);
         let requested = url.to_string();
+        let origin = url.origin();
         let claim = UrlWithBlobClaim::for_url(url)
             .map_err(|_| "a blob address cannot be fetched again".to_string())?;
         let referrer_text = fetch.referrer.as_ref().map(Url::to_string);
@@ -154,7 +155,10 @@ impl NetworkManager {
                 headers.insert(IF_RANGE, value);
             }
         }
+        // The request is the person's own and belongs to no page: its origin is the file's own, so
+        // that nothing about it is cross-origin and the engine has no client to ask for one.
         let builder = RequestBuilder::new(None, claim, referrer)
+            .origin(origin)
             .headers(headers)
             .credentials_mode(CredentialsMode::Include)
             .service_workers_mode(ServiceWorkersMode::None);

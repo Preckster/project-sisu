@@ -341,7 +341,6 @@ pub fn found(facts: &Facts) -> String {
     )
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,8 +363,14 @@ mod tests {
     #[test]
     fn the_plan_ends_where_it_began_and_every_step_says_what_it_found() {
         let steps = plan(&server());
-        assert_eq!(steps.first().map(|step| step.expect), Some(Expect::PageNoButton));
-        assert_eq!(steps.last().map(|step| step.expect), Some(Expect::BackOnPage));
+        assert_eq!(
+            steps.first().map(|step| step.expect),
+            Some(Expect::PageNoButton)
+        );
+        assert_eq!(
+            steps.last().map(|step| step.expect),
+            Some(Expect::BackOnPage)
+        );
         assert!(steps.iter().all(|step| !step.said.is_empty()));
     }
 
@@ -399,16 +404,25 @@ mod tests {
             rows: vec![row(true, FILE_SIZE as u64)],
             ..Facts::default()
         };
-        assert!(!holds(finished, &facts, folder.path()), "nothing is in the folder yet");
+        assert!(
+            !holds(finished, &facts, folder.path()),
+            "nothing is in the folder yet"
+        );
         let mut bytes = file_bytes();
         std::fs::write(folder.path().join(FILE_NAME), &bytes).expect("written");
         assert!(holds(finished, &facts, folder.path()));
         bytes[100] ^= 1;
         std::fs::write(folder.path().join(FILE_NAME), &bytes).expect("written");
-        assert!(!holds(finished, &facts, folder.path()), "one wrong byte is a wrong file");
+        assert!(
+            !holds(finished, &facts, folder.path()),
+            "one wrong byte is a wrong file"
+        );
         std::fs::write(folder.path().join(FILE_NAME), file_bytes()).expect("written");
         std::fs::write(folder.path().join(format!("{FILE_NAME}.part")), b"x").expect("written");
-        assert!(!holds(finished, &facts, folder.path()), "a part file left beside it");
+        assert!(
+            !holds(finished, &facts, folder.path()),
+            "a part file left beside it"
+        );
     }
 
     #[test]
@@ -419,8 +433,11 @@ mod tests {
             let rest = address.trim_start_matches("http://");
             let (host, path) = rest.split_once('/').expect("a path");
             let mut stream = TcpStream::connect(host).expect("connected");
-            write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
-                .expect("sent");
+            write!(
+                stream,
+                "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            )
+            .expect("sent");
             let mut answer = Vec::new();
             stream.read_to_end(&mut answer).expect("read");
             answer

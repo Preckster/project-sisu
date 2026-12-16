@@ -49,9 +49,7 @@ use accesskit::{
 };
 
 use crate::commands::Command;
-use crate::download_page::{
-    Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop,
-};
+use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
 use crate::field::{self, Caret};
 use crate::focus::{Focus, QuestionStop};
 use crate::notice::{Row as LineRow, Screen};
@@ -3214,8 +3212,14 @@ mod tests {
                 focus_of(download_panel_stop_node(index), 1),
                 Some(Focus::Download(index))
             );
-            assert_eq!(node_of(Focus::Download(index)), download_panel_stop_node(index));
-            assert_eq!(download_panel_stop_of(download_panel_stop_node(index)), Some(index));
+            assert_eq!(
+                node_of(Focus::Download(index)),
+                download_panel_stop_node(index)
+            );
+            assert_eq!(
+                download_panel_stop_of(download_panel_stop_node(index)),
+                Some(index)
+            );
         }
         assert_eq!(download_panel_stop_of(ours_button_node(0)), None);
     }

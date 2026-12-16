@@ -120,7 +120,9 @@ impl Entry {
     pub fn actions(&self) -> Vec<Action> {
         match &self.state {
             State::Waiting => vec![Action::Save, Action::Cancel],
-            State::Running if self.repeatable && self.accepts_ranges && self.validator.is_some() => {
+            State::Running
+                if self.repeatable && self.accepts_ranges && self.validator.is_some() =>
+            {
                 vec![Action::Pause, Action::Cancel]
             },
             State::Running => vec![Action::Cancel],
@@ -164,9 +166,10 @@ impl Entry {
                 &[("received", &received), ("total", &total)],
             ),
             (State::Paused, None) => words::fill(words::STATE_PAUSED, &[("received", &received)]),
-            (State::Finished, _) => {
-                words::fill(words::STATE_FINISHED, &[("total", &human_size(self.received))])
-            },
+            (State::Finished, _) => words::fill(
+                words::STATE_FINISHED,
+                &[("total", &human_size(self.received))],
+            ),
             (State::Cancelled, _) => words::STATE_CANCELLED.to_string(),
             (State::Failed(why), _) => words::fill(words::STATE_FAILED, &[("why", why)]),
         }
@@ -383,7 +386,10 @@ pub fn clean_name(raw: &str) -> String {
             }
         })
         .collect();
-    name = name.trim_start_matches(' ').trim_end_matches([' ', '.']).to_string();
+    name = name
+        .trim_start_matches(' ')
+        .trim_end_matches([' ', '.'])
+        .to_string();
     if name.starts_with('.') {
         // A leading dot would make a hidden file; "." and ".." are taken out above.
         name.insert(0, '_');
@@ -395,7 +401,9 @@ pub fn clean_name(raw: &str) -> String {
     if name.len() > NAME_MAX {
         // Keep the extension (at most 20 bytes of it) and cut the rest on a character edge.
         let (stem, extension) = match name.rfind('.') {
-            Some(dot) if name.len() - dot <= 20 => (name[..dot].to_string(), name[dot..].to_string()),
+            Some(dot) if name.len() - dot <= 20 => {
+                (name[..dot].to_string(), name[dot..].to_string())
+            },
             _ => (name.clone(), String::new()),
         };
         let mut keep = NAME_MAX - extension.len();
@@ -481,7 +489,11 @@ pub fn default_folder_from(
     if let Some(folder) = xdg_download.filter(|folder| folder.is_absolute()) {
         return folder;
     }
-    let base = if cfg!(windows) { profile.or(home) } else { home.or(profile) };
+    let base = if cfg!(windows) {
+        profile.or(home)
+    } else {
+        home.or(profile)
+    };
     let Some(base) = base else {
         return std::env::temp_dir();
     };
@@ -582,10 +594,15 @@ mod tests {
             disposition_name("attachment; filename=\"a b.zip\"").as_deref(),
             Some("a b.zip")
         );
-        assert_eq!(disposition_name("attachment; filename=a.zip").as_deref(), Some("a.zip"));
         assert_eq!(
-            disposition_name("attachment; filename=\"plain.txt\"; filename*=UTF-8''na%C3%AFve%20caf%C3%A9.txt")
-                .as_deref(),
+            disposition_name("attachment; filename=a.zip").as_deref(),
+            Some("a.zip")
+        );
+        assert_eq!(
+            disposition_name(
+                "attachment; filename=\"plain.txt\"; filename*=UTF-8''na%C3%AFve%20caf%C3%A9.txt"
+            )
+            .as_deref(),
             Some("naïve café.txt")
         );
         assert_eq!(
@@ -623,11 +640,17 @@ mod tests {
     #[test]
     fn the_name_comes_from_the_server_then_the_address_then_download() {
         assert_eq!(
-            file_name(Some("attachment; filename=\"report.pdf\""), "https://e.org/x/y.bin"),
+            file_name(
+                Some("attachment; filename=\"report.pdf\""),
+                "https://e.org/x/y.bin"
+            ),
             "report.pdf"
         );
         assert_eq!(file_name(None, "https://e.org/x/y%20z.bin?q=1"), "y z.bin");
-        assert_eq!(file_name(Some("attachment"), "https://e.org/x/y.bin"), "y.bin");
+        assert_eq!(
+            file_name(Some("attachment"), "https://e.org/x/y.bin"),
+            "y.bin"
+        );
         assert_eq!(file_name(None, "https://e.org/"), "download");
         assert_eq!(file_name(None, "https://e.org"), "download");
     }
@@ -641,9 +664,15 @@ mod tests {
         let second = unique_path(folder.path(), "a.zip");
         assert_eq!(second, folder.path().join("a (1).zip"));
         std::fs::write(part_path(&second), b"x").expect("a part file");
-        assert_eq!(unique_path(folder.path(), "a.zip"), folder.path().join("a (2).zip"));
+        assert_eq!(
+            unique_path(folder.path(), "a.zip"),
+            folder.path().join("a (2).zip")
+        );
         std::fs::write(folder.path().join("noext"), b"x").expect("a file");
-        assert_eq!(unique_path(folder.path(), "noext"), folder.path().join("noext (1)"));
+        assert_eq!(
+            unique_path(folder.path(), "noext"),
+            folder.path().join("noext (1)")
+        );
     }
 
     #[test]
@@ -652,7 +681,10 @@ mod tests {
             shown_address("https://user:pw@example.org:8443/a/b.zip?token=1#frag"),
             "https://example.org:8443/a/b.zip"
         );
-        assert_eq!(host_of("https://user:pw@example.org:8443/a"), "example.org:8443");
+        assert_eq!(
+            host_of("https://user:pw@example.org:8443/a"),
+            "example.org:8443"
+        );
         assert_eq!(shown_address("not an address"), "");
     }
 
@@ -676,7 +708,10 @@ mod tests {
         assert!(mark_from_internet(&file, "https://example.org/a.zip?q=1").expect("the stream"));
         let mark = read_mark(&file).expect("the stream is there");
         assert!(mark.contains("ZoneId=3"), "{mark}");
-        assert!(mark.contains("HostUrl=https://example.org/a.zip\r\n"), "{mark}");
+        assert!(
+            mark.contains("HostUrl=https://example.org/a.zip\r\n"),
+            "{mark}"
+        );
         // The mark goes with the file when it takes its name.
         let named = folder.path().join("a.zip");
         std::fs::rename(&file, &named).expect("the new name");
@@ -689,9 +724,15 @@ mod tests {
         assert_eq!(entry(State::Waiting).actions(), vec![Save, Cancel]);
         assert_eq!(entry(State::Running).actions(), vec![Pause, Cancel]);
         assert_eq!(entry(State::Paused).actions(), vec![Resume, Cancel]);
-        assert_eq!(entry(State::Finished).actions(), vec![Open, ShowInFolder, Remove]);
+        assert_eq!(
+            entry(State::Finished).actions(),
+            vec![Open, ShowInFolder, Remove]
+        );
         assert_eq!(entry(State::Cancelled).actions(), vec![Retry, Remove]);
-        assert_eq!(entry(State::Failed("x".into())).actions(), vec![Resume, Retry, Remove]);
+        assert_eq!(
+            entry(State::Failed("x".into())).actions(),
+            vec![Resume, Retry, Remove]
+        );
         let mut no_ranges = entry(State::Running);
         no_ranges.accepts_ranges = false;
         assert_eq!(no_ranges.actions(), vec![Cancel]);
@@ -707,7 +748,10 @@ mod tests {
     #[test]
     fn a_row_says_its_state_in_words() {
         assert_eq!(entry(State::Running).state_words(), "12.0 MB of 40.0 MB");
-        assert_eq!(entry(State::Paused).state_words(), "Paused, 12.0 MB of 40.0 MB");
+        assert_eq!(
+            entry(State::Paused).state_words(),
+            "Paused, 12.0 MB of 40.0 MB"
+        );
         let mut unknown = entry(State::Running);
         unknown.total = None;
         assert_eq!(unknown.state_words(), "12.0 MB");

@@ -180,7 +180,10 @@ impl List {
 
     /// How many are going now.
     pub fn running(&self) -> usize {
-        self.entries.iter().filter(|entry| entry.is_running()).count()
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_running())
+            .count()
     }
 
     /// Whether the last one to end did not finish (the dot on the button, rule DL5).
@@ -210,7 +213,11 @@ impl List {
     /// How far the running ones are, together: the fraction that fills the button, if every one
     /// of them knows its total.
     pub fn fraction(&self) -> Option<f32> {
-        let running: Vec<&Entry> = self.entries.iter().filter(|entry| entry.is_running()).collect();
+        let running: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.is_running())
+            .collect();
         if running.is_empty() || running.iter().any(|entry| entry.total.is_none()) {
             return None;
         }
@@ -294,11 +301,21 @@ mod tests {
 
         let again = List::open(folder.path());
         assert!(!again.button_shown());
-        assert_eq!(again.len(), 2, "a download that waited for an answer is gone");
+        assert_eq!(
+            again.len(),
+            2,
+            "a download that waited for an answer is gone"
+        );
         assert!(again.get(waiting).is_none());
-        assert_eq!(again.get(finished).map(|row| row.state.clone()), Some(State::Finished));
+        assert_eq!(
+            again.get(finished).map(|row| row.state.clone()),
+            Some(State::Finished)
+        );
         // Resumable, so it is paused; with no validator it is failed.
-        assert_eq!(again.get(running).map(|row| row.state.clone()), Some(State::Paused));
+        assert_eq!(
+            again.get(running).map(|row| row.state.clone()),
+            Some(State::Paused)
+        );
         assert_eq!(again.get(running).map(|row| row.received), Some(50));
 
         let mut other = List::open(folder.path());

@@ -28,7 +28,9 @@ use crate::strings::downloads as words;
 pub enum Incoming {
     /// The first thing that a file we asked for says: the status of the answer. A file that a
     /// navigation handed over has no such event.
-    Answer { status: u16 },
+    Answer {
+        status: u16,
+    },
     Data(Vec<u8>),
     Done,
     Failed(String),
@@ -100,7 +102,10 @@ impl Transfer {
             let outcome = run(&job, &mut source, &thread_shared, &thread_stop, &wake);
             // The source goes first: dropping it is what stops the transfer in the engine.
             drop(source);
-            thread_shared.lock().unwrap_or_else(|e| e.into_inner()).outcome = Some(outcome);
+            thread_shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .outcome = Some(outcome);
             wake();
         });
         Transfer { shared, stop }
@@ -112,7 +117,10 @@ impl Transfer {
     }
 
     pub fn progress(&self) -> Progress {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -128,7 +136,10 @@ const LOOK: Duration = Duration::from_millis(100);
 const WAKE: Duration = Duration::from_millis(100);
 
 fn failed_file(error: std::io::Error) -> Outcome {
-    Outcome::Failed(words::fill(words::WHY_FILE, &[("error", &error.to_string())]))
+    Outcome::Failed(words::fill(
+        words::WHY_FILE,
+        &[("error", &error.to_string())],
+    ))
 }
 
 fn run(
@@ -153,7 +164,11 @@ fn run(
         };
         match event {
             Incoming::Answer { status } => {
-                let good = if job.partial { status == 206 } else { (200..300).contains(&status) };
+                let good = if job.partial {
+                    status == 206
+                } else {
+                    (200..300).contains(&status)
+                };
                 if !good {
                     return Outcome::Failed(if job.partial && status == 200 {
                         words::WHY_WHOLE_AGAIN.to_string()
@@ -204,10 +219,10 @@ fn run(
                         Err(error) => return failed_file(error),
                     };
                 }
-                if let Some(mut out) = file.take() {
-                    if let Err(error) = out.flush().and_then(|()| out.sync_all()) {
-                        return failed_file(error);
-                    }
+                if let Some(mut out) = file.take() &&
+                    let Err(error) = out.flush().and_then(|()| out.sync_all())
+                {
+                    return failed_file(error);
                 }
                 if let Err(error) = std::fs::rename(&job.part, &job.path) {
                     return failed_file(error);
@@ -281,8 +296,12 @@ mod tests {
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 0, false), source(events), || {});
         sender.send(Incoming::Answer { status: 200 }).expect("sent");
-        sender.send(Incoming::Data(b"hello ".to_vec())).expect("sent");
-        sender.send(Incoming::Data(b"world".to_vec())).expect("sent");
+        sender
+            .send(Incoming::Data(b"hello ".to_vec()))
+            .expect("sent");
+        sender
+            .send(Incoming::Data(b"world".to_vec()))
+            .expect("sent");
         // The part is there while the file arrives, and the name is not.
         for _ in 0..100 {
             if transfer.progress().received == 11 {
@@ -296,7 +315,10 @@ mod tests {
         let progress = wait_for(&transfer);
         assert_eq!(progress.outcome, Some(Outcome::Finished));
         assert_eq!(progress.received, 11);
-        assert_eq!(std::fs::read(folder.path().join("a.bin")).expect("the file"), b"hello world");
+        assert_eq!(
+            std::fs::read(folder.path().join("a.bin")).expect("the file"),
+            b"hello world"
+        );
         assert!(!folder.path().join("a.bin.part").exists());
     }
 
@@ -308,7 +330,10 @@ mod tests {
         sender.send(Incoming::Answer { status: 200 }).expect("sent");
         sender.send(Incoming::Done).expect("sent");
         assert_eq!(wait_for(&transfer).outcome, Some(Outcome::Finished));
-        assert_eq!(std::fs::read(folder.path().join("a.bin")).expect("the file"), b"");
+        assert_eq!(
+            std::fs::read(folder.path().join("a.bin")).expect("the file"),
+            b""
+        );
     }
 
     #[test]
@@ -323,7 +348,12 @@ mod tests {
         let progress = wait_for(&transfer);
         assert_eq!(progress.outcome, Some(Outcome::Stopped));
         assert_eq!(progress.received, 1000);
-        assert_eq!(std::fs::metadata(folder.path().join("a.bin.part")).expect("the part").len(), 1000);
+        assert_eq!(
+            std::fs::metadata(folder.path().join("a.bin.part"))
+                .expect("the part")
+                .len(),
+            1000
+        );
         // The source was let go, which is what stops the transfer in the engine.
         for _ in 0..50 {
             if sender.send(Incoming::Data(vec![0])).is_err() {
@@ -341,10 +371,15 @@ mod tests {
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 6, true), source(events), || {});
         sender.send(Incoming::Answer { status: 206 }).expect("sent");
-        sender.send(Incoming::Data(b"world".to_vec())).expect("sent");
+        sender
+            .send(Incoming::Data(b"world".to_vec()))
+            .expect("sent");
         sender.send(Incoming::Done).expect("sent");
         assert_eq!(wait_for(&transfer).outcome, Some(Outcome::Finished));
-        assert_eq!(std::fs::read(folder.path().join("a.bin")).expect("the file"), b"hello world");
+        assert_eq!(
+            std::fs::read(folder.path().join("a.bin")).expect("the file"),
+            b"hello world"
+        );
 
         // A server that sends the whole file again instead of the rest is not believed.
         std::fs::write(folder.path().join("b.bin.part"), b"hello ").expect("a part");

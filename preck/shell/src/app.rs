@@ -1644,9 +1644,13 @@ impl App {
                     },
                 }
             },
-            AccessAction::Click if access::download_panel_stop_of(request.target_node).is_some() => {
+            AccessAction::Click
+                if access::download_panel_stop_of(request.target_node).is_some() =>
+            {
                 let index = access::download_panel_stop_of(request.target_node).unwrap_or_default();
-                eprintln!("preck-shell: an assistive tool pressed button {index} of the downloads panel");
+                eprintln!(
+                    "preck-shell: an assistive tool pressed button {index} of the downloads panel"
+                );
                 self.handle(Message::DownloadsPanelPressed(index))
             },
             AccessAction::Click
@@ -1654,7 +1658,9 @@ impl App {
                     access::ours_button_of(request.target_node).is_some() =>
             {
                 let index = access::ours_button_of(request.target_node).unwrap_or_default();
-                eprintln!("preck-shell: an assistive tool pressed button {index} of the downloads page");
+                eprintln!(
+                    "preck-shell: an assistive tool pressed button {index} of the downloads page"
+                );
                 self.handle(Message::DownloadsPagePressed(index))
             },
             AccessAction::Click if request.target_node == access::NOTIFICATION_CLOSE => {
@@ -2478,12 +2484,9 @@ impl App {
             },
             // The page of downloads, drawn by the window. The engine is asked for nothing.
             Content::Downloads => match &state.downloads_page {
-                Some(screen) => download_view::page(
-                    paint,
-                    screen,
-                    stop,
-                    Message::DownloadsPagePressed,
-                ),
+                Some(screen) => {
+                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed)
+                },
                 None => Space::new().into(),
             },
         };
@@ -2722,10 +2725,7 @@ impl App {
         let focus = self.access_state().focus;
         let report = self.report_screen();
         let tab_facts = self.tab_facts();
-        let download_facts = self
-            .script
-            .is_some()
-            .then(|| self.downloads_facts());
+        let download_facts = self.script.is_some().then(|| self.downloads_facts());
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
