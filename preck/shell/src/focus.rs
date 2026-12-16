@@ -130,14 +130,10 @@ impl Focus {
             // The find bar: its field, then its buttons that can be pressed (rule FP3).
             .chain(state.find.as_ref().map(|_| Focus::Find))
             .chain(
-                [
-                    Command::FindPrevious,
-                    Command::FindNext,
-                    Command::FindClose,
-                ]
-                .into_iter()
-                .filter(|command| state.enabled(*command))
-                .map(Focus::Button),
+                [Command::FindPrevious, Command::FindNext, Command::FindClose]
+                    .into_iter()
+                    .filter(|command| state.enabled(*command))
+                    .map(Focus::Button),
             )
             .chain(state.notification.is_some().then_some(Focus::Notification))
             .chain(if state.page_stops == 0 {

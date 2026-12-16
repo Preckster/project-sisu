@@ -157,7 +157,10 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
     // 1. Ctrl+F: the bar opens. Typing finds the first of three matches, and it is selected.
     let mut bar = Bar::default();
     let ask = bar.open();
-    assert!(bar.is_open() && ask.is_none(), "an empty field asks nothing");
+    assert!(
+        bar.is_open() && ask.is_none(),
+        "an empty field asks nothing"
+    );
     let ask = bar.edit("needle".to_owned());
     let answer = settle(&engine, &mut bar, ask).expect("an answer");
     assert_eq!(
@@ -183,7 +186,10 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
     assert_eq!(bar.count_text(), "3 of 3");
     assert_eq!(selection(&engine), "m3:needle");
     let scrolled: f64 = read(&engine, "String(window.scrollY)").parse().unwrap();
-    assert!(scrolled > 1000.0, "the page was scrolled to the match: {scrolled}");
+    assert!(
+        scrolled > 1000.0,
+        "the page was scrolled to the match: {scrolled}"
+    );
     let ask = bar.step(true);
     settle(&engine, &mut bar, ask);
     assert_eq!(bar.count_text(), "1 of 3", "after the last comes the first");
@@ -269,7 +275,10 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
         if read(&engine, "String(window.devicePixelRatio)") == "1.5" {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(30), "the page was not zoomed");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the page was not zoomed"
+        );
         thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(engine.zoom_of(0), Some(1.5));
@@ -307,7 +316,10 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
         if read(&engine, "String(window.devicePixelRatio)") == "1" {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(30), "the zoom was not reset");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the zoom was not reset"
+        );
         thread::sleep(Duration::from_millis(50));
     }
 }

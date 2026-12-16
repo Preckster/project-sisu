@@ -63,8 +63,7 @@ use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
 use crate::strings::{
     self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
-    find as strings_find,
-    permission as strings_permission,
+    find as strings_find, permission as strings_permission,
 };
 use crate::zoom::Indicator as ZoomIndicator;
 
@@ -741,9 +740,10 @@ impl State {
             Command::ZoomOut => false,
             // The buttons of the find bar are there while it is open: the two that step have
             // something to step through when there is text in the field.
-            Command::FindNext | Command::FindPrevious => {
-                self.find.as_ref().is_some_and(|find| !find.query.is_empty())
-            },
+            Command::FindNext | Command::FindPrevious => self
+                .find
+                .as_ref()
+                .is_some_and(|find| !find.query.is_empty()),
             Command::FindClose => self.find.is_some(),
             Command::ZoomReset => self.zoom.is_some(),
         }
@@ -2033,11 +2033,7 @@ fn find_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
     }
     nodes.push((FIND_COUNT, count));
 
-    for command in [
-        Command::FindPrevious,
-        Command::FindNext,
-        Command::FindClose,
-    ] {
+    for command in [Command::FindPrevious, Command::FindNext, Command::FindClose] {
         let Some(id) = button_node(command) else {
             continue;
         };
@@ -2491,9 +2487,12 @@ mod tests {
         );
         // Closed again, neither is in the tree.
         let none = build(&plain_state(), &Layout::default());
-        assert!(none.nodes.iter().all(|(id, _)| *id != FIND_BAR && *id != ZOOM));
+        assert!(
+            none.nodes
+                .iter()
+                .all(|(id, _)| *id != FIND_BAR && *id != ZOOM)
+        );
     }
-
 
     #[test]
     fn the_address_field_has_its_name_and_its_text() {

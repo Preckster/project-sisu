@@ -12,8 +12,8 @@
 
 pub mod bookmarks;
 pub mod broken;
-pub mod find;
 pub mod downloads;
+pub mod find;
 pub mod permission;
 pub mod settings;
 

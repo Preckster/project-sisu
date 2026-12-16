@@ -242,9 +242,19 @@ mod tests {
         // A check of the words of the script, since it cannot be run here: the page test
         // (`tests/find_page.rs`) runs it in the engine.
         for forbidden in [
-            "fetch", "XMLHttpRequest", "WebSocket", "sendBeacon", "innerHTML", "textContent =",
-            "appendChild", "insertBefore", "createElement", "document.write", "eval(",
-            "localStorage", "cookie",
+            "fetch",
+            "XMLHttpRequest",
+            "WebSocket",
+            "sendBeacon",
+            "innerHTML",
+            "textContent =",
+            "appendChild",
+            "insertBefore",
+            "createElement",
+            "document.write",
+            "eval(",
+            "localStorage",
+            "cookie",
         ] {
             assert!(!BODY.contains(forbidden), "{forbidden}");
         }

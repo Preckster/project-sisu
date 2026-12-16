@@ -45,9 +45,7 @@ impl App {
     /// Whether the page that is shown is one the engine can search: a page of the web, and not
     /// one of the window's own pages, which Iced draws and the engine knows nothing of.
     fn page_can_be_searched(&self) -> bool {
-        self.engine.is_some() &&
-            self.tabs.active().content == Content::Web &&
-            self.ours().is_none()
+        self.engine.is_some() && self.tabs.active().content == Content::Web && self.ours().is_none()
     }
 
     /// Sends a question of the bar to the engine, if there is one.
@@ -179,11 +177,7 @@ impl App {
         if state.find.is_some() {
             parts.push((widget::Id::new(BAR_ID), Part::Find));
             parts.push((widget::Id::new(FIELD_ID), Part::FindField));
-            for command in [
-                Command::FindPrevious,
-                Command::FindNext,
-                Command::FindClose,
-            ] {
+            for command in [Command::FindPrevious, Command::FindNext, Command::FindClose] {
                 parts.push((widget::Id::new(command.name()), Part::FindButton(command)));
             }
         }
@@ -217,11 +211,7 @@ impl App {
         ]
         .spacing(look::GAP)
         .align_y(iced::Center);
-        for command in [
-            Command::FindPrevious,
-            Command::FindNext,
-            Command::FindClose,
-        ] {
+        for command in [Command::FindPrevious, Command::FindNext, Command::FindClose] {
             items = items.push(command_button(
                 paint,
                 command,

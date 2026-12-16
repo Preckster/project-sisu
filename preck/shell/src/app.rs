@@ -94,8 +94,8 @@ use crate::{
     tab_view,
 };
 
-mod find;
 mod downloads;
+mod find;
 mod tabs;
 mod zoom;
 
@@ -2611,10 +2611,11 @@ impl App {
                     // The zoom, when the page is not at the default, stands left of the star
                     // (rule PZ5).
                     if let Some(indicator) = state.zoom {
-                        stack = stack.push(self.zoom_overlay(
-                            indicator,
-                            focus == Focus::Button(Command::ZoomReset),
-                        ));
+                        stack =
+                            stack.push(self.zoom_overlay(
+                                indicator,
+                                focus == Focus::Button(Command::ZoomReset),
+                            ));
                     }
                     stack.width(Fill)
                 },

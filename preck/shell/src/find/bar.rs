@@ -242,7 +242,10 @@ mod tests {
         bar.close();
         assert_eq!(bar.query(), "needle");
         let again = bar.open().expect("the old text is searched for");
-        assert_eq!((again.query.as_str(), again.current, again.step), ("needle", None, 0));
+        assert_eq!(
+            (again.query.as_str(), again.current, again.step),
+            ("needle", None, 0)
+        );
     }
 
     #[test]

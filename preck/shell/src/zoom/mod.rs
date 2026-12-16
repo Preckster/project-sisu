@@ -281,7 +281,10 @@ mod tests {
             Place::of("file:///tmp/a.html"),
             Place::Page("file:///tmp/a.html".to_owned())
         );
-        assert_eq!(Place::of("about:blank"), Place::Page("about:blank".to_owned()));
+        assert_eq!(
+            Place::of("about:blank"),
+            Place::Page("about:blank".to_owned())
+        );
     }
 
     #[test]

@@ -48,7 +48,9 @@ impl ZoomState {
         let store = profile.map(ZoomStore::new);
         let opened = store.as_ref().map(ZoomStore::open).unwrap_or_default();
         if let Some(why) = &opened.unreadable {
-            eprintln!("preck-shell: the file of zoom levels could not be read, and is left as it is: {why}");
+            eprintln!(
+                "preck-shell: the file of zoom levels could not be read, and is left as it is: {why}"
+            );
         }
         ZoomState {
             memory: Memory::new(opened.hosts, opened.unreadable),
@@ -75,7 +77,11 @@ impl App {
         if tab.content != Content::Web {
             return None;
         }
-        let url = tab.page.url.as_deref().filter(|url| *url != "about:blank")?;
+        let url = tab
+            .page
+            .url
+            .as_deref()
+            .filter(|url| *url != "about:blank")?;
         Some(Place::of(url))
     }
 
@@ -130,7 +136,9 @@ impl App {
         if let Some(store) = &self.zoom.store &&
             let Err(error) = store.write(self.zoom.memory.hosts())
         {
-            eprintln!("preck-shell: the zoom levels could not be written to the profile folder: {error}");
+            eprintln!(
+                "preck-shell: the zoom levels could not be written to the profile folder: {error}"
+            );
         }
     }
 
@@ -186,11 +194,7 @@ impl App {
 
     /// The indicator, drawn over the address field's right end, left of the star: a press is
     /// "Reset the zoom".
-    pub(super) fn zoom_overlay(
-        &self,
-        indicator: Indicator,
-        focused: bool,
-    ) -> Element<'_, Message> {
+    pub(super) fn zoom_overlay(&self, indicator: Indicator, focused: bool) -> Element<'_, Message> {
         let paint = self.paint;
         let face = button(text(indicator.shown()).size(look::SMALL_TEXT))
             .padding(look::GAP / 2.0)
