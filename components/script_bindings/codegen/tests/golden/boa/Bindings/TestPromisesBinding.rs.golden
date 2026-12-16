@@ -8,14 +8,141 @@ pub use self::TestPromises_Binding::{Wrap, TestPromisesMethods};
 pub mod TestPromises_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables of the members that need promises (issue 18)
 // boa: not yet written: interface object and prototype object (issue 10)
+fn flush<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_promise_method::<D::TestPromises>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = this.Flush(cx);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn read<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_promise_method::<D::TestPromises>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestPromises.read\".");
+            return false;
+        }
+        let arg0: <D::Promise as PromiseHelpers<D>>::StackRoot = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = this.Read(&arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn measure<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_promise_method::<D::TestPromises>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestPromises.measure\".");
+            return false;
+        }
+        let arg0: i32 = match FromJSValConvertible::from_jsval(cx, args.get(0), ConversionBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: Result<<D::Promise as PromiseHelpers<D>>::StackRoot, Error> = this.Measure(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn get_ready<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_promise_getter::<D::TestPromises>(this, args, context, |cx, this, rval| {
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = this.Ready(cx);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 impl<D: DomTypes> BindingTables<D> {
     /// The members of the interface's prototype object that step a writes, in the order of
     /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
     pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "flush",
+            length: 0,
+            function: js::dom::interface::Function::Method(flush::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "read",
+            length: 1,
+            function: js::dom::interface::Function::Method(read::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "measure",
+            length: 1,
+            function: js::dom::interface::Function::Method(measure::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "ready",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_ready::<D>,
+                setter: None,
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
     ];
 }
 
@@ -34,9 +161,10 @@ pub unsafe fn Wrap<D: DomTypes>(
 }
 
 pub trait TestPromisesMethods<D: DomTypes> {
-    fn Flush(&self, ) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
+    fn Flush(&self, r#cx: &mut JSContext) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
     fn Read(&self, r#size: &D::Promise) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
-    fn Ready(&self, ) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
+    fn Ready(&self, r#cx: &mut JSContext) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
+    fn Measure(&self, r#cx: &mut JSContext, r#size: i32) -> Fallible<<D::Promise as PromiseHelpers<D>>::StackRoot>;
 }} // mod TestPromises_Binding
 
 
