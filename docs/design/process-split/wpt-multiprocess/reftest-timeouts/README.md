@@ -19,7 +19,7 @@
 | | Tests that timed out, run 1 | Run 2 | Timed out after about 10 s (screenshot) | Timed out in one run and not in the other |
 | --- | --- | --- | --- | --- |
 | One process | 4 | 4 | 0 and 0 | 0 |
-| Several processes, **before** the fix | 45 | 70 | 41 and 63 | **107** |
+| Several processes, **before** the fix | 45 | 70 | 41 and 66 | **107** |
 | Several processes, **after** the fix | **4** | **4** | **0 and 0** | **0** |
 
 The four that time out in every run, in both modes, are the same four tests. After the fix, 11,061 tests pass completely in each of the six runs, in both modes; the other counts (crashes: 8 in every run) are the same too. [`digests/`](digests) has the six runs, one line per test (`wpt_digest.py`).
@@ -41,7 +41,7 @@ browser on port 55981, request at 1797406282434; ten seconds later the test ende
   + 11575 ms  SHOT paint: update_epoch (1,1) Epoch(1)      (the next test's page)
 ```
 
-Read from the top: the renderer asks the Constellation, the Constellation asks the page's script thread, the script thread says it is ready at epoch 5, the Constellation tells the renderer, and the renderer has epoch 4 of that page's display list. The very next line is `update_epoch ... Epoch(5)`: the news that epoch 5 has been sent comes **after** the reply, and the renderer does nothing with it. The request stays in the phase "waiting for display lists" (`ScreenshotRequestPhase::WaitingOnPipelineDisplayLists`), which only `prepare_screenshot_requests_for_render` leaves, and that was called when a frame was generated or on a reply, never on `update_epoch`. An idle page makes no more frames, so ten seconds later the WebDriver server answers "Timed out waiting to take screenshot" (a `timeout` error, which the runner turns into `TIMEOUT`; this is why these tests all took 10.0 to 10.5 s, and why the timeouts of reference tests took exactly ten seconds, not the test's own limit).
+Read from the top: the renderer asks the Constellation, the Constellation asks the page's script thread, the script thread says it is ready at epoch 5, the Constellation tells the renderer, and the renderer has epoch 4 of that page's display list. The very next line is `update_epoch ... Epoch(5)`: the news that epoch 5 has been sent comes **after** the reply, and the renderer does nothing with it. The request stays in the phase "waiting for display lists" (`ScreenshotRequestPhase::WaitingOnPipelineDisplayLists`), which only `prepare_screenshot_requests_for_render` leaves, and that was called when a frame was generated or on a reply, never on `update_epoch`. An idle page makes no more frames, so ten seconds later the WebDriver server answers "Timed out waiting to take screenshot" (a `timeout` error, which the runner turns into `TIMEOUT`; this is why these tests all took 10.0 to 10.7 s, and why the timeouts of reference tests took exactly ten seconds, not the test's own limit).
 
 **Every unexpected timeout of three runs of `css/css-flexbox` in several processes (2, 4 and 3 of them) was such a request**, matched by the time (the end of the test is the request plus 10.000 s), and none of three runs with the fix had one:
 
@@ -54,7 +54,7 @@ Read from the top: the renderer asks the Constellation, the Constellation asks t
 
 ## Why several processes
 
-A page's script sends the display list and then `UpdateEpoch` straight to the renderer (`PaintMessage::UpdateEpoch`). The readiness answer goes script, then Constellation, then renderer. These are different routes with no fixed order between them, and in a content process each message crosses an IPC channel; the answer through the Constellation can arrive first, and it did for 41 and 63 of the 13,835 tests (about 1 in 340 and 1 in 220). In one process none of the 8 timeouts of the two runs was one of these (all four of them are the same, and none took about 10 s). That the order is kept in one process is a reading of the counts, not something that was traced.
+A page's script sends the display list and then `UpdateEpoch` straight to the renderer (`PaintMessage::UpdateEpoch`). The readiness answer goes script, then Constellation, then renderer. These are different routes with no fixed order between them, and in a content process each message crosses an IPC channel; the answer through the Constellation can arrive first, and it did for 41 and 66 of the 13,835 tests (about 1 in 340 and 1 in 210). In one process none of the 8 timeouts of the two runs was one of these (all four of them are the same, and none took about 10 s). That the order is kept in one process is a reading of the counts, not something that was traced.
 
 ## Files
 
