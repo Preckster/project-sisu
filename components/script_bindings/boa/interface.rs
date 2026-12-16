@@ -18,6 +18,7 @@
 //! | `is_exposed_in(global, globals)`: the `global` of the class of the global object | [`is_exposed_in`]`(cx, global, globals)`: the globals that the realm's world is exposed as (`js::dom::set_world_exposure`) |
 //! | the resolve hook of the global (`resolve_global`, `enumerate_global`, `may_resolve_global`), `InterfaceObjectMap` made lazily | [`define_exposed_interfaces`] and [`define_all_exposed_interfaces`]: every interface that the global exposes is defined when the realm is made, **eagerly** (D7) |
 //! | `define_guarded_methods`, `define_guarded_properties`, `define_guarded_constants`: `Guard<&[JSFunctionSpec]>` | `js::dom::interface::define_members` and `define_constants`: each member or group has a `condition`, a function that the generator writes over [`Guard`](crate::guard::Guard) |
+//! | `InitLegacyUnforgeablePropertiesOnHolder` and the holder in the prototype object's reserved slot, `CopyLegacyUnforgeablePropertiesToInstance` | [`create_unforgeable_holder`]: the world's holder for the interface, made once for the realm; `js::dom::wrap` copies its properties to each new wrapper (issue 16) |
 //!
 //! Not matched: the classes (`NonCallbackInterfaceObjectClass`, `InterfaceConstructorBehavior`, `JSClass`, the
 //! `funToString` hook, which gives an interface object the text `function Node() { [native code] }` on
@@ -31,7 +32,8 @@ use js::context::JSContext;
 use js::dom::interface::{
     ConstantGroup, FactoryFunction, InterfaceSpec, JsObject, JsValue, Member, NativeFn,
     PrototypeBase, create_callback_interface_object, create_interface as create_interface_objects,
-    create_namespace_object, prototype_of_new_target,
+    create_namespace_object, create_unforgeable_holder as create_unforgeable_holder_object,
+    prototype_of_new_target,
 };
 use js::dom::{ContextAccess, world_exposure, world_interface_object, world_prototype};
 use js::interop::{object_to_pointer, pointer_to_object};
@@ -238,6 +240,22 @@ pub fn create_interface(cx: &mut JSContext, global: HandleObject, init: Interfac
             factory_functions: init.factory_functions,
         },
     );
+}
+
+/// Makes the holder of the `[LegacyUnforgeable]` members of the interface `id` in the realm of `global`, from the
+/// table that the generator writes (`BindingTables::<D>::UNFORGEABLE_MEMBERS`): SpiderMonkey's
+/// `InitLegacyUnforgeablePropertiesOnHolder` followed by the store in a reserved slot of the prototype object. The
+/// holder is the world's for the interface, and every wrapper of the interface that is made after this has its
+/// properties (`js::dom::wrap`; SpiderMonkey's `CopyLegacyUnforgeablePropertiesToInstance`). Called by the interface's
+/// `CreateInterfaceObjects`, after `create_interface`, so before a wrapper of the interface can exist.
+pub fn create_unforgeable_holder(
+    cx: &mut JSContext,
+    global: HandleObject,
+    id: PrototypeList::ID,
+    members: &'static [Member],
+) {
+    let global = object_of(global);
+    create_unforgeable_holder_object(cx, &global, id as u16, members);
 }
 
 /// What the object of a callback interface is made from.

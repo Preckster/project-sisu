@@ -58,7 +58,9 @@ use boa_engine::realm::Realm;
 pub use boa_engine::{Context, JsResult, JsValue};
 use boa_engine::{JsNativeError, JsString, JsSymbol};
 
-use super::world::{ContextAccess, set_world_interface_object, set_world_prototype};
+use super::world::{
+    ContextAccess, set_world_interface_object, set_world_prototype, set_world_unforgeable_holder,
+};
 use crate::boa::context::{JSContext, in_native_function};
 use crate::boa::gc::{Handle, HandleObject, HandleValue, Heap};
 use crate::boa::interop::object_to_pointer;
@@ -97,6 +99,21 @@ impl Attributes {
     pub const ATTRIBUTE: Attributes = Attributes {
         enumerable: true,
         configurable: true,
+        writable: false,
+    };
+
+    /// An operation that is `[LegacyUnforgeable]`: `{ writable: false, enumerable: true, configurable: false }`
+    /// (SpiderMonkey's `JSPROP_ENUMERATE | JSPROP_PERMANENT | JSPROP_READONLY`).
+    pub const UNFORGEABLE_OPERATION: Attributes = Attributes {
+        enumerable: true,
+        configurable: false,
+        writable: false,
+    };
+
+    /// An attribute that is `[LegacyUnforgeable]`: `{ enumerable: true, configurable: false }`.
+    pub const UNFORGEABLE_ATTRIBUTE: Attributes = Attributes {
+        enumerable: true,
+        configurable: false,
         writable: false,
     };
 }
@@ -236,6 +253,30 @@ pub fn prototype_object(
     }
     define_members(cx, &object, global, members);
     object
+}
+
+/// The holder of an interface's `[LegacyUnforgeable]` members in the current realm: an ordinary object with no
+/// prototype that has `members` as own properties, defined in the order of the table, skipping each whose condition
+/// says no (SpiderMonkey's `InitLegacyUnforgeablePropertiesOnHolder`). It is registered as the world's holder for
+/// `prototype_id`, and every wrapper of the interface that is made in this world after it has the properties
+/// copied from it (`wrap`). So the realm has one set of getter and setter objects for the interface, and a wrapper
+/// pays for its property storage only.
+///
+/// Call it with the rest of the interface's objects (`create_interface`), before a wrapper of the interface can
+/// exist. `cx` must be in the realm of `global`, which must be a world (`install_world`).
+///
+/// # Panics
+/// If the realm is not a world.
+pub fn create_unforgeable_holder(
+    cx: &mut JSContext,
+    global: &JsObject,
+    prototype_id: u16,
+    members: &[Member],
+) -> JsObject {
+    let holder = JsObject::with_null_proto();
+    define_members(cx, &holder, global, members);
+    set_world_unforgeable_holder(cx, prototype_id, &holder);
+    holder
 }
 
 // --- Constants, names and the other properties of the objects of an interface -----------------

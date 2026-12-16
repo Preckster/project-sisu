@@ -26,8 +26,8 @@ impl IDLInterface for TestAttributeExtras {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestAttributeExtras;
 
-    const PROTO_FIRST: u16 = 9;
-    const PROTO_LAST: u16 = 9;
+    const PROTO_FIRST: u16 = 10;
+    const PROTO_LAST: u16 = 10;
 }
 
 

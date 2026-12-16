@@ -23,6 +23,16 @@
 //! script made with `new A()` for a `class A extends Foo {}` has `A.prototype` and not
 //! `Foo.prototype` (decision D4 of milestone 2, milestone 3 issue 11). `None` is `wrap`.
 //!
+//! # Unforgeable members (milestone 3, issue 16)
+//!
+//! An interface that has `[LegacyUnforgeable]` members (`Event.isTrusted`) gives each wrapper those members as
+//! own properties that are not configurable. The world has one holder for the interface, made once when the
+//! interface's objects are (`interface::create_unforgeable_holder`), and a new wrapper is given the holder's
+//! properties as it is made: the same getter and setter function objects for every wrapper of the interface in the
+//! world, and a property storage of the wrapper's own. The holder is the one of the object's own interface (its
+//! prototype id), not of the `new.target` that gave the prototype, as SpiderMonkey's
+//! `CopyLegacyUnforgeablePropertiesToInstance` takes the canonical prototype's.
+//!
 //! # The realm of a wrapper
 //!
 //! The stand-in cannot say which realm an object of Boa belongs to (`stand-in-slice-1.md`, row 7)
@@ -36,7 +46,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use boa_engine::Context;
-use boa_engine::object::JsObject;
+use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::realm::Realm;
 use boa_engine::value::JsValue;
 use boa_gc::{Finalize, Trace};
@@ -109,12 +119,16 @@ fn wrapper_in<T: DomObject>(
     given: Option<&JsObject>,
 ) -> NonNull<JSObject> {
     let base: &ReflectorBase = dom.reflector().base();
-    let (number, prototype) = {
+    let (number, prototype, holder) = {
         let host = ctx.realm().host_defined();
         let world = host.get::<WorldData>().expect(
             "the current realm is not a world: `install_world` makes a realm one, before an object is wrapped in it",
         );
-        (world.number, world.prototype(base.proto_id()))
+        (
+            world.number,
+            world.prototype(base.proto_id()),
+            world.unforgeable_holder(base.proto_id()),
+        )
     };
     if let Some(existing) = NonNull::new(base.wrapper(number)) {
         return existing;
@@ -134,14 +148,46 @@ fn wrapper_in<T: DomObject>(
     // (`DomObject`), both aligned to 8, and the allocation is traced as what it was made as.
     let base_handle = unsafe { Dom::cast_unchecked::<ReflectorBase>(handle) };
     let realm = ctx.realm().clone();
-    let object = JsObject::from_proto_and_data(
-        prototype,
+    // On a shared shape (the one of an ordinary object with this prototype), not on a shape of its own: a
+    // wrapper that has own properties, the unforgeable members of its interface or what script puts on it, then
+    // pays for their slots, and the key table of the shape is shared by every wrapper that has the same ones.
+    // `from_proto_and_data` makes a shape for each object, with a table that costs about 320 bytes once the
+    // first property is defined (`docs/design/boa-swap/unforgeable-members.md`).
+    let object = ObjectInitializer::with_native_data_and_proto(
         WrapperData::new(base_handle, realm.clone(), number),
-    );
+        prototype,
+        ctx,
+    )
+    .build();
     // The object's own address is the pointer; its data records the world's realm (`object.rs`).
     let pointer = object_to_raw(&object);
+    if let Some(holder) = holder {
+        copy_unforgeable_properties(ctx, &holder, &object);
+    }
     base.set_wrapper(number, pointer);
     NonNull::new(pointer).expect("an object's address is not null")
+}
+
+/// Gives `wrapper` the properties of `holder`, in the holder's order, each with the attributes that the holder
+/// has: what SpiderMonkey's `CopyLegacyUnforgeablePropertiesToInstance` does with
+/// `JS_InitializePropertiesFromCompatibleNativeObject`. The properties are not configurable, so script cannot
+/// delete or redefine them; the functions of an accessor are the holder's, so every wrapper of the interface in
+/// the world has the same getter object. The wrapper is new and ordinary, and the holder has only the properties
+/// that `create_unforgeable_holder` defined on it, so no step can fail.
+fn copy_unforgeable_properties(ctx: &mut Context, holder: &JsObject, wrapper: &JsObject) {
+    let keys = holder
+        .own_property_keys(ctx)
+        .expect("the holder is an ordinary object");
+    for key in keys {
+        let descriptor = holder
+            .borrow()
+            .properties()
+            .get(&key)
+            .expect("a key of the holder is a property of it");
+        wrapper
+            .define_property_or_throw(key, descriptor, ctx)
+            .expect("a new wrapper is an ordinary object that can have these properties");
+    }
 }
 
 /// The wrapper of `dom` for the world of the current realm, as the pointer that the rest of the

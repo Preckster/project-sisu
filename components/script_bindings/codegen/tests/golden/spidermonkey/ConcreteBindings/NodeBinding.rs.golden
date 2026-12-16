@@ -26,8 +26,8 @@ impl IDLInterface for Node {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::Node;
 
-    const PROTO_FIRST: u16 = 4;
-    const PROTO_LAST: u16 = 4;
+    const PROTO_FIRST: u16 = 5;
+    const PROTO_LAST: u16 = 5;
 }
 
 

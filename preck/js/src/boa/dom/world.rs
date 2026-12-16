@@ -91,6 +91,10 @@ pub(super) struct WorldData {
     prototypes: GcRefCell<Vec<Prototype>>,
     /// The interface objects (and the objects of callback interfaces and namespaces), by constructor id.
     interfaces: GcRefCell<Vec<Prototype>>,
+    /// The holders of `[LegacyUnforgeable]` members, by prototype id: one object for each interface that has
+    /// such members, made once for the realm. Every wrapper of that interface in this world gets its own
+    /// properties from the one holder (issue 16 of `docs/design/boa-swap/milestone-3.md`).
+    holders: GcRefCell<Vec<Prototype>>,
     #[unsafe_ignore_trace]
     exposure: std::cell::Cell<u32>,
     document: GcRefCell<Option<Dom<ReflectorBase>>>,
@@ -100,6 +104,15 @@ impl WorldData {
     /// The prototype that wrappers of the interface `proto_id` have in this world.
     pub(super) fn prototype(&self, proto_id: u16) -> Option<JsObject> {
         self.prototypes
+            .borrow()
+            .iter()
+            .find(|row| row.id == proto_id)
+            .map(|row| row.object.clone())
+    }
+
+    /// The holder of the unforgeable members of the interface `proto_id`, if it has any.
+    pub(super) fn unforgeable_holder(&self, proto_id: u16) -> Option<JsObject> {
+        self.holders
             .borrow()
             .iter()
             .find(|row| row.id == proto_id)
@@ -117,6 +130,7 @@ pub fn install_world(cx: &mut impl ContextAccess, number: u32) {
         number,
         prototypes: GcRefCell::new(Vec::new()),
         interfaces: GcRefCell::new(Vec::new()),
+        holders: GcRefCell::new(Vec::new()),
         exposure: std::cell::Cell::new(0),
         document: GcRefCell::new(None),
     });
@@ -158,6 +172,37 @@ pub fn world_prototype(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsO
     let ctx = cx.boa_context();
     let host = ctx.realm().host_defined();
     host.get::<WorldData>()?.prototype(proto_id)
+}
+
+/// Sets the holder of the `[LegacyUnforgeable]` members of the interface `proto_id` in the current world, in place
+/// of an earlier one. A wrapper of that interface that is made in this world after the call has the holder's
+/// properties as its own (`wrap`); one that was made before it has not, so the holder is made with the interface's
+/// other objects, before any wrapper of the interface can exist.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16, holder: &JsObject) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    let mut rows = world.holders.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == proto_id) {
+        Some(row) => row.object = holder.clone(),
+        None => rows.push(Prototype {
+            id: proto_id,
+            object: holder.clone(),
+        }),
+    }
+}
+
+/// The holder of the `[LegacyUnforgeable]` members of the interface `proto_id` in the current world, if the
+/// interface has any and its objects have been made.
+pub fn world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()?.unforgeable_holder(proto_id)
 }
 
 /// Sets the interface object (or the object of a callback interface or a namespace) with the constructor id
