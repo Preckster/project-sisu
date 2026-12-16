@@ -1,0 +1,93 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+== 1. The four runs
+one process, run 1: 63968 tests finished, 40904 passed completely, 997 timed out, 57 crashed; 2199573 subtests, 2073144 passed
+one process, run 2: 63968 tests finished, 40903 passed completely, 999 timed out, 56 crashed; 2199642 subtests, 2073109 passed
+several processes, run 1: 63968 tests finished, 40839 passed completely, 1076 timed out, 57 crashed; 2199373 subtests, 2072773 passed
+several processes, run 2: 63968 tests finished, 40843 passed completely, 1073 timed out, 56 crashed; 2199325 subtests, 2072733 passed
+
+== 2. Directories whose count of passed tests is not the same in all four runs
+directory	tests	one process 1	one process 2	several 1	several 2	verdict	subtests passed (same order)
+IndexedDB	820	546	545	536	535	fewer in several processes	4316 4315 4306 4305
+_mozilla	1255	948	948	946	947	fewer in several processes	7932 7932 7931 7932
+_webgl	2939	1094	1094	1091	1091	fewer in several processes	86522 86519 86215 86169
+beacon	17	12	12	11	12	within the difference between runs	96 96 95 96
+content-security-policy	956	675	676	675	675	within the difference between runs	3334 3335 3334 3334
+cookiestore	76	67	67	58	58	fewer in several processes	623 623 580 580
+css	30430	19771	19774	19735	19733	fewer in several processes	109573 109573 109571 109572
+dom	871	616	616	616	616	tests the same, subtests differ	65014 65015 65014 65012
+fetch	969	661	661	662	662	more in several processes	11557 11556 11558 11558
+focus	43	25	24	25	24	within the difference between runs	30 26 30 26
+html	10705	6935	6931	6933	6935	within the difference between runs	140246 140220 140246 140249
+intersection-observer	168	98	99	98	98	within the difference between runs	319 319 319 319
+mathml	635	296	297	296	297	within the difference between runs	1895 1895 1895 1895
+mixed-content	389	254	254	253	254	within the difference between runs	2013 2013 2012 2013
+preload	90	73	73	73	73	tests the same, subtests differ	890 891 891 891
+sanitizer-api	51	14	14	14	14	tests the same, subtests differ	2506 2505 2502 2505
+user-timing	61	58	58	57	58	within the difference between runs	819 819 818 819
+webdriver	254	138	138	138	138	tests the same, subtests differ	3415 3414 3413 3414
+webxr	180	72	72	71	72	within the difference between runs	786 786 785 786
+xhr	447	402	401	402	402	within the difference between runs	2197 2196 2197 2197
+75 directories have the same counts in all four runs; in 6 the mode moved the count.
+
+== 3. Tests that differ in both pairs of runs: passed in both runs in one process, in neither in several: 25
+by directory: IndexedDB 9, _webgl 3, cookiestore 9, css 1, html 3
+  /IndexedDB/idbcursor_iterating.any.sharedworker.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /IndexedDB/interleaved-cursors-large.any.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /IndexedDB/interleaved-cursors-large.any.serviceworker.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /IndexedDB/interleaved-cursors-large.any.sharedworker.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /IndexedDB/interleaved-cursors-large.any.worker.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /IndexedDB/interleaved-cursors-small.any.html  (several processes: TIMEOUT, 2 of 3 subtests passed; TIMEOUT, 2 of 3 subtests passed)
+  /IndexedDB/interleaved-cursors-small.any.serviceworker.html  (several processes: TIMEOUT, 2 of 3 subtests passed; TIMEOUT, 2 of 3 subtests passed)
+  /IndexedDB/interleaved-cursors-small.any.sharedworker.html  (several processes: TIMEOUT, 2 of 3 subtests passed; TIMEOUT, 2 of 3 subtests passed)
+  /IndexedDB/interleaved-cursors-small.any.worker.html  (several processes: TIMEOUT, 2 of 3 subtests passed; TIMEOUT, 2 of 3 subtests passed)
+  /_webgl/conformance/state/gl-object-get-calls.html  (several processes: TIMEOUT, 118 of 119 subtests passed; TIMEOUT, 73 of 74 subtests passed)
+  /_webgl/conformance2/query/occlusion-query.html  (several processes: TIMEOUT, 10 of 11 subtests passed; TIMEOUT, 8 of 9 subtests passed)
+  /_webgl/conformance2/sync/sync-webgl-specific.html  (several processes: TIMEOUT, 12 of 13 subtests passed; TIMEOUT, 10 of 11 subtests passed)
+  /cookiestore/change_eventhandler_for_no_name_and_no_value.https.window.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /cookiestore/change_eventhandler_for_no_name_equals_in_value.https.window.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /cookiestore/change_eventhandler_for_no_name_multiple_values.https.window.html  (several processes: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /cookiestore/cookieStore_delete_arguments.https.any.html  (several processes: TIMEOUT, 13 of 18 subtests passed; TIMEOUT, 13 of 18 subtests passed)
+  /cookiestore/cookieStore_delete_arguments.https.any.serviceworker.html  (several processes: TIMEOUT, 13 of 18 subtests passed; TIMEOUT, 13 of 18 subtests passed)
+  /cookiestore/cookieStore_set_limit.https.any.html  (several processes: TIMEOUT, 7 of 10 subtests passed; TIMEOUT, 7 of 10 subtests passed)
+  /cookiestore/cookieStore_set_limit.https.any.serviceworker.html  (several processes: TIMEOUT, 7 of 10 subtests passed; TIMEOUT, 7 of 10 subtests passed)
+  /cookiestore/cookieStore_special_names.https.any.html  (several processes: TIMEOUT, 25 of 37 subtests passed; TIMEOUT, 25 of 37 subtests passed)
+  /cookiestore/cookieStore_special_names.https.any.serviceworker.html  (several processes: TIMEOUT, 25 of 37 subtests passed; TIMEOUT, 25 of 37 subtests passed)
+  /css/filter-effects/crashtests/fecomponenttransfer-tablevalues-crash.html  (several processes: CRASH; CRASH)
+  /html/browsers/browsing-the-web/navigating-across-documents/refresh/same-document-refresh.html  (several processes: OK, 0 of 1 subtests passed; OK, 0 of 1 subtests passed)
+  /html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-nav-location-replace-cross-origin.html  (several processes: OK, 0 of 1 subtests passed; OK, 0 of 1 subtests passed)
+  /html/webappapis/microtask-queuing/queue-microtask-exceptions.any.worker.html  (several processes: ERROR, 1 of 1 subtests passed; ERROR, 1 of 1 subtests passed)
+
+   passed in both runs in several processes, in neither in one process: 2
+  /css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml  (one process: FAIL; FAIL)
+  /html/browsers/browsing-the-web/navigating-across-documents/navigation-unload-same-origin-fragment.html  (one process: OK, 0 of 1 subtests passed; OK, 0 of 1 subtests passed)
+
+== 4. Tests with fewer subtests passed in both runs in several processes than in both runs in one: 1
+  /_webgl/conformance2/state/gl-object-get-calls.html  (one process: OK, 365 of 367 subtests passed; OK, 365 of 367 subtests passed; several processes: TIMEOUT, 86 of 87 subtests passed; TIMEOUT, 86 of 87 subtests passed)
+   and with more subtests passed in several processes: 0
+
+== 5. Noise: tests whose result is not the same in two runs of one mode
+one process: 27 tests passed completely in one run and not in the other
+several processes: 110 tests passed completely in one run and not in the other
+123 tests passed completely in one mode and not in the other in run 1 or in run 2, not in both
+
+== 6. Panics in the process output, by place in the source
+one process, run 1: 11 panics
+      8  components/layout/flexbox/layout.rs (thread StyleThread#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+one process, run 2: 12 panics
+      8  components/layout/flexbox/layout.rs (thread StyleThread#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+      1  components/webdriver_server/actions.rs (thread webdriver dispatcher)
+several processes, run 1: 12 panics
+      8  components/layout/flexbox/layout.rs (thread Script#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+      1  components/webdriver_server/actions.rs (thread webdriver dispatcher)
+several processes, run 2: 12 panics
+      8  components/layout/flexbox/layout.rs (thread Script#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+      1  components/webdriver_server/actions.rs (thread webdriver dispatcher)
