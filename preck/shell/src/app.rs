@@ -1107,11 +1107,12 @@ impl App {
             }
             return blank;
         }
-        if self.options.address.as_deref().is_some_and(|typed| {
-            typed
-                .trim()
-                .eq_ignore_ascii_case(strings::history::ADDRESS)
-        }) {
+        if self
+            .options
+            .address
+            .as_deref()
+            .is_some_and(|typed| typed.trim().eq_ignore_ascii_case(strings::history::ADDRESS))
+        {
             self.show_history();
             if let Some(path) = self.options.screenshot.clone() {
                 self.script = Some(Script::screenshot_only(path));

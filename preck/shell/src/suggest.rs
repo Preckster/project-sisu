@@ -122,14 +122,24 @@ pub fn suggest(bookmarks: &Bookmarks, history: &History, typed: &str, now: u64) 
     // Where the first word is found, then the visits of the last 90 days, then the latest visit,
     // then the address, so that a test always gets the same list (rule G7).
     visited.sort_by(|a, b| {
-        (a.0, Reverse(a.1), Reverse(a.2), &a.3.url).cmp(&(b.0, Reverse(b.1), Reverse(b.2), &b.3.url))
+        (a.0, Reverse(a.1), Reverse(a.2), &a.3.url).cmp(&(
+            b.0,
+            Reverse(b.1),
+            Reverse(b.2),
+            &b.3.url,
+        ))
     });
     let take_visited = visited.len().min(MAX_ROWS - kept.len().min(BOOKMARK_ROOM));
     let take_kept = kept.len().min(MAX_ROWS - take_visited);
     kept.into_iter()
         .take(take_kept)
         .map(from_bookmark)
-        .chain(visited.into_iter().take(take_visited).map(|(_, _, _, row)| row))
+        .chain(
+            visited
+                .into_iter()
+                .take(take_visited)
+                .map(|(_, _, _, row)| row),
+        )
         .collect()
 }
 
@@ -168,7 +178,10 @@ mod tests {
         let none = Bookmarks::default();
         assert!(suggest(&none, &history, "", NOW).is_empty());
         assert!(suggest(&none, &history, "  ", NOW).is_empty());
-        assert_eq!(titles(&suggest(&none, &history, "RUST book", NOW)), ["The Rust Book"]);
+        assert_eq!(
+            titles(&suggest(&none, &history, "RUST book", NOW)),
+            ["The Rust Book"]
+        );
         assert!(suggest(&none, &history, "rust python", NOW).is_empty());
     }
 
@@ -200,7 +213,8 @@ mod tests {
     }
 
     #[test]
-    fn history_is_ordered_by_where_the_word_is_found_then_by_visits_in_ninety_days_then_by_recency() {
+    fn history_is_ordered_by_where_the_word_is_found_then_by_visits_in_ninety_days_then_by_recency()
+    {
         let mut history = History::default();
         history.visit("https://notes.test/x", Some("Notes on an example"), NOW - 5);
         history.visit("https://example.org/", Some("Home"), NOW - 1000);
@@ -210,11 +224,15 @@ mod tests {
         let rows = suggest(&Bookmarks::default(), &history, "example", NOW);
         // Host first (the page with more visits before the one with more recent), then the start
         // of a word, then anywhere.
-        assert_eq!(titles(&rows), ["Busy", "Home", "Notes on an example", "Big"]);
+        assert_eq!(
+            titles(&rows),
+            ["Busy", "Home", "Notes on an example", "Big"]
+        );
     }
 
     #[test]
-    fn bookmarks_have_two_rows_of_their_own_and_history_the_rest_and_the_places_left_go_to_history_first() {
+    fn bookmarks_have_two_rows_of_their_own_and_history_the_rest_and_the_places_left_go_to_history_first()
+     {
         let many_bookmarks: Vec<(String, String)> = (0..10)
             .map(|number| (format!("Mark {number}"), format!("https://m.test/{number}")))
             .collect();
@@ -223,7 +241,13 @@ mod tests {
             .map(|(title, url)| (title.as_str(), url.as_str()))
             .collect();
         let many_visits: Vec<(String, String, u64)> = (0..10)
-            .map(|number| (format!("Visit {number}"), format!("https://v.test/{number}"), number + 1))
+            .map(|number| {
+                (
+                    format!("Visit {number}"),
+                    format!("https://v.test/{number}"),
+                    number + 1,
+                )
+            })
             .collect();
         let visits: Vec<(&str, &str, u64)> = many_visits
             .iter()
@@ -235,13 +259,22 @@ mod tests {
         // Both full: two and five.
         let rows = suggest(&bookmarks, &history, ".test", NOW);
         assert_eq!(rows.len(), MAX_ROWS);
-        assert_eq!((count(&rows, Kind::Bookmark), count(&rows, Kind::History)), (2, 5));
+        assert_eq!(
+            (count(&rows, Kind::Bookmark), count(&rows, Kind::History)),
+            (2, 5)
+        );
         // Little history: bookmarks take the places.
         let rows = suggest(&bookmarks, &visited(&visits[..1]), ".test", NOW);
-        assert_eq!((count(&rows, Kind::Bookmark), count(&rows, Kind::History)), (6, 1));
+        assert_eq!(
+            (count(&rows, Kind::Bookmark), count(&rows, Kind::History)),
+            (6, 1)
+        );
         // One bookmark: history takes the places.
         let rows = suggest(&bookmarked(&pairs[..1]), &history, ".test", NOW);
-        assert_eq!((count(&rows, Kind::Bookmark), count(&rows, Kind::History)), (1, 6));
+        assert_eq!(
+            (count(&rows, Kind::Bookmark), count(&rows, Kind::History)),
+            (1, 6)
+        );
         // Bookmarks come first.
         assert_eq!(rows[0].kind, Kind::Bookmark);
     }

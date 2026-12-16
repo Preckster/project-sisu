@@ -20,7 +20,9 @@ use preck_shell::history::describe::{Item, describe};
 use preck_shell::history::page::{Key, Page, Stop};
 use preck_shell::history::store::{FILE, Store};
 use preck_shell::history::{open, write_changes};
-use preck_shell::settings::page::{Key as SettingsKey, OpenAt, Page as SettingsPage, Stop as SettingsStop};
+use preck_shell::settings::page::{
+    Key as SettingsKey, OpenAt, Page as SettingsPage, Stop as SettingsStop,
+};
 use preck_shell::settings::tree::Cat;
 use preck_shell::settings::window::{self, keeps_history};
 use preck_shell::suggest::{Kind, suggest};
@@ -69,7 +71,13 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
     assert!(!folder.path().join(FILE).exists());
     visit(&store, &mut page, BOOK, "The Rust Book", NOW - 7200);
     visit(&store, &mut page, REVIEWS, "Rust book reviews", NOW - 600);
-    visit(&store, &mut page, GUIDE, "Example Domain: the guide", NOW - 60);
+    visit(
+        &store,
+        &mut page,
+        GUIDE,
+        "Example Domain: the guide",
+        NOW - 60,
+    );
     // A page of the browser's own, a page that is no page, and a reload are not visits.
     visit(&store, &mut page, "about:settings", "Settings", NOW);
     visit(&store, &mut page, "mailto:a@example.org", "x", NOW);
@@ -139,8 +147,20 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
 
     // A whole site goes with "Delete all from this site", and "Undo" gives it back, with both
     // visits of a page that was seen twice.
-    visit(&store, &mut page, GUIDE, "Example Domain: the guide", NOW - 30);
-    visit(&store, &mut page, "https://www.example.org/other", "Other", NOW - 20);
+    visit(
+        &store,
+        &mut page,
+        GUIDE,
+        "Example Domain: the guide",
+        NOW - 30,
+    );
+    visit(
+        &store,
+        &mut page,
+        "https://www.example.org/other",
+        "Other",
+        NOW - 20,
+    );
     assert_eq!(page.history.get(GUIDE).unwrap().visits.len(), 2);
     page.click(Stop::DeleteSite(GUIDE.to_owned()));
     assert_eq!(page.line.as_deref(), Some("Deleted 2 pages of example.org"));
@@ -171,10 +191,19 @@ fn a_page_that_is_a_bookmark_is_offered_once_and_as_the_bookmark() {
     bookmarks.add_link(&[], "Kept guide", GUIDE, 5);
     let folder = tempfile::tempdir().expect("a folder");
     let (store, mut page) = start(folder.path());
-    visit(&store, &mut page, GUIDE, "Example Domain: the guide", NOW - 60);
+    visit(
+        &store,
+        &mut page,
+        GUIDE,
+        "Example Domain: the guide",
+        NOW - 60,
+    );
     visit(&store, &mut page, REVIEWS, "Example reviews", NOW - 30);
     let rows = suggest(&bookmarks, &page.history, "example", NOW);
-    let kinds: Vec<(Kind, &str)> = rows.iter().map(|row| (row.kind, row.url.as_str())).collect();
+    let kinds: Vec<(Kind, &str)> = rows
+        .iter()
+        .map(|row| (row.kind, row.url.as_str()))
+        .collect();
     assert_eq!(kinds, [(Kind::Bookmark, GUIDE), (Kind::History, REVIEWS)]);
 }
 
@@ -203,7 +232,11 @@ fn with_the_setting_off_nothing_is_written_on_a_visit() {
     while settings.focus != SettingsStop::Thing("history.keep") {
         assert!(settings.press(SettingsKey::Tab));
         presses += 1;
-        assert!(presses < 120, "Tab never reached the switch: {:?}", settings.focus);
+        assert!(
+            presses < 120,
+            "Tab never reached the switch: {:?}",
+            settings.focus
+        );
     }
     settings.press(SettingsKey::Enter);
     assert_eq!(settings.value("history.keep"), "off");
@@ -217,12 +250,22 @@ fn with_the_setting_off_nothing_is_written_on_a_visit() {
     page.keeping = keeps_history(&loaded.profile, &window::context());
     let before: Vec<_> = listing(folder.path());
     visit(&store, &mut page, REVIEWS, "Rust book reviews", NOW - 60);
-    visit(&store, &mut page, GUIDE, "Example Domain: the guide", NOW - 30);
+    visit(
+        &store,
+        &mut page,
+        GUIDE,
+        "Example Domain: the guide",
+        NOW - 30,
+    );
     assert_eq!(listing(folder.path()), before);
     assert_eq!(std::fs::read(folder.path().join(FILE)).unwrap(), written);
     assert_eq!(page.history.len(), 1);
     // The page says why no page is being added.
-    assert!(names(&describe(&page)).iter().any(|name| name.starts_with("The list is off in the settings")));
+    assert!(
+        names(&describe(&page))
+            .iter()
+            .any(|name| name.starts_with("The list is off in the settings"))
+    );
     // What was there can still be deleted.
     page.click(Stop::Delete(BOOK.to_owned()));
     write_changes(&mut page, Some(&store)).expect("written");
@@ -253,14 +296,23 @@ fn a_file_that_cannot_be_read_is_left_as_it_is() {
     let (store, mut page) = start(folder.path());
     assert!(page.unreadable.is_some());
     visit(&store, &mut page, BOOK, "The Rust Book", NOW);
-    assert_eq!(std::fs::read_to_string(folder.path().join(FILE)).unwrap(), "{ not json");
+    assert_eq!(
+        std::fs::read_to_string(folder.path().join(FILE)).unwrap(),
+        "{ not json"
+    );
     assert!(names(&describe(&page)).contains(&"The file of the history could not be read. It was left as it is, and nothing will be kept until it is mended or taken away."));
 }
 
 fn listing(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .expect("a folder")
-        .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     names.sort();
     names

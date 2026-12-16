@@ -207,9 +207,10 @@ mod tests {
         assert!(parse("{\"pages\": []}").unwrap_err().contains("form none"));
         let why = parse("{\"form\": 1, \"pages\": [{\"title\": \"x\"}]}").unwrap_err();
         assert!(why.contains("url"), "{why}");
-        let why =
-            parse("{\"form\": 1, \"pages\": [{\"url\": \"https://a.test/\", \"visits\": [\"x\"]}]}")
-                .unwrap_err();
+        let why = parse(
+            "{\"form\": 1, \"pages\": [{\"url\": \"https://a.test/\", \"visits\": [\"x\"]}]}",
+        )
+        .unwrap_err();
         assert!(why.contains("not a time"), "{why}");
         assert!(parse("{\"form\": 1, \"pages\": 3}").is_err());
     }
@@ -230,7 +231,10 @@ mod tests {
     #[test]
     fn the_file_is_readable_by_a_person() {
         let text = text_of(&sample());
-        assert!(text.contains("\"url\": \"https://example.org/?a=1&b=2\""), "{text}");
+        assert!(
+            text.contains("\"url\": \"https://example.org/?a=1&b=2\""),
+            "{text}"
+        );
         assert!(text.ends_with("}\n"));
     }
 }

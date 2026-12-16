@@ -974,7 +974,13 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         bookmarks_nodes(bookmarks, layout, &mut nodes);
     }
     if let Some(history) = &state.history {
-        page_nodes(&history.items, HISTORY_FIRST, Part::History, layout, &mut nodes);
+        page_nodes(
+            &history.items,
+            HISTORY_FIRST,
+            Part::History,
+            layout,
+            &mut nodes,
+        );
     }
     if let Some(list) = &state.suggestions {
         suggestion_nodes(list, layout, &mut nodes);
@@ -1306,7 +1312,10 @@ fn page_nodes<I: PageItem>(
         if let Some((place, _)) = item.place() {
             node.set_position_in_set(place.saturating_sub(1));
         }
-        if let Some((_, of)) = children[index].iter().find_map(|child| items[*child].place()) {
+        if let Some((_, of)) = children[index]
+            .iter()
+            .find_map(|child| items[*child].place())
+        {
             node.set_size_of_set(of);
         }
         if let Some(rect) = places[index] {

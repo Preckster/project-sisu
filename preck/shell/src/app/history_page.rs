@@ -75,8 +75,7 @@ impl App {
 
     /// Writes the history if it changed, and says so if it could not be written.
     pub(super) fn save_history(&mut self) {
-        if let Err(error) = history::write_changes(&mut self.history, self.history_store.as_ref())
-        {
+        if let Err(error) = history::write_changes(&mut self.history, self.history_store.as_ref()) {
             eprintln!("preck-shell: the history could not be written: {error}");
             self.tabs.active_mut().notice = Some(strings::history::NOT_KEPT.to_owned());
         }

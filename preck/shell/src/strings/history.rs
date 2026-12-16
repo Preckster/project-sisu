@@ -26,7 +26,9 @@ pub const KIND_HISTORY: &str = "History";
 
 /// The line under a list that is cut (rule HI4).
 pub fn showing(shown: usize, total: usize) -> String {
-    format!("Showing the newest {shown} of {total} pages. Type in the search field to find the others.")
+    format!(
+        "Showing the newest {shown} of {total} pages. Type in the search field to find the others."
+    )
 }
 
 /// "3 hours ago": how long ago a page was last visited (rule HI4).

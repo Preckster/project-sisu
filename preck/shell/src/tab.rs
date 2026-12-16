@@ -195,7 +195,9 @@ impl Tab {
     /// title of that page when it is set later. Nothing for the window's own pages, for a page
     /// that failed or crashed, or for the engine's blank page.
     pub fn take_visited(&mut self) -> Option<Visited> {
-        if self.content != Content::Web || self.page.failure.is_some() || self.page.crashed.is_some()
+        if self.content != Content::Web ||
+            self.page.failure.is_some() ||
+            self.page.crashed.is_some()
         {
             return None;
         }
@@ -213,7 +215,11 @@ impl Tab {
                 title: self.page.title.clone(),
             });
         }
-        let title = self.page.title.clone().filter(|title| !title.trim().is_empty())?;
+        let title = self
+            .page
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())?;
         if self.recorded.url.as_deref() == Some(url.as_str()) &&
             self.recorded.title.as_deref() != Some(title.as_str())
         {

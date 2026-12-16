@@ -394,14 +394,28 @@ mod tests {
     #[test]
     fn search_needs_every_word_and_puts_the_page_visited_last_first() {
         let mut history = History::default();
-        history.visit("https://doc.rust-lang.org/book/", Some("The Rust Book"), NOW);
-        history.visit("https://example.org/reviews", Some("Rust book reviews"), NOW + 10);
+        history.visit(
+            "https://doc.rust-lang.org/book/",
+            Some("The Rust Book"),
+            NOW,
+        );
+        history.visit(
+            "https://example.org/reviews",
+            Some("Rust book reviews"),
+            NOW + 10,
+        );
         history.visit("https://python.org/", Some("Python"), NOW + 20);
         let names = |found: Vec<&Entry>| -> Vec<String> {
             found.iter().map(|entry| entry.name().to_owned()).collect()
         };
-        assert_eq!(names(history.search("")), ["Python", "Rust book reviews", "The Rust Book"]);
-        assert_eq!(names(history.search("RUST book")), ["Rust book reviews", "The Rust Book"]);
+        assert_eq!(
+            names(history.search("")),
+            ["Python", "Rust book reviews", "The Rust Book"]
+        );
+        assert_eq!(
+            names(history.search("RUST book")),
+            ["Rust book reviews", "The Rust Book"]
+        );
         assert_eq!(names(history.search("rust reviews")), ["Rust book reviews"]);
         assert!(history.search("rust python").is_empty());
     }

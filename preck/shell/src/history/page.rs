@@ -332,7 +332,11 @@ mod tests {
     fn page() -> Page {
         let mut page = Page::new(History::default(), None);
         page.now = NOW;
-        page.visit("https://doc.rust-lang.org/book/", Some("The Rust Book"), NOW - 7200);
+        page.visit(
+            "https://doc.rust-lang.org/book/",
+            Some("The Rust Book"),
+            NOW - 7200,
+        );
         page.visit("https://example.org/a", Some("Example A"), NOW - 600);
         page.visit("https://www.example.org/b", Some("Example B"), NOW - 60);
         page.visit("file:///tmp/local.html", Some("A local page"), NOW - 10);
@@ -349,7 +353,10 @@ mod tests {
     fn rows_are_the_pages_visited_last_first_and_a_search_narrows_them() {
         let mut page = page();
         let names: Vec<&str> = page.rows().iter().map(|entry| entry.name()).collect();
-        assert_eq!(names, ["A local page", "Example B", "Example A", "The Rust Book"]);
+        assert_eq!(
+            names,
+            ["A local page", "Example B", "Example A", "The Rust Book"]
+        );
         type_in(&mut page, "example");
         let names: Vec<&str> = page.rows().iter().map(|entry| entry.name()).collect();
         assert_eq!(names, ["Example B", "Example A"]);
@@ -361,7 +368,10 @@ mod tests {
     fn the_page_says_how_long_ago_each_was_visited() {
         let page = page();
         let ago: Vec<String> = page.rows().iter().map(|entry| page.ago(entry)).collect();
-        assert_eq!(ago, ["Just now", "1 minute ago", "10 minutes ago", "2 hours ago"]);
+        assert_eq!(
+            ago,
+            ["Just now", "1 minute ago", "10 minutes ago", "2 hours ago"]
+        );
         assert_eq!(words::ago(86_400 * 3), "3 days ago");
         assert_eq!(words::ago(86_400), "1 day ago");
     }
@@ -371,7 +381,11 @@ mod tests {
         let mut page = Page::new(History::default(), None);
         page.now = NOW;
         for number in 0..250 {
-            page.visit(&format!("https://p.test/{number}"), Some(&format!("Page {number}")), NOW - 1000 + number);
+            page.visit(
+                &format!("https://p.test/{number}"),
+                Some(&format!("Page {number}")),
+                NOW - 1000 + number,
+            );
         }
         assert_eq!(page.rows().len(), MAX_ROWS);
         assert_eq!(page.found().len(), 250);
@@ -391,7 +405,10 @@ mod tests {
         assert!(page.take_changed());
         assert!(page.stops().contains(&Stop::Undo));
         // The keyboard stays in the list, on the row that took its place.
-        assert_eq!(page.focus, Stop::Open("https://doc.rust-lang.org/book/".to_owned()));
+        assert_eq!(
+            page.focus,
+            Stop::Open("https://doc.rust-lang.org/book/".to_owned())
+        );
         page.click(Stop::Undo);
         assert!(page.history.get("https://example.org/a").is_some());
         assert_eq!(page.line, None);
@@ -426,12 +443,18 @@ mod tests {
         page.press(Key::Down);
         assert_eq!(page.focus, Stop::Open("file:///tmp/local.html".to_owned()));
         page.press(Key::Down);
-        assert_eq!(page.focus, Stop::Open("https://www.example.org/b".to_owned()));
+        assert_eq!(
+            page.focus,
+            Stop::Open("https://www.example.org/b".to_owned())
+        );
         page.press(Key::Up);
         page.press(Key::Up);
         assert_eq!(page.focus, Stop::Search);
         page.press(Key::ShiftTab);
-        assert_eq!(page.focus, Stop::DeleteSite("https://doc.rust-lang.org/book/".to_owned()));
+        assert_eq!(
+            page.focus,
+            Stop::DeleteSite("https://doc.rust-lang.org/book/".to_owned())
+        );
         page.press(Key::Tab);
         assert_eq!(page.focus, Stop::Search);
         // The file's row has two buttons and the others have three.
@@ -468,7 +491,10 @@ mod tests {
         assert!(!page.visit("https://new.test/", Some("New"), NOW));
         page.retitle("https://example.org/a", "Renamed");
         assert_eq!(page.history.len(), 4);
-        assert_eq!(page.history.get("https://example.org/a").unwrap().title, "Example A");
+        assert_eq!(
+            page.history.get("https://example.org/a").unwrap().title,
+            "Example A"
+        );
         page.take_changed();
         assert!(!page.take_changed());
         assert_eq!(page.rows().len(), 4);

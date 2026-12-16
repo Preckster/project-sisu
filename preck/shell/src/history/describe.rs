@@ -100,8 +100,8 @@ pub fn describe(page: &Page) -> Vec<Item> {
         items.push(open);
         items.push(Item::new(3, Kind::Text, entry.url.clone()));
         items.push(Item::new(3, Kind::Text, page.ago(entry)));
-        let mut delete =
-            Item::new(3, Kind::Button, words::delete_of(&name)).stop(Stop::Delete(entry.url.clone()));
+        let mut delete = Item::new(3, Kind::Button, words::delete_of(&name))
+            .stop(Stop::Delete(entry.url.clone()));
         delete.label = words::DELETE.to_owned();
         items.push(delete);
         let site = entry.site();
@@ -136,7 +136,11 @@ mod tests {
     fn page() -> Page {
         let mut page = Page::new(History::default(), None);
         page.now = NOW;
-        page.visit("https://doc.rust-lang.org/book/", Some("The Rust Book"), NOW - 7200);
+        page.visit(
+            "https://doc.rust-lang.org/book/",
+            Some("The Rust Book"),
+            NOW - 7200,
+        );
         page.visit("file:///tmp/local.html", Some("A local page"), NOW - 10);
         page
     }
@@ -146,18 +150,27 @@ mod tests {
         let mut empty = Page::new(History::default(), None);
         let items = describe(&empty);
         assert_eq!(items[0].kind, Kind::Document);
-        assert_eq!(items.last().map(|item| item.name.as_str()), Some(words::EMPTY));
+        assert_eq!(
+            items.last().map(|item| item.name.as_str()),
+            Some(words::EMPTY)
+        );
         assert!(items.iter().all(|item| item.kind != Kind::List));
         empty.text("x");
         let items = describe(&empty);
-        assert_eq!(items.last().map(|item| item.name.as_str()), Some(words::NO_MATCH));
+        assert_eq!(
+            items.last().map(|item| item.name.as_str()),
+            Some(words::NO_MATCH)
+        );
     }
 
     #[test]
     fn every_stop_of_the_page_is_one_item_in_the_order_of_tab() {
         let mut page = page();
         let stops = |page: &Page| -> Vec<Stop> {
-            describe(page).iter().filter_map(|item| item.stop.clone()).collect()
+            describe(page)
+                .iter()
+                .filter_map(|item| item.stop.clone())
+                .collect()
         };
         assert_eq!(stops(&page), page.stops());
         page.click(Stop::Delete("file:///tmp/local.html".to_owned()));
@@ -176,7 +189,11 @@ mod tests {
         assert!(names.contains(&"Delete: The Rust Book"));
         assert!(names.contains(&"Delete all from doc.rust-lang.org: The Rust Book"));
         // A file has no site, so it has no such button.
-        assert!(!names.iter().any(|name| name.contains("A local page") && name.starts_with("Delete all")));
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.contains("A local page") && name.starts_with("Delete all"))
+        );
         assert!(names.contains(&"2 hours ago"));
         assert!(names.contains(&"Just now"));
     }
@@ -185,10 +202,16 @@ mod tests {
     fn the_keyboard_is_on_one_item() {
         let mut page = page();
         let items = describe(&page);
-        assert_eq!(items[keyboard_index(&page, &items).unwrap()].kind, Kind::Search);
+        assert_eq!(
+            items[keyboard_index(&page, &items).unwrap()].kind,
+            Kind::Search
+        );
         page.press(Key::Down);
         let items = describe(&page);
-        assert_eq!(items[keyboard_index(&page, &items).unwrap()].name, "A local page");
+        assert_eq!(
+            items[keyboard_index(&page, &items).unwrap()].name,
+            "A local page"
+        );
     }
 
     #[test]
@@ -196,14 +219,22 @@ mod tests {
         let mut page = Page::new(History::default(), None);
         page.now = NOW;
         for number in 0..205 {
-            page.visit(&format!("https://p.test/{number}"), None, NOW - 1000 + number);
+            page.visit(
+                &format!("https://p.test/{number}"),
+                None,
+                NOW - 1000 + number,
+            );
         }
         let items = describe(&page);
-        assert!(items.iter().any(|item| item.name
-            == "Showing the newest 200 of 205 pages. Type in the search field to find the others."));
+        assert!(items.iter().any(|item| item.name ==
+            "Showing the newest 200 of 205 pages. Type in the search field to find the others."));
         assert!(items.iter().all(|item| item.name != words::NOT_KEEPING));
         page.keeping = false;
-        assert!(describe(&page).iter().any(|item| item.name == words::NOT_KEEPING));
+        assert!(
+            describe(&page)
+                .iter()
+                .any(|item| item.name == words::NOT_KEEPING)
+        );
     }
 
     #[test]

@@ -53,12 +53,7 @@ fn stop<'a, M: 'a>(paint: Paint, body: impl Into<Element<'a, M>>, focused: bool)
 
 /// The search field: the text and a bar where the caret is when the field has the keyboard. The
 /// words of its name stand in it while it is empty and has not got the keyboard.
-fn field<'a, M: Clone + 'a>(
-    paint: Paint,
-    item: &Item,
-    keyboard: bool,
-    press: M,
-) -> Element<'a, M> {
+fn field<'a, M: Clone + 'a>(paint: Paint, item: &Item, keyboard: bool, press: M) -> Element<'a, M> {
     let shown = if item.value.is_empty() && !keyboard {
         item.name.clone()
     } else {
