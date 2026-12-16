@@ -5,14 +5,36 @@
 pub(crate) use crate::import::base::*;
 pub(crate) use crate::record::Record;
 
-pub use self::TestSequences_Binding::{TestSequencesMethods};
+pub use self::TestSequences_Binding::{Wrap, TestSequencesMethods};
 pub mod TestSequences_Binding {
 pub(crate) use crate::import::module::*;
 pub(crate) use crate::record::Record;
 
-// boa: not yet written: entry points and member tables (issue 9)
-// boa: not yet written: Wrap (issue 9)
+// boa: not yet written: entry points and member tables of the members that need sequences, `any`, `object` or unions (issue 15)
 // boa: not yet written: interface object and prototype object (issue 10)
+pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+    ];
+}
+
+/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
+///
+/// # Safety
+/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub unsafe fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    given_proto: Option<HandleObject>,
+    object: Box<D::TestSequences>,
+) -> DomRoot<D::TestSequences> {
+    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+}
+
 pub trait TestSequencesMethods<D: DomTypes> {
     fn Names(&self, ) -> Vec<DOMString>;
     fn Sizes(&self, r#names: Vec<DOMString>) -> Vec<i32>;

@@ -14,12 +14,9 @@ use std::{fmt, slice, str};
 
 use html5ever::{LocalName, Namespace};
 use js::context::{JSContext, NoGC};
-use js::conversions::ToJSValConvertible;
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
-use js::conversions::jsstr_to_string;
+use js::conversions::{ToJSValConvertible, jsstr_to_string};
 use js::gc::{HandleValue, MutableHandleValue};
-// not yet ported: issue 9
+// SpiderMonkey reads the engine's own string in place; a `DOMString` on Boa holds a Rust string.
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::JS_GetLatin1StringCharsAndLength;
 use js::jsapi::{Heap, JSString};
@@ -56,7 +53,7 @@ const ASCII_SPACE: u8 = 0x20;
 /// guaranteed to live as long as no garbage collection operation happens. Afterwards this
 /// pointer can  point to arbitrary memory. Callers should enforce this using `NoGC`. It is
 /// essential for callers that this function not trigger a garbage collection.
-// not yet ported: issue 9
+// SpiderMonkey reads the engine's own string in place; a `DOMString` on Boa holds a Rust string.
 #[cfg(feature = "spidermonkey")]
 unsafe fn get_latin1_string_bytes(string: &Heap<*mut JSString>) -> &[u8] {
     debug_assert!(!string.get().is_null());
@@ -190,14 +187,14 @@ impl DOMStringType {
     unsafe fn as_raw_bytes(&self) -> &[u8] {
         match self {
             DOMStringType::Rust(s) => s.as_bytes(),
-            // not yet ported: issue 9
+            // SpiderMonkey's string of the engine; Boa makes none (`from_js_string`).
             #[cfg(feature = "spidermonkey")]
             DOMStringType::JSString(rooted_traceable_box) => unsafe {
                 get_latin1_string_bytes(rooted_traceable_box)
             },
             #[cfg(not(feature = "spidermonkey"))]
             DOMStringType::JSString(_) => {
-                js::boa_stub!("the bytes of a DOMString that holds a JSString", "issue 9")
+                unreachable!("a string of Boa is read into a Rust string (`from_js_string`)")
             },
             #[cfg(test)]
             DOMStringType::Latin1Vec(items) => items,
@@ -209,7 +206,7 @@ impl DOMStringType {
     fn ensure_rust_string(&mut self) -> &mut String {
         let new_string = match self {
             DOMStringType::Rust(string) => return string,
-            // not yet ported: issue 9
+            // SpiderMonkey's string of the engine; Boa makes none (`from_js_string`).
             #[cfg(feature = "spidermonkey")]
             DOMStringType::JSString(rooted_traceable_box) => {
                 let cx = unsafe { JSContext::get_from_thread() };
@@ -218,10 +215,7 @@ impl DOMStringType {
             },
             #[cfg(not(feature = "spidermonkey"))]
             DOMStringType::JSString(_) => {
-                js::boa_stub!(
-                    "a DOMString that holds a JSString, as a Rust string",
-                    "issue 9"
-                )
+                unreachable!("a string of Boa is read into a Rust string (`from_js_string`)")
             },
             #[cfg(test)]
             DOMStringType::Latin1Vec(items) => {
@@ -396,7 +390,7 @@ impl std::fmt::Debug for DOMStringType {
 #[derive(Clone, Debug, Default, MallocSizeOf, JSTraceable)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub struct TracedDOMString(
-    // On Boa a string holds no JavaScript string yet (issue 9), so there is nothing in it for the collector.
+    // On Boa a string holds no JavaScript string, so there is nothing in it for the collector.
     #[cfg_attr(not(feature = "spidermonkey"), no_trace)] RefCell<DOMStringType>,
 );
 
@@ -457,7 +451,7 @@ impl DOMString {
     /// If the string can be encoded in latin1, just take the reference
     /// to the JSString. Otherwise do the conversion to utf8 now.
     /// <https://webidl.spec.whatwg.org/#js-DOMString>
-    // not yet ported: issue 9
+    // SpiderMonkey's, which keeps a Latin-1 string as the engine's own; Boa's is below.
     #[cfg(feature = "spidermonkey")]
     pub fn from_js_string(
         cx: &mut JSContext,
@@ -483,7 +477,7 @@ impl DOMString {
     /// # Safety
     ///
     /// *mut JSString needs to point to a valid JSString.
-    // not yet ported: issue 9
+    // SpiderMonkey's, which keeps a Latin-1 string as the engine's own; Boa's is below.
     #[cfg(feature = "spidermonkey")]
     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     pub unsafe fn from_raw_js_string(
@@ -505,6 +499,38 @@ impl DOMString {
                 })
             };
             Ok(TracedDOMString(RefCell::new(inner)).root())
+        }
+    }
+
+    /// Converts a value to a string and puts it into a [`DOMString`] (`ToString`, then the code units as a Rust
+    /// string: a lone surrogate becomes U+FFFD). Boa's strings are not read in place yet, so there is no
+    /// `DOMStringType::JSString` here.
+    /// <https://webidl.spec.whatwg.org/#js-DOMString>
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn from_js_string(
+        cx: &mut JSContext,
+        value: HandleValue,
+    ) -> Result<DOMString, DOMStringErrorType> {
+        let string_ptr = unsafe { js::rust::ToString(cx, value) };
+        unsafe { DOMString::from_raw_js_string(cx, string_ptr) }
+    }
+
+    /// Takes a raw `*mut JSString` and creates a [`DOMString`] out of it (see [`DOMString::from_js_string`]).
+    ///
+    /// # Safety
+    ///
+    /// *mut JSString needs to be null, or to point to a valid JSString.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub unsafe fn from_raw_js_string(
+        cx: &JSContext,
+        string_ptr: *mut JSString,
+    ) -> Result<DOMString, DOMStringErrorType> {
+        match NonNull::new(string_ptr) {
+            None => {
+                debug!("ToString failed");
+                Err(DOMStringErrorType::JSConversionError)
+            },
+            Some(string_ptr) => Ok(DOMString::from(unsafe { jsstr_to_string(cx, string_ptr) })),
         }
     }
 
@@ -601,7 +627,7 @@ impl TracedDOMString {
     }
 
     /// Debug the current  state of the string without modifying it.
-    // not yet ported: issue 9
+    // SpiderMonkey's: it reads the engine's own string.
     #[cfg(feature = "spidermonkey")]
     #[expect(unused)]
     fn debug_js(&self, cx: &JSContext) {

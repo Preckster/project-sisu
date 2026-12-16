@@ -8,7 +8,7 @@ pub use self::Console_Binding::{consoleMethods};
 pub mod Console_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 9)
+// boa: not yet written: entry points and member tables (issue 22)
 // boa: not yet written: interface object and prototype object (issue 10)
 // boa: not yet written: global object or namespace (issue 22)
 pub trait consoleMethods<D: DomTypes> {

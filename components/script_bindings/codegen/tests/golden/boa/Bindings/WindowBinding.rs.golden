@@ -4,14 +4,22 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::Window_Binding::{WindowMethods};
+pub use self::Window_Binding::{Wrap, WindowMethods};
 pub mod Window_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 9)
-// boa: not yet written: Wrap (issue 9)
+// boa: not yet written: entry points and member tables (issue 22)
 // boa: not yet written: interface object and prototype object (issue 10)
 // boa: not yet written: global object or namespace (issue 22)
+#[allow(clippy::boxed_local)]
+pub fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    origin: &servo_url::MutableOrigin,
+    object: Box<D::Window>,
+) -> DomRoot<D::Window> {
+    js::boa_stub!("the wrapper of a global object", "issue 22")
+}
+
 pub trait WindowMethods<D: DomTypes> {
     fn Window(&self, ) -> DomRoot<D::Window>;
 }} // mod Window_Binding
