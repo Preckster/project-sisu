@@ -1,3 +1,9 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # The accessibility tree of the browser window, as Windows' UI Automation reports it, for a page
 # of the web with the find bar open and the page zoomed to 150% (docs/design/ux/find-and-zoom.md,
 # issue #365): the find bar is a group named "Find in page" between the toolbar and the page,
