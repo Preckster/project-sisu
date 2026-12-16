@@ -19,6 +19,7 @@
 Window "Report a problem with this browser - Preck"
   Tab "Tabs"
     TabItem "Report a problem with this browser"
+    Button "Open a new tab"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"

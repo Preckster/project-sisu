@@ -20,7 +20,8 @@
 //!   address field and the bookmarks page as a machine that takes keys.
 //! * [`broken`] is what the window says when a site does not work: the line under the toolbar,
 //!   the pages for a load that failed, the two warnings and the report, as data and rules.
-//! * [`check`] is the self-check script behind `preck-shell --check`.
+//! * [`check`] is the self-check script behind `preck-shell --check`, and [`check_tabs`] the page
+//!   test of the tabs.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
 //! * [`counter`] counts what the blocker stopped on a page, and keeps the list behind "Show".
@@ -44,7 +45,10 @@
 //! * [`site_view`] draws the button and its panel (built with the window).
 //! * [`start_page`] is the new tab page and the welcome page, as data and rules.
 //! * [`switch`] is the switch that turns blocking off for a site, and the list of such sites.
-//! * [`tab`] is a tab, and the list of them (one long, for now).
+//! * [`tab`] is a tab, and the list of them: opening, closing, moving, and the closed tabs that can be
+//!   opened again.
+//! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
+//!   scroll, and what dragging one does.
 //! * [`strings`] has every word the window shows.
 //! * [`stats`] is the report of `--stats`.
 //!
@@ -53,6 +57,7 @@
 //! * [`engine`] is the only code that touches the embedding API.
 //! * [`keys`] decides which key presses go to the page and which are the window's, and makes the
 //!   engine's key from Iced's.
+//! * [`tab_view`] draws the row of tabs.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
 //! * [`press_watch`] says that the left button was pressed over a part of the window, whatever
 //!   that part did with it.
@@ -70,6 +75,7 @@ pub mod appearance;
 pub mod bookmarks;
 pub mod broken;
 pub mod check;
+pub mod check_tabs;
 pub mod cli;
 pub mod commands;
 pub mod counter;
@@ -95,6 +101,7 @@ pub mod stats;
 pub mod strings;
 pub mod switch;
 pub mod tab;
+pub mod tab_row;
 
 #[cfg(feature = "window")]
 pub mod app;
@@ -126,5 +133,7 @@ pub mod settings_view;
 pub mod site_view;
 #[cfg(feature = "window")]
 pub mod start_view;
+#[cfg(feature = "window")]
+pub mod tab_view;
 #[cfg(feature = "window")]
 pub mod watch;

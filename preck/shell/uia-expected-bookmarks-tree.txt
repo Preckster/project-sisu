@@ -23,6 +23,7 @@
 Window "Bookmarks - Preck"
   Tab "Tabs"
     TabItem "Bookmarks"
+    Button "Open a new tab"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"

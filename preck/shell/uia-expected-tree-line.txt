@@ -17,6 +17,7 @@
 Window "New tab - Preck"
   Tab "Tabs"
     TabItem "New tab"
+    Button "Open a new tab"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"

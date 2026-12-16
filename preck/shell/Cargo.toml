@@ -169,3 +169,9 @@ required-features = ["window"]
 [[test]]
 name = "typing_page"
 required-features = ["window"]
+
+# The page test of the tabs (issue #344): three tabs on three pages, each a page of its own in the
+# engine, switched, one closed and opened again, and the tabs written for the next start.
+[[test]]
+name = "tabs_page"
+required-features = ["window"]

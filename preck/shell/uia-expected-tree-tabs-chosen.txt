@@ -1,0 +1,31 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
+# window of uia-expected-tree-tabs.txt after the tab "Tab two" was chosen through UI Automation
+# (`select`): the row of tabs is the same, and the window is named for the page of the tab that
+# is shown now (rule TB6 of docs/design/ux/tabs.md).
+#
+# The step "Read the window through UI Automation" of `Windows build and test` compares this
+# file with the running preck-shell.exe, as with uia-expected-tree-tabs.txt.
+#
+# Change this file in the same pull request as a change to the row of tabs
+# (preck/shell/src/access.rs, tab_view.rs) or to the page test's pages (tests/pages/tab-*.html).
+Window "Tab two - Preck"
+  Tab "Tabs"
+    TabItem "Tab one"
+    TabItem "Tab three"
+    TabItem "Tab two"
+    Button "Open a new tab"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address"
+    Button "Bookmark this page"
+  Group "Page"
+  StatusBar "Status"
