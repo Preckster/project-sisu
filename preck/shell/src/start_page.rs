@@ -107,23 +107,14 @@ impl Choices {
         }
     }
 
-    /// What the window says when the person goes on with something chosen. Neither can be done
-    /// yet (bookmarks as a file are #83; the system's setting for the default browser has no
-    /// code), and a browser that cannot do a thing says so in a plain sentence (section 5.14).
-    /// `None` when nothing was chosen.
+    /// What the window says when the person goes on with something chosen that cannot be done
+    /// yet. Bookmarks from a file can (issue #83: "Continue" opens the page of bookmarks with
+    /// the form of import); the system's setting for the default browser has no code, and a
+    /// browser that cannot do a thing says so in a plain sentence (section 5.14). `None` when
+    /// nothing that is chosen is left undone.
     pub fn cannot_yet(self) -> Option<String> {
-        let mut sentences = Vec::new();
-        if self.bookmarks {
-            sentences.push(strings::BOOKMARKS_NOT_YET);
-        }
-        if self.default_browser {
-            sentences.push(strings::DEFAULT_NOT_YET);
-        }
-        if sentences.is_empty() {
-            None
-        } else {
-            Some(sentences.join(" "))
-        }
+        self.default_browser
+            .then(|| strings::DEFAULT_NOT_YET.to_owned())
     }
 }
 
@@ -199,17 +190,17 @@ mod tests {
         choices.toggle(Choice::Bookmarks);
         assert!(choices.is_chosen(Choice::Bookmarks));
         assert!(!choices.is_chosen(Choice::DefaultBrowser));
-        assert_eq!(
-            choices.cannot_yet().as_deref(),
-            Some(strings::BOOKMARKS_NOT_YET)
-        );
+        // Bringing bookmarks in from a file is possible (issue #83): nothing is said to be
+        // impossible for it.
+        assert_eq!(choices.cannot_yet(), None);
         choices.toggle(Choice::Bookmarks);
         assert_eq!(choices, Choices::default());
         choices.toggle(Choice::Bookmarks);
         choices.toggle(Choice::DefaultBrowser);
-        let said = choices.cannot_yet().unwrap();
-        assert!(said.contains(strings::BOOKMARKS_NOT_YET));
-        assert!(said.contains(strings::DEFAULT_NOT_YET));
+        assert_eq!(
+            choices.cannot_yet().as_deref(),
+            Some(strings::DEFAULT_NOT_YET)
+        );
     }
 
     #[test]

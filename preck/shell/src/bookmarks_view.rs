@@ -334,6 +334,7 @@ pub fn page<'a, M: Clone + 'a>(
     let mut top = column![].spacing(look::GAP);
     let mut list = column![].spacing(look::GAP / 2.0);
     let mut in_list = false;
+    let mut bar: Vec<Element<'a, M>> = Vec::new();
     let mut line: Vec<Element<'a, M>> = Vec::new();
     let flush = |list: Column<'a, M>, line: &mut Vec<Element<'a, M>>| {
         if line.is_empty() {
@@ -349,10 +350,17 @@ pub fn page<'a, M: Clone + 'a>(
     for (index, item) in items.iter().enumerate() {
         if item.kind == Kind::List {
             in_list = true;
+            top = flush(top, &mut bar);
         }
         if !in_list {
             if let Some(widget) = entry(paint, state, index, item, send) {
-                top = top.push(widget);
+                // Buttons that follow one another stand side by side: "New folder", "Import"
+                // and "Export", and the two of a form.
+                if item.kind == Kind::Button {
+                    bar.push(widget);
+                } else {
+                    top = flush(top, &mut bar).push(widget);
+                }
             }
             continue;
         }
@@ -374,6 +382,7 @@ pub fn page<'a, M: Clone + 'a>(
         }
     }
     list = flush(list, &mut line);
+    top = flush(top, &mut bar);
     let body = scrollable(
         container(list)
             .padding(look::PAGE_PADDING / 2.0)

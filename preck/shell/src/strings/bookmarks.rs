@@ -91,3 +91,86 @@ pub const SHOW_BOOKMARKS: &str = "Bookmarks";
 pub const SUGGESTIONS: &str = "Suggestions";
 pub const KIND_BOOKMARK: &str = "Bookmark";
 pub const NOT_SECURE: &str = "Not secure";
+
+// Import and export as an HTML file (issue #83; section 5 of the design note).
+pub const IMPORT: &str = "Import";
+pub const EXPORT: &str = "Export";
+pub const IMPORT_FILE: &str = "Import file";
+pub const EXPORT_FILE: &str = "Export file";
+pub const IMPORT_GROUP: &str = "Import bookmarks from a file";
+pub const EXPORT_GROUP: &str = "Export bookmarks to a file";
+pub const FILE_FIELD: &str = "File";
+pub const IMPORT_HINT: &str = "Type where the file is. Firefox, Chrome and other browsers save their bookmarks as an HTML file when asked to export them.";
+pub const EXPORT_HINT: &str = "Type where to save the file, with its name. Other browsers can read it. A file that is there already is not replaced.";
+pub const NO_FILE_TO_IMPORT: &str = "Type where the file is.";
+pub const NO_PLACE_TO_SAVE: &str = "Type where to save the file.";
+pub const FILE_NOT_FOUND: &str = "There is no file there.";
+pub const FILE_IS_A_FOLDER: &str = "That is a folder, not a file.";
+pub const FILE_TOO_BIG: &str = "That file is too big to be a file of bookmarks.";
+pub const FILE_NOT_ALLOWED: &str = "That file cannot be opened: it is not allowed.";
+pub const FOLDER_NOT_FOUND: &str = "The folder for the file does not exist.";
+pub const NOT_A_BOOKMARKS_FILE: &str = "That is not a file of bookmarks. Browsers save one as an HTML file when asked to export their bookmarks.";
+pub const NO_PAGES_IN_FILE: &str = "The file has no bookmark that can be kept.";
+pub const FILE_EXISTS: &str = "A file is there already, and it is not replaced. Type another name.";
+pub const NOTHING_TO_EXPORT: &str = "Nothing is kept yet, so there is nothing to export.";
+pub const CANNOT_IMPORT: &str =
+    "Nothing can be imported while the file of bookmarks cannot be read.";
+/// The name of a folder in an imported file that has none.
+pub const UNNAMED_FOLDER: &str = "Unnamed folder";
+/// The name of the folder an imported file is put in, when the file has no name to give it.
+pub const IMPORTED_FOLDER: &str = "Imported bookmarks";
+
+/// The name of the folder that an imported file is put in.
+pub fn imported_folder(file_name: Option<&str>) -> String {
+    match file_name {
+        Some(name) if !name.trim().is_empty() => format!("Imported from {}", name.trim()),
+        _ => IMPORTED_FOLDER.to_owned(),
+    }
+}
+
+fn bookmarks_count(count: usize) -> String {
+    match count {
+        1 => "1 bookmark".to_owned(),
+        count => format!("{count} bookmarks"),
+    }
+}
+
+/// The line after a file was imported: how many, where they went, and how many entries were left
+/// out because they are not pages of the web or files.
+pub fn imported(count: usize, folder: &str, skipped: usize) -> String {
+    let mut line = format!("Imported {} into the folder {folder}.", bookmarks_count(count));
+    match skipped {
+        0 => {},
+        1 => line.push_str(" 1 entry was left out: it is not a page of the web or a file."),
+        skipped => line.push_str(&format!(
+            " {skipped} entries were left out: they are not pages of the web or files."
+        )),
+    }
+    line
+}
+
+/// The line after the bookmarks were exported.
+pub fn exported(count: usize, place: &str) -> String {
+    format!("Exported {} to {place}.", bookmarks_count(count))
+}
+
+/// Why a file could not be read: the program's own words for the usual causes.
+pub fn read_failed(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => FILE_NOT_FOUND.to_owned(),
+        std::io::ErrorKind::PermissionDenied => FILE_NOT_ALLOWED.to_owned(),
+        _ => format!("The file could not be read: {error}."),
+    }
+}
+
+/// Why a file could not be written.
+pub fn write_failed(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::AlreadyExists => FILE_EXISTS.to_owned(),
+        std::io::ErrorKind::NotFound => FOLDER_NOT_FOUND.to_owned(),
+        std::io::ErrorKind::PermissionDenied => {
+            "The file cannot be saved there: it is not allowed.".to_owned()
+        },
+        _ => format!("The file could not be saved: {error}."),
+    }
+}

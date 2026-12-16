@@ -18,7 +18,7 @@ use preck_shell::bookmarks::model::Item as Kept;
 use preck_shell::bookmarks::page::{Kept as Outcome, Key, OpenAt, Page, Stop};
 use preck_shell::bookmarks::store::{FILE, Store};
 use preck_shell::bookmarks::suggest::suggest;
-use preck_shell::bookmarks::{open, write_changes};
+use preck_shell::bookmarks::{open, transfer, write_changes};
 
 const GUIDE: &str = "https://example.org/guide/start";
 
@@ -212,5 +212,211 @@ fn only_pages_of_the_web_are_kept_and_a_damaged_file_is_left_alone() {
     assert_eq!(
         std::fs::read_to_string(folder.path().join(FILE)).unwrap(),
         "{ damaged"
+    );
+}
+
+// ---------- import and export as an HTML file (issue #83, section 5 of the design note) ----------
+
+const FIREFOX_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/bookmarks-firefox.html"
+);
+const CHROME_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bookmarks-chrome.html");
+
+/// What a person does: presses the button, types the place of the file, presses Enter. The
+/// window does what the page asked for after each key, as `transfer::run` does here.
+fn through_the_form(page: &mut Page, button: Stop, file: &str) {
+    page.click(button);
+    assert_eq!(page.focus, Stop::File);
+    for _ in 0..400 {
+        page.backspace();
+    }
+    type_into(page, file);
+    assert!(page.press(Key::Enter));
+    transfer::run(page, 1_800_000_000);
+}
+
+fn folder_names(page: &Page, path: &[usize]) -> Vec<String> {
+    match page.bookmarks.get(path) {
+        Some(Kept::Folder(folder)) => folder
+            .items
+            .iter()
+            .map(|item| item.name().to_owned())
+            .collect(),
+        other => panic!("{path:?} is not a folder: {other:?}"),
+    }
+}
+
+#[test]
+fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_export_reads_back() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (store, mut page) = start(folder.path());
+    assert_eq!(page.keep(Some("Mine"), GUIDE, 1), Outcome::New(vec![0]));
+    page.open(OpenAt::Top);
+
+    // Firefox's file: every folder arrives, in one new folder, beside what was kept.
+    through_the_form(&mut page, Stop::Import, FIREFOX_FILE);
+    assert!(page.transfer.is_none(), "{:?}", page.transfer);
+    assert_eq!(
+        page.line.as_deref(),
+        Some(
+            "Imported 5 bookmarks into the folder Imported from bookmarks-firefox.html. 2 entries were left out: they are not pages of the web or files."
+        )
+    );
+    assert_eq!(page.bookmarks.items.len(), 2);
+    assert_eq!(page.bookmarks.get(&[0]).map(Kept::name), Some("Mine"));
+    assert_eq!(
+        page.bookmarks.get(&[1]).map(Kept::name),
+        Some("Imported from bookmarks-firefox.html")
+    );
+    assert_eq!(
+        folder_names(&page, &[1]),
+        ["Mozilla Firefox", "Bookmarks Toolbar", "Other Bookmarks"]
+    );
+    assert_eq!(folder_names(&page, &[1, 1]), ["Tom & Jerry: the \"A\" page", "Reading"]);
+    let Some(Kept::Link(link)) = page.bookmarks.get(&[1, 1, 0]) else {
+        panic!("a page");
+    };
+    assert_eq!(link.url, "https://example.org/a?x=1&y=2");
+    assert_eq!(link.added, 1_700_000_200);
+    assert_eq!(folder_names(&page, &[1, 1, 1]), ["The Rust Book"]);
+    assert_eq!(folder_names(&page, &[1, 2]), ["Un été en ligne"]);
+    assert_eq!(page.focus, Stop::Edit(vec![1]));
+    write_changes(&mut page, Some(&store)).expect("written");
+    drop(page);
+
+    // After a restart it is all there, and the page finds a page of it with the folders it is in.
+    let (store, mut page) = start(folder.path());
+    assert_eq!(page.bookmarks.count(), 6);
+    page.open(OpenAt::Top);
+    type_into(&mut page, "rust");
+    let found = page.rows();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].in_folders,
+        [
+            "Imported from bookmarks-firefox.html",
+            "Bookmarks Toolbar",
+            "Reading"
+        ]
+    );
+
+    // Chrome's file: a second folder, and the empty folder of the file stays empty.
+    page.open(OpenAt::Top);
+    through_the_form(&mut page, Stop::Import, CHROME_FILE);
+    assert_eq!(
+        page.line.as_deref(),
+        Some("Imported 3 bookmarks into the folder Imported from bookmarks-chrome.html.")
+    );
+    assert_eq!(page.bookmarks.items.len(), 3);
+    assert_eq!(folder_names(&page, &[2]), ["Bookmarks bar", "Other bookmarks"]);
+    assert_eq!(folder_names(&page, &[2, 0]), ["Example Domain", "News"]);
+    assert_eq!(folder_names(&page, &[2, 0, 1]), ["News & weather", "Local"]);
+    assert_eq!(folder_names(&page, &[2, 0, 1, 1]), ["A page on this computer"]);
+    assert_eq!(folder_names(&page, &[2, 1]), Vec::<String>::new());
+    write_changes(&mut page, Some(&store)).expect("written");
+    drop(page);
+
+    // Export: the file is written once, is never replaced, and imports as what was exported.
+    let (_store, mut page) = start(folder.path());
+    assert_eq!(page.bookmarks.count(), 9);
+    let out = folder.path().join("out.html");
+    through_the_form(&mut page, Stop::Export, &out.display().to_string());
+    assert!(page.transfer.is_none());
+    assert_eq!(
+        page.line.as_deref().map(|line| line.starts_with("Exported 9 bookmarks to ")),
+        Some(true)
+    );
+    let text = std::fs::read_to_string(&out).expect("the exported file");
+    assert!(text.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>"));
+    assert!(text.contains("<DT><H3 ADD_DATE=\"1700000001\">News</H3>"));
+    assert!(text.contains("Tom &amp; Jerry: the &quot;A&quot; page"));
+    let again = transfer::read(&out).expect("our file is read");
+    assert_eq!(again.items, page.bookmarks.items);
+    assert_eq!((again.links, again.skipped), (9, 0));
+    through_the_form(&mut page, Stop::Export, &out.display().to_string());
+    assert_eq!(
+        page.transfer.as_ref().and_then(|t| t.error.as_deref()),
+        Some("A file is there already, and it is not replaced. Type another name.")
+    );
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
+
+    // The import of a whole import is taken back with one Delete and Undo.
+    page.press(Key::Escape);
+    assert_eq!(page.focus, Stop::Export);
+    page.click(Stop::Delete(vec![2]));
+    assert_eq!(page.bookmarks.count(), 6);
+    page.click(Stop::Undo);
+    assert_eq!(page.bookmarks.count(), 9);
+}
+
+#[test]
+fn the_form_of_import_is_reached_by_tab_leaves_with_escape_and_says_why_it_refuses() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (store, mut page) = start(folder.path());
+    // Export with nothing kept says so and opens no form.
+    page.click(Stop::Export);
+    assert!(page.transfer.is_none());
+    assert_eq!(
+        page.line.as_deref(),
+        Some("Nothing is kept yet, so there is nothing to export.")
+    );
+    // Tab goes from the search field to the buttons, in order.
+    page.focus = Stop::Search;
+    for stop in [Stop::NewFolder, Stop::Import, Stop::Export] {
+        page.press(Key::Tab);
+        assert_eq!(page.focus, stop);
+    }
+    page.press(Key::ShiftTab);
+    assert!(page.press(Key::Enter));
+    assert_eq!(page.focus, Stop::File);
+    let names_now: Vec<String> = describe(&page).iter().map(|i| i.name.clone()).collect();
+    assert!(names_now.contains(&"Import bookmarks from a file".to_owned()));
+    assert!(names_now.contains(&"Import file".to_owned()));
+    // The form's stops come straight after the buttons, in the order of Tab.
+    page.press(Key::Tab);
+    assert_eq!(page.focus, Stop::Go);
+    page.press(Key::Tab);
+    assert_eq!(page.focus, Stop::Leave);
+    // Nothing typed, nothing read; the reason is in the form.
+    page.press(Key::ShiftTab);
+    page.press(Key::Enter);
+    transfer::run(&mut page, 1);
+    assert_eq!(
+        page.transfer.as_ref().and_then(|t| t.error.as_deref()),
+        Some("Type where the file is.")
+    );
+    // Escape leaves the form and the keyboard goes back to the button.
+    assert!(page.press(Key::Escape));
+    assert!(page.transfer.is_none());
+    assert_eq!(page.focus, Stop::Import);
+
+    // A file of something else is refused, and nothing was changed or written.
+    let text = folder.path().join("notes.txt");
+    std::fs::write(&text, "Shopping: milk.").expect("a file");
+    through_the_form(&mut page, Stop::Import, &text.display().to_string());
+    assert_eq!(
+        page.transfer.as_ref().and_then(|t| t.error.as_deref()),
+        Some(
+            "That is not a file of bookmarks. Browsers save one as an HTML file when asked to export their bookmarks."
+        )
+    );
+    assert!(page.bookmarks.is_empty());
+    write_changes(&mut page, Some(&store)).expect("nothing to write");
+    assert!(!folder.path().join(FILE).exists());
+
+    // Opened from the welcome page, the page has the form of import open at once.
+    page.open(OpenAt::Import);
+    assert_eq!(page.focus, Stop::File);
+    assert!(page.transfer.is_some());
+
+    // While the file in the profile cannot be read, nothing is imported, and the page says so.
+    std::fs::write(folder.path().join(FILE), "{ damaged").expect("a file");
+    let (_store, mut page) = start(folder.path());
+    page.open(OpenAt::Import);
+    assert!(page.transfer.is_none());
+    assert_eq!(
+        page.line.as_deref(),
+        Some("Nothing can be imported while the file of bookmarks cannot be read.")
     );
 }
