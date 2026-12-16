@@ -306,6 +306,7 @@ fn describe(focus: Focus) -> String {
         Focus::Blocked => "the label beside the site button".to_owned(),
         Focus::Question(_) => "the question of a site".to_owned(),
         Focus::Notification => "the button of a notification".to_owned(),
+        Focus::Find => "the field of the find bar".to_owned(),
     }
 }
 

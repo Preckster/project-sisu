@@ -44,6 +44,9 @@ use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Rou
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
+mod find;
+mod zoom;
+
 /// A mouse button on the page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageButton {
@@ -126,6 +129,11 @@ struct Shared {
     /// The notifications that pages were allowed to show and that the window has not taken yet,
     /// in order (`Engine::take_notifications`).
     notifications: RefCell<Vec<Incoming>>,
+    /// The answers of the page to the questions of the find bar that the window has not taken
+    /// yet, in order (`engine/find.rs`).
+    found: RefCell<Vec<(u64, Option<crate::find::Answer>)>>,
+    /// What scripts that the page tests asked the page to run answered (`Engine::read`).
+    read: RefCell<Vec<String>>,
 }
 
 /// The field of the page that has the keyboard, as the engine says where it is, in physical

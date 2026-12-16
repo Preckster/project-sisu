@@ -387,6 +387,16 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test failure_pages
 
+      # The page test of find in the page and zoom (issue #365, docs/checks.md): a word that
+      # appears three times is found in the engine and stepped through, the bar is closed, a site
+      # is zoomed to 150%, the zoom is read again from the profile folder as at a start, the word
+      # is found at 150%, and the zoom is reset. It needs no display.
+      - name: Find in the page and zoom (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test find_page
+
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
       # and after it was allowed ("Always allow", and again after the window is started again from

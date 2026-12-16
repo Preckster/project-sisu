@@ -1,0 +1,35 @@
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for a page
+# of the web with the find bar open and the page zoomed to 150% (docs/design/ux/find-and-zoom.md,
+# issue #365): the find bar is a group named "Find in page" between the toolbar and the page,
+# holding its field (with the text typed in it), the count as a status that holds its words
+# ("2 of 3"), and the buttons "Previous match", "Next match" and "Close find bar"; the zoom
+# indicator is a button named "Zoom 150%" inside the address field, before the star.
+#
+# The unit test `the_find_bar_and_the_zoom_indicator_are_in_the_tree` of `access.rs` compares
+# this file with the tree that the window builds for that state, in the same way as for the
+# page of settings (see uia-expected-tree.txt for the form of a line). The page's address and
+# title are those of the page test.
+#
+# Change this file in the same pull request as a change to the words of the bar
+# (preck/shell/src/strings/find.rs) or to how the window describes it (preck/shell/src/access.rs).
+Window "Example Domain - Preck"
+  Tab "Tabs"
+    TabItem "Example Domain"
+    Button "Open a new tab"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="https://example.org/"
+    Button "Zoom 150%"
+    Button "Bookmark this page"
+  Group "Find in page"
+    Edit "Find in page" value="needle"
+    StatusBar "Matches"
+      Text "2 of 3"
+    Button "Previous match"
+    Button "Next match"
+    Button "Close find bar"
+  Group "Page"
+  StatusBar "Status"

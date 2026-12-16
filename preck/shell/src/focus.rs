@@ -52,6 +52,10 @@ pub enum Focus {
     /// `docs/design/ux/bookmarks.md`): after the field in the order of Tab. A page that is not
     /// kept has a star that cannot be pressed, which Tab skips.
     Star,
+    /// The field of the find bar (`docs/design/ux/find-and-zoom.md`, rule FP3). Its buttons are
+    /// [`Focus::Button`]s of their commands. The bar is between the line and the page in the
+    /// order of Tab, and the field has the keyboard when the bar opens.
+    Find,
     /// The heading of the site button's panel, which has the keyboard when the panel opens (rule
     /// SK1). It is not a control: Tab leaves it and does not come back to it (rule SK2).
     Heading,
@@ -108,8 +112,21 @@ impl Focus {
             .chain([Focus::Site])
             .chain(state.blocked.is_some().then_some(Focus::Blocked))
             .chain([Focus::Address])
+            .chain(state.zoom.map(|_| Focus::Button(Command::ZoomReset)))
             .chain(state.star.available.then_some(Focus::Star))
             .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
+            // The find bar: its field, then its buttons that can be pressed (rule FP3).
+            .chain(state.find.as_ref().map(|_| Focus::Find))
+            .chain(
+                [
+                    Command::FindPrevious,
+                    Command::FindNext,
+                    Command::FindClose,
+                ]
+                .into_iter()
+                .filter(|command| state.enabled(*command))
+                .map(Focus::Button),
+            )
             .chain(state.notification.is_some().then_some(Focus::Notification))
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
@@ -145,9 +162,20 @@ impl Focus {
                 .find(|focus| matches!(focus, Focus::Tab(_)))
                 .copied()
                 .unwrap_or(Focus::Address),
+            // A button of the find bar that can no longer be pressed, or has gone with the bar:
+            // the keyboard is in the field while the bar is there, and in the page when it is not.
+            Focus::Button(Command::FindPrevious | Command::FindNext | Command::FindClose) => {
+                if state.find.is_some() {
+                    Focus::Find
+                } else {
+                    Focus::Page
+                }
+            },
             Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star | Focus::Stop(_) => {
                 Focus::Address
             },
+            // The bar has been closed under the field: the keyboard is in the page.
+            Focus::Find => Focus::Page,
             // The label that stood beside the site button has gone: the keyboard is on the
             // button, which is where it can go next.
             Focus::Blocked => Focus::Site,
@@ -262,6 +290,12 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
             {
                 Focus::Line(0)
             },
+            // From the interface to the page it goes through the find bar, if one is open.
+            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star
+                if state.find.is_some() =>
+            {
+                Focus::Find
+            },
             _ => match here.switched() {
                 // On one of the window's own pages the keyboard goes to its first stop.
                 Focus::Page if state.page_stops > 0 => Focus::Stop(0),
@@ -288,7 +322,14 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::MoveTabLeft |
         Command::MoveTabRight |
         Command::GoToTab(_) |
-        Command::GoToLastTab => None,
+        Command::GoToLastTab |
+        Command::Find |
+        Command::FindNext |
+        Command::FindPrevious |
+        Command::FindClose |
+        Command::ZoomIn |
+        Command::ZoomOut |
+        Command::ZoomReset => None,
     }
 }
 

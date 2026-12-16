@@ -175,3 +175,10 @@ required-features = ["window"]
 [[test]]
 name = "tabs_page"
 required-features = ["window"]
+
+# The page test of find in the page and zoom (issue #365): a word that appears three times is found
+# in the engine and stepped through, and the zoom of a site is kept in the profile folder across a
+# restart and reset.
+[[test]]
+name = "find_page"
+required-features = ["window"]
