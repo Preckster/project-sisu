@@ -179,13 +179,14 @@ jobs:
       # the window opens from a file and so must not need the network.
       # The page of settings (issue #285, test ET2 of docs/design/ux/settings.md) is opened by its
       # address with a profile folder of its own, so that opening it, with its settings read from
-      # the folder, must not need the network either.
+      # the folder, must not need the network either. The page of bookmarks (issue #345) is opened
+      # in the same way, with a new profile folder.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue report licences settings; do
+          for run in new-tab welcome continue report licences settings bookmarks; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -193,6 +194,7 @@ jobs:
               report) args="about:report --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               settings) args="--profile $RUNNER_TEMP/preck-settings-profile about:settings --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              bookmarks) args="--profile $RUNNER_TEMP/preck-bookmarks-profile about:bookmarks --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"
             # shellcheck disable=SC2086

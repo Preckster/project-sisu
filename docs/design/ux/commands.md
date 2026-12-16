@@ -49,6 +49,8 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 | `site.information` | Show site information | None | None | Not listed [1] | Not listed [2] | Note 8. |
 | `site.blocking` | Turn blocking off (or on) for this site | None | None | Not listed [1] | Not listed [2] | Note 8. |
 | `settings.open` | Settings | Ctrl+, | Ctrl+, | Not listed [1] | Not listed [2] | Note 9. |
+| `bookmark.add` | Bookmark this page | Ctrl+D | Ctrl+D | Ctrl+D [1] | Ctrl+D [2] | Note 10. |
+| `bookmark.show` | Bookmarks | Ctrl+Shift+O | Ctrl+Shift+O | Ctrl+Shift+O [1] | Ctrl+Shift+O [2] | Note 10. |
 
 ## 3. What the notes say
 
@@ -61,6 +63,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 7. **Press the button that has the keyboard.** Neither page lists a key for pressing a button of the toolbar (on a web page, Space scrolls down a screen in both).[1][2] Chrome does list Space or Enter for the header of a tab group that has the keyboard.[2] This is the key of any button in a browser, of the system's own controls, and so of the shell's. Space is the only key in the shell's list for it, and Enter does the same when a button or a stop of the window's own pages has the keyboard (note 2). The address field has its own use of Space: it types a space.
 8. **The site button's commands (issue #278).** The specification of the site button (`site-button.md`, section 9.1) names three commands and proposes **no key** for any of them: "Show site information", "Turn blocking off (or on) for this site" and "Clear this site's cookies and data". Two are in the table and say `None` where a key would be; the test reads that word as "no key". The third is not built yet (the engine cannot clear every kind of storage a site has, and the specification forbids the words until it can: rule SD2), so it has no row until it has a command. The button is reached by Tab, in the toolbar's order after Reload, and Enter or Space on it opens the panel; Enter or Space on the switch in the panel turns it. Neither browser's page lists a key for the panel that its shield or its padlock opens:[1][2] Chrome's page has no row for it, and Firefox's `browser-sets.inc.xhtml` has no key for it either (it has `key_viewInfo`, for Page Info, which is a window of details about the page and not this panel).[3] A key can be given later in a row of its own (section 6).
 9. **Settings (issue #285).** The specification of the page of settings (`settings.md`, section 5.5) gives the command "Settings" the key Ctrl+, in its example tables, and says that a command with no key gets one (rule EK2). Neither Firefox's page nor Chrome's lists a key for opening settings on Windows or on Linux (Firefox keeps Ctrl+, for the Mac), so the key is not one that either browser has given to something else, and nothing is taken from another command. The page of settings lets a person change it, in the category "Keyboard"; the address `about:settings`, typed into the address field, opens it too. The same page is opened by "Open settings" and "Change mode" of the site button's panel when the panel has them (rule EL7), which it does not yet.
+10. **Bookmarks (issue #345).** "Bookmark this page" has the key that both pages list for it, Ctrl+D (the row of section 5 for it is gone, as section 6 asks). "Bookmarks", which opens `about:bookmarks`, has Ctrl+Shift+O, the key that opens the Library in Firefox (`bookmarks.md`, source 1) and the Bookmark Manager in Chrome (Chrome's list has "Open the Bookmarks Manager"); the two pages differ in what opens, not in the key. Ctrl+Shift+B (show or hide the bookmarks bar in Chrome) and Ctrl+Shift+D (bookmark every open tab, in both) are not taken: the window has no bar and no tabs to bookmark together yet (`bookmarks.md`, rule BK10).
 
 ## 4. F6 and the order of the keyboard
 
@@ -90,7 +93,7 @@ So F6 pressed twice from the page ends on the page again, with the address field
 
 ## 5. Keys that are not taken yet
 
-The window has no tabs to open or close, no search in the page, no bookmarks, history or settings, so it has no command and no key for them. Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
+The window has no tabs to open or close, no search in the page and no history, so it has no command and no key for them. Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
 
 | Action | Firefox | Chrome | Same? |
 | --- | --- | --- | --- |
@@ -102,7 +105,6 @@ The window has no tabs to open or close, no search in the page, no bookmarks, hi
 | New window | Ctrl+N [1] | Ctrl+N [2] | Yes |
 | New private window | Ctrl+Shift+P [1] | Ctrl+Shift+N (Incognito) [2] | **No.** Ctrl+Shift+N is "Undo Close Window" in Firefox.[1] |
 | Find in the page | Ctrl+F [1] | Ctrl+F, F3 [2] | Yes |
-| Bookmark this page | Ctrl+D [1] | Ctrl+D [2] | Yes |
 | History | Ctrl+H (sidebar) [1] | Ctrl+H (page) [2] | Yes (the keys; what opens differs) |
 | Downloads | Ctrl+J (Windows), Ctrl+Shift+Y (Linux) [1][3] | Ctrl+J [2] | Windows only. On Linux Firefox's key is Ctrl+Shift+Y. |
 | Clear browsing data | Ctrl+Shift+Delete [1] | Ctrl+Shift+Delete [2] | Yes |

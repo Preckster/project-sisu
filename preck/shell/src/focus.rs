@@ -48,6 +48,10 @@ pub enum Focus {
     /// `docs/design/ux/site-button.md`).
     Site,
     Address,
+    /// The star at the right end of the address field (rule BK1 of
+    /// `docs/design/ux/bookmarks.md`): after the field in the order of Tab. A page that is not
+    /// kept has a star that cannot be pressed, which Tab skips.
+    Star,
     /// The heading of the site button's panel, which has the keyboard when the panel opens (rule
     /// SK1). It is not a control: Tab leaves it and does not come back to it (rule SK2).
     Heading,
@@ -103,6 +107,7 @@ impl Focus {
             .chain([Focus::Site])
             .chain(state.blocked.is_some().then_some(Focus::Blocked))
             .chain([Focus::Address])
+            .chain(state.star.available.then_some(Focus::Star))
             .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
             .chain(state.notification.is_some().then_some(Focus::Notification))
             .chain(if state.page_stops == 0 {
@@ -139,7 +144,9 @@ impl Focus {
                 .find(|focus| matches!(focus, Focus::Tab(_)))
                 .copied()
                 .unwrap_or(Focus::Address),
-            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Stop(_) => Focus::Address,
+            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star | Focus::Stop(_) => {
+                Focus::Address
+            },
             // The label that stood beside the site button has gone: the keyboard is on the
             // button, which is where it can go next.
             Focus::Blocked => Focus::Site,
@@ -249,7 +256,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
             },
             Focus::Page | Focus::Stop(_) if state.notification.is_some() => Focus::Notification,
             // With a line shown, F6 goes toolbar, line, page (rule NK6).
-            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address
+            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star
                 if state.line.is_some() =>
             {
                 Focus::Line(0)
@@ -269,7 +276,9 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::PressFocused |
         Command::ShowSiteInformation |
         Command::ToggleBlocking |
-        Command::OpenSettings => None,
+        Command::OpenSettings |
+        Command::BookmarkPage |
+        Command::ShowBookmarks => None,
     }
 }
 
@@ -480,6 +489,8 @@ mod tests {
             Command::ShowSiteInformation,
             Command::ToggleBlocking,
             Command::OpenSettings,
+            Command::BookmarkPage,
+            Command::ShowBookmarks,
         ] {
             assert_eq!(after(command, &state), None, "{command:?}");
         }

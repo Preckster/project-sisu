@@ -10,6 +10,7 @@
 //! The command-line help and the lines the self-check prints are for the person who runs the
 //! program, not for the window, and are in `cli.rs` and `check.rs`.
 
+pub mod bookmarks;
 pub mod broken;
 pub mod permission;
 pub mod settings;

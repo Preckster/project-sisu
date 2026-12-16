@@ -48,6 +48,11 @@ pub enum Command {
     /// Open the page of settings in this tab (`docs/design/ux/settings.md`, rule EL1). It has no
     /// key of its own until the person gives it one on the page (rule EK2).
     OpenSettings,
+    /// Keep the page on screen as a bookmark, or open its bookmark to edit if it is kept
+    /// (`docs/design/ux/bookmarks.md`, rules BK1 to BK3). The star in the address field sends it.
+    BookmarkPage,
+    /// Open the bookmarks page (`about:bookmarks`) in this tab (rule BK5).
+    ShowBookmarks,
 }
 
 /// A key that is not a letter or a digit.
@@ -106,6 +111,15 @@ const fn alt(key: Key) -> Shortcut {
     }
 }
 
+const fn ctrl_shift(key: Key) -> Shortcut {
+    Shortcut {
+        ctrl: true,
+        alt: false,
+        shift: true,
+        key,
+    }
+}
+
 const fn shift(key: Key) -> Shortcut {
     Shortcut {
         ctrl: false,
@@ -131,10 +145,15 @@ const PRESS_KEYS: [Shortcut; 1] = [plain(Key::Space)];
 const SETTINGS_KEYS: [Shortcut; 1] = [ctrl(Key::Char(','))];
 /// The commands of the site button have no key of their own (section 9.1 of its specification).
 const NO_KEYS: [Shortcut; 0] = [];
+/// Ctrl+D, which Firefox and Chrome both have for "Bookmark this page"
+/// (`docs/design/ux/commands.md`, section 5).
+const BOOKMARK_KEYS: [Shortcut; 1] = [ctrl(Key::Char('d'))];
+/// Ctrl+Shift+O, which opens the place where bookmarks are managed in both.
+const SHOW_BOOKMARKS_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('o'))];
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 13] = [
+    pub const ALL: [Command; 15] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -148,6 +167,8 @@ impl Command {
         Command::ShowSiteInformation,
         Command::ToggleBlocking,
         Command::OpenSettings,
+        Command::BookmarkPage,
+        Command::ShowBookmarks,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -166,6 +187,8 @@ impl Command {
             Command::ShowSiteInformation => "site.information",
             Command::ToggleBlocking => "site.blocking",
             Command::OpenSettings => "settings.open",
+            Command::BookmarkPage => "bookmark.add",
+            Command::ShowBookmarks => "bookmark.show",
         }
     }
 
@@ -185,6 +208,8 @@ impl Command {
             Command::ShowSiteInformation => strings::SHOW_SITE_INFORMATION,
             Command::ToggleBlocking => strings::TOGGLE_BLOCKING,
             Command::OpenSettings => strings::OPEN_SETTINGS,
+            Command::BookmarkPage => strings::bookmarks::BOOKMARK_PAGE,
+            Command::ShowBookmarks => strings::bookmarks::SHOW_BOOKMARKS,
         }
     }
 
@@ -203,6 +228,8 @@ impl Command {
             Command::PressFocused => &PRESS_KEYS,
             Command::ShowSiteInformation | Command::ToggleBlocking => &NO_KEYS,
             Command::OpenSettings => &SETTINGS_KEYS,
+            Command::BookmarkPage => &BOOKMARK_KEYS,
+            Command::ShowBookmarks => &SHOW_BOOKMARKS_KEYS,
         }
     }
 
@@ -232,7 +259,9 @@ impl Command {
             Command::SwitchPane |
             Command::ShowSiteInformation |
             Command::ToggleBlocking |
-            Command::OpenSettings => true,
+            Command::OpenSettings |
+            Command::BookmarkPage |
+            Command::ShowBookmarks => true,
         }
     }
 

@@ -237,10 +237,11 @@ pub fn tour() -> Vec<TourStep> {
         tab(Focus::Button(Command::Reload), "reload"),
         tab(Focus::Site, "site"),
         tab(Focus::Address, "address"),
+        tab(Focus::Star, "star"),
         tab(Focus::Page, "page"),
         TourStep {
             key: key(true, Key::Tab),
-            expect: Focus::Address,
+            expect: Focus::Star,
             shot: None,
         },
         TourStep {
@@ -293,6 +294,7 @@ fn describe(focus: Focus) -> String {
         Focus::Tab(_) => "the tab".to_owned(),
         Focus::Button(command) => format!("the {} button", command.label()),
         Focus::Address => "the address field".to_owned(),
+        Focus::Star => "the star in the address field".to_owned(),
         Focus::Site => "the site button".to_owned(),
         Focus::Heading => "the heading of the site panel".to_owned(),
         Focus::Panel(_) => "a control of the site panel".to_owned(),
@@ -1317,10 +1319,10 @@ mod tests {
             script.screenshot_taken(Ok("saved".to_string())),
             Some(Action::Finish(Ok(())))
         );
-        // Seven steps of the pages loading and going back and forth, fifteen moves of the keyboard
-        // (eight of them with a picture), seven edits of the address field, four of the page's
+        // Seven steps of the pages loading and going back and forth, sixteen moves of the keyboard
+        // (nine of them with a picture), seven edits of the address field, four of the page's
         // tree, and the last picture.
-        assert_eq!(script.report().len(), 7 + 15 + 8 + 7 + 4 + 1);
+        assert_eq!(script.report().len(), 7 + 16 + 9 + 7 + 4 + 1);
     }
 
     /// What the reader of the window's tree finds on the second test page.
@@ -1669,7 +1671,7 @@ mod tests {
         assert_eq!(
             words,
             [
-                "tab", "back", "forward", "reload", "site", "address", "page", "panel"
+                "tab", "back", "forward", "reload", "site", "address", "star", "page", "panel"
             ]
         );
         // Every control that Tab stops at is in it once, before the keyboard comes round.
@@ -1683,6 +1685,10 @@ mod tests {
             can_go_back: true,
             can_go_forward: true,
             can_reload: true,
+            star: crate::access::Star {
+                available: true,
+                kept: false,
+            },
             ..crate::access::State::default()
         };
         let mut order = Focus::order(&state);
