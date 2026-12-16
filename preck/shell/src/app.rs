@@ -47,7 +47,6 @@ use crate::bookmarks::page::{
     Stop as BookmarkStop,
 };
 use crate::bookmarks::store::Store as BookmarkStore;
-use crate::bookmarks::suggest::{self as bookmark_suggest, Row as Suggested};
 use crate::bridge::{self, FromPlatform};
 use crate::broken::line;
 use crate::broken::report::{self as report_rules, Problem, Tick};
@@ -58,6 +57,9 @@ use crate::download_manager::Manager as Downloads;
 use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus, QuestionStop};
+use crate::history::describe::{self as history_describe, Item as HistoryItem};
+use crate::history::page::{Key as HistoryKey, Page as HistoryPage, Stop as HistoryStop};
+use crate::history::store::Store as HistoryStore;
 use crate::keys::{self, Decision, Owner, PageKeys};
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, PageNotice, Pressed as NoticePressed};
@@ -84,17 +86,19 @@ use crate::site::site_key;
 use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
+use crate::suggest::{self as address_suggest, Row as Suggested};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Drag, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, download_view, licences, look, notice_view,
-    notification_view, question_view, report_view, settings_view, site_view, start_view, strings,
-    tab_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, download_view, history, history_view,
+    licences, look, notice_view, notification_view, question_view, report_view, settings_view,
+    site_view, start_view, strings, tab_view,
 };
 
 mod downloads;
+mod history_page;
 mod tabs;
 
 /// How long the self-check may take before it counts as failed.
@@ -196,7 +200,7 @@ impl Survey {
         for (wanted, part) in &self.wanted {
             if wanted == id {
                 let moved = match part {
-                    Part::Settings(index) | Part::Bookmarks(index)
+                    Part::Settings(index) | Part::Bookmarks(index) | Part::History(index)
                         if self.scrolled.contains(index) =>
                     {
                         self.scroll
@@ -240,7 +244,8 @@ impl Operation<Surveyed> for Survey {
         _state: &mut dyn Scrollable,
     ) {
         if id == Some(&widget::Id::new(settings_view::MAIN_ID)) ||
-            id == Some(&widget::Id::new(bookmarks_view::MAIN_ID))
+            id == Some(&widget::Id::new(bookmarks_view::MAIN_ID)) ||
+            id == Some(&widget::Id::new(history_view::MAIN_ID))
         {
             self.scroll = translation.y;
         }
@@ -612,6 +617,8 @@ enum Message {
     StarPressed,
     /// A stop of the bookmarks page was pressed or clicked.
     BookmarksAct(BookmarkStop),
+    /// A stop of the history page was pressed or clicked.
+    HistoryAct(HistoryStop),
     /// A row of the address field's suggestions was clicked, by its number.
     SuggestionPressed(usize),
     /// The pointer moved over the row of tabs, this far from its left edge.
@@ -767,8 +774,16 @@ struct App {
     bookmarks_items: Vec<BookmarkItem>,
     /// The profile folder's file of bookmarks, if there is a profile folder.
     bookmarks_store: Option<BookmarkStore>,
-    /// The bookmarks that the address field suggests for what is typed, and the row that is
-    /// highlighted, while they are shown.
+    /// The history, and the page that shows it (`history/`). Held from the start whether or not
+    /// a tab shows the page: a finished load, the command and the suggestions ask it.
+    history: HistoryPage,
+    /// The list of what the history page shows, made again after every key and click, while a
+    /// tab shows it.
+    history_items: Vec<HistoryItem>,
+    /// The profile folder's file of the history, if there is a profile folder.
+    history_store: Option<HistoryStore>,
+    /// The suggestions that the address field makes for what is typed (bookmarks and history),
+    /// and the row that is highlighted, while they are shown.
     suggestions: Option<(Vec<Suggested>, Option<usize>)>,
     /// The picture of the star, kept while what it is made from stays the same.
     star_picture: Option<(bookmarks_view::StarKey, Handle)>,
@@ -875,10 +890,16 @@ impl App {
         let downloads_ask = settings_window::asks_where_to_save(&loaded.profile, &context);
         let bookmarks_store = options.profile.as_deref().map(BookmarkStore::new);
         let bookmarks = bookmarks::open(bookmarks_store.as_ref());
+        let history_store = options.profile.as_deref().map(HistoryStore::new);
+        let mut history = history::open(history_store.as_ref());
+        history.keeping = settings_window::keeps_history(&loaded.profile, &context);
         let mut app = App {
             bookmarks,
             bookmarks_items: Vec::new(),
             bookmarks_store,
+            history,
+            history_items: Vec::new(),
+            history_store,
             suggestions: None,
             star_picture: None,
             engine: None,
@@ -980,6 +1001,7 @@ impl App {
             Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
             Content::Settings => app.set_focus(Focus::Page),
             Content::Bookmarks => app.set_focus(Focus::Page),
+            Content::History => app.set_focus(Focus::Page),
             // The report page has the keyboard on its first stop (rule NK2).
             Content::Report => app.set_focus(Focus::Stop(0)),
             Content::Downloads => app.set_focus(Focus::Page),
@@ -1085,6 +1107,17 @@ impl App {
             }
             return blank;
         }
+        if self.options.address.as_deref().is_some_and(|typed| {
+            typed
+                .trim()
+                .eq_ignore_ascii_case(strings::history::ADDRESS)
+        }) {
+            self.show_history();
+            if let Some(path) = self.options.screenshot.clone() {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
         // The tabs of last time, when the person asked for them (the setting `startup.open`): the
         // first is this window's first tab, the others are opened after it (rule TB11).
         if self.options.address.is_none() &&
@@ -1183,6 +1216,7 @@ impl App {
             Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
             Content::Settings => strings::window_title(Some(strings::settings::TITLE)),
             Content::Bookmarks => strings::window_title(Some(strings::bookmarks::TITLE)),
+            Content::History => strings::window_title(Some(strings::history::TITLE)),
             // The heading of the report page is the tab's title (NA5).
             Content::Report | Content::Downloads => {
                 strings::window_title(Some(&tab.label(strings::NO_TITLE)))
@@ -1215,6 +1249,7 @@ impl App {
             Content::Start(_) |
             Content::Settings |
             Content::Bookmarks |
+            Content::History |
             Content::Report |
             Content::Downloads => String::new(),
             Content::Web => tab
@@ -1235,6 +1270,7 @@ impl App {
             Content::Start(_) |
             Content::Settings |
             Content::Bookmarks |
+            Content::History |
             Content::Report |
             Content::Downloads => tab.address.clone(),
             Content::Web => tab
@@ -1295,6 +1331,7 @@ impl App {
             status: self.status_text(),
             settings: self.settings_for_tree(),
             bookmarks: self.bookmarks_for_tree(),
+            history: self.history_for_tree(),
             star: self.star_state(),
             suggestions: self.suggestions.as_ref().map(|(rows, highlighted)| {
                 access::SuggestionList {
@@ -1432,12 +1469,32 @@ impl App {
                 return task;
             }
         }
+        // The same on the history page (rule HI4).
+        if self.history_has_the_keyboard() {
+            let key = match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Tab) => Some(HistoryKey::Tab),
+                (false, false, true, Key::Tab) => Some(HistoryKey::ShiftTab),
+                (false, false, false, Key::Space) => Some(HistoryKey::Space),
+                (false, false, false, Key::Enter) => Some(HistoryKey::Enter),
+                (false, false, false, Key::Escape) => Some(HistoryKey::Escape),
+                _ => None,
+            };
+            if let Some(key) = key &&
+                let Some(task) = self.history_key(key)
+            {
+                return task;
+            }
+        }
         // The suggestions under the address field: Down and Up move the highlight, and Escape
-        // closes them (section 7.1 of the address field's specification).
+        // closes them (section 7.1 of the address field's specification). Shift+Delete takes a
+        // page of the history out of the list (rule HI7).
         if self.suggestions.is_some() && self.access_state().focus == Focus::Address {
             match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
                 (false, false, false, Key::Down) => return self.move_suggestion(true),
                 (false, false, false, Key::Up) => return self.move_suggestion(false),
+                (false, false, true, Key::Delete) if self.forget_highlighted_suggestion() => {
+                    return Task::none();
+                },
                 (false, false, false, Key::Escape) => {
                     self.suggestions = None;
                     return Task::none();
@@ -1509,10 +1566,19 @@ impl App {
             &self.surveyable_state(),
             self.bookmarks_items.len(),
         ));
+        wanted.extend(history_view::wanted(
+            &self.surveyable_state(),
+            self.history_items.len(),
+        ));
         // The items of the bookmarks page that stand in the part that scrolls: those from the
-        // list on.
+        // list on. The same for the history page, which is the only one of the two that is
+        // shown when it has items.
         let list_at = self
             .bookmarks_items
+            .iter()
+            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+        let history_list_at = self
+            .history_items
             .iter()
             .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
         widget::operate(Survey {
@@ -1528,6 +1594,7 @@ impl App {
                 .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
                 .map(|(index, _)| index)
                 .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
+                .chain(history_list_at.map_or(0..0, |at| at..self.history_items.len()))
                 .collect(),
             scroll: 0.0,
             tab_scroll: 0.0,
@@ -1727,6 +1794,12 @@ impl App {
             access::bookmarks_item_of(request.target_node).is_some()
         {
             return self.bookmarks_node_action(&request);
+        }
+        if matches!(request.action, AccessAction::Click | AccessAction::Focus) &&
+            self.tabs.active().content == Content::History &&
+            access::history_item_of(request.target_node).is_some()
+        {
+            return self.history_node_action(&request);
         }
         match request.action {
             AccessAction::Click if request.target_node == access::STAR => {
@@ -2085,6 +2158,7 @@ impl App {
         self.refresh_shape();
         self.refresh_star();
         self.refresh_bookmarks();
+        self.refresh_history();
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -2122,7 +2196,12 @@ impl App {
             Message::AddressEdited(typed) => {
                 // The suggestions follow the text typed or pasted (rule G3): nothing when it is
                 // empty, and no empty box when nothing matches.
-                let rows = bookmark_suggest::suggest(&self.bookmarks.bookmarks, &typed);
+                let rows = address_suggest::suggest(
+                    &self.bookmarks.bookmarks,
+                    &self.history.history,
+                    &typed,
+                    history::now(),
+                );
                 self.suggestions = (!rows.is_empty()).then_some((rows, None));
                 let tab = self.tabs.active_mut();
                 tab.address = typed;
@@ -2137,6 +2216,7 @@ impl App {
                 Task::batch([moved, self.bookmark_this_page()])
             },
             Message::BookmarksAct(stop) => self.bookmarks_act(stop),
+            Message::HistoryAct(stop) => self.history_act(stop),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
             Message::SettingsAct(act) => self.settings_act(act),
             Message::SettingsInput(input) => self.settings_input(input),
@@ -2634,6 +2714,12 @@ impl App {
                 &self.bookmarks_items,
                 Message::BookmarksAct,
             ),
+            Content::History => history_view::page(
+                paint,
+                &self.history,
+                &self.history_items,
+                Message::HistoryAct,
+            ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
                 Some(screen) => report_view::page(
@@ -2760,7 +2846,10 @@ impl App {
                 .height(Fill),
             focus == Focus::Page &&
                 state.page_stops == 0 &&
-                !matches!(tab.content, Content::Settings | Content::Bookmarks),
+                !matches!(
+                    tab.content,
+                    Content::Settings | Content::Bookmarks | Content::History
+                ),
         )
         .width(Fill)
         .height(Fill);
@@ -2851,6 +2940,7 @@ impl App {
                     Content::Web |
                     Content::Settings |
                     Content::Bookmarks |
+                    Content::History |
                     Content::Report |
                     Content::Downloads => None,
                 },
@@ -2862,6 +2952,9 @@ impl App {
         let tab = self.tabs.active_mut();
         let url_before = tab.page.url.clone();
         tab.adopt(page);
+        // A page that finished loading is a visit (rule HI1).
+        let visited: Vec<_> = tab.take_visited().into_iter().collect();
+        self.note_visits(visited);
         // What the tabs that are behind were told, and what they asked.
         self.pump_behind();
         self.pump_downloads();
@@ -3158,6 +3251,7 @@ impl App {
             Command::OpenDownloads => return self.open_downloads(),
             Command::BookmarkPage => return self.bookmark_this_page(),
             Command::ShowBookmarks => return self.open_bookmarks(BookmarkOpenAt::Top),
+            Command::ShowHistory => return self.open_history(),
             Command::NewTab |
             Command::CloseTab |
             Command::NextTab |
@@ -3391,6 +3485,9 @@ impl App {
         if self.bookmarks_has_the_keyboard() {
             return self.bookmarks_input(input);
         }
+        if self.history_has_the_keyboard() {
+            return self.history_input(input);
+        }
         if !self.settings_has_the_keyboard() {
             return Task::none();
         }
@@ -3533,6 +3630,7 @@ impl App {
                 .clone()
                 .or_else(|| settings_window::downloads_folder(profile, &self.context)),
         );
+        self.apply_history_setting();
         self.apply_blocking();
         self.apply_zoom();
         self.apply_size();
@@ -3649,6 +3747,21 @@ impl App {
             }
             return self.open_bookmarks(BookmarkOpenAt::Top);
         }
+        // The address of the history page opens it in the same way (rule HI4).
+        if self
+            .tabs
+            .active()
+            .address
+            .trim()
+            .eq_ignore_ascii_case(strings::history::ADDRESS)
+        {
+            if let Some(place) = self.history_tab() &&
+                place != self.tabs.active_index()
+            {
+                self.tabs.active_mut().restore_address();
+            }
+            return self.open_history();
+        }
         // The address of the report page opens a report about the browser (rule NR1): nothing is
         // loaded, and there is no tab behind it to report on.
         if self
@@ -3717,6 +3830,7 @@ impl App {
             Content::Web |
             Content::Settings |
             Content::Bookmarks |
+            Content::History |
             Content::Report |
             Content::Downloads => Vec::new(),
         }

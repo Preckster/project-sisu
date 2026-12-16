@@ -364,21 +364,21 @@ mod tests {
 
     #[test]
     fn every_thing_has_a_name_and_a_specification_that_asks_for_it() {
-        assert_eq!(THINGS.len(), 41);
+        assert_eq!(THINGS.len(), 42);
         for thing in THINGS.iter() {
             assert!(!thing.name.is_empty(), "{}", thing.id);
         }
     }
 
     #[test]
-    fn thirty_nine_things_have_a_place_in_some_build() {
-        // Twenty-six settings, four lists and nine lines, buttons and pages (section 3.3).
-        assert_eq!(shown_things().count(), 39);
+    fn forty_things_have_a_place_in_some_build() {
+        // Twenty-seven settings, four lists and nine lines, buttons and pages (section 3.3).
+        assert_eq!(shown_things().count(), 40);
         assert_eq!(
             shown_things()
                 .filter(|thing| thing.kind == Kind::Setting)
                 .count(),
-            26
+            27
         );
         assert_eq!(
             shown_things()

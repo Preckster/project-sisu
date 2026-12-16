@@ -27,6 +27,8 @@
 //! * [`counter`] counts what the blocker stopped on a page, and keeps the list behind "Show".
 //! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
+//! * [`history`] is the pages that were visited, the file in the profile and the history page as a
+//!   machine that takes keys.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`notice`] is what the window says when a site does not work: the page for a load that
@@ -50,6 +52,7 @@
 //! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
 //!   scroll, and what dragging one does.
 //! * [`strings`] has every word the window shows.
+//! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
 //! * [`stats`] is the report of `--stats`.
 //!
 //! The rest is built with the `window` feature, which is on by default:
@@ -86,6 +89,7 @@ pub mod download_page;
 pub mod download_transfer;
 pub mod field;
 pub mod focus;
+pub mod history;
 pub mod licences;
 pub mod loading;
 pub mod look;
@@ -104,6 +108,7 @@ pub mod site_state;
 pub mod start_page;
 pub mod stats;
 pub mod strings;
+pub mod suggest;
 pub mod switch;
 pub mod tab;
 pub mod tab_row;
@@ -120,6 +125,8 @@ pub mod download_manager;
 pub mod download_view;
 #[cfg(feature = "window")]
 pub mod engine;
+#[cfg(feature = "window")]
+pub mod history_view;
 #[cfg(feature = "window")]
 pub mod keys;
 #[cfg(feature = "window")]

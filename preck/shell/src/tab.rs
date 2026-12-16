@@ -36,6 +36,9 @@ pub enum Content {
     /// the window like the settings page (`bookmarks_view.rs`). The engine is not asked for
     /// anything.
     Bookmarks,
+    /// The history page (`about:history`, `docs/design/ux/history.md`, rule HI4), drawn by the
+    /// window like the bookmarks page (`history_view.rs`). The engine is not asked for anything.
+    History,
 }
 
 impl Default for Content {
@@ -68,6 +71,25 @@ pub struct Tab {
     /// What the tab shows again when the report page is left with Back: the page it was opened
     /// from.
     pub return_to: Content,
+    /// What the history was last told of this tab's page (rule HI1).
+    pub recorded: Recorded,
+}
+
+/// What the history was told of a tab's page: the number of loads then, its address and title.
+#[derive(Clone, Debug, Default)]
+pub struct Recorded {
+    loads: u64,
+    url: Option<String>,
+    title: Option<String>,
+}
+
+/// What a tab's page gives the history (rule HI1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Visited {
+    /// A page finished loading, and is not the one the tab was on: a visit.
+    Visit { url: String, title: Option<String> },
+    /// The page that was visited set its title after it loaded.
+    Retitled { url: String, title: String },
 }
 
 /// The address the field shows on the report page: it has the address that a person types to
@@ -93,6 +115,7 @@ impl Tab {
             Content::Settings => Some(crate::strings::settings::ADDRESS.to_string()),
             Content::Start(_) | Content::Report | Content::Downloads => None,
             Content::Bookmarks => Some(crate::strings::bookmarks::ADDRESS.to_string()),
+            Content::History => Some(crate::strings::history::ADDRESS.to_string()),
         }
     }
 
@@ -103,6 +126,7 @@ impl Tab {
             Content::Settings => crate::strings::settings::TITLE.to_string(),
             Content::Downloads => crate::strings::downloads::TITLE.to_string(),
             Content::Bookmarks => crate::strings::bookmarks::TITLE.to_string(),
+            Content::History => crate::strings::history::TITLE.to_string(),
             // The heading of the page is the tab's title (NA5).
             Content::Report => match &self.report {
                 Some(report) => report.screen().heading.to_string(),
@@ -166,6 +190,39 @@ impl Tab {
         }
     }
 
+    /// What the tab's page gives the history now, once (rule HI1): a visit when a page of the web
+    /// finished loading and is not the one the tab was on (a reload is not a visit), and the
+    /// title of that page when it is set later. Nothing for the window's own pages, for a page
+    /// that failed or crashed, or for the engine's blank page.
+    pub fn take_visited(&mut self) -> Option<Visited> {
+        if self.content != Content::Web || self.page.failure.is_some() || self.page.crashed.is_some()
+        {
+            return None;
+        }
+        let url = self.page.url.clone().filter(|url| url != "about:blank")?;
+        if !self.page.loaded {
+            return None;
+        }
+        if self.page.loads > self.recorded.loads {
+            self.recorded.loads = self.page.loads;
+            let reload = self.recorded.url.as_deref() == Some(url.as_str());
+            self.recorded.url = Some(url.clone());
+            self.recorded.title.clone_from(&self.page.title);
+            return (!reload).then(|| Visited::Visit {
+                url,
+                title: self.page.title.clone(),
+            });
+        }
+        let title = self.page.title.clone().filter(|title| !title.trim().is_empty())?;
+        if self.recorded.url.as_deref() == Some(url.as_str()) &&
+            self.recorded.title.as_deref() != Some(title.as_str())
+        {
+            self.recorded.title = Some(title.clone());
+            return Some(Visited::Retitled { url, title });
+        }
+        None
+    }
+
     /// Puts the page's own address back in the field.
     pub fn restore_address(&mut self) {
         self.address = match self.content {
@@ -177,6 +234,7 @@ impl Tab {
             Content::Settings => crate::strings::settings::ADDRESS.to_string(),
             Content::Downloads => crate::strings::downloads::ADDRESS.to_string(),
             Content::Bookmarks => crate::strings::bookmarks::ADDRESS.to_string(),
+            Content::History => crate::strings::history::ADDRESS.to_string(),
         };
         self.address_edited = false;
         self.notice = None;

@@ -53,6 +53,7 @@ use crate::commands::Command;
 use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
 use crate::field::{self, Caret};
 use crate::focus::{Focus, QuestionStop};
+use crate::history::describe::Item as HistoryItem;
 use crate::notice::{Row as LineRow, Screen};
 use crate::notification::Shown as NotificationCard;
 use crate::panel::{Control, Panel, Row, View};
@@ -177,6 +178,9 @@ pub const SETTINGS_FIRST: u64 = 20_000;
 /// The items of the bookmarks page are the nodes from this one on: `BOOKMARKS_FIRST + the place
 /// of the item in the list that `bookmarks/describe.rs` makes`.
 pub const BOOKMARKS_FIRST: u64 = 50_000;
+/// The items of the history page are the nodes from this one on: `HISTORY_FIRST + the place of
+/// the item in the list that `history/describe.rs` makes`.
+pub const HISTORY_FIRST: u64 = 900_000;
 /// The rows of the address field's suggestions: `SUGGESTION_FIRST + the number of the row`.
 pub const SUGGESTION_FIRST: u64 = 60_000;
 /// The star in the address field (`docs/design/ux/bookmarks.md`, rule BK1), and the list of
@@ -415,6 +419,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::OpenSettings |
         Command::BookmarkPage |
         Command::ShowBookmarks |
+        Command::ShowHistory |
         Command::CloseTab |
         Command::NextTab |
         Command::PreviousTab |
@@ -460,6 +465,8 @@ pub enum Part {
     Star,
     /// The item with this number of the bookmarks page's list, as for the settings page.
     Bookmarks(usize),
+    /// The item with this number of the history page's list, as for the bookmarks page.
+    History(usize),
     /// The list of suggestions under the address field, and its row with this number.
     Suggestions,
     Suggestion(usize),
@@ -566,6 +573,27 @@ pub fn suggestion_node(index: usize) -> NodeId {
     NodeId(SUGGESTION_FIRST + index as u64)
 }
 
+/// The history page, when a tab shows it: the list of what it holds, and the item that has the
+/// keyboard (`history/describe.rs`), as for the bookmarks page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryTree {
+    pub items: Vec<HistoryItem>,
+    pub keyboard: Option<usize>,
+}
+
+/// The node of an item of the history page.
+pub fn history_node(index: usize) -> NodeId {
+    NodeId(HISTORY_FIRST + index as u64)
+}
+
+/// The item of the history page that a node stands for, if it is one.
+pub fn history_item_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(HISTORY_FIRST)
+        .filter(|index| *index < 10_000)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
 /// The row of the suggestions that a node stands for, if it is one.
 pub fn suggestion_of(node: NodeId) -> Option<usize> {
     node.0
@@ -611,6 +639,8 @@ pub struct State {
     pub suggestions: Option<SuggestionList>,
     /// The bookmarks page, while a tab shows it.
     pub bookmarks: Option<BookmarksTree>,
+    /// The history page, while a tab shows it.
+    pub history: Option<HistoryTree>,
     /// The title of the window.
     pub title: String,
     /// The label of each tab, and the number of the active one.
@@ -687,6 +717,7 @@ impl State {
             Command::OpenSettings |
             Command::BookmarkPage |
             Command::ShowBookmarks |
+            Command::ShowHistory |
             Command::CloseTab |
             Command::NextTab |
             Command::PreviousTab |
@@ -929,6 +960,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.bookmarks.is_some() {
         page_children.push(bookmarks_node(0));
     }
+    if state.history.is_some() {
+        page_children.push(history_node(0));
+    }
     if !page_children.is_empty() {
         page.set_children(page_children);
     }
@@ -938,6 +972,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if let Some(bookmarks) = &state.bookmarks {
         bookmarks_nodes(bookmarks, layout, &mut nodes);
+    }
+    if let Some(history) = &state.history {
+        page_nodes(&history.items, HISTORY_FIRST, Part::History, layout, &mut nodes);
     }
     if let Some(list) = &state.suggestions {
         suggestion_nodes(list, layout, &mut nodes);
@@ -1155,71 +1192,143 @@ fn settings_item_node(item: &SettingsItem) -> Node {
 /// inside the item above that stands one step less far in (section 3 of
 /// `docs/design/ux/bookmarks.md`), as for the settings page.
 fn bookmarks_nodes(tree: &BookmarksTree, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
-    let items = &tree.items;
+    page_nodes(&tree.items, BOOKMARKS_FIRST, Part::Bookmarks, layout, nodes);
+}
+
+/// What the tree needs of an item of a page of the window's own that is a list: the bookmarks
+/// page and the history page are both made of items like these.
+trait PageItem {
+    fn depth(&self) -> u8;
+    fn kind(&self) -> BookmarkKind;
+    fn name(&self) -> &str;
+    fn value(&self) -> &str;
+    fn description(&self) -> &[String];
+    fn place(&self) -> Option<(usize, usize)>;
+    fn has_stop(&self) -> bool;
+}
+
+impl PageItem for BookmarkItem {
+    fn depth(&self) -> u8 {
+        self.depth
+    }
+    fn kind(&self) -> BookmarkKind {
+        self.kind
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn value(&self) -> &str {
+        &self.value
+    }
+    fn description(&self) -> &[String] {
+        &self.description
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        self.place
+    }
+    fn has_stop(&self) -> bool {
+        self.stop.is_some()
+    }
+}
+
+impl PageItem for HistoryItem {
+    fn depth(&self) -> u8 {
+        self.depth
+    }
+    fn kind(&self) -> BookmarkKind {
+        self.kind
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn value(&self) -> &str {
+        &self.value
+    }
+    fn description(&self) -> &[String] {
+        &self.description
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        self.place
+    }
+    fn has_stop(&self) -> bool {
+        self.stop.is_some()
+    }
+}
+
+/// The nodes of a list page: the nodes are numbered from `first`, and the place of an item that
+/// the window found is `part(its number)`.
+fn page_nodes<I: PageItem>(
+    items: &[I],
+    first: u64,
+    part: fn(usize) -> Part,
+    layout: &Layout,
+    nodes: &mut Vec<(NodeId, Node)>,
+) {
+    let node_of = |index: usize| NodeId(first + index as u64);
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
     let mut open: Vec<(u8, usize)> = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        while open.last().is_some_and(|(depth, _)| *depth >= item.depth) {
+        while open.last().is_some_and(|(depth, _)| *depth >= item.depth()) {
             open.pop();
         }
         if let Some((_, parent)) = open.last() {
             children[*parent].push(index);
         }
-        open.push((item.depth, index));
+        open.push((item.depth(), index));
     }
     let page = layout.parts.get(&Part::Page).copied();
     let mut places: Vec<Option<Rect>> = vec![None; items.len()];
     for index in (0..items.len()).rev() {
-        let own = layout.parts.get(&Part::Bookmarks(index)).copied();
+        let own = layout.parts.get(&part(index)).copied();
         let within = children[index]
             .iter()
             .filter_map(|child| places[*child])
             .reduce(|a, b| a.union(b));
-        places[index] = if matches!(items[index].kind, BookmarkKind::Document) {
+        places[index] = if matches!(items[index].kind(), BookmarkKind::Document) {
             page
         } else {
             own.or(within).or(page)
         };
     }
     for (index, item) in items.iter().enumerate() {
-        let mut node = bookmark_item_node(item);
-        if !item.description.is_empty() {
-            node.set_description(item.description.join(" "));
+        let mut node = page_item_node(item);
+        if !item.description().is_empty() {
+            node.set_description(item.description().join(" "));
         }
         if !children[index].is_empty() {
             node.set_children(
                 children[index]
                     .iter()
-                    .map(|child| bookmarks_node(*child))
+                    .map(|child| node_of(*child))
                     .collect::<Vec<_>>(),
             );
         }
-        if let Some((place, _)) = item.place {
+        if let Some((place, _)) = item.place() {
             node.set_position_in_set(place.saturating_sub(1));
         }
-        if let Some((_, of)) = children[index].iter().find_map(|child| items[*child].place) {
+        if let Some((_, of)) = children[index].iter().find_map(|child| items[*child].place()) {
             node.set_size_of_set(of);
         }
         if let Some(rect) = places[index] {
             node.set_bounds(rect);
         }
-        if item.stop.is_some() {
+        if item.has_stop() {
             node.add_action(Action::Focus);
-            if !matches!(item.kind, BookmarkKind::Search | BookmarkKind::Field) {
+            if !matches!(item.kind(), BookmarkKind::Search | BookmarkKind::Field) {
                 node.add_action(Action::Click);
             }
         }
-        nodes.push((bookmarks_node(index), node));
+        nodes.push((node_of(index), node));
     }
 }
 
-fn bookmark_item_node(item: &BookmarkItem) -> Node {
+fn page_item_node(item: &impl PageItem) -> Node {
     let named = |role: Role| {
         let mut node = Node::new(role);
-        node.set_label(item.name.clone());
+        node.set_label(item.name().to_owned());
         node
     };
-    match item.kind {
+    match item.kind() {
         BookmarkKind::Document => named(Role::Document),
         BookmarkKind::Heading => {
             let mut node = named(Role::Heading);
@@ -1228,23 +1337,23 @@ fn bookmark_item_node(item: &BookmarkItem) -> Node {
         },
         BookmarkKind::Text | BookmarkKind::Name => {
             let mut node = Node::new(Role::Label);
-            node.set_value(item.name.clone());
+            node.set_value(item.name().to_owned());
             node
         },
         BookmarkKind::Status => {
             let mut node = Node::new(Role::Label);
-            node.set_value(item.name.clone());
+            node.set_value(item.name().to_owned());
             node.set_live(Live::Polite);
             node
         },
         BookmarkKind::Search => {
             let mut node = named(Role::SearchInput);
-            node.set_value(item.value.clone());
+            node.set_value(item.value().to_owned());
             node
         },
         BookmarkKind::Field => {
             let mut node = named(Role::TextInput);
-            node.set_value(item.value.clone());
+            node.set_value(item.value().to_owned());
             node
         },
         BookmarkKind::Button => named(Role::Button),
@@ -1897,6 +2006,12 @@ fn keyboard_node(state: &State) -> NodeId {
     {
         return bookmarks_node(index);
     }
+    if focus == Focus::Page &&
+        let Some(history) = &state.history &&
+        let Some(index) = history.keyboard
+    {
+        return history_node(index);
+    }
     // A stop of the page of ours is one of its buttons, and a stop of the report page is one of
     // its controls.
     if let Focus::Stop(index) = focus &&
@@ -2102,6 +2217,7 @@ mod tests {
             star: Star::default(),
             suggestions: None,
             bookmarks: None,
+            history: None,
         }
     }
 
@@ -2236,6 +2352,7 @@ mod tests {
                 Command::OpenSettings,
                 Command::BookmarkPage,
                 Command::ShowBookmarks,
+                Command::ShowHistory,
                 Command::CloseTab,
                 Command::NextTab,
                 Command::PreviousTab,
@@ -3217,6 +3334,7 @@ mod tests {
             star: Star::default(),
             suggestions: None,
             bookmarks: None,
+            history: None,
         }
     }
 
@@ -3279,6 +3397,42 @@ mod tests {
         assert_eq!(
             text, expected,
             "the tree of the page of bookmarks differs from preck/shell/uia-expected-bookmarks-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+    }
+
+    /// The window as the Windows run starts it for the page of history, with a profile folder
+    /// that has no list yet (`preck-shell.exe --profile FOLDER about:history`, issue #358).
+    fn history_state() -> State {
+        use crate::history::describe::{describe, keyboard_index};
+        use crate::history::page::Page;
+        let page = Page::new(Default::default(), None);
+        let items = describe(&page);
+        let keyboard = keyboard_index(&page, &items);
+        State {
+            title: "History - Preck".to_owned(),
+            tabs: vec!["History".to_owned()],
+            address: "about:history".to_owned(),
+            focus: Focus::Page,
+            history: Some(HistoryTree { items, keyboard }),
+            ..plain_state()
+        }
+    }
+
+    #[test]
+    fn the_page_of_history_is_a_document_in_the_page_group_with_its_search_and_its_list() {
+        let update = build(&history_state(), &Layout::default());
+        let text = uia_lines(&update);
+        // What the Windows run compares with what UI Automation reports of the window
+        // (`preck/shell/uia-expected-history-tree.txt`, issue #358).
+        let expected = include_str!("../uia-expected-history-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the page of history differs from preck/shell/uia-expected-history-tree.txt; \
              this is what the tree says:\n{text}"
         );
     }

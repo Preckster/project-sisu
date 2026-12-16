@@ -594,6 +594,20 @@ jobs:
             'dump'
           )
 
+          # The page of history (docs/design/ux/history.md, issue #358): a window page that the
+          # program draws itself, opened by its address with a profile folder of its own, so that
+          # no list is kept yet. Its tree is compared with the file and the search field has the
+          # keyboard.
+          $historyProfile = Join-Path $env:RUNNER_TEMP 'uia-history-profile'
+          Read-Window 'history' @('--profile', $historyProfile, 'about:history') @(
+            'check-tree', 'preck\shell\uia-expected-history-tree.txt',
+            'expect', 'Document', 'History',
+            'expect', 'Edit', 'Search history',
+            'expect-focused', 'Edit', 'Search history',
+            'expect-bounds', 'Document', 'History',
+            'dump'
+          )
+
           # The window opened on an address on a port that browsers do not connect to (issue
           # #291, docs/design/ux/broken-site.md section 5): the engine refuses it by itself, with
           # no network involved, so the page "This address cannot be opened" appears whatever
