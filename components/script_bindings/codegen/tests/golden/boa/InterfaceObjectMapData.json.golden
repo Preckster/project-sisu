@@ -4,6 +4,7 @@
 "Event": ["codegen::Bindings::EventBinding::Event_Binding::DefineDOMInterface::<crate::DomTypeHolder>", "codegen::Bindings::EventBinding::Event_Binding::ConstructorEnabled::<crate::DomTypeHolder>"],
 "EventTarget": ["codegen::Bindings::EventTargetBinding::EventTarget_Binding::DefineDOMInterface::<crate::DomTypeHolder>", "codegen::Bindings::EventTargetBinding::EventTarget_Binding::ConstructorEnabled::<crate::DomTypeHolder>"],
 "Headers": ["codegen::Bindings::HeadersBinding::Headers_Binding::DefineDOMInterface::<crate::DomTypeHolder>", "codegen::Bindings::HeadersBinding::Headers_Binding::ConstructorEnabled::<crate::DomTypeHolder>"],
+"MakeEventTarget": ["codegen::Bindings::EventTargetBinding::EventTarget_Binding::DefineDOMInterface::<crate::DomTypeHolder>", "codegen::Bindings::EventTargetBinding::EventTarget_Binding::ConstructorEnabled::<crate::DomTypeHolder>"],
 "Node": ["codegen::Bindings::NodeBinding::Node_Binding::DefineDOMInterface::<crate::DomTypeHolder>", "codegen::Bindings::NodeBinding::Node_Binding::ConstructorEnabled::<crate::DomTypeHolder>"],
 "Storage": ["codegen::Bindings::StorageBinding::Storage_Binding::DefineDOMInterface::<crate::DomTypeHolder>", "codegen::Bindings::StorageBinding::Storage_Binding::ConstructorEnabled::<crate::DomTypeHolder>"],
 "TestAlias": ["codegen::Bindings::TestLegacyAliasBinding::TestLegacyAlias_Binding::DefineDOMInterface::<crate::DomTypeHolder>", "codegen::Bindings::TestLegacyAliasBinding::TestLegacyAlias_Binding::ConstructorEnabled::<crate::DomTypeHolder>"],

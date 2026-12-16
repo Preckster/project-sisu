@@ -161,7 +161,7 @@ class SmallSetTests(unittest.TestCase):
         event = generate_small_set("boa")["Bindings/EventBinding.rs"]
         for note in (
             "// boa: not yet written: entry points and member tables of the members that need unforgeable members (issue 16)",
-            "// boa: not yet written: constructors (issue 11)",
+            "// boa: not yet written: constructors (issue 14)",
             "// boa: not yet written: unforgeable members (issue 16)",
         ):
             self.assertIn(note, event)
@@ -533,7 +533,9 @@ class LibraryTests(unittest.TestCase):
                         )
         self.assertEqual(total, int(match.group(1)))
         self.assertEqual(stubs, int(stub_match.group(1)))
-        self.assertGreater(stubs, 0)
+        # Issue 11 wrote the last of the library's own stubs, so the count is not above 0 any more; what is
+        # checked is that the script counts what the files say.
+        self.assertGreaterEqual(stubs, 0)
 
 
 if __name__ == "__main__":

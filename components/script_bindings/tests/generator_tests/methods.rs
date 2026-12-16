@@ -19,6 +19,7 @@ use js::typedarray;
 use js::typedarray::{HeapArrayBuffer, HeapFloat32Array, HeapUint8Array};
 use script_bindings::callback::RootedCallback;
 use script_bindings::codegen::GenericUnionTypes;
+use script_bindings::error::Fallible;
 use script_bindings::interfaces::PromiseHelpers;
 use script_bindings::record::Record;
 use script_bindings::root::DomRoot;
@@ -106,6 +107,14 @@ impl EventTargetMethods<DomTypeHolder> for EventTarget {
         _global: &Window,
         _proto: Option<HandleObject>,
     ) -> DomRoot<EventTarget> {
+        unused()
+    }
+    fn MakeEventTarget(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+        _label: DOMString,
+    ) -> Fallible<DomRoot<EventTarget>> {
         unused()
     }
 }

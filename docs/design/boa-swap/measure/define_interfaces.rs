@@ -304,6 +304,7 @@ mod measure {
                     has_interface_object: shape.has_interface_object,
                     length: shape.length,
                     constructor: None,
+                    factory_functions: &[],
                 },
             );
             self.made[i] = Some(objects);

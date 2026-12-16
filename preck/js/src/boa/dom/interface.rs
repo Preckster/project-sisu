@@ -475,6 +475,22 @@ pub struct InterfaceSpec<'a> {
     pub length: u32,
     /// The function `new` calls, or `None` for an interface object that throws `TypeError` (issue 11).
     pub constructor: Option<NativeFn>,
+    /// The factory functions of the interface (`[LegacyFactoryFunction=Image(…)]`): functions that are defined
+    /// on the global, which `new` calls as it calls `constructor`, and whose `prototype` is this interface's
+    /// prototype object.
+    pub factory_functions: &'a [FactoryFunction],
+}
+
+/// A `[LegacyFactoryFunction]` of an interface: `new Image(width, height)`, a constructor of the global by a name
+/// that is not the interface's (`HTMLImageElement`, `HTMLOptionElement` and `HTMLAudioElement` have one).
+#[derive(Clone, Copy)]
+pub struct FactoryFunction {
+    /// The name of the function and of the property of the global.
+    pub name: &'static str,
+    /// The number of its required arguments.
+    pub length: u32,
+    /// What `new` calls: `this` is `new.target`, as for the interface object's constructor.
+    pub function: NativeFn,
 }
 
 /// The objects that [`create_interface`] made.
@@ -533,11 +549,61 @@ pub fn create_interface(
             set_world_interface_object(cx, id, &interface);
         }
         define_on_global(cx, global, spec.name, &interface);
+        for factory in spec.factory_functions {
+            define_factory_function(cx, global, &prototype, factory);
+        }
         interface
     });
     InterfaceObjects {
         prototype,
         interface,
+    }
+}
+
+/// A `[LegacyFactoryFunction]`: a function that is a constructor, defined on the global by its own name (writable,
+/// configurable, not enumerable), whose `prototype` is the interface's prototype object (not writable, not
+/// enumerable, not configurable), so that `new Image().constructor` is `HTMLImageElement`'s interface object, and
+/// `Image.prototype === HTMLImageElement.prototype`.
+fn define_factory_function(
+    cx: &mut JSContext,
+    global: &JsObject,
+    prototype: &JsObject,
+    factory: &FactoryFunction,
+) {
+    let realm = cx.boa_context().realm().clone();
+    let function: JsObject =
+        FunctionObjectBuilder::new(&realm, NativeFunction::from_fn_ptr(factory.function))
+            .name(JsString::from(factory.name))
+            .length(factory.length as usize)
+            .constructor(true)
+            .build()
+            .into();
+    define_value(cx, &function, "prototype", prototype.clone(), FIXED);
+    define_on_global(cx, global, factory.name, &function);
+}
+
+/// `GetPrototypeFromConstructor`'s read: the `prototype` property of `new_target` (the `this` of a native
+/// constructor, which is what `new` passes), if it is an object. `Ok(None)` is a `prototype` that is not an object
+/// (a class whose `prototype` was changed to a number, say), in which case the caller falls back on the world's
+/// prototype of the interface. `Err(())` is an exception that the read threw (a getter that throws, a proxy trap),
+/// which is left pending.
+///
+/// # Errors
+/// When the read throws; the exception is pending on `cx`.
+#[allow(clippy::result_unit_err)]
+pub fn prototype_of_new_target(
+    cx: &mut JSContext,
+    new_target: &JsValue,
+) -> Result<Option<JsObject>, ()> {
+    let Some(object) = new_target.as_object() else {
+        return Ok(None);
+    };
+    match object.get(JsString::from("prototype"), cx.boa_context()) {
+        Ok(value) => Ok(value.as_object()),
+        Err(error) => {
+            crate::boa::value::set_pending(cx, error);
+            Err(())
+        },
     }
 }
 

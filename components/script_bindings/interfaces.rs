@@ -12,12 +12,14 @@ use js::gc::Traceable;
 // not yet ported: issue 22
 #[cfg(feature = "spidermonkey")]
 use js::glue::JSPrincipalsCallbacks;
-// not yet ported: issue 11
+// SpiderMonkey's: the arguments of a call. Boa's `call_html_constructor` takes `new.target` and a handle for the result.
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::CallArgs;
 use js::jsapi::JSObject;
 use js::realm::CurrentRealm;
 use js::rust::{HandleObject, MutableHandleObject};
+#[cfg(not(feature = "spidermonkey"))]
+use js::{dom::interface::JsValue, rust::MutableHandleValue};
 use malloc_size_of::MallocSizeOf;
 use servo_base::id::PipelineId;
 use servo_constellation_traits::ScriptToConstellationChan;
@@ -47,7 +49,9 @@ pub struct Interface {
 pub trait DomHelpers<D: DomTypes> {
     fn throw_dom_exception(cx: &mut JSContext, global: &D::GlobalScope, result: Error);
 
-    // not yet ported: issue 11
+    /// The HTML element constructor of an interface that has `[HTMLConstructor]` (69 of them), which the HTML spec
+    /// defines in terms of the custom element registry of the global, so `script` implements it (milestone 4).
+    /// SpiderMonkey's takes the call's arguments and writes the result into them.
     #[cfg(feature = "spidermonkey")]
     fn call_html_constructor<T: DerivedFrom<D::Element> + DomObject>(
         cx: &mut JSContext,
@@ -55,6 +59,22 @@ pub trait DomHelpers<D: DomTypes> {
         global: &D::GlobalScope,
         proto_id: PrototypeList::ID,
         creator: unsafe fn(&mut JSContext, HandleObject, *mut ProtoOrIfaceArray),
+    ) -> bool;
+
+    /// The same on Boa (milestone 3, issue 11): `new_target` is the `this` of the native function, which
+    /// `generic_constructor` has checked to be an object (the function was called with `new`), `creator` is the
+    /// interface's `CreateInterfaceObjects`, and the result, the element's wrapper, is written to `rval`. It
+    /// returns `false` with an exception pending when the algorithm fails (a `TypeError` for a `new.target` that is
+    /// the interface's own constructor or that is not in the registry). `script_bindings::interface::get_desired_proto`
+    /// finds `new_target.prototype`.
+    #[cfg(not(feature = "spidermonkey"))]
+    fn call_html_constructor<T: DerivedFrom<D::Element> + DomObject>(
+        cx: &mut JSContext,
+        new_target: &JsValue,
+        global: &D::GlobalScope,
+        proto_id: PrototypeList::ID,
+        creator: fn(&mut JSContext, HandleObject),
+        rval: MutableHandleValue,
     ) -> bool;
 
     fn settings_stack() -> &'static LocalKey<RefCell<Vec<StackEntry<D>>>>;

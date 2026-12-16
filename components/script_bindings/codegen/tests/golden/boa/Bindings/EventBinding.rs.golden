@@ -49,7 +49,7 @@ pub(crate) use crate::codegen::GenericBindings::EventBinding::EventInit;
 pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables of the members that need unforgeable members (issue 16)
-// boa: not yet written: constructors (issue 11)
+// boa: not yet written: constructors (issue 14)
 // boa: not yet written: unforgeable members (issue 16)
 fn get_type<D: DomTypes>(
     this: &js::dom::interface::JsValue,
@@ -132,6 +132,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             has_interface_object: true,
             length: 1,
             constructor: None,
+            factory_functions: &[],
             members: BindingTables::<D>::MEMBERS,
             static_members: &[],
             constants: &[],

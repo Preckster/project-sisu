@@ -73,6 +73,9 @@ mod interface;
 // the conditions, the exposure, a second world.
 #[cfg(not(feature = "spidermonkey"))]
 mod interface_objects;
+// The constructors (issue 11): `new X()`, `new.target`, subclassing, legacy factory functions, HTML constructors.
+#[cfg(not(feature = "spidermonkey"))]
+mod constructors;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.

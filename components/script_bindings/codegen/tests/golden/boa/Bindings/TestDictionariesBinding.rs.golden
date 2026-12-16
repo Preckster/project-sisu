@@ -99,7 +99,7 @@ pub(crate) use crate::codegen::GenericBindings::TestDictionariesBinding::TestOpt
 pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables of the members that need dictionaries (issue 14)
-// boa: not yet written: constructors (issue 11)
+// boa: not yet written: constructors (issue 14)
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
@@ -151,6 +151,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             has_interface_object: true,
             length: 1,
             constructor: None,
+            factory_functions: &[],
             members: &[],
             static_members: &[],
             constants: &[],
