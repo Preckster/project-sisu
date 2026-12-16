@@ -14,8 +14,6 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use boa_engine::Context;
-
 use super::context::{JSContext, RawJSContext};
 pub use super::gc::{
     Handle, HandleObject, HandleString, HandleValue, MutableHandle, MutableHandleObject,
@@ -151,7 +149,8 @@ impl Runtime {
             RUNTIME_CONTEXT.get().is_none(),
             "this thread has a runtime already"
         );
-        let mut state = Box::new(RawJSContext::new(Context::default()));
+        // The context has the job executor and the rejection hook of `js::jobs`.
+        let mut state = Box::new(RawJSContext::new(super::jobs::RuntimeJobs::context()));
         // The realm that the context starts in, so that `AutoRealm::new` on its global enters it
         // from another realm.
         let global = state.ctx.global_object();
@@ -325,17 +324,18 @@ pub mod wrappers2 {
     use std::ffi::{CStr, c_char};
 
     use boa_engine::object::JsObject;
-    use boa_engine::{JsError, JsString};
+    use boa_engine::object::builtins::{JsArray, JsPromise, JsWeakMap};
+    use boa_engine::{Context, JsError, JsString, JsValue};
 
     use super::super::context::JSContext;
     use super::super::gc::{HandleObject, HandleValue, MutableHandleValue};
     use super::super::jsapi::{
         ExceptionStackBehavior, GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption,
-        RealmOptions, Value,
+        PromiseState, RealmOptions, Value,
     };
     use super::super::object::{ClassData, object_to_raw, register_realm};
     use super::super::roots;
-    use super::super::value::{from_jsval, set_pending, to_jsval};
+    use super::super::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
 
     fn property_key(name: *const c_char) -> JsString {
         // SAFETY: the caller of the public functions promises a valid C string.
@@ -576,6 +576,222 @@ pub mod wrappers2 {
             // A symbol or a big integer that was thrown: the stand-in has no value for it, and the
             // conversion has replaced the pending exception by its `TypeError`.
             None => false,
+        }
+    }
+
+    /// The resolving functions of the promises that [`NewPromiseObject`] made, by promise: a `WeakMap` of
+    /// the context's, in its host data, from the promise to `[resolve, reject]`. Boa resolves a promise
+    /// only through the functions that were made with it, so they are kept for [`ResolvePromise`] and
+    /// [`RejectPromise`]; the map holds an entry only as long as its promise is alive (an ephemeron), so
+    /// a promise that nothing else holds is freed with its functions, as on SpiderMonkey.
+    struct PromiseResolvers(JsWeakMap);
+
+    fn promise_resolvers(ctx: &mut Context) -> JsWeakMap {
+        if let Some(resolvers) = ctx.get_data::<PromiseResolvers>() {
+            return resolvers.0.clone();
+        }
+        let resolvers = JsWeakMap::new(ctx);
+        ctx.insert_data(PromiseResolvers(resolvers.clone()));
+        resolvers
+    }
+
+    /// Makes a pending promise in the current realm. With an `executor` (an object that is not null), calls
+    /// it with the promise's resolving functions, as `new Promise(executor)` does: a function that throws
+    /// rejects the promise with what it threw. Returns null, with an exception pending, if the executor
+    /// cannot be called.
+    ///
+    /// # Safety
+    /// `executor` must hold null or a live object. As on SpiderMonkey, the result must be rooted before
+    /// anything else can allocate.
+    pub unsafe fn NewPromiseObject(cx: &mut JSContext, executor: HandleObject) -> *mut JSObject {
+        let executor = std::ptr::NonNull::new(executor.get())
+            // SAFETY: the handle holds a live object.
+            .map(|pointer| unsafe { super::super::object::object_from_raw(pointer) });
+        if executor
+            .as_ref()
+            .is_some_and(|executor| !executor.is_callable())
+        {
+            set_pending_type_error(cx, "the executor of a promise is not a function");
+            return std::ptr::null_mut();
+        }
+        let ctx = &mut cx.state().ctx;
+        let (promise, functions) = JsPromise::new_pending(ctx);
+        let promise = JsObject::from(promise);
+        let pair = JsArray::from_iter(
+            [
+                functions.resolve.clone().into(),
+                functions.reject.clone().into(),
+            ],
+            ctx,
+        );
+        let made = promise_resolvers(ctx)
+            .set(&promise, pair.into(), ctx)
+            .map(|_| ());
+        // An executor that throws rejects the promise with what it threw, as `new Promise` does.
+        let called = made.and_then(|()| match executor {
+            Some(executor) => {
+                let arguments = [
+                    functions.resolve.clone().into(),
+                    functions.reject.clone().into(),
+                ];
+                match executor.call(&JsValue::undefined(), &arguments, ctx) {
+                    Ok(_) => Ok(()),
+                    Err(error) => error.into_opaque(ctx).and_then(|reason| {
+                        functions
+                            .reject
+                            .call(&JsValue::undefined(), &[reason], ctx)
+                            .map(|_| ())
+                    }),
+                }
+            },
+            None => Ok(()),
+        });
+        match called {
+            Ok(()) => object_to_raw(&promise),
+            Err(error) => {
+                set_pending(cx, error);
+                std::ptr::null_mut()
+            },
+        }
+    }
+
+    /// Calls the resolving function at `index` (0 resolves, 1 rejects) of a promise that
+    /// [`NewPromiseObject`] made, with `value`.
+    ///
+    /// # Safety
+    /// The handles must hold a live object and a live value.
+    unsafe fn settle_promise(
+        cx: &mut JSContext,
+        promise: HandleObject,
+        index: u32,
+        value: HandleValue,
+    ) -> bool {
+        // SAFETY: the handles hold a live object and a live value.
+        let (promise, value) = unsafe { (object_of(promise), from_jsval(value.get())) };
+        let ctx = &mut cx.state().ctx;
+        let pair = match promise_resolvers(ctx).get(&promise, ctx) {
+            Ok(pair) => pair,
+            Err(error) => {
+                set_pending(cx, error);
+                return false;
+            },
+        };
+        let Some(pair) = pair.as_object() else {
+            set_pending_type_error(
+                cx,
+                "the stand-in resolves and rejects only the promises that NewPromiseObject made",
+            );
+            return false;
+        };
+        let called = pair.get(index, ctx).and_then(|function| {
+            let function = function
+                .as_callable()
+                .expect("NewPromiseObject keeps the resolving functions")
+                .clone();
+            function.call(&JsValue::undefined(), &[value], ctx)
+        });
+        match called {
+            Ok(_) => true,
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
+    /// Resolves a promise that [`NewPromiseObject`] made with `resolutionValue`, as its resolving function
+    /// `resolve` does: a promise or a thenable is followed, and a promise that is settled already, or
+    /// resolved with another, stays as it is. Returns false, with a `TypeError` pending, for a promise that
+    /// `NewPromiseObject` did not make (a stand-in's limit: SpiderMonkey resolves any promise).
+    ///
+    /// # Safety
+    /// `promiseObj` must hold a live promise and `resolutionValue` a live value.
+    pub unsafe fn ResolvePromise(
+        cx: &mut JSContext,
+        promiseObj: HandleObject,
+        resolutionValue: HandleValue,
+    ) -> bool {
+        // SAFETY: as for this function.
+        unsafe { settle_promise(cx, promiseObj, 0, resolutionValue) }
+    }
+
+    /// Rejects a promise that [`NewPromiseObject`] made with `rejectionValue`, as its resolving function
+    /// `reject` does. Returns false, with a `TypeError` pending, for a promise that `NewPromiseObject` did
+    /// not make.
+    ///
+    /// # Safety
+    /// `promiseObj` must hold a live promise and `rejectionValue` a live value.
+    pub unsafe fn RejectPromise(
+        cx: &mut JSContext,
+        promiseObj: HandleObject,
+        rejectionValue: HandleValue,
+    ) -> bool {
+        // SAFETY: as for this function.
+        unsafe { settle_promise(cx, promiseObj, 1, rejectionValue) }
+    }
+
+    /// `Promise.resolve(resolutionValue)` with the realm's original `Promise`: the value itself if it is a
+    /// promise of that constructor, else a new promise that is resolved with it (and so follows a
+    /// thenable). Returns null, with the exception pending, if that throws (a `then` getter that throws
+    /// rejects the promise instead, as the language says).
+    ///
+    /// # Safety
+    /// `resolutionValue` must hold a live value. As on SpiderMonkey, the result must be rooted before
+    /// anything else can allocate.
+    pub unsafe fn CallOriginalPromiseResolve(
+        cx: &mut JSContext,
+        resolutionValue: HandleValue,
+    ) -> *mut JSObject {
+        // SAFETY: the handle holds a live value.
+        let value = unsafe { from_jsval(resolutionValue.get()) };
+        match JsPromise::resolve(value, &mut cx.state().ctx) {
+            Ok(promise) => object_to_raw(&JsObject::from(promise)),
+            Err(error) => {
+                set_pending(cx, error);
+                std::ptr::null_mut()
+            },
+        }
+    }
+
+    /// `Promise.reject(rejectionValue)` with the realm's original `Promise`: a new promise that is
+    /// rejected with the value. The engine's rejection hook is told, as for any promise rejected with no
+    /// handler.
+    ///
+    /// # Safety
+    /// `rejectionValue` must hold a live value. As on SpiderMonkey, the result must be rooted before
+    /// anything else can allocate.
+    pub unsafe fn CallOriginalPromiseReject(
+        cx: &mut JSContext,
+        rejectionValue: HandleValue,
+    ) -> *mut JSObject {
+        // SAFETY: the handle holds a live value.
+        let reason = unsafe { from_jsval(rejectionValue.get()) };
+        match JsPromise::reject(JsError::from_opaque(reason), &mut cx.state().ctx) {
+            Ok(promise) => object_to_raw(&JsObject::from(promise)),
+            Err(error) => {
+                set_pending(cx, error);
+                std::ptr::null_mut()
+            },
+        }
+    }
+
+    /// The state of a promise.
+    ///
+    /// # Safety
+    /// `promise` must hold a live object.
+    ///
+    /// # Panics
+    /// If the object is not a promise (SpiderMonkey asserts that it is one).
+    pub unsafe fn GetPromiseState(promise: HandleObject) -> PromiseState {
+        // SAFETY: the handle holds a live object.
+        let promise = unsafe { object_of(promise) };
+        match JsPromise::from_object(promise)
+            .expect("GetPromiseState is given a promise")
+            .state()
+        {
+            boa_engine::builtins::promise::PromiseState::Pending => PromiseState::Pending,
+            boa_engine::builtins::promise::PromiseState::Fulfilled(_) => PromiseState::Fulfilled,
+            boa_engine::builtins::promise::PromiseState::Rejected(_) => PromiseState::Rejected,
         }
     }
 

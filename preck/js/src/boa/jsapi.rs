@@ -162,6 +162,18 @@ pub enum ExceptionStackBehavior {
     Capture = 1,
 }
 
+/// The state of a promise (`JS::PromiseState`), as `GetPromiseState` gives it.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromiseState {
+    /// Neither fulfilled nor rejected yet.
+    Pending = 0,
+    /// Fulfilled with a value.
+    Fulfilled = 1,
+    /// Rejected with a reason.
+    Rejected = 2,
+}
+
 /// Class flag: the finalizer must run on the thread that owns the object. Boa's finalizers
 /// always do, so the flag has no effect.
 pub const JSCLASS_FOREGROUND_FINALIZE: u32 = 1 << 20;
