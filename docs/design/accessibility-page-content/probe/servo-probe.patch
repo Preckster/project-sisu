@@ -1,0 +1,335 @@
+Copyright (c) Preck.Dev
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+A RECORD, NOT A CHANGE TO THE BROWSER. This is the throwaway probe of
+docs/design/accessibility-page-content.md, section 5: the whole difference
+between dev at 71d2d19 and the trial branch in the engine's code. It was never
+merged. It applies to that commit with: git apply servo-probe.patch
+
+diff --git a/components/layout/accessibility/accessibility_node.rs b/components/layout/accessibility/accessibility_node.rs
+index 06e9dcab01c..f49b4cdfe7e 100644
+--- a/components/layout/accessibility/accessibility_node.rs
++++ b/components/layout/accessibility/accessibility_node.rs
+@@ -6,7 +6,7 @@ use std::collections::VecDeque;
+ use std::fmt::Debug;
+ use std::sync::LazyLock;
+ 
+-use accesskit::{Action, Affine, NodeId, Role};
++use accesskit::{Action, Affine, NodeId, Role, Toggled};
+ use app_units::Au;
+ use bitflags::bitflags;
+ use euclid::Rect;
+@@ -32,6 +32,177 @@ use crate::accessibility::AccessibilityContext;
+ use crate::cell::WeakRefCell;
+ use crate::query::{BoxAreaInclusion, process_box_area_request};
+ 
++/// THROWAWAY PROBE of docs/design/accessibility-page-content.md. Not for merging.
++///
++/// The environment variable `PRECK_A11Y_PROBE` holds a comma-separated list of the
++/// experiments to switch on. With the variable unset, this file behaves as it did.
++///
++/// - `roles`: give lists, buttons, images, form fields and tables a role, from the
++///   element's name and attributes alone.
++/// - `label`: make each text node a `Label` (what AccessKit calls static text), so that
++///   it is an element with a name of its own.
++/// - `runs`: keep each text node a `TextRun`, say how long each of its characters is and
++///   where its words start, and make the root a `Document`, the role for which AccessKit
++///   offers the text of everything below it.
++struct Probe {
++    roles: bool,
++    label: bool,
++    runs: bool,
++}
++
++static PROBE: LazyLock<Probe> = LazyLock::new(|| {
++    let value = std::env::var("PRECK_A11Y_PROBE").unwrap_or_default();
++    let has = |name: &str| value.split(',').any(|part| part.trim() == name);
++    Probe {
++        roles: has("roles"),
++        label: has("label"),
++        runs: has("runs"),
++    }
++});
++
++/// The role and the properties that the probe reads off an element. `None` leaves the
++/// element to the existing code.
++struct ProbedElement {
++    role: Role,
++    label: Option<String>,
++    value: Option<String>,
++    toggled: Option<bool>,
++    numeric: Option<(f64, f64, f64)>,
++    clickable: bool,
++    focusable: bool,
++}
++
++impl ProbedElement {
++    fn new(role: Role) -> Self {
++        Self {
++            role,
++            label: None,
++            value: None,
++            toggled: None,
++            numeric: None,
++            clickable: false,
++            focusable: false,
++        }
++    }
++
++    fn control(role: Role) -> Self {
++        Self {
++            clickable: true,
++            focusable: true,
++            ..Self::new(role)
++        }
++    }
++}
++
++fn probe_element(element: &ServoLayoutElement, local_name: &LocalName) -> Option<ProbedElement> {
++    let attribute = |name: &LocalName| {
++        element
++            .attribute(&ns!(), name)
++            .map(|value| value.to_string())
++    };
++    let number = |name: &LocalName, default: f64| {
++        attribute(name)
++            .and_then(|value| value.trim().parse::<f64>().ok())
++            .unwrap_or(default)
++    };
++    Some(match *local_name {
++        local_name!("ul") | local_name!("ol") | local_name!("menu") => {
++            ProbedElement::new(Role::List)
++        },
++        local_name!("li") => ProbedElement::new(Role::ListItem),
++        local_name!("button") => ProbedElement::control(Role::Button),
++        local_name!("img") => match attribute(&local_name!("alt")) {
++            // An empty description says that the image is decoration.
++            Some(alt) if alt.is_empty() => return None,
++            alt => ProbedElement {
++                label: alt,
++                ..ProbedElement::new(Role::Image)
++            },
++        },
++        local_name!("textarea") => ProbedElement::control(Role::MultilineTextInput),
++        local_name!("select") => {
++            if element.attribute(&ns!(), &local_name!("multiple")).is_some() {
++                ProbedElement::control(Role::ListBox)
++            } else {
++                ProbedElement::control(Role::ComboBox)
++            }
++        },
++        local_name!("option") => ProbedElement::new(Role::ListBoxOption),
++        local_name!("table") => ProbedElement::new(Role::Table),
++        local_name!("caption") | local_name!("figcaption") => ProbedElement::new(Role::Caption),
++        local_name!("tr") => ProbedElement::new(Role::Row),
++        local_name!("td") => ProbedElement::new(Role::Cell),
++        local_name!("th") => ProbedElement::new(Role::ColumnHeader),
++        local_name!("figure") => ProbedElement::new(Role::Figure),
++        local_name!("input") => {
++            let input_type = attribute(&local_name!("type")).unwrap_or_default();
++            let checked = element.attribute(&ns!(), &local_name!("checked")).is_some();
++            let value = attribute(&local_name!("value"));
++            match input_type.to_ascii_lowercase().as_str() {
++                "hidden" => return None,
++                "checkbox" => ProbedElement {
++                    toggled: Some(checked),
++                    ..ProbedElement::control(Role::CheckBox)
++                },
++                "radio" => ProbedElement {
++                    toggled: Some(checked),
++                    ..ProbedElement::control(Role::RadioButton)
++                },
++                "button" | "submit" | "reset" => ProbedElement {
++                    label: value,
++                    ..ProbedElement::control(Role::Button)
++                },
++                "image" => ProbedElement {
++                    label: attribute(&local_name!("alt")),
++                    ..ProbedElement::control(Role::Button)
++                },
++                "range" => ProbedElement {
++                    numeric: Some((
++                        number(&local_name!("value"), 50.),
++                        number(&local_name!("min"), 0.),
++                        number(&local_name!("max"), 100.),
++                    )),
++                    ..ProbedElement::control(Role::Slider)
++                },
++                other => {
++                    let role = match other {
++                        "password" => Role::PasswordInput,
++                        "email" => Role::EmailInput,
++                        "search" => Role::SearchInput,
++                        "number" => Role::NumberInput,
++                        _ => Role::TextInput,
++                    };
++                    ProbedElement {
++                        value,
++                        ..ProbedElement::control(role)
++                    }
++                },
++            }
++        },
++        _ => return None,
++    })
++}
++
++/// How many bytes each character of `text` takes, and at which characters its words
++/// start, in the form [`accesskit`] wants for a text run. A word starts after white space.
++fn probe_character_lengths_and_word_starts(text: &str) -> (Vec<u8>, Vec<u8>) {
++    let mut lengths = Vec::new();
++    let mut word_starts = Vec::new();
++    let mut after_space = false;
++    for (index, character) in text.chars().enumerate() {
++        lengths.push(character.len_utf8() as u8);
++        if after_space && !character.is_whitespace() {
++            // The index is a `u8` in AccessKit 0.25, so a word that starts after the
++            // 255th character of a run cannot be recorded.
++            if let Ok(index) = u8::try_from(index) {
++                word_starts.push(index);
++            }
++        }
++        after_space = character.is_whitespace();
++    }
++    (lengths, word_starts)
++}
++
+ /// Convert a rectangle as layout reports it into the one [`accesskit`] wants.
+ fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
+     accesskit::Rect::new(
+@@ -323,7 +494,17 @@ impl AccessibilityNode {
+         if let Some(dom_element) = dom_node.as_element() {
+             self.set_properties_from_dom_element(&dom_element)
+         } else if dom_node.type_id() == Some(LayoutNodeType::Text) {
+-            self.set_role(None, Role::TextRun)
++            let role = if PROBE.label {
++                Role::Label
++            } else if PROBE.runs && self.value().is_none() {
++                // AccessKit 0.25 panics on a text run that has no value as soon as an
++                // ancestor offers its text (`accesskit_consumer` 0.39.2, `src/text.rs:732`).
++                // A text node becomes a run only once layout has given it rendered text.
++                Role::GenericContainer
++            } else {
++                Role::TextRun
++            };
++            self.set_role(None, role)
+         } else {
+             self.set_role(None, Role::GenericContainer)
+         }
+@@ -349,6 +530,14 @@ impl AccessibilityNode {
+         // the element's tag name with no other computation.
+         let html_element_role = HTML_ELEMENT_ROLE_MAPPINGS.get(&local_name).cloned();
+ 
++        // The probe: see `PROBE`.
++        let probed = if PROBE.roles {
++            probe_element(element, &local_name)
++        } else {
++            None
++        };
++        let probe_document_root = PROBE.runs && local_name == local_name!("body");
++
+         match local_name {
+             local_name!("a") => {
+                 local_damage.insert(self.set_properties_from_anchor_element(element, aria_role));
+@@ -362,13 +551,56 @@ impl AccessibilityNode {
+                 local_damage
+                     .insert(self.set_properties_from_heading_element(local_name, aria_role));
+             },
+-            _ => local_damage.insert(self.set_role(
+-                aria_role,
+-                html_element_role.unwrap_or(Role::GenericContainer),
+-            )),
++            _ => {
++                let mut implicit_role = html_element_role.unwrap_or(Role::GenericContainer);
++                if probe_document_root {
++                    implicit_role = Role::Document;
++                }
++                if let Some(probed) = &probed {
++                    implicit_role = probed.role;
++                }
++                local_damage.insert(self.set_role(aria_role, implicit_role))
++            },
+         }
+ 
+-        if NAME_FROM_AUTHOR_ROLES.contains(&self.role()) {
++        if PROBE.roles {
++            let mut author_name = name_from_author(element);
++            if let Some(probed) = probed.filter(|_| aria_role.is_none()) {
++                if author_name.is_none() {
++                    author_name = probed.label;
++                }
++                if let Some(value) = probed.value {
++                    local_damage.insert(self.set_value(&value));
++                }
++                if let Some(toggled) = probed.toggled {
++                    self.accesskit_node.set_toggled(if toggled {
++                        Toggled::True
++                    } else {
++                        Toggled::False
++                    });
++                }
++                if let Some((value, min, max)) = probed.numeric {
++                    self.accesskit_node.set_numeric_value(value);
++                    self.accesskit_node.set_min_numeric_value(min);
++                    self.accesskit_node.set_max_numeric_value(max);
++                }
++                if element
++                    .attribute(&ns!(), &local_name!("disabled"))
++                    .is_some()
++                {
++                    self.accesskit_node.set_disabled();
++                }
++                if probed.clickable {
++                    self.add_action(Action::Click);
++                }
++                if probed.focusable {
++                    self.add_action(Action::Focus);
++                    self.add_action(Action::Blur);
++                }
++                self.dirty_state |= DirtyState::Updated;
++            }
++            local_damage.insert(self.set_name_from_author(author_name.as_deref()));
++        } else if NAME_FROM_AUTHOR_ROLES.contains(&self.role()) {
+             local_damage.insert(self.set_name_from_author(name_from_author(element).as_deref()));
+         }
+ 
+@@ -480,6 +712,16 @@ impl AccessibilityNode {
+                 trace!("node text content = {rendered_text:?}");
+                 // FIXME: this should take into account editing selection units (grapheme clusters?)
+                 local_damage.insert(self.set_value(rendered_text.as_str()));
++                if PROBE.runs {
++                    local_damage.insert(self.set_role(None, Role::TextRun));
++                    let (lengths, word_starts) =
++                        probe_character_lengths_and_word_starts(rendered_text.as_str());
++                    if self.accesskit_node.character_lengths() != lengths.as_slice() {
++                        self.accesskit_node.set_character_lengths(lengths);
++                        self.accesskit_node.set_word_starts(word_starts);
++                        self.dirty_state |= DirtyState::Updated;
++                    }
++                }
+                 local_damage.insert(self.clear_hidden());
+             } else {
+                 local_damage.insert(self.set_hidden());
+@@ -556,7 +798,9 @@ impl AccessibilityNode {
+     }
+ 
+     fn label_from_descendants(&self) -> Option<String> {
+-        if !NAME_FROM_CONTENTS_ROLES.contains(&self.role()) ||
++        let probe_name_from_contents =
++            PROBE.roles && matches!(self.role(), Role::Button | Role::ListBoxOption);
++        if !(NAME_FROM_CONTENTS_ROLES.contains(&self.role()) || probe_name_from_contents) ||
+             self.flags.contains(Flags::GotNameFromAuthor)
+         {
+             return None;
+@@ -570,7 +814,7 @@ impl AccessibilityNode {
+                 continue;
+             }
+             match child.role() {
+-                Role::TextRun => {
++                Role::TextRun | Role::Label => {
+                     if let Some(child_text) = child.value() {
+                         text.push_str(child_text);
+                     }

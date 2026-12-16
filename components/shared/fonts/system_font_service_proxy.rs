@@ -13,7 +13,7 @@ use webrender_api::{
     FontInstanceFlags, FontInstanceKey, FontInstancePlatformOptions, FontKey, FontVariation,
 };
 
-use crate::{FontDescriptor, FontIdentifier, FontTemplate};
+use crate::{FontDataAndIndex, FontDescriptor, FontIdentifier, FontTemplate, LocalFontIdentifier};
 
 /// Commands that the `FontContext` sends to the `SystemFontService`.
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
@@ -32,6 +32,9 @@ pub enum SystemFontServiceMessage {
         Vec<FontVariation>,
         GenericSender<FontInstanceKey>,
     ),
+    /// Ask for the bytes of a system font's file, so that the process that asks does not have
+    /// to open the file itself. The answer is `None` if the service could not read the file.
+    GetFontData(LocalFontIdentifier, GenericSender<Option<FontDataAndIndex>>),
     PrefetchFontKeys(PainterId),
     GetFontKey(PainterId, GenericSender<FontKey>),
     GetFontInstanceKey(PainterId, GenericSender<FontInstanceKey>),

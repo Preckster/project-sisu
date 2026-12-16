@@ -2,6 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+// The names that generated code and the library take from the engine, as two lists chosen by the Cargo feature
+// of the crate (docs/design/boa-swap/milestone-3.md, issue 5 and decision D4). The list for SpiderMonkey is what
+// it was. The list for Boa, at the end of the file, has only names that exist on Boa: a name that does not is not
+// offered, and the file that uses it is left out under `boa` with a marker, or the generator writes a stub where
+// it would have been used (`codegen/boa_missing_names.txt`).
+
+#[cfg(feature = "spidermonkey")]
 pub(crate) mod base {
     pub(crate) use std::ptr;
     pub(crate) use std::rc::Rc;
@@ -53,6 +60,7 @@ pub(crate) mod base {
     pub(crate) use crate::utils::{get_dictionary_property, set_dictionary_property};
 }
 
+#[cfg(feature = "spidermonkey")]
 pub(crate) mod module {
     pub(crate) use std::cmp;
     pub(crate) use std::ptr::NonNull;
@@ -135,4 +143,88 @@ pub(crate) mod module {
         may_resolve_global, may_resolve_window, resolve_global, resolve_window, trace_global,
     };
     pub(crate) use crate::{JSTraceable, proxyhandler};
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) mod base {
+    pub(crate) use std::ptr;
+    pub(crate) use std::rc::Rc;
+
+    #[allow(unused_imports)]
+    pub(crate) use js::context::{JSContext, NoGC, RawJSContext};
+    pub(crate) use js::conversions::{
+        ConversionBehavior, ConversionResult, FromJSValConvertible, ToJSValConvertible,
+    };
+    pub(crate) use js::error::throw_type_error;
+    pub(crate) use js::gc::RootedVec;
+    pub(crate) use js::jsapi::{Heap, JSObject, Value};
+    pub(crate) use js::jsval::{JSVal, NullValue, ObjectOrNullValue, ObjectValue, UndefinedValue};
+    #[allow(unused_imports)]
+    pub(crate) use js::realm::{AutoRealm, CurrentRealm};
+    pub(crate) use js::rust::{
+        HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue,
+    };
+
+    pub(crate) use crate::buffer_source::CustomAutoRooterGuard;
+    // The names of the buffer sources, with nothing behind them until issue 19.
+    pub(crate) use crate::buffer_source::typedarray;
+    pub(crate) use crate::buffer_source::typedarray::{
+        HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
+        HeapUint8ClampedArray,
+    };
+    pub(crate) use crate::callback::{
+        CallbackContainer, CallbackFunction, CallbackInterface, CallbackObject, ExceptionHandling,
+        HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback,
+    };
+    pub(crate) use crate::codegen::DomTypes::DomTypes;
+    pub(crate) use crate::codegen::GenericUnionTypes;
+    pub(crate) use crate::conversions::{StringificationBehavior, root_from_handlevalue};
+    pub(crate) use crate::error::Error::JSFailed;
+    pub(crate) use crate::error::Fallible;
+    pub(crate) use crate::interfaces::*;
+    pub(crate) use crate::js::JS_NewObject;
+    pub(crate) use crate::lock::ThreadUnsafeOnceLock;
+    pub(crate) use crate::num::Finite;
+    pub(crate) use crate::root::{Dom, DomRoot};
+    pub(crate) use crate::str::{ByteString, DOMString, USVString};
+    pub(crate) use crate::trace::RootedTraceableBox;
+    pub(crate) use crate::utils::{get_dictionary_property, set_dictionary_property};
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) mod module {
+    pub(crate) use std::cmp;
+    pub(crate) use std::ptr::NonNull;
+
+    pub(crate) use js::conversions::ToJSValConvertible;
+    pub(crate) use js::rust::{Handle, MutableHandle};
+    pub(crate) use servo_config::pref;
+
+    pub(crate) use super::base::*;
+    pub(crate) use crate::JSTraceable;
+    pub(crate) use crate::codegen::Globals::Globals;
+    pub(crate) use crate::codegen::{PrototypeList, RegisterBindings};
+    pub(crate) use crate::constant::{ConstantSpec, ConstantVal};
+    pub(crate) use crate::constructor::call_default_constructor;
+    pub(crate) use crate::error::{Error, ErrorResult};
+    pub(crate) use crate::guard::{Condition, Guard};
+    pub(crate) use crate::inheritance::Castable;
+    pub(crate) use crate::interface::{
+        CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
+        create_callback_interface_objects, create_interface, create_namespace_interface_objects,
+        define_dom_interface, get_per_interface_object_handle, is_exposed_in,
+    };
+    // not yet ported: issue 21
+    #[cfg(feature = "spidermonkey")]
+    pub(crate) use crate::iterable::IterableIterator;
+    pub(crate) use crate::iterable::{Iterable, IteratorType};
+    pub(crate) use crate::like::{Maplike, Setlike};
+    pub(crate) use crate::mem::{
+        malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,
+    };
+    pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
+    pub(crate) use crate::utils::{
+        generic_constructor, generic_getter, generic_method, generic_promise_getter,
+        generic_promise_method, generic_setter,
+    };
 }

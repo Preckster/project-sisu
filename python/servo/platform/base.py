@@ -32,6 +32,18 @@ def clap_tool_already_installed(name: str, minimum_version: Optional[Tuple[int, 
         return True
 
 
+def _installed_exactly(name: str, version: Tuple[int, int, int]) -> bool:
+    """Returns true if the tool `name` is in PATH and `name --version` prints exactly this version."""
+    if not shutil.which(name):
+        return False
+    result = subprocess.run([name, "--version"], encoding="utf-8", capture_output=True)
+    try:
+        (major, minor, micro) = result.stdout.strip().split(" ")[1].split(".", 2)
+        return (int(major), int(minor), int(micro)) == version
+    except (IndexError, ValueError):
+        return False
+
+
 class Base:
     def __init__(self, triple: str) -> None:
         self.environ = os.environ.copy()
@@ -84,6 +96,7 @@ class Base:
         if not skip_lints:
             installed_something |= self.install_taplo(force, yes)
             installed_something |= self.install_cargo_deny(force, yes)
+            installed_something |= self.install_cargo_about(force, yes)
             installed_something |= self.install_crown(force)
         # Optional and non-default, since most people won't be compiling for OpenHarmony
         if install_ohos:
@@ -151,6 +164,14 @@ class Base:
         if not force and clap_tool_already_installed("cargo-deny", (0, 20, 2)):
             return False
         return self._cargo_binstall("cargo-deny", yes, version="0.20.2")
+
+    def install_cargo_about(self, force: bool, yes: bool) -> bool:
+        # Writes the licence pages (etc/ci/licence_pages.py). The version is exact, because another
+        # version can write another page: keep it in step with CARGO_ABOUT_VERSION in that script
+        # and with .github/workflows/dependencies.yml.
+        if not force and _installed_exactly("cargo-about", (0, 9, 3)):
+            return False
+        return self._cargo_binstall("cargo-about", yes, version="0.9.3")
 
     def install_cargo_nextest(self, force: bool, yes: bool) -> bool:
         if not force and shutil.which("cargo-nextest") is not None:

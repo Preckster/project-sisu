@@ -1,0 +1,225 @@
+mode multi: servoshell --multiprocess
+
+== Start
+  command: <checkout>/target/debug/servoshell --headless --webdriver=<port> --webdriver-address 127.0.0.1 --window-size 800x600 --temporary-storage --config-dir <profile>/config --pref dom_serviceworker_enabled --multiprocess about:blank
+
+-- processes after start, with about:blank open
+  main process 4020021: 53 threads, 170 MiB
+    threads: Bluetooth, CacheStorageThr x2, ClientStorageTh x2, Constellation, GlobalPool#N x4, IndexedDBManage x2, MemoryProfiler, PaintTimerThrea, ResourceManager, SystemFontServi, WRRenderBackend, WRSceneBuilder#, WRWorker#N x4, WebDriverHttpSe, WebGL, WebStorageManag x2, llvmpipe-N x8, router-proxy, servosh:disk$N, servoshell x9, tokio-runtime-N x6, webdriver dispa, webdriver serve
+  content process 4020076: 17 threads, 121 MiB
+    threads: BackgroundHangM, GlobalPool#N x4, JS Helper x8, Script#N, router-proxy, servoshell x2
+  other process 4020086: 1 thread, 11 MiB
+    threads: gst-plugin-scan
+    command: /usr/lib/x86_64-linux-gnu/../../lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner -l <checkout>/target/debug/servoshell
+    started by: process 4020076, a content process
+    kernel:  1 seccomp filter(s) (this script has 1), no_new_privs 0, user ids 1000 1000 1000 1000, effective capabilities 0000000000000000
+    namespaces: all the same as this script's; root directory /
+    open:    2 x Unix stream socket, 4 x pipe
+    machine code not from a file: none
+  => 1 content process(es)
+
+== 1. Load one page (script, fetch, storage)
+  title: 'Index'
+  text:  script: 6 x 7 = 42
+  text:  fetch: ok
+  text:  storage: localStorage kept, cookie kept
+  screenshot: 22514 bytes, a PNG, SHA-256 ba87f593d7235f9f4afb5b061da5e0e4436f6f6d4e2f321bffa1e1dfa9b6a9ae
+
+-- processes with one page open
+  main process 4020021: 53 threads, 235 MiB
+    command: <checkout>/target/debug/servoshell --headless --webdriver=<port> --webdriver-address 127.0.0.1 --window-size 800x600 --temporary-storage --config-dir <profile>/config --pref dom_serviceworker_enabled --multiprocess about:blank
+    kernel:  1 seccomp filter(s) (this script has 1), no_new_privs 0, user ids 1000 1000 1000 1000, effective capabilities 0000000000000000
+    namespaces: all the same as this script's; root directory /
+    open:    1 x /dev/null, 81 x Unix seqpacket socket, 4 x Unix stream socket, 2 x eventfd, 6 x eventpoll, 2 x pipe, 1 x shared memory (memfd)
+             /tmp/.tmp<random>/client-storage-v1/reg.sqlite
+             /tmp/.tmp<random>/webstorage/8534a1b1-7c3c-5870-ae94-dbb41a9e41bd/webstorage.sqlite
+             /tmp/.tmp<random>/webstorage/8534a1b1-7c3c-5870-ae94-dbb41a9e41bd/webstorage.sqlite-shm
+             /tmp/.tmp<random>/webstorage/8534a1b1-7c3c-5870-ae94-dbb41a9e41bd/webstorage.sqlite-wal
+             /tmp/.tmp<random>/client-storage-v1/reg.sqlite
+             /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+             TCP socket, listening, 127.0.0.1:39839 to 0.0.0.0:0
+    machine code not from a file: 18 mappings, 10340 KiB (1 of them writable and executable at once)
+  content process 4020076: 19 threads, 147 MiB
+    new kinds of thread: GStreamerBacken, StyleThread#N
+    command: <checkout>/target/debug/servoshell --content-process <name of the bootstrap socket>
+    started by: process 4020021, the main process
+    kernel:  1 seccomp filter(s) (this script has 1), no_new_privs 0, user ids 1000 1000 1000 1000, effective capabilities 0000000000000000
+    namespaces: all the same as this script's; root directory /
+    open:    1 x /dev/null, 30 x Unix seqpacket socket, 1 x eventpoll, 2 x pipe
+             /usr/share/fonts/X11/Type1/P052-Italic.pfb
+    machine code not from a file: 2 mappings, 64 KiB (0 of them writable and executable at once)
+  content process 4020097: 20 threads, 162 MiB
+    threads: BackgroundHangM, FetchThread, GStreamerBacken, GlobalPool#N x4, JS Helper x8, Script#N, StyleThread#N x2, router-proxy, servoshell
+    command: <checkout>/target/debug/servoshell --content-process <name of the bootstrap socket>
+    started by: process 4020021, the main process
+    kernel:  1 seccomp filter(s) (this script has 1), no_new_privs 0, user ids 1000 1000 1000 1000, effective capabilities 0000000000000000
+    namespaces: all the same as this script's; root directory /
+    open:    1 x /dev/null, 34 x Unix seqpacket socket, 1 x eventpoll, 2 x pipe
+    machine code not from a file: 2 mappings, 64 KiB (0 of them writable and executable at once)
+  => 2 content process(es)
+
+== 2. A page with a frame from its own site and a frame from another site
+  title: 'Frames'
+  text:  same-site frame: loaded from 127.0.0.1:35257, message origin http://127.0.0.1:35257
+  text:  cross-site frame: loaded from localhost:35257, message origin http://localhost:35257
+
+-- processes with the page and its two frames open
+  main process 4020021: 54 threads, 246 MiB
+  content process 4020076: 19 threads, 147 MiB
+  content process 4020097: 20 threads, 165 MiB
+  content process 4020135: 20 threads, 156 MiB
+    threads: BackgroundHangM, FetchThread, GStreamerBacken, GlobalPool#N x4, JS Helper x8, Script#N, StyleThread#N x2, router-proxy, servoshell
+  => 3 content process(es)
+
+== 3. A second tab
+  title: 'Index'
+  text:  script: 6 x 7 = 42
+  text:  fetch: ok
+  text:  storage: localStorage kept, cookie kept
+
+-- processes with a second tab open on the first tab's site
+  main process 4020021: 54 threads, 250 MiB
+  content process 4020076: 19 threads, 147 MiB
+  content process 4020097: 20 threads, 165 MiB
+  content process 4020135: 20 threads, 156 MiB
+  content process 4020162: 19 threads, 146 MiB
+    threads: BackgroundHangM, GStreamerBacken, GlobalPool#N x4, JS Helper x8, Script#N, StyleThread#N x2, router-proxy, servoshell
+  content process 4020182: 20 threads, 160 MiB
+    threads: BackgroundHangM, FetchThread, GStreamerBacken, GlobalPool#N x4, JS Helper x8, Script#N, StyleThread#N x2, router-proxy, servoshell
+  => 5 content process(es)
+  title: 'Index'
+  text:  script: 6 x 7 = 42
+  text:  fetch: ok
+  text:  storage: localStorage kept, cookie kept
+
+-- processes after the second tab went to another site
+  main process 4020021: 54 threads, 251 MiB
+  content process 4020076: 19 threads, 147 MiB
+  content process 4020097: 20 threads, 165 MiB
+  content process 4020135: 20 threads, 156 MiB
+  content process 4020162: 19 threads, 146 MiB
+  content process 4020182: 20 threads, 160 MiB
+  content process 4020208: 20 threads, 162 MiB
+    threads: BackgroundHangM, FetchThread, GStreamerBacken, GlobalPool#N x4, JS Helper x8, Script#N, StyleThread#N x2, router-proxy, servoshell
+  => 6 content process(es)
+
+-- processes after the second tab was closed
+  main process 4020021: 54 threads, 253 MiB
+  content process 4020076: 19 threads, 147 MiB
+  content process 4020097: 20 threads, 165 MiB
+  content process 4020135: 20 threads, 156 MiB
+  => 3 content process(es)
+
+== 4. Workers: dedicated, shared, service
+  title: 'Workers'
+  text:  dedicated worker: answered, 6 x 7 = 42
+  text:  shared worker: answered, 6 x 7 = 42
+  text:  service worker: failed, TypeError: Failed to obtain a storage key
+
+-- processes with the workers page open
+  main process 4020021: 54 threads, 255 MiB
+  content process 4020076: 19 threads, 147 MiB
+  content process 4020097: 21 threads, 167 MiB
+    new kinds of thread: WW:N.N.N.N:N
+  content process 4020135: 20 threads, 156 MiB
+  content process 4020236: 18 threads, 126 MiB
+    threads: FetchThread, GStreamerBacken, GlobalPool#N x4, JS Helper x8, SWW:N.N.N.N:N, SharedWorkerMan, router-proxy, servoshell
+  => 4 content process(es)
+
+== 5. Canvas and WebGL
+  title: 'Graphics'
+  text:  2D canvas: pixel 51,102,153,255
+  text:  WebGL: pixel 51,102,153,255
+
+-- processes with the graphics page open
+  main process 4020021: 55 threads, 269 MiB
+    new kinds of thread: Canvas
+  content process 4020076: 19 threads, 147 MiB
+  content process 4020097: 21 threads, 170 MiB
+  content process 4020135: 20 threads, 156 MiB
+  content process 4020236: 18 threads, 126 MiB
+  => 4 content process(es)
+
+== 6. Kill the process of the shared worker
+  title: 'Workers'
+  text:  dedicated worker: answered, 6 x 7 = 42
+  text:  shared worker: answered, 6 x 7 = 42
+  text:  service worker: failed, TypeError: Failed to obtain a storage key
+  killed process 4020236, which ran the shared worker, with SIGKILL
+  servoshell is still running
+
+-- processes after the kill
+  main process 4020021: 54 threads, 1089 MiB
+    kinds of thread that ended: MemoryProfiler
+  content process 4020076: 19 threads, 147 MiB
+  content process 4020097: 22 threads, 171 MiB
+  content process 4020135: 20 threads, 156 MiB
+  => 3 content process(es)
+  loaded the workers page again:
+  title: 'Workers'
+  text:  dedicated worker: answered, 6 x 7 = 42
+  text:  shared worker: answered, 6 x 7 = 42
+  text:  service worker: failed, TypeError: Failed to obtain a storage key
+  printed by servoshell and its content processes:
+    | UnregisterReporter: 'system-content-4020236' name is unknown (thread MemoryProfiler, at components/profile/mem.rs:100)
+    | [2026-12-10T07:57:59Z ERROR servoshell::panic_hook] UnregisterReporter: 'system-content-4020236' name is unknown
+
+== 7. Shut down through WebDriver
+  servoshell ended 0.3 s after the request, exit code 101
+  processes left 1 s later: none
+  printed by servoshell and its content processes:
+    | Contexts must be destroyed explicitly with `destroy_context`! (thread WebGL, at <home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/surfman-0.14.0/src/base/egl/context.rs:107)
+    | [2026-12-10T07:58:02Z ERROR servoshell::panic_hook] Contexts must be destroyed explicitly with `destroy_context`!
+    | Should have destroyed the FBO renderbuffers with `destroy()`! (thread main, at <home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/surfman-0.14.0/src/renderbuffers.rs:30)
+    | [2026-12-10T07:58:02Z ERROR servoshell::panic_hook] Should have destroyed the FBO renderbuffers with `destroy()`!
+
+== 8. Kill the content process of the page (a new servoshell)
+  command: <checkout>/target/debug/servoshell --headless --webdriver=<port> --webdriver-address 127.0.0.1 --window-size 800x600 --temporary-storage --config-dir <profile>/config --pref dom_serviceworker_enabled --multiprocess about:blank
+  title: 'Index'
+  text:  script: 6 x 7 = 42
+  text:  fetch: ok
+  text:  storage: localStorage kept, cookie kept
+
+-- processes before the kill
+  main process 4020288: 53 threads, 233 MiB
+    threads: Bluetooth, CacheStorageThr x2, ClientStorageTh x2, Constellation, GlobalPool#N x4, IndexedDBManage x2, MemoryProfiler, PaintTimerThrea, ResourceManager, SystemFontServi, WRRenderBackend, WRSceneBuilder#, WRWorker#N x4, WebDriverHttpSe, WebGL, WebStorageManag x2, llvmpipe-N x8, router-proxy, servosh:disk$N, servoshell x9, tokio-runtime-N x6, webdriver dispa, webdriver serve
+  content process 4020343: 19 threads, 147 MiB
+    threads: BackgroundHangM, GStreamerBacken, GlobalPool#N x4, JS Helper x8, Script#N, StyleThread#N x2, router-proxy, servoshell
+  content process 4020364: 20 threads, 162 MiB
+    threads: BackgroundHangM, FetchThread, GStreamerBacken, GlobalPool#N x4, JS Helper x8, Script#N, StyleThread#N x2, router-proxy, servoshell
+  => 2 content process(es)
+  killed content process 4020364 with SIGKILL
+  servoshell is still running
+  title of the tab after the kill: FAILED: GET /session/<id>/title: HTTP 404: {"error": "no such window", "message": "", "stacktrace": ""}
+  text of the tab after the kill: FAILED: POST /session/<id>/execute/sync: HTTP 500: {"error": "script timeout", "message": "", "stacktrace": ""}
+  screenshot of the tab after the kill: FAILED: GET /session/<id>/screenshot: no answer within 20 s
+
+-- processes after the kill
+  main process 4020288: 53 threads, 256 MiB
+  => 0 content process(es)
+  printed by servoshell and its content processes:
+    | [2026-12-10T07:58:06Z ERROR servo_constellation::constellation] Error sending message to (1,2): SerializationError("Error in IO: Broken pipe (os error 32).")
+    | [2026-12-10T07:58:06Z ERROR servo_constellation::constellation] Error sending message to (1,2): SerializationError("Error in IO: Broken pipe (os error 32).")
+    | [2026-12-10T07:58:06Z ERROR servo_constellation::constellation] Error sending message to (1,2): SerializationError("Error in IO: Broken pipe (os error 32).")
+    | [2026-12-10T07:58:06Z ERROR servo_constellation::constellation] crash page crashed
+  navigated the same tab to the page again:
+  navigating the same tab to the page again FAILED: POST /session/<id>/execute/sync: HTTP 500: {"error": "script timeout", "message": "", "stacktrace": ""}
+
+-- processes after navigating again
+  main process 4020288: 53 threads, 256 MiB
+  => 0 content process(es)
+
+== 9. Kill servoshell itself (a new servoshell)
+  command: <checkout>/target/debug/servoshell --headless --webdriver=<port> --webdriver-address 127.0.0.1 --window-size 800x600 --temporary-storage --config-dir <profile>/config --pref dom_serviceworker_enabled --multiprocess about:blank
+  content processes before the kill: [4020524, 4020545]
+  killed servoshell (4020460) with SIGKILL
+  content processes still running after 1 s: [4020524, 4020545]
+  content processes still running after 5 s: [4020524, 4020545]
+  content processes still running after 15 s: [4020524, 4020545]
+    4020524: parent is now 1, state S, 147 MiB
+    4020545: parent is now 1, state S, 162 MiB
+
+== 10. servoshell --exit --output, without WebDriver (a new servoshell)
+  command: <checkout>/target/debug/servoshell --headless --window-size 800x600 --temporary-storage --config-dir /tmp/process-split-<random> --multiprocess --exit --output <out>/linux-multi-direct.png http://127.0.0.1:35257/index.html
+  exit code 0 after 0.5 s
+  picture: 22514 bytes, SHA-256 ba87f593d7235f9f4afb5b061da5e0e4436f6f6d4e2f321bffa1e1dfa9b6a9ae

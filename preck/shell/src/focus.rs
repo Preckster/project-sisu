@@ -1,0 +1,1057 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Which control of the window has the keyboard, and where Tab, Shift+Tab and F6 send it.
+//!
+//! Iced 0.14 can give the keyboard to a text field and to nothing else: its buttons cannot hold
+//! it (`docs/design/accessibility-route.md`, section 5.2, limit 2). So the window keeps its own
+//! idea of where the keyboard is, in [`Focus`], moves it here, draws a ring round the control that
+//! has it, and tells the accessibility tree (`access.rs`) which node that is. The address field is
+//! the one control that is also Iced's own: when the keyboard arrives there, `app.rs` hands it to
+//! Iced's field as well, and takes it from the field when it leaves.
+//!
+//! The order is the one `docs/design/ux-direction.md`, section 8, item 6 asks for: Tab goes
+//! through the interface and then into the page, Shift+Tab goes the other way, and F6 jumps
+//! between the two. Nothing here knows about Iced, Windows or the engine, so the tests drive the
+//! keys themselves.
+
+use crate::access::{BUTTONS, State};
+use crate::commands::Command;
+use crate::panel::Control;
+use crate::permission::Answer;
+use crate::permission::question::next_answer;
+
+/// A place of the question that a site's request brings up (rules PK3 and PK4 of
+/// `docs/design/ux/permission-prompts.md`): its sentence, where the keyboard lands, and its three
+/// answers.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum QuestionStop {
+    /// The sentence. It is not a control: Enter and Space do nothing there, and it is not in the
+    /// round of Tab.
+    Sentence,
+    Answer(Answer),
+}
+
+/// The control that has the keyboard.
+///
+/// A window opens with the keyboard on the page, as a browser does.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Focus {
+    /// The tab with this number.
+    Tab(usize),
+    /// A button of the toolbar, by the command it sends.
+    Button(Command),
+    /// The site button, between Reload and the address field (section 9.1 of
+    /// `docs/design/ux/site-button.md`).
+    Site,
+    Address,
+    /// The star at the right end of the address field (rule BK1 of
+    /// `docs/design/ux/bookmarks.md`): after the field in the order of Tab. A page that is not
+    /// kept has a star that cannot be pressed, which Tab skips.
+    Star,
+    /// The heading of the site button's panel, which has the keyboard when the panel opens (rule
+    /// SK1). It is not a control: Tab leaves it and does not come back to it (rule SK2).
+    Heading,
+    /// A control of the site button's panel.
+    Panel(Control),
+    /// The page. Whatever the keyboard does there is the engine's, which the window does not
+    /// pass keys to yet (`docs/shell.md`).
+    #[default]
+    Page,
+    /// A stop of one of the window's own pages (the new tab page and the welcome page, drawn by
+    /// the window, `start_page.rs`), counted as `start_page::stops` counts them. These pages
+    /// have no engine page behind them to take the keyboard, so their stops stand where the
+    /// page stands in the order.
+    Stop(usize),
+    /// A button of the line under the toolbar (`notice.rs`), by its place in the line: between
+    /// the address field and the page in the order of Tab (rule NK6 of
+    /// `docs/design/ux/broken-site.md`). The line never takes the keyboard when it appears.
+    Line(usize),
+    /// The label "Location blocked" beside the site button, after a blocked request that
+    /// followed a click (rule PA6 of `docs/design/ux/permission-prompts.md`): after the site
+    /// button and before the address field.
+    Blocked,
+    /// A place of the open question. The question does not take the keyboard when it opens (rule
+    /// PK1); F6 goes to it (rule PK2) and Tab goes round its three answers (rule PK4), and it is
+    /// not in the round of Tab otherwise.
+    Question(QuestionStop),
+    /// The button that closes the card that shows a notification (`notification.rs`). The card
+    /// does not take the keyboard when it appears; F6 goes to it from the page, and it stands
+    /// after the line and before the page in the round of Tab.
+    Notification,
+    /// The downloads button, after the address field (rule DL5 of `docs/design/ux/downloads.md`),
+    /// there from the first download of the window.
+    Downloads,
+    /// A button of the open downloads panel, by its place among the panel's stops
+    /// (`download_page::Screen::stops`). While the panel is open Tab goes round them and nothing
+    /// else, as it does in the site button's panel (rule DL6).
+    Download(usize),
+}
+
+impl Focus {
+    /// Every control that can take the keyboard now, in the order Tab visits them: the tabs, the
+    /// buttons that can be pressed, the address field, and last the page: the stops of one of the
+    /// window's own pages, or else the page itself. A button that cannot be pressed is left out,
+    /// as browsers leave out a disabled button.
+    pub fn order(state: &State) -> Vec<Focus> {
+        // While the panel is open, Tab stays inside it (rule SK2).
+        if let Some(panel) = &state.panel {
+            return std::iter::once(Focus::Heading)
+                .chain(panel.controls().into_iter().map(Focus::Panel))
+                .collect();
+        }
+        // While the downloads panel is open, Tab stays inside it (rule DL6).
+        if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {
+            return (0..screen.stops().len()).map(Focus::Download).collect();
+        }
+        (0..state.tabs.len())
+            .map(Focus::Tab)
+            .chain([Focus::Button(Command::NewTab)])
+            .chain(
+                BUTTONS
+                    .into_iter()
+                    .filter(|command| state.enabled(*command))
+                    .map(Focus::Button),
+            )
+            .chain([Focus::Site])
+            .chain(state.blocked.is_some().then_some(Focus::Blocked))
+            .chain([Focus::Address])
+            .chain(state.star.available.then_some(Focus::Star))
+            .chain(state.downloads.is_some().then_some(Focus::Downloads))
+            .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
+            .chain(state.notification.is_some().then_some(Focus::Notification))
+            .chain(if state.page_stops == 0 {
+                vec![Focus::Page]
+            } else {
+                (0..state.page_stops).map(Focus::Stop).collect()
+            })
+            .collect()
+    }
+
+    /// The control that really has the keyboard when this one was meant: this one if it can take
+    /// it, or else the nearest that can (a button that has just been disabled, a tab that has
+    /// just been closed, a stop of a page that has been left).
+    pub fn settled(self, state: &State) -> Focus {
+        // The question has no place in the round of Tab (rule PK4: the round is its answers),
+        // so it is looked at first: it holds the keyboard while it is open, and when it has gone
+        // (answered, closed, or its document replaced) the keyboard is in the page unless the
+        // window put it back where it was (rule PK7).
+        if let Focus::Question(_) = self {
+            return if state.question.is_some() {
+                self
+            } else {
+                Focus::Page
+            };
+        }
+        let order = Focus::order(state);
+        if order.contains(&self) {
+            return self;
+        }
+        match self {
+            Focus::Tab(_) => order
+                .iter()
+                .rev()
+                .find(|focus| matches!(focus, Focus::Tab(_)))
+                .copied()
+                .unwrap_or(Focus::Address),
+            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star | Focus::Stop(_) => {
+                Focus::Address
+            },
+            // The label that stood beside the site button has gone: the keyboard is on the
+            // button, which is where it can go next.
+            Focus::Blocked => Focus::Site,
+            Focus::Question(_) => Focus::Page,
+            // The line has gone (it was closed, or the tab shows another document): the keyboard
+            // is in the page (rule NK5), where a button that is gone cannot keep it.
+            Focus::Line(_) => Focus::Page,
+            // The card has gone (it was closed): the keyboard is in the page.
+            Focus::Notification => Focus::Page,
+            // The downloads panel changed under the keyboard: it goes to the first button; if
+            // the panel is shut, the keyboard is on the downloads button, and if the button has
+            // gone (it is only there while the window has had a download), in the address field.
+            Focus::Download(_) | Focus::Downloads
+                if state
+                    .downloads
+                    .as_ref()
+                    .is_some_and(|bar| bar.panel.is_some()) =>
+            {
+                Focus::Download(0)
+            },
+            Focus::Download(_) | Focus::Downloads if state.downloads.is_some() => Focus::Downloads,
+            Focus::Download(_) | Focus::Downloads => Focus::Address,
+            // The panel has changed under the keyboard: it goes back to the heading, and if the
+            // panel has gone, to the site button (rule SK3).
+            Focus::Heading | Focus::Panel(_) if state.panel.is_some() => Focus::Heading,
+            Focus::Heading | Focus::Panel(_) => Focus::Site,
+            // The page has the keyboard, but the window's own page has nothing of it to show:
+            // the page is where the keyboard is when nothing else is, and Tab goes on from there
+            // into the page's first stop.
+            Focus::Page => Focus::Page,
+        }
+    }
+
+    /// Where Tab goes from here. After the page it comes round to the first control.
+    pub fn next(self, state: &State) -> Focus {
+        self.step(state, 1)
+    }
+
+    /// Where Shift+Tab goes from here. Before the first control it comes round to the page.
+    pub fn previous(self, state: &State) -> Focus {
+        self.step(state, -1)
+    }
+
+    fn step(self, state: &State, by: isize) -> Focus {
+        // In the question Tab goes round its three answers, and from the sentence, which is not
+        // in the round, to the first (Tab) or the last (Shift+Tab) (rule PK4).
+        if let Focus::Question(stop) = self.settled(state) {
+            let from = match stop {
+                QuestionStop::Sentence => None,
+                QuestionStop::Answer(answer) => Some(answer),
+            };
+            return Focus::Question(QuestionStop::Answer(next_answer(from, by < 0)));
+        }
+        let order = Focus::order(state);
+        let here = match self.settled(state) {
+            // The page of a window's own page, with no stop of it chosen, stands at the address
+            // field: Tab goes to its first stop, and Shift+Tab to the control before the field.
+            Focus::Page if state.page_stops > 0 => Focus::Address,
+            here => here,
+        };
+        // With the downloads panel open the round is its buttons: from anywhere else Tab goes to
+        // the first and Shift+Tab to the last.
+        if !order.is_empty() &&
+            !order.contains(&here) &&
+            state
+                .downloads
+                .as_ref()
+                .is_some_and(|bar| bar.panel.is_some())
+        {
+            return if by > 0 {
+                order[0]
+            } else {
+                order[order.len() - 1]
+            };
+        }
+        if state.panel.is_some() {
+            // The heading is where the keyboard starts, and is not in the round: Tab goes to the
+            // first control, Shift+Tab to the last, and from the last Tab goes to the first.
+            let controls = &order[1..];
+            let Some(last) = controls.len().checked_sub(1) else {
+                return Focus::Heading;
+            };
+            return match controls.iter().position(|focus| *focus == here) {
+                Some(index) => {
+                    controls[(index as isize + by).rem_euclid(last as isize + 1) as usize]
+                },
+                None if by > 0 => controls[0],
+                None => controls[last],
+            };
+        }
+        let index = order.iter().position(|focus| *focus == here).unwrap_or(0);
+        let count = order.len() as isize;
+        order[(index as isize + by).rem_euclid(count) as usize]
+    }
+
+    /// Where F6 goes from here: from the page to the address field, and from anywhere in the
+    /// interface to the page.
+    pub fn switched(self) -> Focus {
+        match self {
+            Focus::Page | Focus::Stop(_) => Focus::Address,
+            _ => Focus::Page,
+        }
+    }
+
+    /// Whether the control is part of the interface and not the page.
+    pub fn is_interface(self) -> bool {
+        !matches!(self, Focus::Page | Focus::Stop(_))
+    }
+
+    /// The command of the button, if this is one.
+    pub fn button(self) -> Option<Command> {
+        match self {
+            Focus::Button(command) => Some(command),
+            _ => None,
+        }
+    }
+}
+
+/// Where the keyboard goes when a command is run, if the command moves it. `state.focus` is where
+/// it is now.
+pub fn after(command: Command, state: &State) -> Option<Focus> {
+    let here = state.focus.settled(state);
+    match command {
+        Command::NextControl => Some(here.next(state)),
+        Command::PreviousControl => Some(here.previous(state)),
+        Command::SwitchPane => Some(match here {
+            // With a question open, F6 goes page, question, toolbar, page (rule PK2): from the
+            // question to the toolbar, and from the page to the question's sentence. With a card
+            // that shows a notification it goes on from the question to the card, and from the
+            // page to the card when no question is open, and from the card to the toolbar.
+            Focus::Question(_) if state.notification.is_some() => Focus::Notification,
+            Focus::Question(_) | Focus::Notification => Focus::Address,
+            Focus::Page | Focus::Stop(_) if state.question.is_some() => {
+                Focus::Question(QuestionStop::Sentence)
+            },
+            Focus::Page | Focus::Stop(_) if state.notification.is_some() => Focus::Notification,
+            // With a line shown, F6 goes toolbar, line, page (rule NK6).
+            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star
+                if state.line.is_some() =>
+            {
+                Focus::Line(0)
+            },
+            _ => match here.switched() {
+                // On one of the window's own pages the keyboard goes to its first stop.
+                Focus::Page if state.page_stops > 0 => Focus::Stop(0),
+                there => there,
+            },
+        }),
+        Command::FocusAddress => Some(Focus::Address),
+        Command::Back |
+        Command::Forward |
+        Command::Reload |
+        Command::GoToAddress |
+        Command::Cancel |
+        Command::PressFocused |
+        Command::ShowSiteInformation |
+        Command::ToggleBlocking |
+        Command::OpenSettings |
+        Command::BookmarkPage |
+        Command::ShowBookmarks |
+        Command::NewTab |
+        Command::CloseTab |
+        Command::NextTab |
+        Command::PreviousTab |
+        Command::ReopenTab |
+        Command::MoveTabLeft |
+        Command::MoveTabRight |
+        Command::GoToTab(_) |
+        Command::OpenDownloads |
+        Command::GoToLastTab => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{Key, Shortcut};
+    use crate::panel::{Facts, Panel, View};
+    use crate::site::Connection;
+    use crate::site_button::Blocking;
+
+    fn state() -> State {
+        State {
+            title: "Page one - Preck".to_owned(),
+            tabs: vec!["Page one".to_owned()],
+            can_go_back: true,
+            can_go_forward: true,
+            can_reload: true,
+            address: "https://example.org/".to_owned(),
+            ..State::default()
+        }
+    }
+
+    fn press(shift: bool, key: Key) -> Shortcut {
+        Shortcut {
+            ctrl: false,
+            alt: false,
+            shift,
+            key,
+        }
+    }
+
+    /// Presses a key as the window would: finds its command, and moves the keyboard if the
+    /// command does.
+    fn key(state: &mut State, shortcut: Shortcut) {
+        let command = Command::for_shortcut(shortcut).expect("a key that the window knows");
+        if let Some(next) = after(command, state) {
+            state.focus = next;
+        }
+    }
+
+    #[test]
+    fn tab_goes_through_the_interface_in_order_and_then_into_the_page() {
+        let mut state = state();
+        state.focus = Focus::Tab(0);
+        let mut visited = vec![state.focus];
+        for _ in 0..7 {
+            key(&mut state, press(false, Key::Tab));
+            visited.push(state.focus);
+        }
+        assert_eq!(
+            visited,
+            [
+                Focus::Tab(0),
+                Focus::Button(Command::NewTab),
+                Focus::Button(Command::Back),
+                Focus::Button(Command::Forward),
+                Focus::Button(Command::Reload),
+                Focus::Site,
+                Focus::Address,
+                Focus::Page,
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_after_the_page_comes_round_to_the_first_control() {
+        let mut state = state();
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Tab(0));
+    }
+
+    #[test]
+    fn shift_tab_goes_back_through_the_same_controls() {
+        let mut state = state();
+        state.focus = Focus::Page;
+        let mut visited = vec![state.focus];
+        for _ in 0..7 {
+            key(&mut state, press(true, Key::Tab));
+            visited.push(state.focus);
+        }
+        let mut forwards = Focus::order(&state);
+        forwards.reverse();
+        assert_eq!(visited, forwards[..8]);
+        // And before the first control comes the page.
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn a_full_round_of_tab_and_of_shift_tab_ends_where_it_began() {
+        let mut state = state();
+        state.focus = Focus::Button(Command::Forward);
+        let count = Focus::order(&state).len();
+        for _ in 0..count {
+            key(&mut state, press(false, Key::Tab));
+        }
+        assert_eq!(state.focus, Focus::Button(Command::Forward));
+        for _ in 0..count {
+            key(&mut state, press(true, Key::Tab));
+        }
+        assert_eq!(state.focus, Focus::Button(Command::Forward));
+    }
+
+    #[test]
+    fn f6_jumps_between_the_interface_and_the_page() {
+        let mut state = state();
+        state.focus = Focus::Button(Command::Reload);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+        // From the page it goes to the address field, as in Firefox and Chrome.
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+        // From any control of the interface it goes to the page.
+        for here in Focus::order(&state) {
+            if here.is_interface() {
+                state.focus = here;
+                key(&mut state, press(false, Key::F6));
+                assert_eq!(state.focus, Focus::Page, "from {here:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_l_puts_the_keyboard_in_the_address_field_from_anywhere() {
+        let mut state = state();
+        for here in Focus::order(&state) {
+            state.focus = here;
+            key(
+                &mut state,
+                Shortcut {
+                    ctrl: true,
+                    alt: false,
+                    shift: false,
+                    key: Key::Char('l'),
+                },
+            );
+            assert_eq!(state.focus, Focus::Address, "from {here:?}");
+        }
+    }
+
+    #[test]
+    fn a_button_that_cannot_be_pressed_is_skipped() {
+        let mut state = state();
+        state.can_go_back = false;
+        state.can_go_forward = false;
+        state.focus = Focus::Tab(0);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Button(Command::NewTab));
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Button(Command::Reload));
+        assert!(!Focus::order(&state).contains(&Focus::Button(Command::Back)));
+        assert!(!Focus::order(&state).contains(&Focus::Button(Command::Forward)));
+    }
+
+    #[test]
+    fn a_control_that_has_gone_is_replaced_by_one_near_it() {
+        let mut state = state();
+        state.can_go_back = false;
+        assert_eq!(Focus::Button(Command::Back).settled(&state), Focus::Address);
+        assert_eq!(Focus::Tab(3).settled(&state), Focus::Tab(0));
+        assert_eq!(Focus::Page.settled(&state), Focus::Page);
+        // The next control after one that has gone is still found.
+        state.focus = Focus::Button(Command::Back);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn every_control_that_the_window_draws_is_visited() {
+        let mut state = state();
+        state.tabs = vec!["One".to_owned(), "Two".to_owned()];
+        let mut seen = Vec::new();
+        state.focus = Focus::Page;
+        for _ in 0..Focus::order(&state).len() {
+            key(&mut state, press(false, Key::Tab));
+            seen.push(state.focus);
+        }
+        for expected in [
+            Focus::Tab(0),
+            Focus::Tab(1),
+            Focus::Button(Command::Back),
+            Focus::Button(Command::Forward),
+            Focus::Button(Command::Reload),
+            Focus::Site,
+            Focus::Address,
+            Focus::Page,
+        ] {
+            assert!(seen.contains(&expected), "{expected:?} was not reached");
+        }
+        // Every button of the toolbar is among them.
+        for command in BUTTONS {
+            assert!(seen.contains(&Focus::Button(command)));
+        }
+    }
+
+    #[test]
+    fn the_keys_that_are_not_keyboard_moves_leave_the_keyboard_where_it_is() {
+        let mut state = state();
+        state.focus = Focus::Button(Command::Reload);
+        for command in [
+            Command::Back,
+            Command::Forward,
+            Command::Reload,
+            Command::GoToAddress,
+            Command::Cancel,
+            Command::PressFocused,
+            Command::ShowSiteInformation,
+            Command::ToggleBlocking,
+            Command::OpenSettings,
+            Command::BookmarkPage,
+            Command::ShowBookmarks,
+        ] {
+            assert_eq!(after(command, &state), None, "{command:?}");
+        }
+    }
+
+    /// The state with the panel open, as `app.rs` leaves it when the button is pressed.
+    fn with_panel() -> State {
+        let page = Facts {
+            address: "https://www.example.org/",
+            connection: Connection::Encrypted,
+            blocking: Some(Blocking::On),
+            count: 2,
+            waiting: None,
+            view: View::Main,
+            list: None,
+            open: &[],
+        };
+        State {
+            panel: Some(Panel::new(&page)),
+            focus: Focus::Heading,
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_site_button_is_reached_after_reload_and_before_the_address_field() {
+        let mut state = state();
+        state.focus = Focus::Button(Command::Reload);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Site);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Address);
+        // From the address field, Shift+Tab reaches it in one press.
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Site);
+    }
+
+    #[test]
+    fn tab_stays_inside_the_panel_and_comes_round_to_its_first_control() {
+        // Rules SK1 and SK2, and the self-check of section 11.3: focus is on the heading; Tab as
+        // many times as the panel has controls, plus one, and it is on the first control again.
+        let mut state = with_panel();
+        let controls = state.panel.as_ref().expect("a panel").controls();
+        assert!(controls.len() >= 2);
+        assert_eq!(state.focus, Focus::Heading);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Panel(controls[0]));
+        for _ in 0..controls.len() {
+            key(&mut state, press(false, Key::Tab));
+        }
+        assert_eq!(state.focus, Focus::Panel(controls[0]));
+        // Nothing the keyboard visits is outside the panel, the heading is not visited again, and
+        // Shift+Tab from the first goes to the last.
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(
+            state.focus,
+            Focus::Panel(*controls.last().expect("a control"))
+        );
+        assert!(
+            Focus::order(&state)
+                .iter()
+                .all(|focus| matches!(focus, Focus::Heading | Focus::Panel(_)))
+        );
+    }
+
+    #[test]
+    fn f6_from_the_panel_goes_to_the_page() {
+        let mut state = with_panel();
+        for here in Focus::order(&state) {
+            state.focus = here;
+            key(&mut state, press(false, Key::F6));
+            assert_eq!(state.focus, Focus::Page, "from {here:?}");
+        }
+    }
+
+    #[test]
+    fn the_keyboard_goes_back_to_the_site_button_when_the_panel_has_gone() {
+        let mut state = with_panel();
+        state.focus = Focus::Panel(Control::Switch);
+        state.panel = None;
+        assert_eq!(state.focus.settled(&state), Focus::Site);
+    }
+
+    /// The welcome page: three stops stand where the page stands.
+    fn welcome() -> State {
+        State {
+            tabs: vec!["Welcome".to_owned()],
+            page_stops: 3,
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn the_stops_of_a_window_page_take_the_place_of_the_page_in_the_order() {
+        let state = welcome();
+        assert_eq!(
+            Focus::order(&state),
+            [
+                Focus::Tab(0),
+                Focus::Button(Command::NewTab),
+                Focus::Site,
+                Focus::Address,
+                Focus::Stop(0),
+                Focus::Stop(1),
+                Focus::Stop(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_goes_from_the_address_field_through_every_stop_and_round() {
+        let mut state = welcome();
+        state.focus = Focus::Address;
+        let mut visited = Vec::new();
+        for _ in 0..4 {
+            key(&mut state, press(false, Key::Tab));
+            visited.push(state.focus);
+        }
+        assert_eq!(
+            visited,
+            [
+                Focus::Stop(0),
+                Focus::Stop(1),
+                Focus::Stop(2),
+                Focus::Tab(0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_page_that_opens_with_the_keyboard_on_it_goes_to_its_first_stop() {
+        // A window opens with the keyboard on the page, and the welcome page does not take it.
+        let mut state = welcome();
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Stop(0));
+    }
+
+    #[test]
+    fn shift_tab_goes_back_through_the_stops_to_the_address_field() {
+        let mut state = welcome();
+        state.focus = Focus::Stop(1);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Stop(0));
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Address);
+    }
+
+    #[test]
+    fn f6_goes_to_the_first_stop_and_back_to_the_address_field() {
+        let mut state = welcome();
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Stop(0));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+    }
+
+    #[test]
+    fn a_stop_of_a_page_that_has_been_left_gives_the_keyboard_to_the_address_field() {
+        let mut state = welcome();
+        state.page_stops = 0;
+        assert_eq!(Focus::Stop(2).settled(&state), Focus::Address);
+    }
+
+    #[test]
+    fn a_window_page_with_no_stop_has_the_page_as_its_last_control() {
+        // The new tab page, with nothing pinned.
+        let state = State {
+            tabs: vec!["New tab".to_owned()],
+            ..State::default()
+        };
+        assert_eq!(
+            Focus::order(&state),
+            [
+                Focus::Tab(0),
+                Focus::Button(Command::NewTab),
+                Focus::Site,
+                Focus::Address,
+                Focus::Page
+            ]
+        );
+    }
+
+    /// The line for a kind of address, which has two buttons, or the plain line, which has one.
+    fn with_line(buttons: &[crate::broken::line::Button]) -> State {
+        State {
+            line: Some(crate::notice::Row {
+                sentence: "This browser cannot open ftp addresses.".to_owned(),
+                buttons: buttons.to_vec(),
+                copied: false,
+            }),
+            ..state()
+        }
+    }
+
+    const BOTH: [crate::broken::line::Button; 2] = [
+        crate::broken::line::Button::Copy,
+        crate::broken::line::Button::Close,
+    ];
+
+    #[test]
+    fn the_buttons_of_the_line_stand_after_the_address_field_and_before_the_page() {
+        // Rule NK6: after the last control of the toolbar and before the page.
+        let state = with_line(&BOTH);
+        assert_eq!(
+            Focus::order(&state),
+            [
+                Focus::Tab(0),
+                Focus::Button(Command::NewTab),
+                Focus::Button(Command::Back),
+                Focus::Button(Command::Forward),
+                Focus::Button(Command::Reload),
+                Focus::Site,
+                Focus::Address,
+                Focus::Line(0),
+                Focus::Line(1),
+                Focus::Page,
+            ]
+        );
+        // Runs 1 and 2 of section 12.3: from the address field, Tab, Tab is the second button
+        // of the line and then the page.
+        let mut state = state;
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Line(0));
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Line(1));
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+        // Run 33: Shift+Tab goes back the same way.
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Line(1));
+        key(&mut state, press(true, Key::Tab));
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Address);
+    }
+
+    #[test]
+    fn the_line_with_one_button_has_one_stop() {
+        let state = with_line(&[crate::broken::line::Button::Close]);
+        assert!(Focus::order(&state).contains(&Focus::Line(0)));
+        assert!(!Focus::order(&state).contains(&Focus::Line(1)));
+    }
+
+    #[test]
+    fn the_line_does_not_take_the_keyboard_when_it_appears() {
+        // The keyboard is where it was, whatever the line does (rule NK6).
+        for here in [Focus::Page, Focus::Address, Focus::Button(Command::Reload)] {
+            let mut state = with_line(&BOTH);
+            state.focus = here;
+            assert_eq!(state.focus.settled(&state), here);
+        }
+    }
+
+    #[test]
+    fn f6_goes_from_the_toolbar_to_the_line_and_from_the_line_to_the_page() {
+        let mut state = with_line(&BOTH);
+        state.focus = Focus::Button(Command::Reload);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Line(0));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Line(0));
+        // From the second button of the line it goes to the page too.
+        state.focus = Focus::Line(1);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn f6_is_as_it_was_where_no_line_is_shown() {
+        let mut state = state();
+        for here in Focus::order(&state) {
+            if here.is_interface() {
+                state.focus = here;
+                key(&mut state, press(false, Key::F6));
+                assert_eq!(state.focus, Focus::Page, "from {here:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_closed_gives_the_keyboard_to_the_page() {
+        // Rule NK5: a button that is gone cannot keep it.
+        let mut state = with_line(&BOTH);
+        state.focus = Focus::Line(1);
+        state.line = None;
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+        // The line has one button now: the second is gone.
+        let mut state = with_line(&[crate::broken::line::Button::Close]);
+        state.focus = Focus::Line(1);
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+    }
+
+    #[test]
+    fn the_line_comes_before_the_stops_of_a_page_of_the_window() {
+        let mut state = State {
+            page_stops: 2,
+            ..with_line(&BOTH)
+        };
+        let order = Focus::order(&state);
+        let after_address = order
+            .iter()
+            .position(|focus| *focus == Focus::Address)
+            .expect("the address field");
+        assert_eq!(
+            order[after_address + 1..],
+            [
+                Focus::Line(0),
+                Focus::Line(1),
+                Focus::Stop(0),
+                Focus::Stop(1)
+            ]
+        );
+        state.focus = Focus::Line(1);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Stop(0));
+        // F6 from the line goes to the first stop of the page.
+        state.focus = Focus::Line(0);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Stop(0));
+    }
+
+    /// The window with a question open for the location, and the keyboard in the page.
+    fn with_question() -> State {
+        State {
+            question: Some(crate::permission::Question::new(
+                &[crate::permission::Kind::Location],
+                "example.org",
+                false,
+                None,
+            )),
+            ..state()
+        }
+    }
+
+    fn at(stop: QuestionStop) -> Focus {
+        Focus::Question(stop)
+    }
+
+    #[test]
+    fn the_question_does_not_take_the_keyboard_and_is_not_in_the_round_of_tab() {
+        // Rules PK1 and PK4: the keyboard stays where it was, and Tab from the address field goes
+        // to the page, not into the question.
+        let mut state = with_question();
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+        assert!(
+            !Focus::order(&state)
+                .iter()
+                .any(|focus| matches!(focus, Focus::Question(_)))
+        );
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn f6_goes_from_the_page_to_the_question_then_to_the_toolbar_then_to_the_page() {
+        // Rule PK2 and the runs 3 and 9 of section 11.3.
+        let mut state = with_question();
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, at(QuestionStop::Sentence));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+        // And from any control of the toolbar the page is next, as always.
+        state.focus = Focus::Button(Command::Reload);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn tab_goes_round_the_three_answers_from_the_sentence_and_does_not_leave() {
+        // Rule PK4 and the runs 4, 5, 6 and 7 of section 11.3.
+        let mut state = with_question();
+        state.focus = at(QuestionStop::Sentence);
+        let mut visited = Vec::new();
+        for _ in 0..4 {
+            key(&mut state, press(false, Key::Tab));
+            visited.push(state.focus);
+        }
+        assert_eq!(
+            visited,
+            [
+                at(QuestionStop::Answer(Answer::Block)),
+                at(QuestionStop::Answer(Answer::Once)),
+                at(QuestionStop::Answer(Answer::Always)),
+                at(QuestionStop::Answer(Answer::Block)),
+            ]
+        );
+        // Backwards from the sentence is the last answer, and from the first it is the last.
+        state.focus = at(QuestionStop::Sentence);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, at(QuestionStop::Answer(Answer::Always)));
+        state.focus = at(QuestionStop::Answer(Answer::Block));
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, at(QuestionStop::Answer(Answer::Always)));
+    }
+
+    #[test]
+    fn a_question_that_has_gone_gives_the_keyboard_to_the_page() {
+        // Rule PK7 puts it back where it was; the window does that when it closes the question,
+        // and this is for a question that went with its document.
+        let mut state = with_question();
+        state.focus = at(QuestionStop::Answer(Answer::Once));
+        assert_eq!(state.focus.settled(&state), state.focus);
+        state.question = None;
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+    }
+
+    /// Rule PA6: the label after a blocked request stands after the site button and before the
+    /// address field, so that Shift+Tab from the address field takes two presses to the button.
+    #[test]
+    fn the_label_after_a_blocked_request_stands_between_the_site_button_and_the_address_field() {
+        let mut state = State {
+            blocked: Some("Location blocked".to_owned()),
+            ..state()
+        };
+        let order = Focus::order(&state);
+        let site = order
+            .iter()
+            .position(|focus| *focus == Focus::Site)
+            .expect("the site button");
+        assert_eq!(order[site + 1], Focus::Blocked);
+        assert_eq!(order[site + 2], Focus::Address);
+        state.focus = Focus::Address;
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Blocked);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Site);
+        // The label goes: the keyboard is on the button.
+        state.focus = Focus::Blocked;
+        state.blocked = None;
+        assert_eq!(state.focus.settled(&state), Focus::Site);
+        // Without the label the order is as it was.
+        assert!(!Focus::order(&state).contains(&Focus::Blocked));
+    }
+
+    /// The window with a notification shown, and the keyboard in the page.
+    fn with_notification() -> State {
+        State {
+            notification: Some(crate::notification::Shown {
+                host: "example.org".to_owned(),
+                title: "Hello".to_owned(),
+                body: String::new(),
+                waiting: 0,
+            }),
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_notification_does_not_take_the_keyboard_and_stands_before_the_page_in_the_round_of_tab()
+    {
+        let mut state = with_notification();
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+        let order = Focus::order(&state);
+        assert_eq!(order[order.len() - 2], Focus::Notification);
+        assert_eq!(order[order.len() - 1], Focus::Page);
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Notification);
+        // Without a notification the order is as it was.
+        state.notification = None;
+        assert!(!Focus::order(&state).contains(&Focus::Notification));
+    }
+
+    #[test]
+    fn f6_goes_from_the_page_to_the_notification_then_to_the_toolbar_then_to_the_page() {
+        let mut state = with_notification();
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn f6_with_a_question_and_a_notification_goes_to_the_question_first() {
+        let mut state = State {
+            question: with_question().question,
+            ..with_notification()
+        };
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, at(QuestionStop::Sentence));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+    }
+
+    #[test]
+    fn a_notification_that_is_closed_gives_the_keyboard_to_the_page() {
+        let mut state = with_notification();
+        state.focus = Focus::Notification;
+        assert_eq!(state.focus.settled(&state), Focus::Notification);
+        state.notification = None;
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+    }
+}

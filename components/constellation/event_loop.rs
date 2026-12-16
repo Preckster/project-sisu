@@ -27,6 +27,8 @@ use servo_config::prefs::{self, Preferences};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
 
 use crate::Constellation;
+#[cfg(feature = "multiprocess")]
+use crate::process_manager::ProcessOwner;
 
 /// <https://html.spec.whatwg.org/multipage/#event-loop>
 pub struct EventLoop {
@@ -166,16 +168,18 @@ impl EventLoop {
                 constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
                 bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
                 lifeline_sender,
-                opts: (*opts::get()).clone(),
-                prefs: Box::new(prefs::get().clone()),
+                opts: opts::get().for_content_process(),
+                prefs: Box::new(prefs::get().for_content_process()),
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;
 
         let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
-        constellation
-            .process_manager
-            .add(crossbeam_receiver, process);
+        constellation.process_manager.add(
+            crossbeam_receiver,
+            process,
+            ProcessOwner::ScriptEventLoop(id),
+        );
 
         Ok(Self {
             script_chan,
@@ -192,6 +196,12 @@ impl EventLoop {
 
     pub(crate) fn is_private(&self) -> bool {
         self.is_private
+    }
+
+    /// Whether this event loop runs in a content process of its own, so that it can be lost
+    /// without the first process being lost with it.
+    pub(crate) fn is_in_own_process(&self) -> bool {
+        self.background_hang_monitor_sender.is_some()
     }
 
     /// Send a message to the event loop.

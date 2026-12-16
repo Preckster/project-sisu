@@ -1,0 +1,29 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Licences of the libraries in this download
+#
+# The programs themselves (preck-shell.exe, servoshell.exe) are under the Mozilla Public
+# Licence 2.0: see LICENSE in the folder above this one. Where the source of this build is:
+# SOURCE.txt, in the same place.
+#
+# Every .dll in the download is a separate file, which you can replace with your own build of
+# the same library. Each line below names the DLLs that it covers (a * stands for any text), the
+# file in this folder that holds the licence, what the library is, and where its source is.
+# The licence texts were taken from the upstream projects. A project's own notice may name a
+# different year or version from the one built into the DLL.
+#
+# This download is built without GStreamer (issues #191 and #269), so none of GStreamer's
+# libraries, plug-ins or licence texts is in it, and none has a line here. The check that makes
+# the download (docs/checks.md) fails if a GStreamer DLL, or a DLL that comes only with it, is in
+# the download. docs/licences-native.md, section 1.1, lists the same files as this file.
+#
+# This file is read by the check that makes the download: that check fails if a DLL in the
+# download matches no line here, or if a file named here is missing.
+#
+# DLLs | licence file | what it is | source
+libEGL.dll, libGLESv2.dll | ANGLE-LICENSE.txt | ANGLE, built by the mozangle crate (BSD 3-clause licence) | https://github.com/servo/mozangle and https://chromium.googlesource.com/angle/angle
+msvcp140.dll, vcruntime140.dll, api-ms-win-crt-*.dll | Microsoft-VC-Redist.txt | Microsoft's Visual C++ runtime and Universal C runtime, which Microsoft lets programs ship as "distributable code" under its Visual Studio licence terms (https://visualstudio.microsoft.com/license-terms/). Microsoft-VC-Redist.txt is the file Visual Studio itself ships for this: a short note that gives the address of the current list of distributable files and their terms (https://aka.ms/vs/17/redist.txt) | Not open source; Microsoft supplies these files as binaries

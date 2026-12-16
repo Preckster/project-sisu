@@ -1,0 +1,32 @@
+==============================================================================
+browser on port 42247, request at 1797406268644; ten seconds later the test ended with TIMEOUT: /css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-001.tentative.html
+  +     0 ms  SHOT paint: request_screenshot for WebViewId(PainterId(1), (0,1))
+  +     1 ms  SHOT constellation: asked (1,4) for screenshot readiness
+  +     1 ms  SHOT script: got readiness request for (1,4)
+  +     1 ms  SHOT script: (1,4) ready at Epoch(6)
+  +     1 ms  SHOT constellation: readiness response from (1,4)
+  +     1 ms  SHOT paint: readiness reply WebViewId(PainterId(1), (0,1)) {(1,4): Epoch(6)}
+  +     1 ms  SHOT paint: waiting on display lists: expected {(1,4): Epoch(6)}, have [((1,4), Some(Epoch(5)))]
+  +     1 ms  SHOT paint: update_epoch (1,4) Epoch(6)
+  + 11583 ms  SHOT paint: update_epoch (1,1) Epoch(1)
+  + 11583 ms  SHOT paint: update_epoch (1,1) Epoch(2)
+  + 11583 ms  SHOT paint: update_epoch (1,1) Epoch(3)
+  + 12000 ms  SHOT paint: update_epoch (1,2) Epoch(1)
+  + 12002 ms  SHOT paint: update_epoch (1,2) Epoch(2)
+==============================================================================
+browser on port 55981, request at 1797406282434; ten seconds later the test ended with TIMEOUT: /css/css-flexbox/flexbox-mbp-horiz-001-reverse.xhtml
+  +     0 ms  SHOT paint: request_screenshot for WebViewId(PainterId(1), (0,1))
+  +     0 ms  SHOT constellation: asked (1,116) for screenshot readiness
+  +     1 ms  SHOT script: got readiness request for (1,116)
+  +     1 ms  SHOT script: (1,116) ready at Epoch(5)
+  +     1 ms  SHOT constellation: readiness response from (1,116)
+  +     1 ms  SHOT paint: readiness reply WebViewId(PainterId(1), (0,1)) {(1,116): Epoch(5)}
+  +     1 ms  SHOT paint: waiting on display lists: expected {(1,116): Epoch(5)}, have [((1,116), Some(Epoch(4)))]
+  +     1 ms  SHOT paint: update_epoch (1,116) Epoch(5)
+  + 11575 ms  SHOT paint: update_epoch (1,1) Epoch(1)
+  + 11575 ms  SHOT paint: update_epoch (1,1) Epoch(2)
+  + 11575 ms  SHOT paint: update_epoch (1,1) Epoch(3)
+  + 11889 ms  SHOT paint: update_epoch (1,2) Epoch(1)
+  + 11890 ms  SHOT paint: update_epoch (1,2) Epoch(2)
+
+2 screenshot requests did not finish

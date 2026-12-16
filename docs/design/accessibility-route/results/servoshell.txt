@@ -1,0 +1,87 @@
+servoshell process: 4892, page: file:///D:/a/_temp/a11y-page.html
+uia-dump: window "Trial page" of process 4892
+uia-dump: the tree
+  Window "Trial page" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=1040x779 framework="AccessKit"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Trial page"] at=(180,159) size=1008x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(1049,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1096,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1142,157) size=47x30
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Back" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(168,191) size=20x20 framework="AccessKit"
+      Button "Forward" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(196,191) size=20x20 framework="AccessKit"
+      Button "Stop" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(224,191) size=20x20 framework="AccessKit"
+      Button "Enable experimental preferences" said-as="button" aria-role="button" focusable at=(1156,191) size=27x20 framework="AccessKit"
+      Edit "" said-as="edit" aria-role="textbox" focusable patterns=[Value="file:///D:/a/_temp/a11y-page.html", Text text="file:///D:/a/_temp/a11y-page.html"] at=(254,191) size=894x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Trial page" said-as="button" aria-role="button" focusable at=(177,218) size=56x20 framework="AccessKit"
+      Button "Close" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(241,218) size=23x20 framework="AccessKit"
+      Button "New tab" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(273,218) size=20x20 framework="AccessKit"
+      Button "New window" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(301,218) size=20x20 framework="AccessKit"
+uia-dump: the tree
+  Window "Trial page" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=1040x779 framework="AccessKit"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Trial page"] at=(180,159) size=1008x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(1049,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1096,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1142,157) size=47x30
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Back" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(168,191) size=20x20 framework="AccessKit"
+      Button "Forward" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(196,191) size=20x20 framework="AccessKit"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(224,191) size=20x20 framework="AccessKit"
+      Button "Enable experimental preferences" said-as="button" aria-role="button" focusable at=(1156,191) size=27x20 framework="AccessKit"
+      Edit "" said-as="edit" aria-role="textbox" focusable patterns=[Value="file:///D:/a/_temp/a11y-page.html", Text text="file:///D:/a/_temp/a11y-page.html"] at=(254,191) size=894x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Trial page" said-as="button" aria-role="button" focusable at=(177,218) size=56x20 framework="AccessKit"
+      Button "Close" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(241,218) size=23x20 framework="AccessKit"
+      Button "New tab" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(273,218) size=20x20 framework="AccessKit"
+      Button "New window" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(301,218) size=20x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(164,241) size=1024x686 framework="AccessKit"
+      Document "" said-as="document" aria-role="document" at=(172,262) size=1008x275 framework="AccessKit"
+        Text "A heading in a page" said-as="heading" aria-role="heading" aria-properties="level=1" level=2 at=(172,262) size=1008x36 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(172,320) size=1008x18 framework="AccessKit"
+        Text "A second heading" said-as="heading" aria-role="heading" aria-properties="level=2" level=3 at=(172,359) size=1008x27 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(172,406) size=1008x18 framework="AccessKit"
+          Hyperlink "A link in a page" said-as="link" aria-role="link" focusable patterns=[Invoke, Value="https://example.org/"] at=(172,406) size=101x18 framework="AccessKit"
+        Group "" said-as="main" aria-role="main" at=(172,519) size=1008x18 framework="AccessKit"
+          Group "" said-as="group" aria-role="paragraph" at=(172,519) size=1008x18 framework="AccessKit"
+uia-dump: PASS expect-heading "A heading in a page"
+uia-dump:      Text "A heading in a page" said-as="heading" aria-role="heading" aria-properties="level=1" level=2 at=(172,262) size=1008x36 framework="AccessKit"
+uia-dump: PASS expect-heading "A second heading"
+uia-dump:      Text "A second heading" said-as="heading" aria-role="heading" aria-properties="level=2" level=3 at=(172,359) size=1008x27 framework="AccessKit"
+uia-dump: PASS expect Hyperlink "A link in a page": name and type as a screen reader pairs them: "A link in a page, link"
+uia-dump:      Hyperlink "A link in a page" said-as="link" aria-role="link" focusable patterns=[Invoke, Value="https://example.org/"] at=(172,406) size=101x18 framework="AccessKit"
+uia-dump: the keyboard is on: Window "Trial page" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=1040x779 framework="AccessKit"
+uia-dump: invoke "A link in a page": done
+uia-dump: the tree
+  Window "Example Domain" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=1040x779 framework="AccessKit"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Example Domain"] at=(180,159) size=1008x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(1049,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(1096,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1142,157) size=47x30
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Back" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(168,191) size=20x20 framework="AccessKit"
+      Button "Forward" said-as="button" aria-role="button" disabled focusable patterns=[Invoke] at=(196,191) size=20x20 framework="AccessKit"
+      Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(224,191) size=20x20 framework="AccessKit"
+      Button "Enable experimental preferences" said-as="button" aria-role="button" focusable at=(1156,191) size=27x20 framework="AccessKit"
+      Edit "" said-as="edit" aria-role="textbox" focusable patterns=[Value="https://example.org/", Text text="https://example.org/"] at=(254,191) size=894x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(0,0) size=0x0 framework="AccessKit"
+      Button "Example Domain" said-as="button" aria-role="button" focusable at=(177,218) size=97x20 framework="AccessKit"
+      Button "Close" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(282,218) size=23x20 framework="AccessKit"
+      Button "New tab" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(314,218) size=20x20 framework="AccessKit"
+      Button "New window" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(342,218) size=20x20 framework="AccessKit"
+    Pane "" said-as="region" aria-role="region" at=(164,241) size=1024x686 framework="AccessKit"
+      Document "" said-as="document" aria-role="document" at=(436,241) size=480x766 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(468,428) size=416x76 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(468,521) size=416x44 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(468,580) size=416x44 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(468,638) size=416x89 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(468,742) size=416x112 framework="AccessKit"
+        Group "" said-as="group" aria-role="paragraph" at=(468,868) size=416x67 framework="AccessKit"
+        Hyperlink "Learn more" said-as="link" aria-role="link" focusable patterns=[Invoke, Value="https://iana.org/help/example-domains"] at=(635,951) size=80x21 framework="AccessKit"
+--- what servoshell printed
+--- what servoshell printed as errors

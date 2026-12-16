@@ -1,0 +1,177 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the blocker is asked, and what it answers (the site button's rules SE1 and SE2, and
+//! BQ9 and BQ11 of `docs/design/blocker-lists.md`).
+
+/// What a request is for. The first eight are the words of the site button's rule SE1; the last
+/// two are the words that BQ11 adds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestKind {
+    Script,
+    Image,
+    /// A frame inside a page. The tab's own document is never asked about (BQ5).
+    Frame,
+    Stylesheet,
+    Font,
+    Media,
+    /// A message sent in the background, by a script or by the engine for the page.
+    Background,
+    /// A connection kept open.
+    Connection,
+    /// A report the page asked for (BQ11).
+    Report,
+    /// Something else (BQ11).
+    Other,
+}
+
+impl RequestKind {
+    /// The word the lists file's examples use for the kind (`"for"` in the table of contents).
+    /// A word that is not known means "something else": a later version of the form may name a
+    /// kind that this one does not (BF1).
+    pub fn from_word(word: &str) -> RequestKind {
+        match word {
+            "script" => RequestKind::Script,
+            "image" => RequestKind::Image,
+            "frame" | "subdocument" => RequestKind::Frame,
+            "stylesheet" => RequestKind::Stylesheet,
+            "font" => RequestKind::Font,
+            "media" => RequestKind::Media,
+            "xhr" | "background" => RequestKind::Background,
+            "websocket" | "connection" => RequestKind::Connection,
+            "report" => RequestKind::Report,
+            _ => RequestKind::Other,
+        }
+    }
+
+    /// The word the matching library knows the kind by. Only [`crate::rules`] uses it.
+    pub(crate) fn library_word(self) -> &'static str {
+        match self {
+            RequestKind::Script => "script",
+            RequestKind::Image => "image",
+            RequestKind::Frame => "subdocument",
+            RequestKind::Stylesheet => "stylesheet",
+            RequestKind::Font => "font",
+            RequestKind::Media => "media",
+            RequestKind::Background => "xmlhttprequest",
+            RequestKind::Connection => "websocket",
+            // Not `csp_report`: the library keeps that for rules with the option `csp`, and a rule
+            // that names a host with no option does not match it. A report is a beacon.
+            RequestKind::Report => "ping",
+            RequestKind::Other => "other",
+        }
+    }
+}
+
+/// The three things of the site button's rule SE1: what is asked for, as what, and by which page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Question {
+    pub address: String,
+    pub kind: RequestKind,
+    /// The address of the page that causes the request.
+    pub page: String,
+}
+
+impl Question {
+    pub fn new(address: impl Into<String>, kind: RequestKind, page: impl Into<String>) -> Self {
+        Question {
+            address: address.into(),
+            kind,
+            page: page.into(),
+        }
+    }
+
+    /// BQ9: a call's server is asked about by its host, as a request for something else. Its own
+    /// address (`stun:host:3478`) does not begin with `http`, and the library answers only for
+    /// addresses that do.
+    pub fn for_call_server(host: &str, page: impl Into<String>) -> Self {
+        Question::new(format!("https://{host}/"), RequestKind::Other, page)
+    }
+}
+
+/// The page that causes a request, for the question about it (the site button's rule SE1).
+///
+/// The engine applies the page's referrer policy before it tells the window about a request, so
+/// the referrer is empty under `no-referrer` and, for another site, under `same-origin` and
+/// `strict-origin`. A page, or a tracker on it, can choose that. The page is then the tab's
+/// address, so that a rule `$third-party` or `$domain=` still sees a request for another site as
+/// one. The request's own address is the page only when neither is known, which no request of a
+/// tab's page should reach.
+pub fn page_for(referrer: Option<&str>, tab: Option<&str>, address: &str) -> String {
+    [referrer, tab]
+        .into_iter()
+        .flatten()
+        .find(|page| !page.is_empty())
+        .unwrap_or(address)
+        .to_owned()
+}
+
+/// The first two answers of the site button's rule SE2. A blocker that gives only these "is
+/// enough" (BK1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Answer {
+    Stop,
+    LetGo,
+}
+
+impl Answer {
+    /// The words of the lists file's examples.
+    pub fn word(self) -> &'static str {
+        match self {
+            Answer::Stop => "stop",
+            Answer::LetGo => "let go",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<Answer> {
+        match word {
+            "stop" => Some(Answer::Stop),
+            "let go" => Some(Answer::LetGo),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_is_the_referrer_then_the_tab_then_the_request_itself() {
+        let own = "https://ads.example/a.js";
+        let tab = Some("https://news.example/story");
+        let referrer = Some("https://news.example/story?page=2");
+        assert_eq!(
+            page_for(referrer, tab, own),
+            "https://news.example/story?page=2"
+        );
+        // A referrer policy left the referrer empty: the tab's address, never the request's own.
+        assert_eq!(page_for(None, tab, own), "https://news.example/story");
+        assert_eq!(page_for(Some(""), tab, own), "https://news.example/story");
+        assert_eq!(page_for(None, None, own), own);
+    }
+
+    #[test]
+    fn words_round_trip() {
+        for answer in [Answer::Stop, Answer::LetGo] {
+            assert_eq!(Answer::from_word(answer.word()), Some(answer));
+        }
+        assert_eq!(Answer::from_word("block"), None);
+    }
+
+    #[test]
+    fn an_unknown_kind_is_something_else() {
+        assert_eq!(RequestKind::from_word("script"), RequestKind::Script);
+        assert_eq!(RequestKind::from_word("a-kind-of-2031"), RequestKind::Other);
+    }
+
+    #[test]
+    fn a_call_server_is_asked_about_by_its_host() {
+        let question = Question::for_call_server("stun.ads.example", "https://news.example/");
+        assert_eq!(question.address, "https://stun.ads.example/");
+        assert_eq!(question.kind, RequestKind::Other);
+    }
+}

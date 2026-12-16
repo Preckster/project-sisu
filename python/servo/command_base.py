@@ -807,6 +807,12 @@ class CommandBase(object):
             if self.config["build"]["dom-backtrace"]:
                 features.append("js_backtrace")
             args += ["--features", " ".join(features)]
+        elif self.features and command == "rustc":
+            # `mach build` of one package (`-p`) leaves the engine's features alone: that package may not
+            # have them. The features that the person asked for with `--features` are passed on as they are,
+            # for example `./mach build -p preck-shell --features media-gstreamer` (docs/building.md). The
+            # test commands, which also name packages, are left as they were.
+            args += ["--features", " ".join(self.features)]
 
         if with_debug_assertions or self.config["build"]["debug-assertions"]:
             env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " -C debug_assertions"

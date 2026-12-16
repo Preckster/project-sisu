@@ -14,7 +14,7 @@ Do not open a public issue. Follow [SECURITY.md](SECURITY.md).
 2. **Fork** the repository and create a branch for your change.
 3. **Keep the change focused.** One pull request should do one thing.
 4. **Sign off every commit** (see below).
-5. **Add the licence header** to every new file (see below).
+5. **Add the licence header** to every new file (see below). The `Style` check fails on a new file of ours without it.
 6. **Open a pull request** against `dev` of `Preckster/project-sisu`, following the rule in the next section, and explain what it changes and why. Link the issue it relates to.
 
 Nothing lands on `dev` or `main` without a pull request. Every change is reviewed, and a pull request may be asked to change before it is merged.
@@ -27,10 +27,41 @@ Please write documents in British English ("licence", "colour") and in plain lan
 - **`main` moves only when a release is cut.** It always holds a state that the project is willing to call a version. Nobody opens a pull request against it except for a release, and nobody commits to it directly.
 - **A release is a pull request from `dev` into `main`, merged with a merge commit.** The maintainers open and merge it: `gh pr merge <number> --merge --repo Preckster/project-sisu`. It is never squashed and never rebased. A squash or a rebase would give `main` new commits that `dev` does not have, and the next release pull request would then clash with them.
 - **A fix that `main` needs between releases is made on `dev`** and goes out with the next release. It is not committed to `main`.
+- **A published release gets its builds automatically (issue #234).** After the release pull request is merged and the tag is cut, publish the release on GitHub (`gh release create <tag> --repo Preckster/project-sisu`, with the release notes); publishing starts the workflow `release-build.yml`, which builds the browser window for Windows from the tag and, after starting it once from the unzipped copy, attaches `shell-<version>-windows-x64.zip` and its `.sha256` file to the release. It takes about 30 minutes: do not announce the release before both files are there (`gh release view <tag> --repo Preckster/project-sisu`). The tag must hold the workflow, so cut it from `main` after the release pull request has brought it. **If the upload fails,** or the run is red, read the failed step in [the runs of the workflow](https://github.com/Preckster/project-sisu/actions/workflows/release-build.yml); a download that failed is re-run with **Re-run failed jobs**, and the files can be made again by hand with `gh workflow run release-build.yml --repo Preckster/project-sisu --ref dev -f tag=<tag>`. A tag that fails the licence check or does not start is not released: fix it on `dev` and cut the next version. What the workflow does, and the rules it keeps, are in [`docs/checks.md`](docs/checks.md#releases).
+- **A release that publishes a build has a checklist (issue #192).** The build has to carry the licences of its parts and say where its source is, and the release note may claim no more than is true. The steps are in [`docs/releasing.md`](docs/releasing.md), each with the command or the file that shows it is done (for the blocker's lists, whose release check is not written, the test that will). Run the commands marked "before the tag" before the release pull request is merged, go through every step once the files are attached, and write what was found in a comment on the release pull request. Several steps cannot be ticked yet; the page says which, and what each waits for.
 - **The monthly merge of Servo** also lands on `dev`, through a pull request merged with a merge commit.
 - **`servo-upstream`** is unchanged: nobody commits to it and nobody opens a pull request against it.
 
 The reasons are in the [decision record](docs/decisions/0002-dev-and-main.md).
+
+## Merging a pull request into `dev`
+
+This is for the maintainers who merge. A pull request into `dev` is squashed, and the message of the squash must keep the `Signed-off-by` line of every commit that was squashed, or the `Sign-off` check fails on the push to `dev` and, later, on the release pull request that carries the commit. `dev` cannot be rewritten, so a commit that lost its lines stays without them (issues #161 and #122: three did, and are listed in `etc/ci/sign-off-exceptions.txt`).
+
+GitHub makes a description given with `--body` the whole message of the squash, and does not add the trailers of the commits to it. So do not give a description alone. Build the message from the description and the sign-offs, read it, and give it as a file:
+
+```sh
+n=<number of the pull request>
+repo=Preckster/project-sisu
+msg="${TMPDIR:-/tmp}/squash-$n.txt"
+body=$(gh api "repos/$repo/pulls/$n" --jq .body) &&
+title=$(gh api "repos/$repo/pulls/$n" --jq '"\(.title) (#\(.number))"') &&
+commits=$(gh api --paginate "repos/$repo/pulls/$n/commits" --jq '.[].commit.message') &&
+signoffs=$(printf '%s\n' "$commits" \
+  | grep -E '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$' | sort -u) &&
+[ -n "$signoffs" ] &&
+printf '%s\n\n%s\n' "$(printf '%s' "$body" | tr -d '\r')" "$signoffs" > "$msg" &&
+cat "$msg" &&    # the description, then a blank line, then one line for each person who signed off
+gh pr merge "$n" --squash --repo "$repo" --subject "$title" --body-file "$msg" \
+  --author-email 6562599+Preckster@users.noreply.github.com ||
+echo "STOPPED: nothing was merged (a call failed, or no Signed-off-by line was found). Run it again." >&2
+```
+
+Each step runs only if the one before it succeeded. If GitHub answers an error (a 503, for instance) to any of the three calls, or the commits hold no `Signed-off-by` line, nothing is merged and the last line says so. A merge that was refused by GitHub (a failed check, say) prints the same line after GitHub's own message. Do not work round it by merging with `--body` alone (pull request #197 was merged like that after a 503, and is listed in `etc/ci/sign-off-exceptions.txt`).
+
+`--author-email` sets the email address that GitHub writes into the author field of the squashed commit. The address above is the no-reply address of the GitHub account that the maintainers merge from. Always give it, so that no personal address reaches the history: `dev` cannot be rewritten, and an address that has landed there stays.
+
+Afterwards, check the commit that landed: `git fetch origin && git show -s --format=%B origin/dev` must end with the `Signed-off-by` lines, and the `Sign-off` run for the push to `dev` must pass. A release (a pull request into `main`) is merged with `--merge` and has no squash message to keep (see above). Why `Sign-off` does not read the co-authors of the squash instead is in [`docs/checks.md`](docs/checks.md), under "Sign-off".
 
 ## Where to open your pull request
 
@@ -91,7 +122,9 @@ This adds a line such as:
 Signed-off-by: Your Name <your-email-address>
 ```
 
-Use your real name and an email address you control. If you forget, you can fix the last commit with `git commit --amend -s`.
+Use a name you are known by and an email address you control. A GitHub no-reply address is accepted. If you forget, you can fix the last commit with `git commit --amend -s`.
+
+By contributing, you license your contribution under the Mozilla Public License 2.0, the licence of the project. The sign-off certifies that you have the right to do so.
 
 ```
 Developer Certificate of Origin
@@ -132,7 +165,7 @@ By making a contribution to this project, I certify that:
 
 ## Licence and file header
 
-All of the project's code is under the [Mozilla Public License 2.0](LICENSE). Every new file of ours carries the header below, with a Preck.Dev copyright notice. The licence forbids removing the notice.
+The project's own files are under the [Mozilla Public License 2.0](LICENSE). Every new file of ours carries the header below, with a Preck.Dev copyright notice. The licence forbids removing the notice. Which files are under which licence is in [docs/licences.md](docs/licences.md).
 
 For source code, put this at the top of the file, using the comment style of the language (`//` for Rust):
 
@@ -144,6 +177,28 @@ For source code, put this at the top of the file, using the comment style of the
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 ```
 
-For other file types, use that file's comment style (`#` for shell, Python and TOML). Files that cannot hold comments, such as data files, are covered by the licence of the repository.
+For other file types, use that file's comment style (`#` for shell, Python and TOML). Files of ours that cannot hold comments, such as data files, are covered by the notice in `docs/licences.md`. A file that comes from another project keeps its own licence and is listed there.
 
 Servo's existing files keep the headers they already have. Do not change, replace or add to them, and do not put our header on a file that came from Servo. If you change a file that came from Servo, keep its existing header and notices as they are.
+
+If a new file of ours takes code from one of Servo's files, say so in a line under the header, naming the file it came from. `components/fonts/platform/skrifa/font.rs` shows the form:
+
+```rust
+// Parts of this file are taken from Servo's components/fonts/platform/freetype/font.rs
+// (the Servo Project Developers), under the same licence.
+```
+
+## Code and files from other projects
+
+This section is about projects other than Servo. Code or a file copied from another project is accepted only if all of this holds:
+
+- **Its licence is on our list.** The licence of that project is on the `allow` list in `deny.toml`.
+- **It keeps its header.** The file keeps its original header and notices, and does not get ours.
+- **It is listed.** The same pull request adds the file to the table in [docs/licences.md](docs/licences.md), with its origin and its licence.
+- **A change to an Apache-licensed file is marked.** A file that was changed from an original under the Apache licence says in the file that it was changed.
+
+A dependency is added as a crate, and not as a copy of its source.
+
+## Contributions made with AI tools
+
+Whoever signs off a commit answers for it, whatever tool wrote it. They have read it, and they have no reason to think that it reproduces someone else's code. The commits that the project's own agents make are signed off for the owner of the repository, who answers for them.

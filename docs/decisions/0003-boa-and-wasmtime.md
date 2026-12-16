@@ -35,7 +35,7 @@ Claims taken from another project's pages carry a number in square brackets that
 | What is pinned | 0.22.0: the tag `v0.22`, commit `337a366`, with our commits on top. The pin is the full id of a commit on our branch. | 48.0.11, on the long-term-support line 48 |
 | Where it comes from | **A fork that we keep,** in a repository of its own, as a Git dependency pinned by `rev`. Not crates.io: the published crate does not fit into this lock file. Not a copy in the tree. | **crates.io, unchanged,** pinned with `=` |
 | Where the repository is | It does not exist yet. Creating it is the owner's step: [question 1](#8-questions-for-the-owner). #36, #39 and #40 wait for it. | Nothing to create |
-| Our changes | One topic per change, each its own commits on the branch `preck-0.22`, listed in a file in the fork. Six are known: the range of ICU4X versions (needed now), the private functions for the stand-in, and the plan's four. | None. Needing one means a human author or a fork ([section 3](#3-wasmtime)). |
+| Our changes | One topic per change, each its own commits on the branch `preck-0.22`, listed in a file in the fork. Eight are known: the range of ICU4X versions (needed now), the private functions for the stand-in, the plan's four, and the two that milestone 2 added. | None. Needing one means a human author or a fork ([section 3](#3-wasmtime)). |
 | Offered upstream | Nothing, until the owner decides ([questions 2 and 3](#8-questions-for-the-owner)). Boa has no written rule on AI-written contributions; a maintainer has closed issues for being AI-generated. Workers never open, or comment on, anything in Boa's repositories. | Nothing. Wasmtime's repository forbids AI agents to open pull requests or to comment, and its project requires a human who answers for every contribution. |
 | Cargo features | `annex-b`, `float16`, `xsum`; default features off. `temporal` and `intl` cannot be switched on while SpiderMonkey is in the tree. | `cranelift`, `pulley`, `runtime`, `std`; default features off |
 | Who moves the pin | Anyone, by a pull request into `dev` that does nothing else, with the evidence of [section 4](#4-who-may-move-a-pin-and-how). A move to another release line of either engine is decided in an issue first. | The same. A patch release that fixes a security advisory is moved at once. |
@@ -126,7 +126,7 @@ The rules are those of 0001, section 4, applied to Boa.
 
 ### The changes
 
-Six topics are known. The first two are needed in milestone 1.
+Eight topics are known. The first two are needed in milestone 1.
 
 | Topic | What it does | First needed by | Boa's project on the same subject, 9 December 2026 |
 | --- | --- | --- | --- |
@@ -135,7 +135,9 @@ Six topics are known. The first two are needed in milestone 1.
 | `host-objects` | Internal methods for host objects: objects whose get, set, define, delete, enumerate, prototype and extensibility operations are Rust functions (the plan, 4.6) | Milestone 6e | Asked for in an issue that a maintainer closed as AI-generated.[9] Asked again, and discussed with a maintainer, who proposed a Rust-native proxy type ("`JsNativeProxy`") and said: "There are no tasks to implement this, just something we thought it would be nice to have but not a priority."[10] A pull request is open and waits for review.[11] Its description speaks of "the property internal methods"; `WindowProxy` and `Location` need the prototype and extensibility operations as well. |
 | `foreign-buffers` | Array buffers over memory that Boa does not own, for WebAssembly memories and WebGPU (the plan, 4.3 and 4.5) | Milestones 6a and 8 | An issue, and an open pull request on which a maintainer asked for changes on 4 August 2026.[12] |
 | `interrupt` | A way to stop running script from outside (the plan, milestone 7) | Milestone 7 | An issue open since 2023: "we have plans to support this".[13] Two pull requests were closed, one because the maintainers want something that can also suspend and resume the engine;[14] two more are open and wait for review.[15] |
-| `collector-control` | A settable threshold for the collector and a way to tell it how much Rust memory hangs off an object (the plan, 4.1) | Milestone 2 | Declined for the present collector: "I actually wouldn't want to touch the GC right now because we'll eventually replace it with the one being developed in the Oscar's repo."[16] |
+| `collector-control` | For the heap of the calling thread: a settable threshold in bytes, a switch for the rule that raises the threshold after a collection, the collector's counters (bytes allocated, collections, live allocations), and a way to free the whole heap before the thread ends (the plan, 4.1). Telling the collector how much Rust memory hangs off an object, which this row used to include, is the topic `gc-external-memory`. | Milestone 2 | Declined for the present collector: "I actually wouldn't want to touch the GC right now because we'll eventually replace it with the one being developed in the Oscar's repo."[16] |
+| `gc-from-ref` | `Gc::from_ref`, an `unsafe` function that makes a counted handle from a reference to the value inside a `Gc` allocation, on 64-bit targets. Servo's DOM code does this about 1,100 times (`Dom::from_ref` and `DomRoot::from_ref`). | Milestone 2 | None known; nobody has been asked. |
+| `gc-external-memory` | Adds bytes that are held outside the heap to the count that the collector compares with its threshold, and takes them out again: the way to tell the collector how much Rust memory hangs off an object (the plan, 4.1). Split from `collector-control`, which it needs. | Milestone 2 | Not asked for separately. The answer given for `collector-control` is about any change to the present collector.[16] |
 
 **A topic is written only when its milestone needs it, and upstream is read first.** If Boa has merged something that does the job, we take that (by moving to the release that has it, or by picking its commits onto our branch) and do not write our own.
 
@@ -258,7 +260,7 @@ Requests on the same subjects that were written and argued by a person are treat
 2. **A contribution to either project needs a person** who has read it, understands it, can answer questions about it, and sends it under their own name. This project is managed mainly through AI, so whether there is such a person is a question for the owner ([question 3](#8-questions-for-the-owner)). Until there is, nothing is offered.
 3. **The same holds for a security fault we find in either engine.** The Bytecode Alliance's policy names vulnerability reports explicitly. Such a finding goes to the owner, who reports it.
 4. **We plan as if nothing of ours is taken.** The fork of Boa carries every change. For Wasmtime we use the public interface as it is.
-5. **We take from upstream freely.** Both licences allow it (Boa: Unlicense or MIT; Wasmtime: Apache 2.0 with the LLVM exception; both on the list in `deny.toml`).
+5. **We take from upstream freely.** The licences allow it. Boa is offered under the Unlicense or the MIT licence. The browser takes it under the MIT licence, which is on the list in `deny.toml`; the Unlicense is deliberately not on the list. Wasmtime is under Apache 2.0 with the LLVM exception, which is on the list.
 6. **In a fork that is a GitHub fork, `gh` aims pull requests at the parent** (0001, section 0, cost 1). With Boa's maintainers on record as above, a pull request opened there by mistake would cost more than one opened at Servo. This weighs on [question 1](#8-questions-for-the-owner).
 
 ## 6. Cargo features

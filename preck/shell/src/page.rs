@@ -1,0 +1,56 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window knows about the page. It is plain data, so that the self-check can be tested
+//! without an engine.
+
+/// What the engine reports about the page, at one moment.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PageState {
+    pub url: Option<String>,
+    pub title: Option<String>,
+    /// Whether the page, and everything it needs, has finished loading.
+    pub loaded: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// How many changes the engine has reported so far (address, title, load state, history
+    /// moves). It only ever grows.
+    pub changes: u64,
+    /// How many times a page has finished loading so far.
+    pub loads: u64,
+    /// Why the page crashed, if it did.
+    pub crashed: Option<String>,
+    /// What the engine's own page for a load that failed says, while that page is on screen. The
+    /// window shows a page of its own in its place (`broken/failure.rs`, section 5 of
+    /// `docs/design/ux/broken-site.md`). `None` for a page that loaded.
+    pub failure: Option<LoadFailure>,
+}
+
+/// What the window learns of a failed load from the engine's own page for it, which is all the
+/// engine says (section 16 of `docs/design/ux/broken-site.md`): the engine does not tell the
+/// window that a load failed, so the page is recognised by its title and its shape, as
+/// `preck-headless` does (`LOAD_ERROR_SCRIPT`), and its words are read out.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoadFailure {
+    /// Which of the engine's two pages it is.
+    pub kind: LoadFailureKind,
+    /// The engine's own words, as the page holds them: the reason for an error, the text of the
+    /// certificate error for the other.
+    pub reason: String,
+    /// The address that failed, as the engine reports it.
+    pub address: String,
+}
+
+/// The engine's own pages for a load that failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoadFailureKind {
+    /// "Could not load the requested page: {reason}", title `Error loading page`
+    /// (`neterror.html`).
+    Error,
+    /// The page with the buttons "Go back (recommended)" and "Allow certificate temporarily",
+    /// title `Certificate error` (`badcert.html`).
+    Certificate,
+}

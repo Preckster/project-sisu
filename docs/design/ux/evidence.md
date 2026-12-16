@@ -1,0 +1,173 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# UX direction: the sentences behind each source
+
+This file belongs to [../ux-direction.md](../ux-direction.md). For each numbered source of that document it gives the sentences that the document relies on, copied from the page as it was fetched on 10 December 2026. A program compared each sentence with the text of the page before it was accepted, so a sentence here was on the page that day, word for word. Two sources have no sentence: the list of keyboard shortcuts of Edge, which is cited only as a list, and Iced's manifest, which is cited for something it does not contain (a search of the file for "accesskit" finds nothing).
+
+- **[1] Mozilla Support: Use the sidebar to access tools and vertical tabs** — https://support.mozilla.org/en-US/kb/use-sidebar-access-tools-and-vertical-tabs
+  - "If you turn on vertical tabs, your pinned and open tabs will appear in the sidebar instead of along the top of the browser."
+  - "The location of the sidebar, which you can position on either the left or right of your screen."
+- **[2] Mozilla Support: Tab groups in Firefox** — https://support.mozilla.org/en-US/kb/tab-groups
+  - "Drag the tab onto another tab, wait until you see a highlighted area and then release the tab."
+  - "Tab groups are local only and don’t sync with Firefox Sync."
+- **[3] Mozilla Support: Customize Firefox Suggest settings** — https://support.mozilla.org/en-US/kb/firefox-suggest
+  - "Support Firefox with occasional sponsored suggestions"
+- **[4] Mozilla Support: Sponsors on the home page and New Tab page** — https://support.mozilla.org/en-US/kb/sponsor-privacy
+  - "To support Firefox development, the first 2-3 shortcuts are sponsored in the default configuration for some regions."
+- **[5] Mozilla Support: Enhanced Tracking Protection in Firefox for desktop** — https://support.mozilla.org/en-US/kb/enhanced-tracking-protection-firefox-desktop
+  - "The shield to the left of the address bar tells you if Firefox is blocking trackers and scripts on a site."
+  - "If a site seems broken, disabling Enhanced Tracking Protection might fix the issue by allowing trackers on just that site."
+- **[6] Mozilla Support: Import bookmarks and other data from Google Chrome** — https://support.mozilla.org/en-US/kb/import-bookmarks-google-chrome
+  - "You are not able to import passwords from Chrome to Firefox automatically on Windows or Linux."
+- **[7] Mozilla Support: Update Firefox to the latest release** — https://support.mozilla.org/en-US/kb/update-firefox-latest-release
+  - "Firefox updates automatically in most cases, but you can manually check for and install updates if needed."
+  - "Updates are applied after restarting Firefox."
+- **[8] Mozilla Support: Keyboard shortcuts - Perform common Firefox tasks quickly** — https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly
+  - "This article lists keyboard shortcuts in Mozilla Firefox."
+- **[9] Mozilla Support: Customize keyboard shortcuts in Firefox** — https://support.mozilla.org/en-US/kb/customize-keyboard-shortcuts-firefox
+  - "you can customize dozens of Firefox keyboard shortcuts on Windows, MacOS, and Linux from the"
+- **[10] Mozilla Support: Where to find and manage downloaded files in Firefox** — https://support.mozilla.org/en-US/kb/where-find-and-manage-downloaded-files-firefox
+  - "panel displays up to five of your most recently downloaded files, as well as their size and download status."
+- **[11] Mozilla Support: Private Browsing - Use Firefox without saving history** — https://support.mozilla.org/en-US/kb/private-browsing-use-firefox-without-history
+  - "Private Browsing does not make you anonymous on the Internet."
+- **[12] Mozilla Future Releases blog: Restricting Notification Permission Prompts in Firefox (4 November 2019)** — https://blog.mozilla.org/futurereleases/2019/11/04/restricting-notification-permission-prompts-in-firefox
+  - "On Release, about 99% of notification prompts go unaccepted, with 48% being actively denied by the user."
+- **[13] Chromium Blog: Introducing quieter permission UI for notifications (7 January 2020)** — https://blog.chromium.org/2020/01/introducing-quieter-permission-ui-for.html
+  - "Users who repeatedly deny notifications across websites will be automatically enrolled in the quieter notifications UI."
+- **[14] Google Chrome Help: Import Chrome bookmarks & settings** — https://support.google.com/chrome/answer/96816?hl=en
+  - "follow that browser's instructions to save or export bookmarks as an HTML file"
+- **[15] Google Chrome Help: Manage tabs in Chrome (Computer)** — https://support.google.com/chrome/answer/2391819?hl=en&co=GENIE.Platform%3DDesktop
+  - "Vertical tabs move your tab strip to the side of your window."
+  - "Pinned tabs are smaller and only show the site's icon."
+- **[16] Google blog: Get more done with new vertical tabs and immersive reading mode in Chrome (7 April 2026)** — https://blog.google/products-and-platforms/products/chrome/new-chrome-productivity-features
+  - "You now have the option to use vertical tabs in Chrome, depending on your preferences."
+- **[17] Google Chrome Help: Sign in to Chrome (Computer)** — https://support.google.com/chrome/answer/185277?hl=en&co=GENIE.Platform%3DDesktop
+  - "When you sign in to Chrome with your Google Account, you can get your info on all your devices and use additional Chrome features."
+- **[18] Google Chrome Help: Change site settings permissions** — https://support.google.com/chrome/answer/114662?hl=en
+  - "Allow this time: The site will be able to use the requested feature only during your current visit."
+  - "To protect your data, Chrome removes permissions from sites you haven't used recently."
+- **[19] Google Chrome Help: Browse in Incognito mode** — https://support.google.com/chrome/answer/95464?hl=en
+  - "In Incognito mode, third-party cookies are blocked by default."
+- **[20] Google Chrome Help: Customize your New Tab page in Chrome (Computer)** — https://support.google.com/chrome/answer/11032183?hl=en&co=GENIE.Platform%3DDesktop
+  - "To customize your New Tab page, you must be signed in to your Google Account and use Google as your default search engine."
+  - "You must be signed in to your Google Account for your Cards to appear on the New Tab page."
+- **[21] Google Chrome Help: Update Google Chrome (Computer)** — https://support.google.com/chrome/answer/95414?hl=en&co=GENIE.Platform%3DDesktop
+  - "Normally updates happen in the background when you close and reopen your computer's browser."
+- **[22] Google Chrome Help: Download a file (Computer)** — https://support.google.com/chrome/answer/95759?hl=en&co=GENIE.Platform%3DDesktop
+  - "Once the download completes, the Download tray opens."
+- **[23] Google Chrome Help: Search the web in Chrome (Computer)** — https://support.google.com/chrome/answer/95440?hl=en&co=GENIE.Platform%3DDesktop
+  - "As you enter your search, you may get suggestions based on your web and app activity."
+- **[24] Google Chrome Help: Chrome keyboard shortcuts (Computer)** — https://support.google.com/chrome/answer/157179?hl=en&co=GENIE.Platform%3DDesktop
+  - "Open a new tab, and jump to it"
+- **[25] Brave: Brave Shields** — https://brave.com/shields
+  - "By default, Brave Shields are on for every site you visit."
+- **[26] Brave blog: Brave browser now features vertical tabs for desktop users** — https://brave.com/blog/vertical-tabs
+  - "right-click an existing horizontal tab and select “use vertical tabs” from the menu."
+- **[27] Brave Help Center: What is P3A in Brave?** — https://support.brave.app/hc/en-us/articles/9140465918093-What-is-P3A-in-Brave
+  - "P3A doesn’t collect any personal information."
+- **[28] Brave Help Center: What is a Private Window with Tor Connectivity?** — https://support.brave.app/hc/en-us/articles/360018121491-What-is-a-Private-Window-with-Tor-Connectivity
+  - "sites don’t learn your real IP address"
+- **[29] Brave Help Center: How do I import or export browsing data?** — https://support.brave.app/hc/en-us/articles/360019782291-How-do-I-import-or-export-browsing-data
+  - "There are two ways to import Bookmarks into Brave from a separate browser."
+- **[30] Brave: Brave Origin** — https://brave.com/origin
+  - "A minimalist browser that lets you manage (or totally remove) features found in the free version of Brave."
+  - "Available as a one-time purchase"
+- **[31] GitHub: brave/adblock-rust** — https://github.com/brave/adblock-rust
+  - "is the engine powering Brave's native adblocker, available as a library for anyone to use."
+- **[32] Apple Support: Import bookmarks and history directly from another browser in Safari on Mac** — https://support.apple.com/guide/safari/import-bookmarks-and-passwords-ibrw1015/mac
+  - "If Google Chrome or Mozilla Firefox is your default browser, you can automatically import your bookmarks, history and passwords when you first start using Safari, or manually import them later."
+- **[33] Apple Support: Change Tabs settings in Safari on Mac** — https://support.apple.com/guide/safari/change-tabs-settings-ibrw1045/mac
+  - "Compact: Tabs move up to the toolbar. The active tab is the Smart Search field."
+- **[34] Apple Support: Group tabs in Safari on Mac** — https://support.apple.com/guide/safari/group-tabs-ibrwa2d73908/mac
+  - "With Apple Intelligence, your tabs are automatically organised into suggested topics based on your browsing history."
+- **[35] Apple Support: Customize your start page in Safari on Mac** — https://support.apple.com/guide/safari/customize-the-start-page-ibrw01514823/mac
+  - "Privacy Report: Show a privacy summary, which you can click for details about who was prevented from tracking you."
+- **[36] Apple Support: See who was blocked from tracking you in Safari on Mac** — https://support.apple.com/guide/safari/see-who-tried-to-track-you-ibrw35004465/mac
+  - "You can see who has been blocked from tracking you when you visit a website."
+- **[37] Apple Support: Prevent cross-site tracking in Safari on Mac** — https://support.apple.com/guide/safari/prevent-cross-site-tracking-sfri40732/mac
+  - "Safari presents a simplified version of your system configuration."
+- **[38] Apple Support: Browse privately in Safari on Mac** — https://support.apple.com/guide/safari/browse-privately-ibrw1069/mac
+  - "When you browse privately, the details of your browsing aren’t saved, and the websites you visit aren’t shared with your other Apple devices."
+- **[39] Apple Support: Create distinct browsing profiles in Safari on Mac** — https://support.apple.com/guide/safari/create-profiles-ibrwf3a9e7d6/mac
+  - "You can keep your personal browsing separate from your work, school and other browsing by creating a profile for each part of your life."
+- **[40] Apple Support: Keyboard shortcuts and gestures in Safari on Mac** — https://support.apple.com/guide/safari/keyboard-and-other-shortcuts-cpsh003/mac
+  - "Tab also highlights buttons and other controls if Keyboard Navigation is turned on in Keyboard settings."
+- **[41] Apple Support: Update to the latest version of Safari** — https://support.apple.com/en-us/102665
+  - "Safari is included with the operating system (OS) on your Apple device."
+- **[42] Apple Support: Download items from the web using Safari on Mac** — https://support.apple.com/guide/safari/download-items-from-the-web-sfri40598/mac
+  - "The button isn’t shown if the downloads list is empty."
+- **[43] Microsoft Support: Learn about tracking prevention in Microsoft Edge** — https://support.microsoft.com/en-us/edge/learn-about-tracking-prevention-in-microsoft-edge
+  - "Balanced (Recommended): Blocks potentially harmful trackers and trackers from sites you haven’t visited."
+- **[44] Microsoft Edge: Stay Organized with Vertical Tabs** — https://explore.microsoft.com/en-us/edge/features/vertical-tabs
+  - "Your tabs move to a side pane, so they’re easier to scan, and you can quickly switch between vertical and horizontal layouts"
+- **[45] Microsoft Support: Microsoft Edge update settings** — https://support.microsoft.com/en-us/edge/microsoft-edge-update-settings
+  - "By default, Microsoft Edge automatically updates when you restart your browser."
+- **[46] Microsoft Support: Accessibility features in Microsoft Edge** — https://support.microsoft.com/en-us/accessibility/edge/accessibility-features-in-microsoft-edge
+  - "Have the web read aloud to you"
+- **[47] Microsoft Support: Keyboard shortcuts in Microsoft Edge** — https://support.microsoft.com/en-us/edge/keyboard-shortcuts-in-microsoft-edge
+- **[48] Vivaldi Browser Help: Tab Stacks** — https://help.vivaldi.com/desktop/tabs/tab-stacks
+  - "Group tabs into Tab Stacks"
+- **[49] Vivaldi Browser Help: Block Trackers and Ads on desktop** — https://help.vivaldi.com/desktop/privacy/tracking-and-ad-blocking
+  - "Out of the box, there are 4 blocking levels."
+  - "Strong – Blocks more trackers and ads than the Light level, but some sites may break."
+- **[50] Vivaldi Browser Help: Quick Commands** — https://help.vivaldi.com/desktop/shortcuts/quick-commands
+  - "Use the Keyboard Shortcuts F2 / ⌘ E."
+  - "Use it to search the web, find an open tab, search your history, or even find and issue a command."
+- **[51] Vivaldi Browser Help: Keyboard Shortcuts** — https://help.vivaldi.com/desktop/shortcuts/keyboard-shortcuts
+  - "To add or edit a keyboard shortcut:"
+- **[52] Vivaldi blog: What's Vivaldi's business model?** — https://vivaldi.com/blog/vivaldi-business-model
+  - "Vivaldi generates revenue from partner deals with search engines."
+  - "Vivaldi also generates revenue from partner deals with bookmark partners."
+  - "Nor do we collect usage data."
+- **[53] The Browser Company: A farewell to Arc (read 10 December 2026)** — https://arc.net
+  - "Arc, the original browser by The Browser Company, is being shut down on December 22, 2026."
+  - "You will no longer be able to access or use Arc on macOS or Windows. Arc accounts will be deactivated, with their personal data deleted within 30 days."
+- **[54] The Browser Company: Letter to Arc members 2025** — https://browsercompany.substack.com/p/letter-to-arc-members-2025
+  - "But for most people, Arc was simply too different, with too many new things to learn, for too little reward."
+  - "Only 5.52% of DAUs use more than one Space regularly."
+- **[55] Zen Browser docs: URL Bar & Search Functions** — https://docs.zen-browser.app/user-manual/urlbar
+  - "When you click the New Tab button in Zen, the URL bar will pop up on top of your current tab."
+- **[56] Zen Browser docs: Workspaces** — https://docs.zen-browser.app/user-manual/workspaces
+  - "Think of each workspace as a focused area where you can group related tabs"
+- **[57] Zen Browser docs: Compact Mode** — https://docs.zen-browser.app/user-manual/compact-mode
+  - "It lets you hide all browser toolbars and gives a wider view of the website you're currently visiting."
+- **[59] Zen Browser: Privacy Policy** — https://zen-browser.app/privacy-policy
+  - "We don't sell data - We don't collect data - We don't track you"
+- **[60] Mullvad: Mullvad Browser** — https://mullvad.net/en/browser
+  - "a browser designed to minimize tracking and fingerprints"
+- **[61] Mullvad: The Mullvad Browser hard facts** — https://mullvad.net/en/browser/hard-facts
+  - "Telemetry and crash reporting are entirely disabled in the browser at compile time."
+  - "DuckDuckGo is the default search engine."
+  - "No search suggestions when you start typing."
+- **[62] W3C: Web Content Accessibility Guidelines (WCAG) 2.2** — https://www.w3.org/TR/WCAG22
+  - "The size of the target for pointer inputs is at least 24 by 24 CSS pixels"
+  - "When a user interface component receives keyboard focus, the component is not entirely hidden due to author-created content."
+  - "All functionality of the content is operable through a keyboard interface"
+- **[63] Nielsen Norman Group: 10 Usability Heuristics for User Interface Design** — https://www.nngroup.com/articles/ten-usability-heuristics
+  - "Visibility of System Status"
+- **[64] Deceptive Patterns: Types of deceptive pattern** — https://www.deceptive.design/types
+  - "The user is presented with a default option that has already been selected for them, in order to influence their decision-making."
+  - "The user is emotionally manipulated into doing something that they would not otherwise have done."
+- **[65] Microsoft Learn: Title bar customization** — https://learn.microsoft.com/en-us/windows/apps/develop/title-bar
+  - "The caption controls (system Close, Minimize, and Maximize buttons) are still available and handled by the system"
+- **[66] Microsoft Learn: Support snap layouts for desktop apps on Windows 11** — https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu
+  - "it may be because you've customized your caption buttons or title bar in a way that prevents it."
+- **[67] Microsoft Learn: UI Automation** — https://learn.microsoft.com/en-us/windows/win32/winauto/entry-uiauto-win32
+  - "It enables assistive technology products, such as screen readers, to provide information about the UI to end users"
+- **[68] GitHub: iced-rs/iced issue 552, Implement accessibility support (open; read 10 December 2026)** — https://github.com/iced-rs/iced/issues/552
+  - "Implement accessibility support"
+- **[69] GitHub: iced-rs/iced release 0.14.0 (7 December 2025)** — https://github.com/iced-rs/iced/releases/tag/0.14.0
+  - "Input method support."
+- **[70] GitHub: AccessKit/accesskit** — https://github.com/AccessKit/accesskit
+  - "AccessKit makes it easier to implement accessibility, for screen readers and other assistive technologies, in toolkits that render their own user interface elements."
+- **[71] Servo blog: February in Servo (31 March 2026)** — https://servo.org/blog/2026/03/31/february-in-servo
+  - "Each webview will be able to expose its own accessibility tree, which the embedder can then integrate into its own accessibility tree."
+- **[72] Servo blog: March in Servo (30 April 2026)** — https://servo.org/blog/2026/04/30/march-in-servo
+  - "With this release Servo becomes more accessible, thanks to tab navigation"
+- **[73] Igalia: Sovereign Tech Fund and Servo (11 November 2026)** — https://www.igalia.com/2026/11/11/Sovereign-Tech-Fund-and-Servo.html
+  - "Igalia has added a functional accessibility system for Servo WebViews."
+- **[74] GitHub: iced-rs/iced, Cargo.toml on master (read 10 December 2026)** — https://github.com/iced-rs/iced/blob/master/Cargo.toml

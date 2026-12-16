@@ -1,0 +1,49 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The probe behind docs/design/ux/title-bar.md. It is evidence, not part of the
+# browser: it is its own workspace, so it never touches the browser's
+# Cargo.lock, and nothing in the browser depends on it.
+
+[package]
+name = "title-bar-probe"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Iced as it is published, with no patch: the software renderer only, as in the
+# minimal window of issue #55. `smol` is here for `iced::time::every`, which
+# wakes the window so that it draws what the system's own messages changed.
+iced = { version = "=0.14.0", default-features = false, features = [
+    "advanced",
+    "smol",
+    "tiny-skia",
+    "x11",
+] }
+
+[target.'cfg(windows)'.dependencies]
+# The same version as the accessibility probe and `preck-uia-check` use.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

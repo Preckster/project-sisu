@@ -1,0 +1,1571 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The pieces of the Windows lockdown (issue #96, `docs/design/process-lockdown-windows.md`),
+//! each applied through the hook of this crate.
+//!
+//! **Nothing here is a security boundary yet, and nothing here has been audited.** The pieces
+//! exist so that each can be tried on a child, alone and together, and so that the work that a
+//! real lockdown still needs can be found by running the engine under them. `--sandbox` uses
+//! the ones that today's engine runs under ([`WindowsLockdown::TURNED_ON`], issue #270), which
+//! are not the ones that the design proposes; the environment variable
+//! [`WindowsLockdown::VARIABLE`] names others.
+//!
+//! A [`WindowsLockdown`] is one token and any of the other pieces:
+//!
+//! * `low`: a copy of the token of the first process, set to low integrity before the child is
+//!   made. The test token of issue #91 gives a child the same rights, but lowers the token from
+//!   outside once the child exists.
+//! * `restricted`: a restricted token that a program can start under by itself. Every group but
+//!   Everyone, Users, Interactive and the logon session is for denying only, the privileges are
+//!   taken away with `DISABLE_MAX_PRIVILEGE` (which leaves `SeChangeNotifyPrivilege`), and
+//!   access is also checked against Users, Everyone, the restricted code identifier and the
+//!   logon session. Low integrity.
+//! * `lockdown`: a restricted token that can open nothing. The user and every group but the
+//!   logon session are for denying only, the privileges are taken away in the same way, and
+//!   access is also checked against the null identifier, which nothing grants anything to. The
+//!   child's first thread starts under a second token with the access of the first process
+//!   (its identifiers, and the privileges taken away in the same way), and gives it up in
+//!   `enter`. Low integrity.
+//! * `appcontainer`: an AppContainer of its own for each child, with no capabilities.
+//! * `lpac`: the same, as a less privileged AppContainer.
+//! * `profile`, with an AppContainer: Windows is told of the container before the child is made
+//!   (a profile: an entry in the user's registry and a folder), and told to forget it when the
+//!   launcher lets go of the child. In the probe a child in an AppContainer did not start
+//!   without one.
+//! * `untrusted`, with a token that is not an AppContainer's: the child lowers itself to
+//!   untrusted integrity in `enter`.
+//! * `job`: a job object for each child: one process at most, and no dialogue when it crashes.
+//! * `job-ui`, with `job`: the job's limits on the window system (the clipboard, other
+//!   programs' windows, the desktop, system settings).
+//! * `policies`: the mitigation policies that any program can run under: address space
+//!   randomisation in its three forms, no extension points, no images from other machines or
+//!   with a low label, and a heap that ends the process when it is corrupt.
+//! * `no-new-code`: the ban on new machine code (`ProhibitDynamicCode`).
+//! * `no-win32k`: no calls into the window system's kernel half.
+//! * `microsoft-only`: only images that Microsoft signed can be loaded.
+//! * `system-fonts`: only the system's fonts can be loaded by the system's font code.
+//! * `no-child`: the child may not make processes (a property of its token).
+//! * `strict-handles`: a handle that is not one ends the process; set by the child in `enter`.
+//!
+//! Where each is put on:
+//!
+//! 1. [`Lockdown::prepare`], in the first process: the first process labels itself so that a
+//!    lower integrity level cannot open it, as for the test token, and the child is told through
+//!    its environment which pieces it is to find itself under.
+//! 2. [`Lockdown::start`]: the child is made here and not by Rust's `Command`, suspended, with
+//!    its token, the exact list of handles that it inherits, and the policies.
+//! 3. [`Lockdown::adopt`]: for `lockdown`, the token that the first thread starts under; then
+//!    the job. Then the first process **asks Windows** about the child (its token, its
+//!    integrity level, each policy, and, with the handle of the job that it has just made,
+//!    whether the child is in that job and what the job's limits are), and only then lets its
+//!    first thread run. A piece that is not there fails the start, and the child is ended
+//!    without having run.
+//! 4. [`Lockdown::enter`], in the child, on its first thread: `untrusted`, `strict-handles`,
+//!    then the child asks Windows the same questions about itself, and last it gives up the
+//!    starting token. The child has no handle of its job, so it asks for the limits of the
+//!    innermost job that it is in, and they have to be those of a child's own job.
+//!
+//! "Is the process in a job" is not one of the questions. The answer is yes for every child
+//! that the launcher starts, whatever this module does, because the launcher has put it in the
+//! job of issue #87 before; and it is yes for everything that runs inside another program's
+//! job, as on a runner of the automated checks.
+//!
+//! Three things are set with a call whose failure stops the start, and are not asked about
+//! afterwards: the policy of the heap, the AppContainer's profile, and the list of handles
+//! that is inherited.
+
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::{io, mem, ptr, slice};
+
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, GENERIC_ALL, GetLastError, LocalFree,
+};
+use windows_sys::Win32::Security::Authorization::{
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
+};
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
+use windows_sys::Win32::Security::{
+    ACL, CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
+    EqualSid, FreeSid, GetTokenInformation, IsTokenRestricted, PSID, RevertToSelf,
+    SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
+    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_TYPE, TOKEN_USER, TokenDefaultDacl, TokenGroups,
+    TokenImpersonation, TokenImpersonationLevel, TokenIsAppContainer, TokenPrimary, TokenUser,
+    WELL_KNOWN_SID_TYPE, WinBuiltinUsersSid, WinInteractiveSid, WinLowLabelSid, WinNullSid,
+    WinRestrictedCodeSid, WinUntrustedLabelSid, WinWorldSid,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_UILIMIT_DESKTOP,
+    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, GetProcessMitigationPolicy, OpenThreadToken,
+    PROCESS_MITIGATION_POLICY, ProcessASLRPolicy, ProcessChildProcessPolicy,
+    ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessFontDisablePolicy,
+    ProcessImageLoadPolicy, ProcessSignaturePolicy, ProcessStrictHandleCheckPolicy,
+    ProcessSystemCallDisablePolicy, ResumeThread, SetProcessMitigationPolicy, SetThreadToken,
+};
+
+use crate::kind::ChildKind;
+use crate::lockdown::{Inherited, Lockdown};
+use crate::process::ChildProcess;
+use crate::windows::{
+    WindowsTestToken, integrity_level, open_token, owned, refuse_lower_levels, set_integrity_level,
+};
+use crate::windows_create::{Creation, create};
+
+/// The attribute that marks a group of a token as its integrity level (`SE_GROUP_INTEGRITY`).
+const INTEGRITY_GROUP: u32 = 0x20;
+
+/// The attributes that mark a group of a token as its logon session (`SE_GROUP_LOGON_ID`).
+const LOGON_GROUP: u32 = 0xC000_0000;
+
+/// The untrusted integrity level (`SECURITY_MANDATORY_UNTRUSTED_RID`).
+const UNTRUSTED: u32 = 0;
+
+/// The limits of the job that a child gets for itself (`job`): one process at most, and no
+/// dialogue when it crashes.
+const LIMITS_OF_A_CHILDS_JOB: u32 =
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+
+/// The limits of that job on the window system (`job-ui`): every one that a job has.
+const LIMITS_ON_THE_WINDOW_SYSTEM: u32 = JOB_OBJECT_UILIMIT_DESKTOP |
+    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+    JOB_OBJECT_UILIMIT_EXITWINDOWS |
+    JOB_OBJECT_UILIMIT_GLOBALATOMS |
+    JOB_OBJECT_UILIMIT_HANDLES |
+    JOB_OBJECT_UILIMIT_READCLIPBOARD |
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+    JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+
+/// The token that a child runs under.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Token {
+    Low,
+    Restricted,
+    Lockdown,
+    AppContainer,
+    LessPrivilegedAppContainer,
+}
+
+impl Token {
+    const ALL: [(Token, &'static str); 5] = [
+        (Token::Low, "low"),
+        (Token::Restricted, "restricted"),
+        (Token::Lockdown, "lockdown"),
+        (Token::AppContainer, "appcontainer"),
+        (Token::LessPrivilegedAppContainer, "lpac"),
+    ];
+
+    fn is_app_container(self) -> bool {
+        matches!(
+            self,
+            Token::AppContainer | Token::LessPrivilegedAppContainer
+        )
+    }
+
+    fn is_restricted(self) -> bool {
+        matches!(self, Token::Restricted | Token::Lockdown)
+    }
+}
+
+/// The pieces other than the token, by the names that a description uses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Piece {
+    Untrusted,
+    Job,
+    JobUi,
+    Policies,
+    NoNewCode,
+    NoWin32k,
+    MicrosoftOnly,
+    SystemFonts,
+    NoChild,
+    StrictHandles,
+    Profile,
+}
+
+impl Piece {
+    const ALL: [(Piece, &'static str); 11] = [
+        (Piece::Untrusted, "untrusted"),
+        (Piece::Job, "job"),
+        (Piece::JobUi, "job-ui"),
+        (Piece::Policies, "policies"),
+        (Piece::NoNewCode, "no-new-code"),
+        (Piece::NoWin32k, "no-win32k"),
+        (Piece::MicrosoftOnly, "microsoft-only"),
+        (Piece::SystemFonts, "system-fonts"),
+        (Piece::NoChild, "no-child"),
+        (Piece::StrictHandles, "strict-handles"),
+        (Piece::Profile, "profile"),
+    ];
+}
+
+/// One mitigation policy, as Windows reports it for a process: the name that this crate gives
+/// it, the class to ask for, and the bit that says that it is on.
+struct Policy {
+    name: &'static str,
+    class: PROCESS_MITIGATION_POLICY,
+    bit: u32,
+    /// The piece that turns it on.
+    piece: Piece,
+}
+
+const POLICIES: [Policy; 12] = [
+    Policy {
+        name: "bottom-up randomisation",
+        class: ProcessASLRPolicy,
+        bit: 0x1,
+        piece: Piece::Policies,
+    },
+    Policy {
+        name: "images are always moved",
+        class: ProcessASLRPolicy,
+        bit: 0x2,
+        piece: Piece::Policies,
+    },
+    Policy {
+        name: "high-entropy randomisation",
+        class: ProcessASLRPolicy,
+        bit: 0x4,
+        piece: Piece::Policies,
+    },
+    Policy {
+        name: "no extension points",
+        class: ProcessExtensionPointDisablePolicy,
+        bit: 0x1,
+        piece: Piece::Policies,
+    },
+    Policy {
+        name: "no images from other machines",
+        class: ProcessImageLoadPolicy,
+        bit: 0x1,
+        piece: Piece::Policies,
+    },
+    Policy {
+        name: "no images with a low label",
+        class: ProcessImageLoadPolicy,
+        bit: 0x2,
+        piece: Piece::Policies,
+    },
+    Policy {
+        name: "no new machine code",
+        class: ProcessDynamicCodePolicy,
+        bit: 0x1,
+        piece: Piece::NoNewCode,
+    },
+    Policy {
+        name: "no Win32k calls",
+        class: ProcessSystemCallDisablePolicy,
+        bit: 0x1,
+        piece: Piece::NoWin32k,
+    },
+    Policy {
+        name: "Microsoft-signed images only",
+        class: ProcessSignaturePolicy,
+        bit: 0x1,
+        piece: Piece::MicrosoftOnly,
+    },
+    Policy {
+        name: "system fonts only",
+        class: ProcessFontDisablePolicy,
+        bit: 0x1,
+        piece: Piece::SystemFonts,
+    },
+    Policy {
+        name: "no child processes",
+        class: ProcessChildProcessPolicy,
+        bit: 0x1,
+        piece: Piece::NoChild,
+    },
+    Policy {
+        name: "strict handle checks",
+        class: ProcessStrictHandleCheckPolicy,
+        bit: 0x1,
+        piece: Piece::StrictHandles,
+    },
+];
+
+/// The bits of the first number of `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, each "always on"
+/// (`PROCESS_CREATION_MITIGATION_POLICY_*_ALWAYS_ON` in Windows' headers). The Rust bindings do
+/// not have them.
+mod at_creation {
+    pub(super) const IMAGES_ARE_ALWAYS_MOVED: u64 = 0x1 << 8;
+    pub(super) const HEAP_ENDS_WHEN_CORRUPT: u64 = 0x1 << 12;
+    pub(super) const BOTTOM_UP_RANDOMISATION: u64 = 0x1 << 16;
+    pub(super) const HIGH_ENTROPY_RANDOMISATION: u64 = 0x1 << 20;
+    pub(super) const NO_WIN32K_CALLS: u64 = 0x1 << 28;
+    pub(super) const NO_EXTENSION_POINTS: u64 = 0x1 << 32;
+    pub(super) const NO_NEW_MACHINE_CODE: u64 = 0x1 << 36;
+    pub(super) const MICROSOFT_SIGNED_ONLY: u64 = 0x1 << 44;
+    pub(super) const SYSTEM_FONTS_ONLY: u64 = 0x1 << 48;
+    pub(super) const NO_IMAGES_FROM_OTHER_MACHINES: u64 = 0x1 << 52;
+    pub(super) const NO_IMAGES_WITH_A_LOW_LABEL: u64 = 0x1 << 56;
+}
+
+/// Pieces of the Windows lockdown, to be tried. See the module's documentation, and note its
+/// first paragraph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WindowsLockdown {
+    token: Token,
+    pieces: Vec<Piece>,
+}
+
+impl WindowsLockdown {
+    /// The environment variable that names the pieces: a token and any of the other pieces,
+    /// with commas between them, as in `lockdown,job,policies,no-new-code`. servoshell reads it
+    /// when `--sandbox` is given; without it `--sandbox` is the pieces of
+    /// [`TURNED_ON`](WindowsLockdown::TURNED_ON). The first process passes it on to each child,
+    /// so that the child knows what to find itself under.
+    pub const VARIABLE: &'static str = "PRECK_WINDOWS_LOCKDOWN";
+
+    /// The pieces that are turned on (issue #270): what `--sandbox` puts on a content process
+    /// when the environment names nothing else. They are the ones that today's engine was run
+    /// under and passed its smoke test (`docs/design/process-lockdown-windows.md`, section
+    /// 5.7): the token at low integrity, a job of the child's own with its limits on the window
+    /// system, the general policies, the system's fonts only, no child processes and strict
+    /// handle checks.
+    ///
+    /// **This is not the lockdown that the design proposes, and it is no security boundary.**
+    /// A child under it can still read the user's files and registry and open the user's other
+    /// programs, as section 5.1 of that note shows for `low`. The restricted token, untrusted
+    /// integrity and the three policies that wait are the rest of that note's work list.
+    ///
+    /// The probe (`tests/windows_lockdown.rs`) starts a child as `--sandbox` does and requires
+    /// of each of these pieces what only that piece gives, so a name that is taken out of this
+    /// list fails there. `preck-headless smoke --sandbox` has its own copy of the list, and
+    /// reads from outside what Windows says of servoshell's content processes.
+    pub const TURNED_ON: &'static str =
+        "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
+
+    /// The lockdown that `description` names: the names of pieces with commas between them, in
+    /// any order. At most one may be a token; with none it is `low`. A name that is not a
+    /// piece, and a combination that means nothing, is an error.
+    pub fn from_description(description: &str) -> io::Result<WindowsLockdown> {
+        let invalid = |reason: String| io::Error::new(io::ErrorKind::InvalidInput, reason);
+        let mut token = None;
+        let mut pieces = Vec::new();
+        for name in description.split(',').map(str::trim) {
+            if let Some(&(named, _)) = Token::ALL.iter().find(|(_, known)| *known == name) {
+                if token.replace(named).is_some() {
+                    return Err(invalid(format!(
+                        "{description:?} names two tokens, and a process has one"
+                    )));
+                }
+            } else if let Some(&(named, _)) = Piece::ALL.iter().find(|(_, known)| *known == name) {
+                if !pieces.contains(&named) {
+                    pieces.push(named);
+                }
+            } else {
+                let known: Vec<&str> = Token::ALL
+                    .iter()
+                    .map(|(_, name)| *name)
+                    .chain(Piece::ALL.iter().map(|(_, name)| *name))
+                    .collect();
+                return Err(invalid(format!(
+                    "{name:?} is no piece of the Windows lockdown; the pieces are {}",
+                    known.join(", ")
+                )));
+            }
+        }
+        let token = token.unwrap_or(Token::Low);
+        if pieces.contains(&Piece::Untrusted) && token.is_app_container() {
+            return Err(invalid(
+                "Windows sets the integrity level of an AppContainer, so `untrusted` cannot be \
+                 combined with one"
+                    .to_owned(),
+            ));
+        }
+        if pieces.contains(&Piece::Profile) && !token.is_app_container() {
+            return Err(invalid(
+                "`profile` is the profile of an AppContainer, so it needs `appcontainer` or `lpac`"
+                    .to_owned(),
+            ));
+        }
+        if pieces.contains(&Piece::JobUi) && !pieces.contains(&Piece::Job) {
+            return Err(invalid(
+                "`job-ui` is a limit of the job, so it needs `job`".to_owned(),
+            ));
+        }
+        Ok(WindowsLockdown { token, pieces })
+    }
+
+    /// The names of the pieces, as [`from_description`](WindowsLockdown::from_description)
+    /// reads them.
+    pub fn description(&self) -> String {
+        let token = Token::ALL
+            .iter()
+            .find(|(token, _)| *token == self.token)
+            .map(|(_, name)| *name);
+        let pieces = Piece::ALL
+            .iter()
+            .filter(|(piece, _)| self.has(*piece))
+            .map(|(_, name)| *name);
+        token
+            .into_iter()
+            .chain(pieces)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The lockdown that the environment variable [`VARIABLE`](WindowsLockdown::VARIABLE)
+    /// names, if it is set.
+    pub fn from_environment() -> Option<io::Result<WindowsLockdown>> {
+        let description = std::env::var_os(WindowsLockdown::VARIABLE)?;
+        Some(match description.to_str() {
+            Some(description) => WindowsLockdown::from_description(description),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the value is not text",
+            )),
+        })
+    }
+
+    /// What Windows says about the process that calls this: its integrity level, whether its
+    /// token is restricted or an AppContainer, whether it is in any job, which mitigation
+    /// policies are on, and the limits of the innermost job that it is in. Each is a name and
+    /// an answer in words. An answer that cannot be had says so, with Windows' error code: a
+    /// process under the `lockdown` token cannot open its own token.
+    ///
+    /// "In any job" says little: a child of the launcher is always in the job of issue #87.
+    /// The limits are what tells a job of the child's own (`job`) from that one: a child's own
+    /// job has one process at most, and on the window system (`job-ui`) every limit that a job
+    /// has.
+    pub fn about_this_process() -> Vec<(String, String)> {
+        // SAFETY: `GetCurrentProcess` returns a number that always means this process.
+        #[allow(unsafe_code)]
+        let this_process = unsafe { GetCurrentProcess() };
+        let mut facts = about(this_process);
+        let limits = JobLimits::of(ptr::null_mut());
+        facts.push((
+            "limits of the innermost job".to_owned(),
+            match &limits {
+                Ok(limits) => limits.in_words(),
+                Err(error) => unreadable(error),
+            },
+        ));
+        facts.push((
+            "limits of the innermost job on the window system".to_owned(),
+            match &limits {
+                Ok(limits) => format!("{:#x}", limits.window_system),
+                Err(error) => unreadable(error),
+            },
+        ));
+        facts
+    }
+
+    /// The same about a child, asked from outside, but for the limits of its job: Windows
+    /// gives those to the process itself or to whoever holds the job's handle, and this
+    /// lockdown lets go of that handle once it has let the child run.
+    pub fn about_child(child: &ChildProcess) -> Vec<(String, String)> {
+        about(child.as_raw_handle())
+    }
+
+    fn has(&self, piece: Piece) -> bool {
+        self.pieces.contains(&piece)
+    }
+
+    /// The integrity level that a child ends up at.
+    fn level(&self) -> u32 {
+        if self.has(Piece::Untrusted) {
+            UNTRUSTED
+        } else {
+            WindowsTestToken::LEVEL
+        }
+    }
+
+    /// The policies that are given when the child is made.
+    fn policies_at_creation(&self) -> [u64; 2] {
+        let mut first = 0;
+        if self.has(Piece::Policies) {
+            first |= at_creation::IMAGES_ARE_ALWAYS_MOVED |
+                at_creation::HEAP_ENDS_WHEN_CORRUPT |
+                at_creation::BOTTOM_UP_RANDOMISATION |
+                at_creation::HIGH_ENTROPY_RANDOMISATION |
+                at_creation::NO_EXTENSION_POINTS |
+                at_creation::NO_IMAGES_FROM_OTHER_MACHINES |
+                at_creation::NO_IMAGES_WITH_A_LOW_LABEL;
+        }
+        if self.has(Piece::NoNewCode) {
+            first |= at_creation::NO_NEW_MACHINE_CODE;
+        }
+        if self.has(Piece::NoWin32k) {
+            first |= at_creation::NO_WIN32K_CALLS;
+        }
+        if self.has(Piece::MicrosoftOnly) {
+            first |= at_creation::MICROSOFT_SIGNED_ONLY;
+        }
+        if self.has(Piece::SystemFonts) {
+            first |= at_creation::SYSTEM_FONTS_ONLY;
+        }
+        [first, 0]
+    }
+
+    /// Ask Windows whether what was asked for is on `process`: an error names the first thing
+    /// that is not. `entered` says whether the child's own part has run, which is when the
+    /// pieces that the child puts on itself can be expected; then `process` is the process
+    /// that calls this. Before that, in the first process, `job` is the job that was made for
+    /// the child, if one was.
+    fn check(
+        &self,
+        process: RawHandle,
+        token: &OwnedHandle,
+        entered: bool,
+        job: Option<&OwnedHandle>,
+    ) -> io::Result<()> {
+        let missing = |what: String| io::Error::other(format!("Windows says that {what}"));
+
+        let in_container = token_number(token, TokenIsAppContainer)? != 0;
+        if in_container != self.token.is_app_container() {
+            return Err(missing(format!(
+                "the token is {}an AppContainer's",
+                if in_container { "" } else { "not " }
+            )));
+        }
+        let restricted = is_restricted(token);
+        if restricted != self.token.is_restricted() {
+            return Err(missing(format!(
+                "the token is {}restricted",
+                if restricted { "" } else { "not " }
+            )));
+        }
+        let level = integrity_level(token)?;
+        let expected = if entered {
+            self.level()
+        } else {
+            WindowsTestToken::LEVEL
+        };
+        if level != expected {
+            return Err(missing(format!(
+                "the integrity level is {level:#x} and not {expected:#x}"
+            )));
+        }
+        for policy in &POLICIES {
+            let on_the_child_only = policy.piece == Piece::StrictHandles;
+            if self.has(policy.piece) && (entered || !on_the_child_only) {
+                let flags = policy_flags(process, policy.class)?;
+                if flags & policy.bit == 0 {
+                    return Err(missing(format!(
+                        "the policy \"{}\" is not on (its flags are {flags:#x})",
+                        policy.name
+                    )));
+                }
+            }
+        }
+        if self.has(Piece::Job) {
+            // Not "is the process in a job": under the launcher that is always so, because of
+            // the job of issue #87. The question is about the job of the child's own.
+            let limits = if entered {
+                // The child holds no handle of its job. It asks for the limits of the
+                // innermost job that it is in, which is its own if the first process made one
+                // and put it in: that happens after the launcher has put it in the job of
+                // issue #87. One process at most is a limit that only its own job has.
+                step(
+                    "the limits of the innermost job of this process could not be read",
+                    JobLimits::of(ptr::null_mut()),
+                )?
+            } else {
+                let Some(job) = job else {
+                    return Err(io::Error::other(
+                        "no job was made for the child, though the lockdown has the piece `job`",
+                    ));
+                };
+                if !in_a_job(process, job.as_raw_handle())? {
+                    return Err(missing(
+                        "the child is not in the job that was made for it".to_owned(),
+                    ));
+                }
+                step(
+                    "the limits of the child's job could not be read",
+                    JobLimits::of(job.as_raw_handle()),
+                )?
+            };
+            limits
+                .must_be_those_of_a_childs_job(self.has(Piece::JobUi))
+                .map_err(missing)?;
+        }
+        Ok(())
+    }
+}
+
+impl Lockdown for WindowsLockdown {
+    fn prepare(&self, _kind: ChildKind, command: &mut Command) -> io::Result<()> {
+        // This runs in the first process, before the child exists.
+        let level = WindowsTestToken::level_of_this_process()?;
+        if level <= WindowsTestToken::LEVEL {
+            return Err(io::Error::other(format!(
+                "this process runs at integrity level {level:#x}, and a child cannot be put \
+                 below it"
+            )));
+        }
+        refuse_lower_levels(level)?;
+        command.env(WindowsLockdown::VARIABLE, self.description());
+        Ok(())
+    }
+
+    fn start(
+        &self,
+        kind: ChildKind,
+        command: &mut Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        let token = match self.token {
+            Token::Low => Some(low_token()?),
+            Token::Restricted => Some(restricted_token(Shape::StartsByItself)?),
+            Token::Lockdown => Some(restricted_token(Shape::OpensNothing)?),
+            // Windows makes the token of an AppContainer of the token of this process.
+            Token::AppContainer | Token::LessPrivilegedAppContainer => None,
+        };
+        let mut container = if self.token.is_app_container() {
+            Some(AppContainer::new(self.has(Piece::Profile))?)
+        } else {
+            None
+        };
+        let creation = Creation {
+            token: token.as_ref().map(AsHandle::as_handle),
+            inherit: inherited.handles(),
+            app_container: container.as_ref().map(|container| container.identifier),
+            less_privileged: self.token == Token::LessPrivilegedAppContainer,
+            mitigations: self.policies_at_creation(),
+            no_child_processes: self.has(Piece::NoChild),
+        };
+        let mut made = step("the process could not be made", create(command, &creation))?;
+        // A profile lasts as long as the launcher holds the child, and is deleted after that.
+        if let Some(profile) = container
+            .as_mut()
+            .and_then(|container| container.profile.take())
+        {
+            made.keep(Box::new(profile));
+        }
+        Ok(ChildProcess::made(kind, made))
+    }
+
+    fn adopt(&self, _kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
+        let Some(first_thread) = child.first_thread() else {
+            return Err(io::Error::other(
+                "the child was not made by this lockdown, so nothing can be said about it",
+            ));
+        };
+        let process = child.as_raw_handle();
+        let token = step(
+            "the child's token could not be opened",
+            open_token(process, TOKEN_QUERY),
+        )?;
+        if self.token == Token::Lockdown {
+            step(
+                "the child's first thread could not be given its starting token",
+                start_under_the_access_of_this_process(first_thread),
+            )?;
+        }
+        let job = if self.has(Piece::Job) {
+            Some(put_in_a_job(process, self.has(Piece::JobUi))?)
+        } else {
+            None
+        };
+        // Everything that the launcher puts on is on now. Ask Windows, and only then let the
+        // child run. The job's handle is closed when this returns; the job and its limits
+        // last as long as the child.
+        self.check(process, &token, false, job.as_ref())?;
+        // SAFETY: the handle is that of the child's first thread, which this lockdown made
+        // suspended.
+        #[allow(unsafe_code)]
+        let before = unsafe { ResumeThread(first_thread) };
+        if before == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn enter(&self, _kind: ChildKind) -> io::Result<()> {
+        // SAFETY: `GetCurrentProcess` returns a number that always means this process.
+        #[allow(unsafe_code)]
+        let this_process = unsafe { GetCurrentProcess() };
+        // Under the `lockdown` token the process cannot open its own token. Its first thread
+        // still has the starting token here, so what needs the token comes first.
+        let access = if self.has(Piece::Untrusted) {
+            TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
+        } else {
+            TOKEN_QUERY
+        };
+        let token = step(
+            "this process's token could not be opened; `enter` must run on the first thread",
+            open_token(this_process, access),
+        )?;
+        if self.has(Piece::Untrusted) {
+            step(
+                "the integrity level could not be lowered to untrusted",
+                set_integrity_level(&token, WinUntrustedLabelSid),
+            )?;
+        }
+        if self.has(Piece::StrictHandles) {
+            step(
+                "strict handle checks could not be turned on",
+                turn_on_strict_handle_checks(),
+            )?;
+        }
+        self.check(this_process, &token, true, None)?;
+        drop(token);
+
+        if self.token == Token::Lockdown {
+            step(
+                "the starting token could not be given up",
+                give_up_the_starting_token(),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// What `--sandbox` gets on Windows: the pieces that the environment names, or, with the
+/// variable unset, the pieces that are turned on ([`WindowsLockdown::TURNED_ON`]; until issue
+/// #270 it was the test token of issue #91). A value that cannot be read gives a lockdown that
+/// refuses every start with the reason, so that a mistyped name cannot end in a child that is
+/// confined less than was asked for.
+pub(crate) fn for_this_process() -> Arc<dyn Lockdown> {
+    match WindowsLockdown::from_environment() {
+        None => match WindowsLockdown::from_description(WindowsLockdown::TURNED_ON) {
+            Ok(lockdown) => Arc::new(lockdown),
+            Err(error) => Arc::new(Unusable(format!(
+                "the pieces that are turned on cannot be used: {error}"
+            ))),
+        },
+        Some(Ok(lockdown)) => Arc::new(lockdown),
+        Some(Err(error)) => Arc::new(Unusable(format!(
+            "the environment variable {} cannot be used: {error}",
+            WindowsLockdown::VARIABLE
+        ))),
+    }
+}
+
+/// A lockdown that was asked for in words that mean nothing. It starts nothing.
+struct Unusable(String);
+
+impl Lockdown for Unusable {
+    fn prepare(&self, _kind: ChildKind, _command: &mut Command) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0.clone()))
+    }
+
+    fn enter(&self, _kind: ChildKind) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0.clone()))
+    }
+}
+
+/// Say which step failed.
+fn step<T>(what: &str, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|error| io::Error::new(error.kind(), format!("{what}: {error}")))
+}
+
+/// An answer that could not be had, with Windows' error code.
+fn unreadable(error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(code) => format!("cannot be read (error {code})"),
+        None => format!("cannot be read ({error})"),
+    }
+}
+
+/// What Windows says about `process`, in words. See [`WindowsLockdown::about_this_process`].
+fn about(process: RawHandle) -> Vec<(String, String)> {
+    let unreadable = |error: io::Error| unreadable(&error);
+    let yes_or_no = |answer: bool| if answer { "yes" } else { "no" }.to_owned();
+    let mut facts = Vec::new();
+    let mut fact = |name: &str, answer: String| facts.push((name.to_owned(), answer));
+
+    match open_token(process, TOKEN_QUERY) {
+        Ok(token) => {
+            fact(
+                "integrity level",
+                integrity_level(&token).map_or_else(unreadable, |level| format!("{level:#x}")),
+            );
+            fact("restricted token", yes_or_no(is_restricted(&token)));
+            fact(
+                "AppContainer",
+                token_number(&token, TokenIsAppContainer)
+                    .map_or_else(unreadable, |number| yes_or_no(number != 0)),
+            );
+        },
+        Err(error) => fact("token", unreadable(error)),
+    }
+    fact(
+        "in any job",
+        in_a_job(process, ptr::null_mut()).map_or_else(unreadable, yes_or_no),
+    );
+    for policy in &POLICIES {
+        fact(
+            &format!("policy: {}", policy.name),
+            policy_flags(process, policy.class).map_or_else(unreadable, |flags| {
+                if flags & policy.bit != 0 { "on" } else { "off" }.to_owned()
+            }),
+        );
+    }
+    facts
+}
+
+/// The flags of one mitigation policy of `process`.
+fn policy_flags(process: RawHandle, class: PROCESS_MITIGATION_POLICY) -> io::Result<u32> {
+    let mut flags = 0u32;
+    // SAFETY: every policy that this module asks for is reported as one 32-bit number of flags,
+    // and `flags` is where it is written.
+    #[allow(unsafe_code)]
+    let got = unsafe {
+        GetProcessMitigationPolicy(
+            process,
+            class,
+            ptr::addr_of_mut!(flags).cast(),
+            mem::size_of::<u32>(),
+        )
+    };
+    if got == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags)
+}
+
+/// The limits of a job, as Windows reports them.
+struct JobLimits {
+    /// Which limits are on (`JOB_OBJECT_LIMIT_*`).
+    flags: u32,
+    /// How many processes the job may hold at once. It means something only where `flags` has
+    /// `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`.
+    processes: u32,
+    /// The limits on the window system (`JOB_OBJECT_UILIMIT_*`).
+    window_system: u32,
+}
+
+impl JobLimits {
+    /// The limits of `job`, read from Windows. With no job, those of the job of the process
+    /// that calls this, and Microsoft's page of the call says which one that is: "If the job is
+    /// nested, the immediate job of the calling process is used."
+    fn of(job: RawHandle) -> io::Result<JobLimits> {
+        // SAFETY: `job` is a job handle that is valid for the length of the calls, or nothing.
+        // Each structure is the one that its class takes, with its size, and all zero is a
+        // valid value of the first.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
+            if QueryInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                ptr::addr_of_mut!(limits).cast(),
+                mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ptr::null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let mut window_system = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: 0,
+            };
+            if QueryInformationJobObject(
+                job,
+                JobObjectBasicUIRestrictions,
+                ptr::addr_of_mut!(window_system).cast(),
+                mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+                ptr::null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(JobLimits {
+                flags: limits.BasicLimitInformation.LimitFlags,
+                processes: limits.BasicLimitInformation.ActiveProcessLimit,
+                window_system: window_system.UIRestrictionsClass,
+            })
+        }
+    }
+
+    /// The limits but for those on the window system, in words.
+    fn in_words(&self) -> String {
+        if self.flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS != 0 {
+            format!("{:#x}, processes at most: {}", self.flags, self.processes)
+        } else {
+            format!("{:#x}, processes at most: no limit", self.flags)
+        }
+    }
+
+    /// Whether these are the limits that [`put_in_a_job`] gives the job of a child, with those
+    /// on the window system or without. If not, what they are, in words.
+    fn must_be_those_of_a_childs_job(&self, window_system: bool) -> Result<(), String> {
+        if self.flags & LIMITS_OF_A_CHILDS_JOB != LIMITS_OF_A_CHILDS_JOB || self.processes != 1 {
+            return Err(format!(
+                "the job's limits are \"{}\", and not {LIMITS_OF_A_CHILDS_JOB:#x} with one \
+                 process at most",
+                self.in_words()
+            ));
+        }
+        if window_system && self.window_system != LIMITS_ON_THE_WINDOW_SYSTEM {
+            return Err(format!(
+                "the job's limits on the window system are {:#x} and not \
+                 {LIMITS_ON_THE_WINDOW_SYSTEM:#x}",
+                self.window_system
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `process` is in `job`, or, with no job, in any job.
+fn in_a_job(process: RawHandle, job: RawHandle) -> io::Result<bool> {
+    let mut inside = 0;
+    // SAFETY: `process` is a process handle that is valid for the length of the call, and `job`
+    // is a job handle or nothing.
+    #[allow(unsafe_code)]
+    let asked = unsafe { IsProcessInJob(process, job, &mut inside) };
+    if asked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(inside != 0)
+}
+
+fn is_restricted(token: &OwnedHandle) -> bool {
+    // SAFETY: a plain call on a token handle that this process holds.
+    #[allow(unsafe_code)]
+    unsafe {
+        IsTokenRestricted(token.as_raw_handle()) != 0
+    }
+}
+
+/// One piece of information about a token, as Windows returns it: a structure followed by what
+/// it points to. Words of 64 bits give it the alignment of any such structure.
+struct TokenInformation(Vec<u64>);
+
+impl TokenInformation {
+    fn of(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<TokenInformation> {
+        let mut needed = 0;
+        // SAFETY: with no buffer, the call only writes the length that one needs.
+        #[allow(unsafe_code)]
+        unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                class,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+            if GetLastError() != ERROR_INSUFFICIENT_BUFFER {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(mem::size_of::<u64>()).max(1)];
+        // SAFETY: `buffer` is writable for the length that is passed.
+        #[allow(unsafe_code)]
+        let got = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                class,
+                buffer.as_mut_ptr().cast(),
+                mem::size_of_val(buffer.as_slice()) as u32,
+                &mut needed,
+            )
+        };
+        if got == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(TokenInformation(buffer))
+    }
+
+    fn pointer<T>(&self) -> *const T {
+        self.0.as_ptr().cast()
+    }
+
+    /// The groups of a token. Only for the information of the class `TokenGroups`.
+    fn groups(&self) -> &[SID_AND_ATTRIBUTES] {
+        let groups = self.pointer::<TOKEN_GROUPS>();
+        // SAFETY: the buffer was filled in for `TokenGroups`, so it starts with a count and is
+        // followed by that many entries, all inside the buffer, which lives as long as `self`.
+        #[allow(unsafe_code)]
+        unsafe {
+            slice::from_raw_parts(
+                ptr::addr_of!((*groups).Groups).cast(),
+                (*groups).GroupCount as usize,
+            )
+        }
+    }
+}
+
+/// A piece of information about a token that is one 32-bit number.
+fn token_number(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<u32> {
+    let mut number = 0u32;
+    let mut needed = 0;
+    // SAFETY: `number` is writable for the length that is passed.
+    #[allow(unsafe_code)]
+    let got = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            ptr::addr_of_mut!(number).cast(),
+            mem::size_of::<u32>() as u32,
+            &mut needed,
+        )
+    };
+    if got == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(number)
+}
+
+/// An identifier that Windows knows by a number, such as "everyone".
+struct KnownIdentifier([u32; 17]);
+
+impl KnownIdentifier {
+    fn new(which: WELL_KNOWN_SID_TYPE) -> io::Result<KnownIdentifier> {
+        // 68 bytes is the size of the largest identifier, and `u32` its alignment.
+        let mut identifier = KnownIdentifier([0; 17]);
+        let mut size = mem::size_of_val(&identifier.0) as u32;
+        // SAFETY: the buffer is `size` bytes of writable memory, aligned for an identifier.
+        #[allow(unsafe_code)]
+        let made = unsafe {
+            CreateWellKnownSid(
+                which,
+                ptr::null_mut(),
+                identifier.0.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if made == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(identifier)
+    }
+
+    /// The identifier as Windows' calls take it. None of the calls that this module makes
+    /// writes through the pointer.
+    fn pointer(&self) -> PSID {
+        self.0.as_ptr().cast_mut().cast()
+    }
+}
+
+/// The three restricted tokens that this module makes of the token of the first process.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Shape {
+    /// The piece `restricted`.
+    StartsByItself,
+    /// The piece `lockdown`.
+    OpensNothing,
+    /// The token that the first thread of a child under `lockdown` starts with: restricted in
+    /// name, with every identifier of the first process's token in the second list, so that it
+    /// opens what the first process's token opens. It is restricted because, as we understand
+    /// Windows, a process whose own token is restricted may act under another token only if
+    /// that one is restricted too; no child was started under one that is not, to see.
+    AccessOfThisProcess,
+}
+
+/// A copy of `token` with every right over it, for a process or for a thread.
+fn copy_of(token: &OwnedHandle, kind: TOKEN_TYPE) -> io::Result<OwnedHandle> {
+    let mut copy = ptr::null_mut();
+    // SAFETY: `token` is a token handle that the caller owns, and `copy` is where the new
+    // handle is written.
+    #[allow(unsafe_code)]
+    let copied = unsafe {
+        DuplicateTokenEx(
+            token.as_raw_handle(),
+            TOKEN_ALL_ACCESS,
+            ptr::null(),
+            SecurityImpersonation,
+            kind,
+            &mut copy,
+        )
+    };
+    if copied == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(owned(copy))
+}
+
+/// The piece `low`: a copy of the token of this process at low integrity.
+///
+/// The level is set on the copy before any process runs under it, so that nothing of the child
+/// ever exists at the level of the first process. The first run of the probe also showed a
+/// difference that a child can see: one whose token was lowered from outside, as the test token
+/// of issue #91 does it, could not open its own token to lower itself further (error 5).
+fn low_token() -> io::Result<OwnedHandle> {
+    // SAFETY: `GetCurrentProcess` returns a number that always means this process.
+    #[allow(unsafe_code)]
+    let this_process = unsafe { GetCurrentProcess() };
+    let own = open_token(
+        this_process,
+        TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+    )?;
+    let token = copy_of(&own, TokenPrimary)?;
+    set_integrity_level(&token, WinLowLabelSid)?;
+    Ok(token)
+}
+
+/// A restricted token of the given shape, at low integrity: a token for a process, or, for
+/// [`Shape::AccessOfThisProcess`], one for a thread.
+fn restricted_token(shape: Shape) -> io::Result<OwnedHandle> {
+    // SAFETY: `GetCurrentProcess` returns a number that always means this process.
+    #[allow(unsafe_code)]
+    let this_process = unsafe { GetCurrentProcess() };
+    let own = open_token(
+        this_process,
+        TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+    )?;
+    let groups = TokenInformation::of(&own, TokenGroups)?;
+    let user = TokenInformation::of(&own, TokenUser)?;
+    // SAFETY: the buffer was filled in for `TokenUser`, so it starts with that structure.
+    #[allow(unsafe_code)]
+    let user = unsafe { (*user.pointer::<TOKEN_USER>()).User.Sid };
+
+    let everyone = KnownIdentifier::new(WinWorldSid)?;
+    let users = KnownIdentifier::new(WinBuiltinUsersSid)?;
+    let interactive = KnownIdentifier::new(WinInteractiveSid)?;
+    let restricted_code = KnownIdentifier::new(WinRestrictedCodeSid)?;
+    let nobody = KnownIdentifier::new(WinNullSid)?;
+    let same = |one: PSID, other: &KnownIdentifier| {
+        // SAFETY: both are valid identifiers that live for the length of the call.
+        #[allow(unsafe_code)]
+        unsafe {
+            EqualSid(one, other.pointer()) != 0
+        }
+    };
+    let entry = |identifier: PSID| SID_AND_ATTRIBUTES {
+        Sid: identifier,
+        Attributes: 0,
+    };
+
+    let is_level = |group: &SID_AND_ATTRIBUTES| group.Attributes & INTEGRITY_GROUP != 0;
+    let is_logon = |group: &SID_AND_ATTRIBUTES| group.Attributes & LOGON_GROUP == LOGON_GROUP;
+    let logon = groups.groups().iter().find(|group| is_logon(group));
+
+    // The identifiers that are kept for denying only, and the second list that every access is
+    // also checked against.
+    let mut deny_only = Vec::new();
+    let mut also_checked = Vec::new();
+    match shape {
+        Shape::StartsByItself => {
+            for group in groups.groups() {
+                let kept = same(group.Sid, &everyone) ||
+                    same(group.Sid, &users) ||
+                    same(group.Sid, &interactive);
+                if !is_level(group) && !is_logon(group) && !kept {
+                    deny_only.push(entry(group.Sid));
+                }
+            }
+            also_checked.push(entry(users.pointer()));
+            also_checked.push(entry(everyone.pointer()));
+            also_checked.push(entry(restricted_code.pointer()));
+            also_checked.extend(logon.map(|group| entry(group.Sid)));
+        },
+        Shape::OpensNothing => {
+            for group in groups.groups() {
+                if !is_level(group) && !is_logon(group) {
+                    deny_only.push(entry(group.Sid));
+                }
+            }
+            deny_only.push(entry(user));
+            also_checked.push(entry(nobody.pointer()));
+        },
+        Shape::AccessOfThisProcess => {
+            also_checked.push(entry(user));
+            for group in groups.groups() {
+                if !is_level(group) {
+                    also_checked.push(entry(group.Sid));
+                }
+            }
+        },
+    }
+    // Every shape loses the privileges that this flag takes away, the starting token too: it
+    // is there to open what a program opens while it starts, which needs none of them.
+    let flags = DISABLE_MAX_PRIVILEGE;
+    let pointer_or_null = |list: &Vec<SID_AND_ATTRIBUTES>| {
+        if list.is_empty() {
+            ptr::null()
+        } else {
+            list.as_ptr()
+        }
+    };
+
+    let mut filtered = ptr::null_mut();
+    // SAFETY: the two lists are valid for their counts, and every identifier in them lives in
+    // `groups`, in the buffer of `user` or in one of the known identifiers, all of which
+    // outlive the call. `filtered` is where the new handle is written.
+    #[allow(unsafe_code)]
+    let made = unsafe {
+        CreateRestrictedToken(
+            own.as_raw_handle(),
+            flags,
+            deny_only.len() as u32,
+            pointer_or_null(&deny_only),
+            0,
+            ptr::null(),
+            also_checked.len() as u32,
+            pointer_or_null(&also_checked),
+            &mut filtered,
+        )
+    };
+    if made == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let filtered = owned(filtered);
+
+    // A copy with every right over it, of the kind that is needed.
+    let kind = if shape == Shape::AccessOfThisProcess {
+        TokenImpersonation
+    } else {
+        TokenPrimary
+    };
+    let token = copy_of(&filtered, kind)?;
+    set_integrity_level(&token, WinLowLabelSid)?;
+
+    if shape == Shape::StartsByItself {
+        // What a process makes without saying who may open it can be opened by the identifiers
+        // of the token's default list, and those are the ones that are now for denying only or
+        // are not in the second list. So the process could not open by name what it has just
+        // made. Add two that it passes both checks with. This does not help a pipe with a
+        // name: Windows gives one a list of its own, which the first run of the probe met.
+        grant_in_default_list(&token, restricted_code.pointer())?;
+        if let Some(logon) = logon {
+            grant_in_default_list(&token, logon.Sid)?;
+        }
+    }
+    Ok(token)
+}
+
+/// Add `identifier`, with every right, to the list that says who may open what a process under
+/// `token` makes without saying otherwise (the token's default DACL).
+fn grant_in_default_list(token: &OwnedHandle, identifier: PSID) -> io::Result<()> {
+    let current = TokenInformation::of(token, TokenDefaultDacl)?;
+    // SAFETY: the buffer was filled in for `TokenDefaultDacl`, so it starts with that structure.
+    #[allow(unsafe_code)]
+    let old = unsafe { (*current.pointer::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
+
+    // SAFETY: the structure is plain numbers and pointers, and all zero is a valid value of it.
+    #[allow(unsafe_code)]
+    let mut entry: EXPLICIT_ACCESS_W = unsafe { mem::zeroed() };
+    entry.grfAccessPermissions = GENERIC_ALL;
+    entry.grfAccessMode = GRANT_ACCESS;
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+    entry.Trustee.ptstrName = identifier.cast();
+
+    let mut new: *mut ACL = ptr::null_mut();
+    // SAFETY: `entry` is one valid entry whose identifier outlives the call, `old` is the list
+    // inside `current` or nothing, and `new` is where the address of the new list is written.
+    #[allow(unsafe_code)]
+    let merged = unsafe { SetEntriesInAclW(1, &entry, old, &mut new) };
+    if merged != 0 {
+        return Err(io::Error::from_raw_os_error(merged as i32));
+    }
+    let replacement = TOKEN_DEFAULT_DACL { DefaultDacl: new };
+    // SAFETY: `replacement` is the structure that `TokenDefaultDacl` takes, and the list that it
+    // points to is alive until it is freed below. `SetEntriesInAclW` allocated the list for
+    // `LocalFree`.
+    #[allow(unsafe_code)]
+    unsafe {
+        let set = SetTokenInformation(
+            token.as_raw_handle(),
+            TokenDefaultDacl,
+            ptr::addr_of!(replacement).cast(),
+            mem::size_of::<TOKEN_DEFAULT_DACL>() as u32,
+        );
+        let result = if set == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        LocalFree(new.cast());
+        result
+    }
+}
+
+/// An AppContainer of its own for one child: its identifier, and its profile if Windows was
+/// told of the container.
+///
+/// Without a profile Windows works the identifier out from a name, and nothing is written to
+/// the registry or to the disk. With one (the piece `profile`) there is an entry in the user's
+/// registry and a folder for the container, until the profile is dropped.
+struct AppContainer {
+    identifier: PSID,
+    profile: Option<Profile>,
+}
+
+impl AppContainer {
+    fn new(with_a_profile: bool) -> io::Result<AppContainer> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "preck.child.{}.{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut identifier = ptr::null_mut();
+        // SAFETY: `name` ends in a zero and is also passed as the two texts that describe the
+        // container; no capabilities are passed; `identifier` is where the address of the new
+        // identifier is written.
+        #[allow(unsafe_code)]
+        let result = unsafe {
+            if with_a_profile {
+                CreateAppContainerProfile(
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    ptr::null(),
+                    0,
+                    &mut identifier,
+                )
+            } else {
+                DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut identifier)
+            }
+        };
+        if result != 0 || identifier.is_null() {
+            return Err(io::Error::other(format!(
+                "Windows could not {} an AppContainer (result {result:#x})",
+                if with_a_profile {
+                    "make the profile of"
+                } else {
+                    "work out the identifier of"
+                }
+            )));
+        }
+        Ok(AppContainer {
+            identifier,
+            profile: with_a_profile.then_some(Profile(name)),
+        })
+    }
+}
+
+impl Drop for AppContainer {
+    fn drop(&mut self) {
+        // SAFETY: the identifier came from one of the two calls in `new`, both of which say to
+        // free it with `FreeSid`, and it is not used after this.
+        #[allow(unsafe_code)]
+        unsafe {
+            FreeSid(self.identifier);
+        }
+    }
+}
+
+/// The profile of an AppContainer, by the name that it was made under. Dropping it deletes the
+/// profile: the entry in the registry and the container's folder.
+#[derive(Debug)]
+struct Profile(Vec<u16>);
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // SAFETY: the name ends in a zero. A profile that cannot be deleted is left behind;
+        // there is nobody to tell at this point.
+        #[allow(unsafe_code)]
+        unsafe {
+            DeleteAppContainerProfile(self.0.as_ptr());
+        }
+    }
+}
+
+/// Give the first thread of a child under the `lockdown` token a token with the access of this
+/// process, at low integrity, to start under. The thread is suspended and has not run.
+///
+/// As we understand Windows, it can give a thread a token that the thread may not act under
+/// without failing the call, as one that can only be looked at. Whether or not that is so, the
+/// token is read back from the thread, and anything less than the level that was set is an
+/// error.
+fn start_under_the_access_of_this_process(first_thread: RawHandle) -> io::Result<()> {
+    let token = restricted_token(Shape::AccessOfThisProcess)?;
+    // SAFETY: `first_thread` is a valid thread handle with every right, and `token` a token
+    // for threads that this function owns.
+    #[allow(unsafe_code)]
+    let set = unsafe { SetThreadToken(&first_thread, token.as_raw_handle()) };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut on_the_thread = ptr::null_mut();
+    // SAFETY: a plain call; `on_the_thread` is where the new handle is written.
+    #[allow(unsafe_code)]
+    let opened = unsafe { OpenThreadToken(first_thread, TOKEN_QUERY, 1, &mut on_the_thread) };
+    if opened == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let level = token_number(&owned(on_the_thread), TokenImpersonationLevel)?;
+    if level != SecurityImpersonation as u32 {
+        return Err(io::Error::other(format!(
+            "Windows gave the thread its token at level {level} and not {SecurityImpersonation}: \
+             the child could look at the token and not act under it"
+        )));
+    }
+    Ok(())
+}
+
+/// In the child, on its first thread: stop acting under the starting token. From here the
+/// thread has the process's own token, like every other thread of it.
+fn give_up_the_starting_token() -> io::Result<()> {
+    // SAFETY: plain calls on this thread; `token` is where a handle would be written.
+    #[allow(unsafe_code)]
+    unsafe {
+        if RevertToSelf() == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut token = ptr::null_mut();
+        if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) != 0 {
+            drop(owned(token));
+            return Err(io::Error::other(
+                "the thread still has a token of its own after giving it up",
+            ));
+        }
+        if GetLastError() != ERROR_NO_TOKEN {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// In the child: from here a handle that is not one ends the process, where before it gave an
+/// error (`RaiseExceptionOnInvalidHandleReference` and `HandleExceptionsPermanentlyEnabled`).
+fn turn_on_strict_handle_checks() -> io::Result<()> {
+    let flags = 0x3u32;
+    // SAFETY: the policy takes one 32-bit number of flags.
+    #[allow(unsafe_code)]
+    let set = unsafe {
+        SetProcessMitigationPolicy(
+            ProcessStrictHandleCheckPolicy,
+            ptr::addr_of!(flags).cast(),
+            mem::size_of::<u32>(),
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Put `process` into a new job of its own: one process at most, and no dialogue when it
+/// crashes; with `window_system`, the job's limits on the window system as well. The limits
+/// are read back from the job, and anything else than what was set is an error; so is a child
+/// that Windows does not report as being in this job afterwards.
+///
+/// The job is nested in the one that ends the children with the first process (issue #87),
+/// which the launcher has put the child in before. The job's handle is returned, for the
+/// questions that are asked before the child runs; the job and its limits last as long as the
+/// process, whoever closes the handle.
+fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<OwnedHandle> {
+    // SAFETY: plain calls into the Windows API. The job has no name and its handle cannot be
+    // inherited; each structure is the one that its class takes, with its size.
+    #[allow(unsafe_code)]
+    let job = unsafe {
+        let job = CreateJobObjectW(ptr::null(), ptr::null());
+        if job.is_null() {
+            return step("a job could not be made", Err(io::Error::last_os_error()));
+        }
+        let job = owned(job);
+
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = LIMITS_OF_A_CHILDS_JOB;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            ptr::addr_of!(limits).cast(),
+            mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) == 0
+        {
+            return step(
+                "the job's limits could not be set",
+                Err(io::Error::last_os_error()),
+            );
+        }
+        if window_system {
+            let limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: LIMITS_ON_THE_WINDOW_SYSTEM,
+            };
+            if SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicUIRestrictions,
+                ptr::addr_of!(limits).cast(),
+                mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+            ) == 0
+            {
+                return step(
+                    "the job's limits on the window system could not be set",
+                    Err(io::Error::last_os_error()),
+                );
+            }
+        }
+        job
+    };
+    step(
+        "the job's limits could not be read back",
+        JobLimits::of(job.as_raw_handle()),
+    )?
+    .must_be_those_of_a_childs_job(window_system)
+    .map_err(|what| io::Error::other(format!("Windows says that {what}")))?;
+
+    // SAFETY: both handles are valid for the length of the call.
+    #[allow(unsafe_code)]
+    let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) };
+    if assigned == 0 {
+        return step(
+            "the child could not be put in its job",
+            Err(io::Error::last_os_error()),
+        );
+    }
+    if !in_a_job(process, job.as_raw_handle())? {
+        return Err(io::Error::other(
+            "Windows says that the child is not in the job that it was put in",
+        ));
+    }
+    Ok(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowsLockdown;
+
+    #[test]
+    fn a_description_is_read_and_written_back() {
+        for description in [
+            "low",
+            "restricted,job",
+            "lockdown,untrusted,job,job-ui,policies,no-new-code",
+            "appcontainer,policies,no-child",
+            "lpac,no-win32k,microsoft-only,system-fonts,strict-handles",
+            "appcontainer,profile",
+        ] {
+            let lockdown = WindowsLockdown::from_description(description).unwrap();
+            assert_eq!(lockdown.description(), description);
+        }
+        // No token is the low one, and the order of the names is the crate's.
+        let lockdown = WindowsLockdown::from_description("policies, job").unwrap();
+        assert_eq!(lockdown.description(), "low,job,policies");
+    }
+
+    /// What `--sandbox` puts on a child is written as a description is, in the crate's order,
+    /// so that the child, which is told it through the environment, reads the same pieces.
+    #[test]
+    fn the_pieces_that_are_turned_on_are_a_description() {
+        let lockdown = WindowsLockdown::from_description(WindowsLockdown::TURNED_ON).unwrap();
+        assert_eq!(lockdown.description(), WindowsLockdown::TURNED_ON);
+    }
+
+    #[test]
+    fn a_description_that_means_nothing_is_an_error() {
+        for description in [
+            "",
+            "sandbox",
+            "low,lockdown",
+            "appcontainer,untrusted",
+            "low,job-ui",
+            "restricted,profile",
+            "low,,job",
+        ] {
+            let error = WindowsLockdown::from_description(description).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{description:?}"
+            );
+        }
+    }
+}

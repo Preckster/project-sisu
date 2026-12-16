@@ -42,7 +42,7 @@ default_tooling = ["devtools"]
 aws-lc-rs = ["net/aws-lc-rs"]
 
 # Bundle required resources in the binary.
-bundled = ["baked-in-resources", "bundled_freetype"]
+bundled = ["baked-in-resources"]
 
 # Individual features below this line.
 background_hang_monitor = ["servo-background-hang-monitor/sampler"]
@@ -50,9 +50,9 @@ background_hang_monitor = ["servo-background-hang-monitor/sampler"]
 # Allow brotli to be used for compression and decompression in TransportStream JavaScript API
 brotli-compression-stream = ["script/brotli-compression-stream"]
 
-# Shaping backends
+# Shaping backend (HarfRust is the only one)
 harfrust = ["fonts/harfrust"]
-harfbuzz = ["fonts/harfbuzz"]
+
 
 # This is slightly magical, but this will also work on ohos, where `servo-default-resource` is not added,
 # which makes `baked-in-resources a no-op (as intended) on ohos (and perhaps other platforms in the future).
@@ -65,7 +65,6 @@ bluetooth = [
     "script/bluetooth",
     "script_traits/bluetooth",
 ]
-bundled_freetype = ["fonts/bundled_freetype"]
 clipboard = ["dep:arboard", "dep:ohos-pasteboard"]
 crown = ["script/crown"]
 debugmozjs = ["script/debugmozjs"]
@@ -76,7 +75,6 @@ devtools = [
     "script/devtools",
     "servo-constellation/devtools",
 ]
-dynamic_freetype = ["webrender/dynamic_freetype"]
 gamepad = [
     "script/gamepad",
     "servo-constellation/gamepad",
@@ -85,13 +83,13 @@ gamepad = [
 geolocation = ["dep:futures", "dep:zbus"]
 jitspew = ["script/jitspew"]
 js_backtrace = ["script/js_backtrace"]
-js_jit = ["script/js_jit"]
+js_jit = ["script/js_jit", "preck-process?/engine-makes-machine-code"]
 # The `dep:` prefixes here mean that these do nothing on Android and OHOS, where these
 # dependencies aren't declared.
 media-gstreamer = ["dep:servo-media-gstreamer", "dep:gstreamer"]
 
 # Allows multiprocess and ipc mode. If enabled this still needs the correct preference flags to use multi process mode.
-multiprocess = ["servo-base/multiprocess", "servo-constellation/multiprocess"]
+multiprocess = ["dep:preck-process", "servo-base/multiprocess", "servo-constellation/multiprocess"]
 
 native-bluetooth = ["servo-bluetooth/native-bluetooth"]
 no-wgl = ["dep:mozangle", "mozangle/egl", "mozangle/build_dlls", "surfman/sm-angle-default", "paint_api/no-wgl"]
@@ -167,6 +165,7 @@ net_traits = { workspace = true }
 paint = { workspace = true }
 paint_api = { workspace = true }
 parking_lot = { workspace = true }
+preck-process = { workspace = true, optional = true }
 profile = { workspace = true }
 profile_traits = { workspace = true }
 rustc-hash = { workspace = true }
@@ -215,9 +214,6 @@ arboard = { workspace = true, optional = true }
 gstreamer = { workspace = true, optional = true }
 servo-media-gstreamer = { workspace = true, optional = true }
 webxr = { workspace = true, optional = true, features = ["glwindow", "headless"] }
-
-[target.'cfg(all(not(target_os = "windows"), not(target_os = "ios"), not(target_os = "android"), not(target_env = "ohos"), not(target_arch = "arm"), not(target_arch = "aarch64"), not(target_arch="riscv32"), not(target_arch="riscv64")))'.dependencies]
-gaol = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webxr = { workspace = true, optional = true, features = ["glwindow", "headless", "openxr-api"] }

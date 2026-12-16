@@ -33,6 +33,8 @@ rust-version = "1.88.0"
 [workspace.dependencies]
 accesskit = { version = "0.25", features = ["serde"] }
 accesskit_consumer = "0.39"
+accesskit_windows = "0.35"
+adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 aes = { version = "0.9", features = ["zeroize"] }
 aes-gcm = { version = "0.11", features = ["hazmat", "zeroize"] }
 aes-kw = { version = "0.3", features = ["zeroize"] }
@@ -51,6 +53,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "5174feedc5c2c653a0badfdab4fce8e4d5314366", default-features = false, features = ["annex-b", "float16", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "5174feedc5c2c653a0badfdab4fce8e4d5314366" }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -93,12 +97,10 @@ flate2 = "1.1"
 font-types = "0.12"
 fontconfig_sys = { package = "yeslogic-fontconfig-sys", version = "6" }
 fontsan = { version = "0.7", default-features = false, features = ["libz-sys", "wuff"] }
-freetype-sys = "0.23"
 fst = "0.4"
 futures = { version = "0.3", default-features = false }
 futures-core = { version = "0.3", default-features = false }
 futures-util = { version = "0.3", default-features = false }
-gaol = "0.2.1"
 gilrs = "0.11.1"
 gleam = "0.15"
 glib = "0.22"
@@ -118,7 +120,6 @@ gstreamer-sys = "0.25"
 gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_18"] }
 half = "2"
-harfbuzz-sys = { version = "0.8", default-features = false }
 hashlink = "0.11"
 harfrust = "0.15"
 headers = "0.4"
@@ -140,7 +141,8 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
-ipc-channel = "0.23"
+# Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "dd1cb11512b88b3834ffc2491c3ad34d975176ee" }
 itertools = "0.15"
 jiff = "1.0.0"
 jni = "0.22"
@@ -204,8 +206,18 @@ phf_codegen = "0.14"
 phf_shared = "0.14"
 pkcs8 = "0.11"
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
+# The content blocker (issue #248): the one crate that reads the lists file and answers whether a
+# request is stopped. The matching library is reached only through it.
+preck-blocker = { version = "=0.1.0", path = "preck/blocker" }
+# The same crate as `js` above, without its default feature, for the test suite of issue #39
+# (preck/js-check), which chooses its engine by a feature of its own. Its `intl` and `libz-sys`
+# are the ones that `js` asks for, so that SpiderMonkey is built as the browser builds it.
+preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, features = ["intl", "libz-sys"] }
+# The one crate through which Servo's constellation starts child processes (issue #90).
+preck-process = { version = "=0.1.0", path = "preck/process" }
 prettyplease = "0.2.32"
 proc-macro2 = "1"
+psl = "2"
 quick_cache = { version = "0.7.0", default-features = false, features = ["custom-hasher"] }
 quickcheck = "1"
 quote = "1"
@@ -226,6 +238,7 @@ rustls-pki-types = "1.14"
 rustls-platform-verifier = "0.7.0"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 sea-query-rusqlite = "0.8.0"
+seccompiler = { version = "0.5.0", default-features = false }
 selectors = { git = "https://github.com/servo/stylo", rev = "d363b07804a7a35a3daa0674d24447cbc1cd8ed4" }
 serde = "1.0.228"
 serde_bytes = "0.11"
@@ -283,6 +296,7 @@ uuid = { version = "1.23.3", features = ["v4", "v5"] }
 vello_cpu = { version = "0.2.0", features = ["multithreading"] }
 walkdir = "2.5"
 warp = "0.4.2"
+wasmtime = { version = "=48.0.11", default-features = false, features = ["cranelift", "pulley", "runtime", "std"] }
 web_atoms = "0.3.0"
 webdriver = "0.54.0"
 webpki-roots = "1.0"
@@ -293,6 +307,7 @@ wgpu-core-remote = "31"
 wgpu-core-remote-types = "31"
 wgpu-types = "31"
 winapi = "0.3"
+windows = "0.62"
 windows-sys = "0.101"
 winit = "0.30.13"
 winresource = "0.1"
@@ -422,6 +437,15 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Iced's software renderer, which preck/shell uses, draws every pixel of the window in Rust. Without
+# optimisation, drawing one window of 1100x800 pixels took more than half a second in a debug build.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.iced_tiny_skia]
+opt-level = 3
+
 # Force tikv-jemalloc-sys to build with at least -O1.
 # This can help with build environments that force _FORTIFY_SOURCE, such as Nix.
 # More details: <https://github.com/tikv/jemallocator/issues/108>
@@ -468,6 +492,14 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# Our fork of WebRender, pinned by full revision: the branch `preck-0.70` of
+# Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
+# glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
+# docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
+webrender = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

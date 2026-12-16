@@ -4,20 +4,41 @@
 use std::ffi::c_void;
 use std::ptr;
 
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
 use js::gc::{HandleObject, MutableHandleObject};
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use js::glue::SetProxyReservedSlot;
-use js::jsapi::{JS_SetReservedSlot, JSAutoRealm, JSClass, JSObject};
-use js::jsval::{PrivateValue, UndefinedValue};
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::{JS_SetReservedSlot, JSAutoRealm};
+use js::jsapi::{JSClass, JSObject};
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
+use js::jsval::PrivateValue;
+use js::jsval::UndefinedValue;
+use js::rust::Handle;
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     JS_InitializePropertiesFromCompatibleNativeObject, JS_WrapObject, NewProxyObject,
 };
-use js::rust::{Handle, get_context_realm, get_object_class, get_object_realm};
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
+use js::rust::{get_context_realm, get_object_class, get_object_realm};
 
 use crate::conversions::DOM_OBJECT_SLOT;
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use crate::import::module::JS_GetReservedSlot;
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use crate::js::JS_NewObjectWithGivenProto;
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use crate::proxyhandler::ensure_expando_object;
 use crate::root::{DomRoot, MaybeUnreflectedDom, Root};
 use crate::utils::DOM_PROTO_UNFORGEABLE_HOLDER_SLOT;
@@ -36,6 +57,8 @@ pub(crate) struct WrapConfig {
     pub(crate) has_legacy_unforgeable_members: bool,
 }
 
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 #[cfg_attr(crown, allow(crown::unrooted_must_root))]
 pub(crate) unsafe fn wrap<T: MutDomObject, D: DomTypes>(
     cx: &mut JSContext,
@@ -58,6 +81,8 @@ pub(crate) unsafe fn wrap<T: MutDomObject, D: DomTypes>(
     }
 }
 
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 // `wrap` is instantiated many times, so we move most of the code into this non-generic helper.
 unsafe fn wrap_object(
     cx: &mut JSContext,

@@ -35,7 +35,7 @@ use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, SendResult};
 use servo_base::id::{
     BroadcastChannelRouterId, BrowsingContextId, HistoryStateId, MessagePortId,
-    MessagePortRouterId, PipelineId, ScriptEventLoopId, ServiceWorkerId,
+    MessagePortRouterId, PipelineId, PipelineNamespaceRequest, ScriptEventLoopId, ServiceWorkerId,
     ServiceWorkerRegistrationId, WebViewId, WorkerId,
 };
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
@@ -311,6 +311,10 @@ pub struct SWManagerSenders {
     pub own_sender: GenericSender<ServiceWorkerMsg>,
     /// Receiver of messages from the constellation.
     pub receiver: GenericReceiver<ServiceWorkerMsg>,
+    /// The sender to use to install pipeline namespaces in the process of the manager. A
+    /// manager that runs in a process of its own has no other way to ask the constellation
+    /// for one.
+    pub namespace_request_sender: GenericSender<PipelineNamespaceRequest>,
 }
 
 /// Messages sent to Service Worker Manager thread
@@ -490,8 +494,12 @@ impl PartialEq for Job {
 /// This trait allows creating a `ServiceWorkerManager` without depending on the `script`
 /// crate.
 pub trait ServiceWorkerManagerFactory {
-    /// Create a `ServiceWorkerManager`.
-    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin);
+    /// Create a `ServiceWorkerManager`. Returns the thread that runs it, or `None` if the thread
+    /// could not be started. A process that exists only for the manager waits for that thread.
+    fn create(
+        sw_senders: SWManagerSenders,
+        origin: ImmutableOrigin,
+    ) -> Option<std::thread::JoinHandle<()>>;
 }
 
 /// Specifies the information required to load an auxiliary browsing context.

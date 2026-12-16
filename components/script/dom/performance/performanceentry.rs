@@ -81,13 +81,15 @@ pub(crate) enum NameOrUrl {
 
 #[expect(unsafe_code)]
 unsafe impl Trace for NameOrUrl {
-    unsafe fn trace(&self, trc: *mut js::jsapi::JSTracer) {
-        match self {
+    js::custom_trace!(this, mark, {
+        match this {
             NameOrUrl::Url(_) => {},
-            NameOrUrl::Name(traced_domstring) => unsafe { traced_domstring.trace(trc) },
+            NameOrUrl::Name(traced_domstring) => mark(traced_domstring),
         }
-    }
+    });
 }
+
+js::impl_finalize!(NameOrUrl);
 
 impl From<ServoUrl> for NameOrUrl {
     fn from(value: ServoUrl) -> Self {

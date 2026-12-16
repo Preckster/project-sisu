@@ -1,0 +1,31 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Does ./mach test-wpt --multiprocess start content processes? (issue #86)
+# Slice: cookies webstorage. Binary: debug build of dev d74ed062bc3d7afe6e69f364add23e7c79674c2e, run by investigate.sh.
+# Two runs of each variant, one after the other. KEPT is the copy of the binary that --binary was given.
+
+== ./mach test-wpt --processes 8 --binary KEPT/servoshell (no option) cookies webstorage
+command line of the first servoshell that the runner started:
+KEPT/servoshell --webdriver=57225 800x600 <checkout>/tests/wpt/tests/tools/certs/cacert.pem --config-dir /tmp/servo-f_z_cqlw --headless --prefs-file <checkout>/resources/wpt-prefs.json 
+content processes ten seconds after that: 0
+run 1: 93 s; most content processes at one moment: 0; different content processes seen (sampled once a second): 0
+run 2: 87 s; most content processes at one moment: 0; different content processes seen (sampled once a second): 0
+
+== ./mach test-wpt --processes 8 --binary KEPT/servoshell --multiprocess cookies webstorage
+command line of the first servoshell that the runner started:
+KEPT/servoshell --webdriver=43549 800x600 <checkout>/tests/wpt/tests/tools/certs/cacert.pem --config-dir /tmp/servo-tw78inqc --headless --prefs-file <checkout>/resources/wpt-prefs.json 
+content processes ten seconds after that: 0
+run 1: 51 s; most content processes at one moment: 0; different content processes seen (sampled once a second): 0
+run 2: 60 s; most content processes at one moment: 0; different content processes seen (sampled once a second): 0
+
+== ./mach test-wpt --processes 8 --binary KEPT/servoshell --binary-arg=--multiprocess cookies webstorage
+command line of the first servoshell that the runner started:
+KEPT/servoshell --webdriver=48681 800x600 <checkout>/tests/wpt/tests/tools/certs/cacert.pem --multiprocess --config-dir /tmp/servo-sw5kfb3e --headless --prefs-file <checkout>/resources/wpt-prefs.json 
+content processes ten seconds after that: 31
+run 1: 51 s; most content processes at one moment: 34; different content processes seen (sampled once a second): 236
+run 2: 51 s; most content processes at one moment: 32; different content processes seen (sampled once a second): 234
+

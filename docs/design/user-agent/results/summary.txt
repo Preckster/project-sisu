@@ -1,0 +1,164 @@
+
+What the servers answer (curl) - seen in both runs
+| Mode | Sites compared | Sites with a difference |
+| --- | --- | --- |
+| `bare` | 197 | 20 |
+| `compat` | 197 | 1 |
+| `gecko` | 197 | 18 |
+| `mozilla` | 197 | 18 |
+
+What the pages do (preck-headless)
+| Mode | Sites compared | Sites with a difference |
+| --- | --- | --- |
+| `bare` | 171 | 35 |
+| `compat` | 171 | 0 |
+| `mozilla` | 171 | 24 |
+
+Sites that loaded under both loads of the reference: 171 of 200
+
+Differences, curl:
+- 001 google.com `bare`: shrunk 3847 -> 163 bytes of text
+- 001 google.com `gecko`: shrunk 3847 -> 160 bytes of text
+- 001 google.com `mozilla`: shrunk 3847 -> 160 bytes of text
+- 003 facebook.com `bare`: status 400 -> 200
+- 003 facebook.com `gecko`: status 400 -> 200
+- 003 facebook.com `mozilla`: status 400 -> 200
+- 009 pornhub.com `bare`: shrunk 16315 -> 3654 bytes of text
+- 010 whatsapp.com `bare`: status 400 -> 200
+- 010 whatsapp.com `gecko`: status 400 -> 200
+- 010 whatsapp.com `mozilla`: status 400 -> 200
+- 019 xhamster.com `gecko`: refusal: update your browser
+- 019 xhamster.com `gecko`: shrunk 3916 -> 464 bytes of text
+- 031 office.com `bare`: status 403 -> 200
+- 031 office.com `bare`: address office.com -> m365.cloud.microsoft
+- 031 office.com `gecko`: status 403 -> 200
+- 031 office.com `gecko`: address office.com -> m365.cloud.microsoft
+- 031 office.com `mozilla`: status 403 -> 200
+- 031 office.com `mozilla`: address office.com -> m365.cloud.microsoft
+- 032 bilibili.com `gecko`: address www.bilibili.com/zh-Hans -> www.bilibili.com/blackboard/fe/activity-CjJbuaD7Xw.html
+- 039 vk.com `bare`: address vk.com -> m.vk.com
+- 061 cnn.com `mozilla`: address edition.cnn.com -> www.cnn.com
+- 063 dropbox.com `bare`: status 200 -> 429
+- 063 dropbox.com `bare`: shrunk 6354 -> 125 bytes of text
+- 063 dropbox.com `mozilla`: status 200 -> 429
+- 063 dropbox.com `mozilla`: shrunk 6354 -> 125 bytes of text
+- 066 google.com.br `bare`: shrunk 3847 -> 163 bytes of text
+- 066 google.com.br `gecko`: shrunk 3847 -> 160 bytes of text
+- 066 google.com.br `mozilla`: shrunk 3847 -> 160 bytes of text
+- 067 google.de `bare`: shrunk 3847 -> 163 bytes of text
+- 067 google.de `gecko`: shrunk 3847 -> 160 bytes of text
+- 067 google.de `mozilla`: shrunk 3847 -> 160 bytes of text
+- 068 google.co.in `bare`: shrunk 3847 -> 163 bytes of text
+- 068 google.co.in `gecko`: shrunk 3847 -> 160 bytes of text
+- 068 google.co.in `mozilla`: shrunk 3847 -> 160 bytes of text
+- 069 google.co.uk `bare`: shrunk 3847 -> 163 bytes of text
+- 069 google.co.uk `gecko`: shrunk 3847 -> 160 bytes of text
+- 069 google.co.uk `mozilla`: shrunk 3847 -> 160 bytes of text
+- 070 google.co.jp `bare`: shrunk 3847 -> 163 bytes of text
+- 070 google.co.jp `gecko`: shrunk 3847 -> 160 bytes of text
+- 070 google.co.jp `mozilla`: shrunk 3847 -> 160 bytes of text
+- 073 google.fr `bare`: shrunk 3847 -> 163 bytes of text
+- 073 google.fr `gecko`: shrunk 3847 -> 160 bytes of text
+- 073 google.fr `mozilla`: shrunk 3847 -> 160 bytes of text
+- 074 google.es `bare`: shrunk 3847 -> 163 bytes of text
+- 074 google.es `gecko`: shrunk 3847 -> 160 bytes of text
+- 074 google.es `mozilla`: shrunk 3847 -> 160 bytes of text
+- 112 google.it `bare`: shrunk 3847 -> 163 bytes of text
+- 112 google.it `gecko`: shrunk 3847 -> 160 bytes of text
+- 112 google.it `mozilla`: shrunk 3847 -> 160 bytes of text
+- 113 google.com.mx `bare`: shrunk 3847 -> 163 bytes of text
+- 113 google.com.mx `gecko`: shrunk 3847 -> 160 bytes of text
+- 113 google.com.mx `mozilla`: shrunk 3847 -> 160 bytes of text
+- 114 google.ca `bare`: shrunk 3847 -> 163 bytes of text
+- 114 google.ca `gecko`: shrunk 3847 -> 160 bytes of text
+- 114 google.ca `mozilla`: shrunk 3847 -> 160 bytes of text
+- 115 google.com.au `bare`: shrunk 3847 -> 163 bytes of text
+- 115 google.com.au `gecko`: shrunk 3847 -> 160 bytes of text
+- 115 google.com.au `mozilla`: shrunk 3847 -> 160 bytes of text
+- 132 uefa.com `bare`: status 403 -> 200
+- 132 uefa.com `bare`: address uefa.com -> www.uefa.com
+- 132 uefa.com `gecko`: status 403 -> 200
+- 132 uefa.com `gecko`: address uefa.com -> www.uefa.com
+- 132 uefa.com `mozilla`: status 403 -> 200
+- 132 uefa.com `mozilla`: address uefa.com -> www.uefa.com
+- 154 amazon.co.uk `bare`: status 202 -> 200
+- 164 wayfair.com `compat`: status 200 -> 429
+
+Differences, engine:
+- 001 google.com `bare`: shrunk 1809 -> 140 bytes of text
+- 001 google.com `mozilla`: shrunk 1809 -> 140 bytes of text
+- 024 yandex.ru `bare`: lost: preck-headless: GET /session/e839ab3d-6c8e-4f03-a36d-414ced1a80a6/screenshot: ti
+- 024 yandex.ru `mozilla`: lost: preck-headless: GET /session/569eafb5-c7de-445b-971d-acff8def1517/screenshot: ti
+- 029 dzen.ru `bare`: lost: preck-headless: GET /session/0ee913b5-fb8d-43de-b929-1f9cda3508ad/screenshot: ti
+- 029 dzen.ru `mozilla`: lost: preck-headless: GET /session/2b8ed535-a11a-4889-818d-5f32bf6ab2ae/screenshot: ti
+- 031 office.com `bare`: address office.com -> m365.cloud.microsoft
+- 031 office.com `bare`: title 'Error 403' -> 'Microsoft 365 - Sign into Copilot'
+- 031 office.com `mozilla`: address office.com -> m365.cloud.microsoft
+- 031 office.com `mozilla`: title 'Error 403' -> 'Microsoft 365 - Sign into Copilot'
+- 039 vk.com `bare`: address vk.ru -> m.vk.ru
+- 039 vk.com `bare`: title 'VK | Välkommen!' -> 'VK'
+- 039 vk.com `bare`: shrunk 335 -> 0 bytes of text
+- 047 ebay.com `bare`: address www.ebay.com/splashui/challenge -> www.ebay.com
+- 047 ebay.com `bare`: title 'Pardon Our Interruption...' -> 'Error Page | eBay'
+- 047 ebay.com `mozilla`: address www.ebay.com/splashui/challenge -> www.ebay.com
+- 047 ebay.com `mozilla`: title 'Pardon Our Interruption...' -> 'Error Page | eBay'
+- 053 spotify.com `bare`: title 'Spotify – Web Player' -> 'Spotify - Web Player: Listen to Music, Podcasts, a'
+- 061 cnn.com `mozilla`: address edition.cnn.com -> www.cnn.com
+- 066 google.com.br `bare`: shrunk 1809 -> 140 bytes of text
+- 066 google.com.br `mozilla`: shrunk 1809 -> 140 bytes of text
+- 067 google.de `bare`: shrunk 1809 -> 140 bytes of text
+- 067 google.de `mozilla`: shrunk 1809 -> 140 bytes of text
+- 068 google.co.in `bare`: shrunk 1809 -> 140 bytes of text
+- 068 google.co.in `mozilla`: shrunk 1809 -> 140 bytes of text
+- 069 google.co.uk `bare`: shrunk 1809 -> 140 bytes of text
+- 069 google.co.uk `mozilla`: shrunk 1809 -> 140 bytes of text
+- 070 google.co.jp `bare`: shrunk 1809 -> 140 bytes of text
+- 070 google.co.jp `mozilla`: shrunk 1809 -> 140 bytes of text
+- 073 google.fr `bare`: shrunk 1809 -> 140 bytes of text
+- 073 google.fr `mozilla`: shrunk 1809 -> 140 bytes of text
+- 074 google.es `bare`: shrunk 1809 -> 140 bytes of text
+- 074 google.es `mozilla`: shrunk 1809 -> 140 bytes of text
+- 081 ozon.ru `bare`: title 'It seems there is no connection' -> 'Antibot Challenge Page'
+- 087 imgur.com `bare`: shrunk 755 -> 0 bytes of text
+- 098 usatoday.com `bare`: address eu.usatoday.com -> www.usatoday.com
+- 098 usatoday.com `bare`: title 'Latest World & National News & Headlines - USATODA' -> 'Access Restricted'
+- 098 usatoday.com `bare`: shrunk 3009 -> 150 bytes of text
+- 112 google.it `bare`: shrunk 1758 -> 140 bytes of text
+- 112 google.it `mozilla`: shrunk 1758 -> 140 bytes of text
+- 113 google.com.mx `bare`: shrunk 1809 -> 140 bytes of text
+- 113 google.com.mx `mozilla`: shrunk 1809 -> 140 bytes of text
+- 114 google.ca `bare`: shrunk 1809 -> 140 bytes of text
+- 114 google.ca `mozilla`: shrunk 1809 -> 140 bytes of text
+- 115 google.com.au `bare`: shrunk 1809 -> 140 bytes of text
+- 115 google.com.au `mozilla`: shrunk 1809 -> 140 bytes of text
+- 131 nba.com `bare`: shrunk 1353 -> 189 bytes of text
+- 131 nba.com `mozilla`: shrunk 1353 -> 193 bytes of text
+- 132 uefa.com `bare`: address uefa.com -> www.uefa.com
+- 132 uefa.com `bare`: title 'Request Blocked' -> 'The official website for European football | UEFA.'
+- 132 uefa.com `mozilla`: address uefa.com -> www.uefa.com
+- 132 uefa.com `mozilla`: title 'Request Blocked' -> 'The official website for European football | UEFA.'
+- 134 bet365.com `bare`: title 'bet365 - Sportspel på internet' -> 'Just a moment...'
+- 152 amazon.co.jp `bare`: title '' -> 'Amazon | 本, ファッション, 家電から食品まで | アマゾン'
+- 153 amazon.de `bare`: title '' -> 'Amazon.de: Günstige Preise für Elektronik & Foto, '
+- 154 amazon.co.uk `bare`: title '' -> 'Amazon.co.uk: Low Prices in Electronics, Books, Sp'
+- 155 amazon.fr `bare`: title '' -> 'Amazon.fr : livres, DVD, jeux vidéo, musique, high'
+- 156 amazon.it `bare`: title '' -> 'Amazon.it: elettronica, libri, musica, fashion, vi'
+- 158 amazon.ca `bare`: title '' -> 'Amazon.ca: Low Prices – Fast Shipping – Millions o'
+- 167 adidas.com `bare`: address www.adidas.se -> www.adidas.com
+- 167 adidas.com `bare`: title '' -> 'adidas'
+- 167 adidas.com `mozilla`: address www.adidas.se -> www.adidas.com
+- 167 adidas.com `mozilla`: title '' -> 'adidas'
+- 170 uniqlo.com `bare`: title 'UNIQLO' -> "Women's, Men's & Children's Clothing | LifeWear | "
+- 172 ulta.com `mozilla`: lost: preck-headless: GET /session/0543edc9-4114-415b-902a-2606654f1e2b/screenshot: ti
+- 173 macys.com `bare`: title '' -> "Access Denied - Macy's"
+- 173 macys.com `mozilla`: title '' -> "Access Denied - Macy's"
+- 174 kohls.com `bare`: title "Kohl's | Shop Clothing, Shoes, Home, Kitchen, Bedd" -> 'Access Denied'
+- 174 kohls.com `bare`: shrunk 10523 -> 193 bytes of text
+- 174 kohls.com `mozilla`: title "Kohl's | Shop Clothing, Shoes, Home, Kitchen, Bedd" -> 'Access Denied'
+- 174 kohls.com `mozilla`: shrunk 10523 -> 193 bytes of text
+- 182 expedia.com `bare`: title 'Expedia Travel: Vacation Homes, Hotels, Car Rental' -> 'Bot or Not?'
+- 182 expedia.com `bare`: shrunk 4373 -> 107 bytes of text
+- 182 expedia.com `mozilla`: title 'Expedia Travel: Vacation Homes, Hotels, Car Rental' -> 'Bot or Not?'
+- 182 expedia.com `mozilla`: shrunk 4373 -> 107 bytes of text
+
+Positions: 1 24 29 31 39 47 53 61 66 67 68 69 70 73 74 81 87 98 112 113 114 115 131 132 134 152 153 154 155 156 158 167 170 172 173 174 182

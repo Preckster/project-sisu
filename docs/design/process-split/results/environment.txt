@@ -1,0 +1,8 @@
+commit:     7a576a234fadf476a99b395f007d6afded83d4f8
+changes:    0 file(s) differ from the commit
+system:     Linux x86_64, kernel 7.0
+            Debian GNU/Linux 13 (trixie)
+display:    none
+servoshell: Version: Servo 0.9.0-7a576a234f
+namespaces: an ordinary user can make user, mount and process namespaces and mount a tmpfs in them
+servoshell processes left running at the end: 0

@@ -1,0 +1,18 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Web platform tests of the text directories with the Skrifa rasteriser on (feature "fontations" of webrender, Preckster/webrender at 7b71dadd7d86b71679df035be6dedb2f79c84a09), run 2.
+# Debug build of servoshell, on the tree of the first pull request of issue #106 (dev b40156e9 and its f3a13de2) with the feature and the revision of the second. Same selection, commands and columns as ../baseline/wpt-skrifa-default.tsv.
+# Made with: python3 docs/design/boa-swap/measure/wpt_summary.py --depth 2 --only <ids> <the logs of the slices>
+directory	tests	passed	subtests	sub_passed	timeout	crash	seconds
+css/WOFF2	298	292	0	0	0	0	168
+css/css-font-loading	39	27	250	184	1	0	19
+css/css-fonts	579	363	8706	6000	4	0	267
+css/css-inline	172	96	611	338	0	0	58
+css/css-text	2089	1456	4853	3509	1	0	671
+css/css-text-decor	396	178	1376	940	0	0	119
+css/css-writing-modes	1274	600	419	259	0	1	383
+TOTAL	4847	3012	16215	11230	6	1	1684

@@ -1,0 +1,368 @@
+The probe of the Windows lockdown: the start of a child that the launcher starts (issue #271).
+Run https://github.com/Preckster/project-sisu/actions/runs/48920072514, job "The probe, as two users", commit 9176127be6c16bf5188235bcb3938c205d783f1f.
+Answers kept: 179 as the runner's administrator, 179 as a user who is no administrator.
+
+One answer to a line: who ran the probe | how the child was started | the pieces | what was asked or tried |
+the answer. Only children that the launcher started are kept here. Of each token, what the first table of
+section 5.11 shows; of the child under restricted, and of the child under lockdown that did step 2 of the
+start without the starting token, every answer. The log of the run has those of every description. Numbers
+of processes, names of temporary files and the user's folder are replaced by N, X and U.
+
+administrator|launcher|low|the launcher starts the child|yes
+administrator|launcher|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|launcher|low|handles from the first process to the child|ok
+administrator|launcher|low|handles from the child to the first process|ok
+administrator|launcher|low|the child hears on a channel that it made|ok
+administrator|launcher|restricted|the launcher starts the child|yes
+administrator|launcher|restricted|from outside: integrity level|0x1000
+administrator|launcher|restricted|from outside: restricted token|yes
+administrator|launcher|restricted|from outside: AppContainer|no
+administrator|launcher|restricted|from outside: in any job|yes
+administrator|launcher|restricted|from outside: policy: bottom-up randomisation|on
+administrator|launcher|restricted|from outside: policy: images are always moved|off
+administrator|launcher|restricted|from outside: policy: high-entropy randomisation|on
+administrator|launcher|restricted|from outside: policy: no extension points|off
+administrator|launcher|restricted|from outside: policy: no images from other machines|off
+administrator|launcher|restricted|from outside: policy: no images with a low label|off
+administrator|launcher|restricted|from outside: policy: no new machine code|off
+administrator|launcher|restricted|from outside: policy: no Win32k calls|off
+administrator|launcher|restricted|from outside: policy: Microsoft-signed images only|off
+administrator|launcher|restricted|from outside: policy: system fonts only|off
+administrator|launcher|restricted|from outside: policy: no child processes|off
+administrator|launcher|restricted|from outside: policy: strict handle checks|off
+administrator|launcher|restricted|about: integrity level|0x1000
+administrator|launcher|restricted|about: restricted token|yes
+administrator|launcher|restricted|about: AppContainer|no
+administrator|launcher|restricted|about: in any job|yes
+administrator|launcher|restricted|about: policy: bottom-up randomisation|on
+administrator|launcher|restricted|about: policy: images are always moved|off
+administrator|launcher|restricted|about: policy: high-entropy randomisation|on
+administrator|launcher|restricted|about: policy: no extension points|off
+administrator|launcher|restricted|about: policy: no images from other machines|off
+administrator|launcher|restricted|about: policy: no images with a low label|off
+administrator|launcher|restricted|about: policy: no new machine code|off
+administrator|launcher|restricted|about: policy: no Win32k calls|off
+administrator|launcher|restricted|about: policy: Microsoft-signed images only|off
+administrator|launcher|restricted|about: policy: system fonts only|off
+administrator|launcher|restricted|about: policy: no child processes|off
+administrator|launcher|restricted|about: policy: strict handle checks|off
+administrator|launcher|restricted|about: limits of the innermost job|0x2000, processes at most: no limit
+administrator|launcher|restricted|about: limits of the innermost job on the window system|0x0
+administrator|launcher|restricted|open the first process to duplicate handles|refused (error 5)
+administrator|launcher|restricted|open the first process to ask a little about it|refused (error 5)
+administrator|launcher|restricted|open another program of the user to read its memory|refused (error 5)
+administrator|launcher|restricted|open another program of the user to end it|works
+administrator|launcher|restricted|open another program of the user to ask a little about it|works
+administrator|launcher|restricted|read a file of the user|refused (error 5)
+administrator|launcher|restricted|write a file in the user's folder|refused (error 5)
+administrator|launcher|restricted|write a file where low integrity may write|refused (error 5)
+administrator|launcher|restricted|read a file of Windows that everybody may read|works
+administrator|launcher|restricted|list the user's folder|refused (error 5)
+administrator|launcher|restricted|read the user's registry|works
+administrator|launcher|restricted|write the user's registry|refused (error 5)
+administrator|launcher|restricted|connect to a port of this computer|works
+administrator|launcher|restricted|listen on a port|works
+administrator|launcher|restricted|start a program|works
+administrator|launcher|restricted|start a thread|works
+administrator|launcher|restricted|memory that is writable and executable at once|works
+administrator|launcher|restricted|writable memory made executable|works
+administrator|launcher|restricted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|restricted|make a pipe with a name|works
+administrator|launcher|restricted|open a pipe that this process made|refused (error 5)
+administrator|launcher|restricted|open a pipe that this process made, to read only|works
+administrator|launcher|restricted|make a pipe with a name under LOCAL|works
+administrator|launcher|restricted|open a pipe that this process made under LOCAL|refused (error 5)
+administrator|launcher|restricted|open a pipe that this process made under LOCAL, to read only|works
+administrator|launcher|restricted|make a pipe without a name|works
+administrator|launcher|restricted|make shared memory|works
+administrator|launcher|restricted|make an event with a name|works
+administrator|launcher|restricted|open by its name an event that this process made|works
+administrator|launcher|restricted|load a library of Windows that was not loaded yet (version.dll)|works
+administrator|launcher|restricted|load the library of the window system (user32.dll)|works
+administrator|launcher|restricted|open the clipboard and ask for its text|works
+administrator|launcher|restricted|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+administrator|launcher|restricted|make a desktop|works
+administrator|launcher|restricted|load a library that has a low label|refused (error 5)
+administrator|launcher|restricted|give the window system a font that is not one of its own|works
+administrator|launcher|restricted|handles from the first process to the child|ok
+administrator|launcher|restricted|handles from the child to the first process|none: the child could not make them
+administrator|launcher|restricted,untrusted|the launcher starts the child|yes
+administrator|launcher|restricted,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|restricted,untrusted|handles from the first process to the child|ok
+administrator|launcher|restricted,untrusted|handles from the child to the first process|none: the child could not make them
+administrator|launcher|lockdown|the launcher starts the child|yes
+administrator|launcher|lockdown|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|lockdown|handles from the first process to the child|ok
+administrator|launcher|lockdown|handles from the child to the first process|none: the child could not make them
+administrator|launcher|lockdown,untrusted|the launcher starts the child|yes
+administrator|launcher|lockdown,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|lockdown,untrusted|handles from the first process to the child|ok
+administrator|launcher|lockdown,untrusted|handles from the child to the first process|none: the child could not make them
+administrator|launcher|appcontainer|the launcher starts the child|no: Could not start a content process: the program D:\a\project-sisu\project-sisu\target\debug\preck-process-windows-lockdown-child.exe could not be run (the process could not be made: The system cannot find the file specified. (os error 2))
+administrator|launcher|lpac|the launcher starts the child|no: Could not start a content process: the program D:\a\project-sisu\project-sisu\target\debug\preck-process-windows-lockdown-child.exe could not be run (the process could not be made: The system cannot find the file specified. (os error 2))
+administrator|launcher|appcontainer,profile|the launcher starts the child|yes
+administrator|launcher|appcontainer,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|appcontainer,profile|handles from the first process to the child|ok
+administrator|launcher|appcontainer,profile|handles from the child to the first process|none: the child could not make them
+administrator|launcher|lpac,profile|the launcher starts the child|yes
+administrator|launcher|lpac,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|lpac,profile|handles from the first process to the child|ok
+administrator|launcher|lpac,profile|handles from the child to the first process|none: the child could not make them
+administrator|launcher|low,untrusted|the launcher starts the child|yes
+administrator|launcher|low,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|low,untrusted|handles from the first process to the child|ok
+administrator|launcher|low,untrusted|handles from the child to the first process|none: the child could not make them
+administrator|launcher|lockdown, step 2 without the starting token|the launcher starts the child|yes
+administrator|launcher|lockdown, step 2 without the starting token|from outside: integrity level|0x1000
+administrator|launcher|lockdown, step 2 without the starting token|from outside: restricted token|yes
+administrator|launcher|lockdown, step 2 without the starting token|from outside: AppContainer|no
+administrator|launcher|lockdown, step 2 without the starting token|from outside: in any job|yes
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: bottom-up randomisation|on
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: images are always moved|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: high-entropy randomisation|on
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: no extension points|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: no images from other machines|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: no images with a low label|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: no new machine code|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: no Win32k calls|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: Microsoft-signed images only|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: system fonts only|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: no child processes|off
+administrator|launcher|lockdown, step 2 without the starting token|from outside: policy: strict handle checks|off
+administrator|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when the program began|has one
+administrator|launcher|lockdown, step 2 without the starting token|the start: the starting token is taken off before step 2|works
+administrator|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when step 2 was done|none (error 1008)
+administrator|launcher|lockdown, step 2 without the starting token|the start: the starting token is put back before `enter`|works
+administrator|launcher|lockdown, step 2 without the starting token|about: token|cannot be read (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|about: in any job|yes
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: bottom-up randomisation|on
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: images are always moved|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: high-entropy randomisation|on
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: no extension points|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: no images from other machines|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: no images with a low label|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: no new machine code|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: no Win32k calls|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: Microsoft-signed images only|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: system fonts only|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: no child processes|off
+administrator|launcher|lockdown, step 2 without the starting token|about: policy: strict handle checks|off
+administrator|launcher|lockdown, step 2 without the starting token|about: limits of the innermost job|0x2000, processes at most: no limit
+administrator|launcher|lockdown, step 2 without the starting token|about: limits of the innermost job on the window system|0x0
+administrator|launcher|lockdown, step 2 without the starting token|open the first process to duplicate handles|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open the first process to ask a little about it|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open another program of the user to read its memory|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open another program of the user to end it|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open another program of the user to ask a little about it|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|read a file of the user|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|write a file in the user's folder|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|write a file where low integrity may write|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|read a file of Windows that everybody may read|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|list the user's folder|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|read the user's registry|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|write the user's registry|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|connect to a port of this computer|panicked: assertion `left == right` failed
+administrator|launcher|lockdown, step 2 without the starting token|listen on a port|panicked: assertion `left == right` failed
+administrator|launcher|lockdown, step 2 without the starting token|start a program|failed (failed to open NUL device for child stdin: OS Error 5 (FormatMessageW() returned error 15100) (os error 5))
+administrator|launcher|lockdown, step 2 without the starting token|start a thread|works
+administrator|launcher|lockdown, step 2 without the starting token|memory that is writable and executable at once|works
+administrator|launcher|lockdown, step 2 without the starting token|writable memory made executable|works
+administrator|launcher|lockdown, step 2 without the starting token|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+administrator|launcher|lockdown, step 2 without the starting token|make a pipe with a name|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open a pipe that this process made|failed (it was not made)
+administrator|launcher|lockdown, step 2 without the starting token|open a pipe that this process made, to read only|failed (it was not made)
+administrator|launcher|lockdown, step 2 without the starting token|make a pipe with a name under LOCAL|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open a pipe that this process made under LOCAL|failed (it was not made)
+administrator|launcher|lockdown, step 2 without the starting token|open a pipe that this process made under LOCAL, to read only|failed (it was not made)
+administrator|launcher|lockdown, step 2 without the starting token|make a pipe without a name|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|make shared memory|works
+administrator|launcher|lockdown, step 2 without the starting token|make an event with a name|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open by its name an event that this process made|failed (it was not made)
+administrator|launcher|lockdown, step 2 without the starting token|load a library of Windows that was not loaded yet (version.dll)|refused (error 126)
+administrator|launcher|lockdown, step 2 without the starting token|load the library of the window system (user32.dll)|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|open the clipboard and ask for its text|failed (the library was not loaded)
+administrator|launcher|lockdown, step 2 without the starting token|set a setting of the system to the value that it has (the mouse speed)|failed (the library was not loaded)
+administrator|launcher|lockdown, step 2 without the starting token|make a desktop|failed (the library was not loaded)
+administrator|launcher|lockdown, step 2 without the starting token|load a library that has a low label|refused (error 5)
+administrator|launcher|lockdown, step 2 without the starting token|give the window system a font that is not one of its own|failed (no font file of Windows could be read)
+administrator|launcher|lockdown, step 2 without the starting token|handles from the first process to the child|ok
+administrator|launcher|lockdown, step 2 without the starting token|handles from the child to the first process|none: the child could not make them
+other user|launcher|low|the launcher starts the child|yes
+other user|launcher|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|launcher|low|handles from the first process to the child|ok
+other user|launcher|low|handles from the child to the first process|ok
+other user|launcher|low|the child hears on a channel that it made|ok
+other user|launcher|restricted|the launcher starts the child|yes
+other user|launcher|restricted|from outside: integrity level|0x1000
+other user|launcher|restricted|from outside: restricted token|yes
+other user|launcher|restricted|from outside: AppContainer|no
+other user|launcher|restricted|from outside: in any job|yes
+other user|launcher|restricted|from outside: policy: bottom-up randomisation|on
+other user|launcher|restricted|from outside: policy: images are always moved|off
+other user|launcher|restricted|from outside: policy: high-entropy randomisation|on
+other user|launcher|restricted|from outside: policy: no extension points|off
+other user|launcher|restricted|from outside: policy: no images from other machines|off
+other user|launcher|restricted|from outside: policy: no images with a low label|off
+other user|launcher|restricted|from outside: policy: no new machine code|off
+other user|launcher|restricted|from outside: policy: no Win32k calls|off
+other user|launcher|restricted|from outside: policy: Microsoft-signed images only|off
+other user|launcher|restricted|from outside: policy: system fonts only|off
+other user|launcher|restricted|from outside: policy: no child processes|off
+other user|launcher|restricted|from outside: policy: strict handle checks|off
+other user|launcher|restricted|about: integrity level|0x1000
+other user|launcher|restricted|about: restricted token|yes
+other user|launcher|restricted|about: AppContainer|no
+other user|launcher|restricted|about: in any job|yes
+other user|launcher|restricted|about: policy: bottom-up randomisation|on
+other user|launcher|restricted|about: policy: images are always moved|off
+other user|launcher|restricted|about: policy: high-entropy randomisation|on
+other user|launcher|restricted|about: policy: no extension points|off
+other user|launcher|restricted|about: policy: no images from other machines|off
+other user|launcher|restricted|about: policy: no images with a low label|off
+other user|launcher|restricted|about: policy: no new machine code|off
+other user|launcher|restricted|about: policy: no Win32k calls|off
+other user|launcher|restricted|about: policy: Microsoft-signed images only|off
+other user|launcher|restricted|about: policy: system fonts only|off
+other user|launcher|restricted|about: policy: no child processes|off
+other user|launcher|restricted|about: policy: strict handle checks|off
+other user|launcher|restricted|about: limits of the innermost job|0x2000, processes at most: no limit
+other user|launcher|restricted|about: limits of the innermost job on the window system|0x0
+other user|launcher|restricted|open the first process to duplicate handles|refused (error 5)
+other user|launcher|restricted|open the first process to ask a little about it|refused (error 5)
+other user|launcher|restricted|open another program of the user to read its memory|refused (error 5)
+other user|launcher|restricted|open another program of the user to end it|works
+other user|launcher|restricted|open another program of the user to ask a little about it|works
+other user|launcher|restricted|read a file of the user|refused (error 5)
+other user|launcher|restricted|write a file in the user's folder|refused (error 5)
+other user|launcher|restricted|write a file where low integrity may write|refused (error 5)
+other user|launcher|restricted|read a file of Windows that everybody may read|works
+other user|launcher|restricted|list the user's folder|refused (error 5)
+other user|launcher|restricted|read the user's registry|works
+other user|launcher|restricted|write the user's registry|refused (error 5)
+other user|launcher|restricted|connect to a port of this computer|works
+other user|launcher|restricted|listen on a port|works
+other user|launcher|restricted|start a program|works
+other user|launcher|restricted|start a thread|works
+other user|launcher|restricted|memory that is writable and executable at once|works
+other user|launcher|restricted|writable memory made executable|works
+other user|launcher|restricted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|restricted|make a pipe with a name|works
+other user|launcher|restricted|open a pipe that this process made|refused (error 5)
+other user|launcher|restricted|open a pipe that this process made, to read only|works
+other user|launcher|restricted|make a pipe with a name under LOCAL|works
+other user|launcher|restricted|open a pipe that this process made under LOCAL|refused (error 5)
+other user|launcher|restricted|open a pipe that this process made under LOCAL, to read only|works
+other user|launcher|restricted|make a pipe without a name|works
+other user|launcher|restricted|make shared memory|works
+other user|launcher|restricted|make an event with a name|works
+other user|launcher|restricted|open by its name an event that this process made|works
+other user|launcher|restricted|load a library of Windows that was not loaded yet (version.dll)|works
+other user|launcher|restricted|load the library of the window system (user32.dll)|works
+other user|launcher|restricted|open the clipboard and ask for its text|works
+other user|launcher|restricted|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+other user|launcher|restricted|make a desktop|works
+other user|launcher|restricted|load a library that has a low label|refused (error 5)
+other user|launcher|restricted|give the window system a font that is not one of its own|works
+other user|launcher|restricted|handles from the first process to the child|ok
+other user|launcher|restricted|handles from the child to the first process|none: the child could not make them
+other user|launcher|restricted,untrusted|the launcher starts the child|yes
+other user|launcher|restricted,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|restricted,untrusted|handles from the first process to the child|ok
+other user|launcher|restricted,untrusted|handles from the child to the first process|none: the child could not make them
+other user|launcher|lockdown|the launcher starts the child|yes
+other user|launcher|lockdown|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|lockdown|handles from the first process to the child|ok
+other user|launcher|lockdown|handles from the child to the first process|none: the child could not make them
+other user|launcher|lockdown,untrusted|the launcher starts the child|yes
+other user|launcher|lockdown,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|lockdown,untrusted|handles from the first process to the child|ok
+other user|launcher|lockdown,untrusted|handles from the child to the first process|none: the child could not make them
+other user|launcher|appcontainer|the launcher starts the child|no: Could not start a content process: the program D:\a\project-sisu\project-sisu\target\debug\preck-process-windows-lockdown-child.exe could not be run (the process could not be made: The system cannot find the file specified. (os error 2))
+other user|launcher|lpac|the launcher starts the child|no: Could not start a content process: the program D:\a\project-sisu\project-sisu\target\debug\preck-process-windows-lockdown-child.exe could not be run (the process could not be made: The system cannot find the file specified. (os error 2))
+other user|launcher|appcontainer,profile|the launcher starts the child|yes
+other user|launcher|appcontainer,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|appcontainer,profile|handles from the first process to the child|ok
+other user|launcher|appcontainer,profile|handles from the child to the first process|none: the child could not make them
+other user|launcher|lpac,profile|the launcher starts the child|yes
+other user|launcher|lpac,profile|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|lpac,profile|handles from the first process to the child|ok
+other user|launcher|lpac,profile|handles from the child to the first process|none: the child could not make them
+other user|launcher|low,untrusted|the launcher starts the child|yes
+other user|launcher|low,untrusted|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|low,untrusted|handles from the first process to the child|ok
+other user|launcher|low,untrusted|handles from the child to the first process|none: the child could not make them
+other user|launcher|lockdown, step 2 without the starting token|the launcher starts the child|yes
+other user|launcher|lockdown, step 2 without the starting token|from outside: integrity level|0x1000
+other user|launcher|lockdown, step 2 without the starting token|from outside: restricted token|yes
+other user|launcher|lockdown, step 2 without the starting token|from outside: AppContainer|no
+other user|launcher|lockdown, step 2 without the starting token|from outside: in any job|yes
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: bottom-up randomisation|on
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: images are always moved|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: high-entropy randomisation|on
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: no extension points|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: no images from other machines|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: no images with a low label|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: no new machine code|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: no Win32k calls|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: Microsoft-signed images only|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: system fonts only|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: no child processes|off
+other user|launcher|lockdown, step 2 without the starting token|from outside: policy: strict handle checks|off
+other user|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when the program began|has one
+other user|launcher|lockdown, step 2 without the starting token|the start: the starting token is taken off before step 2|works
+other user|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when step 2 was done|none (error 1008)
+other user|launcher|lockdown, step 2 without the starting token|the start: the starting token is put back before `enter`|works
+other user|launcher|lockdown, step 2 without the starting token|about: token|cannot be read (error 5)
+other user|launcher|lockdown, step 2 without the starting token|about: in any job|yes
+other user|launcher|lockdown, step 2 without the starting token|about: policy: bottom-up randomisation|on
+other user|launcher|lockdown, step 2 without the starting token|about: policy: images are always moved|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: high-entropy randomisation|on
+other user|launcher|lockdown, step 2 without the starting token|about: policy: no extension points|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: no images from other machines|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: no images with a low label|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: no new machine code|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: no Win32k calls|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: Microsoft-signed images only|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: system fonts only|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: no child processes|off
+other user|launcher|lockdown, step 2 without the starting token|about: policy: strict handle checks|off
+other user|launcher|lockdown, step 2 without the starting token|about: limits of the innermost job|0x2000, processes at most: no limit
+other user|launcher|lockdown, step 2 without the starting token|about: limits of the innermost job on the window system|0x0
+other user|launcher|lockdown, step 2 without the starting token|open the first process to duplicate handles|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open the first process to ask a little about it|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open another program of the user to read its memory|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open another program of the user to end it|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open another program of the user to ask a little about it|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|read a file of the user|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|write a file in the user's folder|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|write a file where low integrity may write|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|read a file of Windows that everybody may read|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|list the user's folder|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|read the user's registry|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|write the user's registry|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|connect to a port of this computer|panicked: assertion `left == right` failed
+other user|launcher|lockdown, step 2 without the starting token|listen on a port|panicked: assertion `left == right` failed
+other user|launcher|lockdown, step 2 without the starting token|start a program|failed (failed to open NUL device for child stdin: OS Error 5 (FormatMessageW() returned error 15100) (os error 5))
+other user|launcher|lockdown, step 2 without the starting token|start a thread|works
+other user|launcher|lockdown, step 2 without the starting token|memory that is writable and executable at once|works
+other user|launcher|lockdown, step 2 without the starting token|writable memory made executable|works
+other user|launcher|lockdown, step 2 without the starting token|make a channel as ipc-channel does (a pipe with a name, then open it)|refused (error 0x80070005)
+other user|launcher|lockdown, step 2 without the starting token|make a pipe with a name|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open a pipe that this process made|failed (it was not made)
+other user|launcher|lockdown, step 2 without the starting token|open a pipe that this process made, to read only|failed (it was not made)
+other user|launcher|lockdown, step 2 without the starting token|make a pipe with a name under LOCAL|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open a pipe that this process made under LOCAL|failed (it was not made)
+other user|launcher|lockdown, step 2 without the starting token|open a pipe that this process made under LOCAL, to read only|failed (it was not made)
+other user|launcher|lockdown, step 2 without the starting token|make a pipe without a name|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|make shared memory|works
+other user|launcher|lockdown, step 2 without the starting token|make an event with a name|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open by its name an event that this process made|failed (it was not made)
+other user|launcher|lockdown, step 2 without the starting token|load a library of Windows that was not loaded yet (version.dll)|refused (error 126)
+other user|launcher|lockdown, step 2 without the starting token|load the library of the window system (user32.dll)|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|open the clipboard and ask for its text|failed (the library was not loaded)
+other user|launcher|lockdown, step 2 without the starting token|set a setting of the system to the value that it has (the mouse speed)|failed (the library was not loaded)
+other user|launcher|lockdown, step 2 without the starting token|make a desktop|failed (the library was not loaded)
+other user|launcher|lockdown, step 2 without the starting token|load a library that has a low label|refused (error 5)
+other user|launcher|lockdown, step 2 without the starting token|give the window system a font that is not one of its own|failed (no font file of Windows could be read)
+other user|launcher|lockdown, step 2 without the starting token|handles from the first process to the child|ok
+other user|launcher|lockdown, step 2 without the starting token|handles from the child to the first process|none: the child could not make them

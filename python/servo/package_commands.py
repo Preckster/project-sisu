@@ -628,27 +628,16 @@ class PackageCommands(CommandBase):
                 file.write(new_content)
 
             print(f"Updated occurrence in {filename}.")
-        print("\r ➤  Updating license.html...")
-        # cargo about generate etc/about.hbs > resources/resource_protocol/license.html
+        print("\r ➤  Updating the licence pages...")
+        # The pages of servoshell, preck-shell and preck-headless, written by cargo-about
+        # (etc/ci/licence_pages.py). A new version number is on every page that lists a workspace package.
         if shutil.which("cargo-about") is None:
-            print("Updating license.html requires cargo-about, but it is not installed.", file=sys.stderr)
-            print("Install it with: `cargo install cargo-about --locked`", file=sys.stderr)
+            print("Updating the licence pages requires cargo-about. Run `./mach bootstrap`.", file=sys.stderr)
             return 1
-        try:
-            # Remove resources/resource_protocol/license.html before regenerating it
-            license_html_path = path.join("resources", "resource_protocol", "license.html")
-            if path.exists(license_html_path):
-                os.remove(license_html_path)
-            subprocess.check_call(
-                [
-                    "cargo",
-                    "about",
-                    "generate",
-                    "etc/about.hbs",
-                ],
-                stdout=open("resources/resource_protocol/license.html", "w"),
-            )
-        except subprocess.CalledProcessError as e:
-            print("Updating license.html exited with return value %d" % e.returncode)
-            return e.returncode
+        returncode = subprocess.call(
+            [sys.executable, path.join("etc", "ci", "licence_pages.py"), "write"], cwd=self.get_top_dir()
+        )
+        if returncode != 0:
+            print("Updating the licence pages exited with return value %d" % returncode)
+            return returncode
         return 0

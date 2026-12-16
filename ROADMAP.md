@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Browser Roadmap
 
 Preck.Dev · 9 December 2026 · working name still open
@@ -65,8 +71,8 @@ The trial does not cover speed, the 589 real interfaces or the binding generator
 
 | Component | Today | Replacement | Feasibility |
 | --- | --- | --- | --- |
-| Text shaping | HarfBuzz (C++) | HarfRust or rustybuzz | Realistic |
-| Fonts | FreeType (C) | Skrifa | Realistic |
+| Text shaping | HarfBuzz (C++). Servo's default build has shaped with HarfRust since 21 November 2026; HarfBuzz has been out of the tree since issue #70 (11 December 2026) | HarfRust, not rustybuzz, which is archived ([plan](docs/design/shaping-harfrust.md)) | Done: HarfRust is the only shaper; what is left is to take its new releases at the monthly merge |
+| Fonts | FreeType (C). Fonts are read and drawn with Skrifa; FreeType has been out of the tree since issue #108 (12 December 2026) | Skrifa ([plan](docs/design/fonts-skrifa.md)) | Done: what is left is to take its new releases at the monthly merge |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Plausible; much work to match WebGL exactly |
 | Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Partial |
 | JavaScript and Wasm | SpiderMonkey (C++) | Boa and Wasmtime | The largest job in the project |
@@ -202,13 +208,15 @@ Review has three layers:
 
 ### Licence and credit
 
-All of the project's code is under MPL 2.0, the same licence as Servo. Every file carries a Preck.Dev copyright notice, which the licence forbids removing. The name and logo stay with Preck.Dev as a trademark, so a fork must rename itself. The trademark side needs a lawyer's check before release.
+The project's own files are under MPL 2.0, the same licence as Servo. Every new file of ours carries a Preck.Dev copyright notice; Servo's files keep their own. A few files come from other projects and keep their own licences; [docs/licences.md](docs/licences.md) lists them. The licence covers the code and not the name or the logo; once the browser has a name, a trademark policy will say how it may be used. The trademark side needs a lawyer's check before release.
 
 ### Privacy commitments
 
 - **Honest identification:** the browser names itself to websites and never poses as Chrome or Firefox. Sites that block it are contacted and listed publicly.
 - **No telemetry by default:** crash reports are sent only if the user opts in.
-- **No commercial pressure:** donations are the only income.
+- **No commercial pressure:** no advertising and no paid features. The default search engine is Qwant; a search arrangement with it is not ruled out.
+- **Protection modes:** User-friendly or Privacy first, chosen at installation.
+- **First release:** English only. Screen-reader support does not gate it. Terms and a privacy notice are shown before first use.
 - **DRM off until the user agrees.**
 - **WebRTC hides the user's IP addresses by default.**
 

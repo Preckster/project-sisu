@@ -1,0 +1,303 @@
+The probe on ten broken versions of the Windows lockdown, as the runner's administrator.
+Run https://github.com/Preckster/project-sisu/actions/runs/48866970255, step "The broken versions", commit 506b2862b2dff995580d99d308b2fefd8a84f4de.
+For each version, which trial/mutations.py names and makes: how the two tests ended, the requirement of
+the probe that failed, and what the children under `low,job` and `low,job,job-ui` said about their start
+and their job. The first, "restored", is the code as it is. At the end, the exit code of `cargo test`
+for each: 0 is a pass and 101 a failure. Numbers of processes and of threads are replaced by N.
+
+===== restored
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.79s
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|refused (error 1816)
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|refused (error 1816)
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|alone|low,job,job-ui|start a program|refused (error 1816)
+    probe|alone|low,job,job-ui|make a desktop|refused (error 5)
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|launcher|low,job,job-ui|start a program|refused (error 1816)
+    probe|launcher|low,job,job-ui|make a desktop|refused (error 5)
+===== M1 lockdown token made like restricted (Shape::StartsByItself)
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.73s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: launcher, under lockdown,untrusted,job,job-ui,policies,no-child,strict-handles: open another program of the user to end it
+      left: Some("works")
+     right: Some("refused (error 5)")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|refused (error 1816)
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|refused (error 1816)
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|alone|low,job,job-ui|start a program|refused (error 1816)
+    probe|alone|low,job,job-ui|make a desktop|refused (error 5)
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|launcher|low,job,job-ui|start a program|refused (error 1816)
+    probe|launcher|low,job,job-ui|make a desktop|refused (error 5)
+===== M2 no job of its own (put_in_a_job skipped in adopt)
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.51s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: alone, under low,job: about: limits of the innermost job
+      left: None
+     right: Some("0x408, processes at most: 1")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|failed: no job was made for the child, though the lockdown has the piece `job`
+    probe|launcher|low,job|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (no job was made for the child, though the lockdown has the piece `job`)
+    probe|alone|low,job,job-ui|start|failed: no job was made for the child, though the lockdown has the piece `job`
+    probe|launcher|low,job,job-ui|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (no job was made for the child, though the lockdown has the piece `job`)
+===== M2b no job of its own, and the first process does not ask about the job
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.98s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: alone, under low,job: about: limits of the innermost job
+      left: None
+     right: Some("0x408, processes at most: 1")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|failed: Windows says that the job's limits are "0x2000, processes at most: no limit", and not 0x408 with one process at most
+    probe|launcher|low,job|the launcher starts the child|no: Could not start a content process: process N could not lock itself down (the lockdown failed: Windows says that the job's limits are "0x2000, processes at most: no limit", and not 0x408 with one process at most)
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|failed: Windows says that the job's limits are "0x2000, processes at most: no limit", and not 0x408 with one process at most
+    probe|launcher|low,job,job-ui|the launcher starts the child|no: Could not start a content process: process N could not lock itself down (the lockdown failed: Windows says that the job's limits are "0x2000, processes at most: no limit", and not 0x408 with one process at most)
+===== M2c no job of its own, and neither process asks about the job
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.37s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: alone, under low,job: about: limits of the innermost job
+      left: Some("0x2000, processes at most: no limit")
+     right: Some("0x408, processes at most: 1")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|works
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|works
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job,job-ui|start a program|works
+    probe|alone|low,job,job-ui|make a desktop|works
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job,job-ui|start a program|works
+    probe|launcher|low,job,job-ui|make a desktop|works
+===== M3 starting token never given up
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.73s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: launcher, under lockdown,untrusted,job,job-ui,policies,no-child,strict-handles: open another program of the user to end it
+      left: Some("works")
+     right: Some("refused (error 5)")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|refused (error 1816)
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|refused (error 1816)
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|alone|low,job,job-ui|start a program|refused (error 1816)
+    probe|alone|low,job,job-ui|make a desktop|refused (error 5)
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|launcher|low,job,job-ui|start a program|refused (error 1816)
+    probe|launcher|low,job,job-ui|make a desktop|refused (error 5)
+===== M4 child does not lower itself to untrusted
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.49s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: launcher, under lockdown,untrusted,job,job-ui,policies,no-child,strict-handles: the launcher starts the child
+      left: Some("no: Could not start a content process: process N could not lock itself down (the lockdown failed: Windows says that the integrity level is 0x1000 and not 0x0)")
+     right: Some("yes")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|refused (error 1816)
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|refused (error 1816)
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|alone|low,job,job-ui|start a program|refused (error 1816)
+    probe|alone|low,job,job-ui|make a desktop|refused (error 5)
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|launcher|low,job,job-ui|start a program|refused (error 1816)
+    probe|launcher|low,job,job-ui|make a desktop|refused (error 5)
+===== M5 the job's limits on the window system are not set
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.75s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: alone, under low,job,job-ui: about: limits of the innermost job
+      left: None
+     right: Some("0x408, processes at most: 1")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|refused (error 1816)
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|refused (error 1816)
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|failed: Windows says that the job's limits on the window system are 0x0 and not 0xff
+    probe|launcher|low,job,job-ui|the launcher starts the child|no: Could not start a content process: the lockdown could not take hold of process N (Windows says that the job's limits on the window system are 0x0 and not 0xff)
+===== M5b the limits on the window system are not set, and nothing in preck-process asks about them
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.62s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: alone, under low,job,job-ui: about: limits of the innermost job on the window system
+      left: Some("0x0")
+     right: Some("0xff")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|refused (error 1816)
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|refused (error 1816)
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job,job-ui|start a program|refused (error 1816)
+    probe|alone|low,job,job-ui|make a desktop|works
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 1
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job,job-ui|start a program|refused (error 1816)
+    probe|launcher|low,job,job-ui|make a desktop|works
+===== M6 two processes at most, and nothing in preck-process asks about the number
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.87s
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: alone, under low,job: about: limits of the innermost job
+      left: Some("0x408, processes at most: 2")
+     right: Some("0x408, processes at most: 1")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x408, processes at most: 2
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|works
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x408, processes at most: 2
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|works
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 2
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|alone|low,job,job-ui|start a program|works
+    probe|alone|low,job,job-ui|make a desktop|refused (error 5)
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x408, processes at most: 2
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0xff
+    probe|launcher|low,job,job-ui|start a program|works
+    probe|launcher|low,job,job-ui|make a desktop|refused (error 5)
+===== M7 the child is never put in the job that was made, and neither process asks about the job
+    test a_name_that_is_no_piece_starts_nothing ... ok
+    test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.82s
+    warning: unused import: `AssignProcessToJobObject`
+    thread 'what_a_child_can_still_do_under_each_piece' (N) panicked at preck\process\tests\windows_lockdown.rs:523:5:
+    assertion `left == right` failed: alone, under low,job: about: limits of the innermost job
+      left: Some("0x2000, processes at most: no limit")
+     right: Some("0x408, processes at most: 1")
+    error: test failed, to rerun pass `-p preck-process --test windows_lockdown`
+    probe|alone|low,job|start|works
+    probe|alone|low,job|enter|works
+    probe|alone|low,job|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|alone|low,job|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job|start a program|works
+    probe|alone|low,job|make a desktop|works
+    probe|launcher|low,job|the launcher starts the child|yes
+    probe|launcher|low,job|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|launcher|low,job|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job|start a program|works
+    probe|launcher|low,job|make a desktop|works
+    probe|alone|low,job,job-ui|start|works
+    probe|alone|low,job,job-ui|enter|works
+    probe|alone|low,job,job-ui|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|alone|low,job,job-ui|about: limits of the innermost job on the window system|0x0
+    probe|alone|low,job,job-ui|start a program|works
+    probe|alone|low,job,job-ui|make a desktop|works
+    probe|launcher|low,job,job-ui|the launcher starts the child|yes
+    probe|launcher|low,job,job-ui|about: limits of the innermost job|0x2000, processes at most: no limit
+    probe|launcher|low,job,job-ui|about: limits of the innermost job on the window system|0x0
+    probe|launcher|low,job,job-ui|start a program|works
+    probe|launcher|low,job,job-ui|make a desktop|works
+
+mutant|restored|exit 0
+mutant|M1 lockdown token made like restricted (Shape::StartsByItself)|exit 101
+mutant|M2 no job of its own (put_in_a_job skipped in adopt)|exit 101
+mutant|M2b no job of its own, and the first process does not ask about the job|exit 101
+mutant|M2c no job of its own, and neither process asks about the job|exit 101
+mutant|M3 starting token never given up|exit 101
+mutant|M4 child does not lower itself to untrusted|exit 101
+mutant|M5 the job's limits on the window system are not set|exit 101
+mutant|M5b the limits on the window system are not set, and nothing in preck-process asks about them|exit 101
+mutant|M6 two processes at most, and nothing in preck-process asks about the number|exit 101
+mutant|M7 the child is never put in the job that was made, and neither process asks about the job|exit 101
+every broken version fails the probe, and the restored one passes

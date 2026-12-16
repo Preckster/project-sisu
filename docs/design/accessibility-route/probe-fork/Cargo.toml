@@ -1,0 +1,34 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The second probe behind docs/design/accessibility-route.md: the same toolbar on
+# a fork of Iced whose widgets describe themselves to AccessKit. It is evidence,
+# not part of the browser, and its own workspace, like the first probe.
+
+[package]
+name = "a11y-probe-fork"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
+[dependencies]
+# plushie-iced: a fork of Iced with accessibility and keyboard navigation, published on
+# crates.io under its own name. It is used here under the name `iced`.
+iced = { package = "plushie-iced", version = "=0.8.4", default-features = false, features = [
+    "a11y",
+    "thread-pool",
+    "tiny-skia",
+    "x11",
+] }

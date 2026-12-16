@@ -9,22 +9,36 @@
 //! Two kinds of check run, each in new engine processes:
 //!
 //! * **Pages.** Every `name.html` in the pages directory is loaded over HTTP from a local server,
-//!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot.
+//!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot. A
+//!   page may finish after its load event, so it is read again, for up to 10 seconds, until its
+//!   rules hold.
 //! * **Isolation.** A probe page leaves a cookie, local storage, session storage and a cached
 //!   script behind. A second run must find none of them, and must fetch the script again without
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
 //!   that "found nothing" means something.
+//!
+//! Unless `--single-process` is given, a third kind runs: the page must be in a content process,
+//! and stopping the engine must leave no content process behind. A fourth does the same for an
+//! engine that is killed instead of asked to stop (docs/design/process-split.md, gap G10).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
-use crate::load::{LoadOptions, Run, collect_page, load_page};
+use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page};
 use crate::server::Server;
-use crate::shell::find_servoshell;
+#[cfg(target_os = "linux")]
+use crate::shell::take_refusals;
+use crate::shell::{end_content_processes, find_servoshell, running_content_processes};
+
+/// How long a page is given to finish after its load event, before its rules are held against
+/// it. A page that is right at once costs none of it.
+const PAGE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
@@ -72,11 +86,108 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    if options.load.shell.multiprocess {
+        report(check_multiprocess(&server, &pages[0], &options.load));
+        report(check_killed_engine(&server, &pages[0], &options.load));
+    }
+    #[cfg(windows)]
+    if options.load.shell.sandbox {
+        report(check_windows_pieces(&server, &pages[0], &options.load));
+    }
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox && options.load.shell.multiprocess {
+        report(check_lockdown_is_on(&server, &pages[0], &options.load));
+    }
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
     }
+    // Every shell of the runs above has been dropped and has said what the lockdown refused.
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox {
+        report(check_no_refusals());
+    }
     Ok(results)
+}
+
+/// With the test lockdown on, every content process must have said that it is locked down. The
+/// check for refusals below passes when there were none, and there are none just as much when no
+/// content process was locked down at all, so this check looks for the start line that
+/// `LinuxLockdown::enter` writes (`preck-lockdown: content process <number>: open, socket and
+/// exec are refused ...`) in the log of a run, for each content process that the run has while it
+/// is running, and fails if the page has none or one has no line. The line is written before the
+/// process is told anything, so it is in the log when the page has loaded. It is the Linux
+/// counterpart of `check_windows_pieces`, which reads the level and the policies of the process
+/// from the system.
+#[cfg(target_os = "linux")]
+fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "lockdown: every content process logged that it was locked down".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        Ok((
+            run.content_processes()?,
+            run.content_processes_locked_down(),
+        ))
+    });
+    run.finish();
+    let (content, locked_down) = match found {
+        Ok(found) => found,
+        Err(error) => {
+            result.problems.push(format!(
+                "could not look for the content processes and the lockdown's lines: {error}"
+            ));
+            return result;
+        },
+    };
+    if content.is_empty() {
+        result
+            .problems
+            .push("the page ran in the servoshell process: there is no content process".to_owned());
+    }
+    for pid in content {
+        if !locked_down.contains(&pid) {
+            result.problems.push(format!(
+                "content process {pid} did not log \"preck-lockdown: content process {pid}: \
+                 open, socket and exec are refused ...\": it was not locked down (the processes \
+                 that did: {locked_down:?})"
+            ));
+        }
+    }
+    result
+}
+
+/// With the test lockdown on, no content process may have been refused anything in any run above:
+/// every file, program and socket that a page needs reaches it through the first process
+/// (issues #93 and #94, `docs/design/process-other-files.md`). The few files that describe the
+/// machine are opened for a content process by the lockdown itself and are not refusals. A refusal
+/// that is new fails this check and names what was asked for; the lines are in the log above, and
+/// `docs/design/process-split/probe/refusals.py` sorts them by kind.
+#[cfg(target_os = "linux")]
+fn check_no_refusals() -> CheckResult {
+    let refusals = take_refusals();
+    let mut result = CheckResult {
+        name: "lockdown: no content process was refused a file, a program or a socket".to_owned(),
+        problems: Vec::new(),
+    };
+    if !refusals.is_empty() {
+        result.problems.push(format!(
+            "the lockdown refused {} call(s); the first are:",
+            refusals.len()
+        ));
+        result.problems.extend(refusals.iter().take(5).cloned());
+    }
+    result
 }
 
 fn print_result(result: &CheckResult) {
@@ -128,7 +239,18 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
             return result;
         },
     };
-    let page = match load_page(&server.url(&format!("/{name}.html")), &options.load) {
+    // A page may finish after its load event (fetch.html does): read it until its rules hold.
+    let url = server.url(&format!("/{name}.html"));
+    let loaded = Run::start(&options.load).and_then(|mut run| {
+        let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        });
+        run.finish();
+        page
+    });
+    let page = match loaded {
         Ok(page) => page,
         Err(error) => {
             result
@@ -142,7 +264,29 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
         let _ = fs::write(out_dir.join(format!("{name}.txt")), &page.text);
     }
     result.problems = expectation.check(&page.text, &page.screenshot_png);
+    // Say what was read instead: "still waiting" and "failed" call for different repairs.
+    if result
+        .problems
+        .iter()
+        .any(|problem| problem.starts_with("the page text"))
+    {
+        result
+            .problems
+            .push(format!("the page text was {:?}", shortened(&page.text)));
+    }
     result
+}
+
+/// The text with its whitespace squashed, and cut after 200 characters.
+fn shortened(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let text = words.join(" ");
+    if text.chars().count() <= 200 {
+        return text;
+    }
+    let mut cut: String = text.chars().take(200).collect();
+    cut.push('…');
+    cut
 }
 
 /// A page that cannot be loaded must be reported as an error, not as a page: nothing listens on
@@ -173,6 +317,265 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
         Err(error) => result
             .problems
             .push(format!("expected \"could not be loaded\", got: {error}")),
+    }
+    result
+}
+
+/// In the default mode, a page must really run in a content process: servoshell also starts
+/// when it cannot do that, and the pages would pass all the same. And when the engine is
+/// stopped, its content processes must go with it.
+fn check_multiprocess(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "multi-process: the page runs in a content process, and none is left behind"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| run.content_processes());
+    run.finish();
+    let content = match found {
+        Ok(content) => content,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not look for content processes: {error}"));
+            return result;
+        },
+    };
+    if content.is_empty() {
+        result.problems.push(
+            "servoshell was started with --multiprocess, but it has no content process: the \
+             page ran in the servoshell process itself"
+                .to_owned(),
+        );
+        return result;
+    }
+    // The engine has been asked to stop, and has. Give its content processes a moment.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match running_content_processes(&content) {
+            Ok(left) if left.is_empty() => break,
+            Ok(left) if Instant::now() >= deadline => {
+                result.problems.push(format!(
+                    "content process(es) {left:?} were still running 5 s after the engine stopped"
+                ));
+                break;
+            },
+            Ok(_) => sleep(Duration::from_millis(100)),
+            Err(error) => {
+                result.problems.push(format!(
+                    "could not look for content processes left behind: {error}"
+                ));
+                break;
+            },
+        }
+    }
+    result
+}
+
+/// How long the content processes are given to end after the engine has been killed. Step 9 of
+/// the probe looks after 1 second; a loaded runner is given more.
+const KILL_PATIENCE: Duration = Duration::from_secs(5);
+
+/// A killed engine must take its content processes with it: servoshell is killed (not asked to
+/// exit), and none of the content processes it started may be running afterwards. On Linux that
+/// is the parent-death signal, on Windows a job object that kills its processes when the engine's
+/// handle to it closes (`components/constellation/process_lifetime.rs`).
+fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "multi-process: killing the engine leaves no content process behind".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| run.content_processes());
+    let content = match found {
+        Ok(content) if !content.is_empty() => content,
+        Ok(_) => {
+            run.finish();
+            result.problems.push(
+                "servoshell was started with --multiprocess, but it has no content process: the \
+                 page ran in the servoshell process itself"
+                    .to_owned(),
+            );
+            return result;
+        },
+        Err(error) => {
+            run.finish();
+            result
+                .problems
+                .push(format!("could not look for content processes: {error}"));
+            return result;
+        },
+    };
+    println!("        content processes before the kill: {content:?}");
+    run.kill_engine();
+    let started = Instant::now();
+    loop {
+        match running_content_processes(&content) {
+            Ok(left) if left.is_empty() => {
+                println!(
+                    "        no content process left {:.1} s after servoshell was killed",
+                    started.elapsed().as_secs_f32()
+                );
+                break;
+            },
+            Ok(left) if started.elapsed() >= KILL_PATIENCE => {
+                result.problems.push(format!(
+                    "content process(es) {left:?} were still running {} s after servoshell was killed",
+                    KILL_PATIENCE.as_secs()
+                ));
+                end_content_processes(&left);
+                break;
+            },
+            Ok(_) => sleep(Duration::from_millis(100)),
+            Err(error) => {
+                result.problems.push(format!(
+                    "could not look for content processes left behind: {error}"
+                ));
+                end_content_processes(&content);
+                break;
+            },
+        }
+    }
+    result
+}
+
+/// With `--sandbox` on Windows, the content processes must run under the pieces of the Windows
+/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md), or under
+/// the pieces that the environment names. The engine checks this itself when it starts a content
+/// process; here Windows is asked from outside, by a program that is no part of the engine, for
+/// what it tells anybody about a process: its integrity level, which must be that of the pieces
+/// and below servoshell's, which is what stops it from opening servoshell; and its mitigation
+/// policies, of which every one that a named piece turns on must be on.
+///
+/// The job of a content process cannot be asked about from here: Windows gives a job's limits
+/// to the process itself or to whoever holds the job's handle. The probe of `preck-process` is
+/// where the job is read.
+///
+/// That every page of the test passed in such a process is the other half: handles reach it
+/// through servoshell.
+#[cfg(windows)]
+fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    use crate::shell::{
+        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, policies_that_are_on,
+        windows_level_under, windows_policies_under,
+    };
+
+    let mut result = CheckResult {
+        name: "lockdown: Windows reports the level and the policies of the pieces for each \
+               content process, below servoshell"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    // servoshell inherits the variable from this program, so the pieces are the same for both.
+    let pieces = match std::env::var(WINDOWS_PIECES_VARIABLE) {
+        Ok(named) => named,
+        Err(std::env::VarError::NotPresent) => WINDOWS_PIECES_TURNED_ON.to_owned(),
+        Err(error) => {
+            result
+                .problems
+                .push(format!("{WINDOWS_PIECES_VARIABLE} cannot be read: {error}"));
+            return result;
+        },
+    };
+    let expected_level = windows_level_under(&pieces);
+    let expected_policies = windows_policies_under(&pieces);
+
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    // Windows is asked while the engine runs: a process that has ended has no token.
+    let read = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let engine = run
+            .engine_process()
+            .ok_or_else(|| Error::new("servoshell is not running"))?;
+        let engine_level = integrity_level(engine)?;
+        let mut content = Vec::new();
+        for pid in run.content_processes()? {
+            content.push((pid, integrity_level(pid)?, policies_that_are_on(pid)?));
+        }
+        Ok((engine_level, content))
+    });
+    run.finish();
+    let (engine_level, content) = match read {
+        Ok(read) => read,
+        Err(error) => {
+            result.problems.push(format!(
+                "could not read the integrity levels and the policies: {error}"
+            ));
+            return result;
+        },
+    };
+    println!("        pieces: {pieces}");
+    println!(
+        "        integrity levels: servoshell {engine_level:#x}, content processes [{}]",
+        content
+            .iter()
+            .map(|&(_, level, _)| format!("{level:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for (pid, _, policies) in &content {
+        println!(
+            "        policies that are on for content process {pid}: {}",
+            if policies.is_empty() {
+                "none of those that a piece turns on".to_owned()
+            } else {
+                policies.join("; ")
+            }
+        );
+    }
+    if content.is_empty() {
+        result.problems.push(
+            "servoshell was started with --sandbox, but it has no content process to look at"
+                .to_owned(),
+        );
+    }
+    for (pid, level, policies) in content {
+        if level != expected_level {
+            result.problems.push(format!(
+                "content process {pid} runs at integrity level {level:#x}, not at \
+                 {expected_level:#x}: it is not under the pieces \"{pieces}\""
+            ));
+        }
+        if level >= engine_level {
+            result.problems.push(format!(
+                "content process {pid} (level {level:#x}) is not below servoshell (level \
+                 {engine_level:#x}), so the level does not stop it from opening servoshell"
+            ));
+        }
+        for policy in &expected_policies {
+            if !policies.contains(policy) {
+                result.problems.push(format!(
+                    "Windows does not report the policy \"{policy}\" as on for content process \
+                     {pid}, and a piece of \"{pieces}\" turns it on"
+                ));
+            }
+        }
     }
     result
 }
@@ -300,5 +703,17 @@ mod tests {
     fn an_empty_pages_directory_is_an_error() {
         let dir = tempfile::tempdir().expect("temp dir");
         assert!(list_pages(dir.path()).is_err());
+    }
+
+    #[test]
+    fn long_page_text_is_cut_for_the_report() {
+        assert_eq!(
+            shortened("  Waiting for\n data.json "),
+            "Waiting for data.json"
+        );
+        let long = "ü".repeat(300);
+        let cut = shortened(&long);
+        assert_eq!(cut.chars().count(), 201);
+        assert!(cut.ends_with('…'));
     }
 }

@@ -765,15 +765,16 @@ where
 }
 
 unsafe impl<T> Trace for HeapBufferSource<T> {
-    #[inline]
-    unsafe fn trace(&self, tracer: *mut js::jsapi::JSTracer) {
-        match &self.buffer_source {
+    js::custom_trace!(this, mark, {
+        match &this.buffer_source {
             BufferSource::ArrayBufferView(buffer) | BufferSource::ArrayBuffer(buffer) => {
-                unsafe { buffer.trace(tracer) };
+                mark(&**buffer);
             },
         }
-    }
+    });
 }
+
+js::impl_finalize!([<T>] [] HeapBufferSource<T>);
 
 /// <https://webidl.spec.whatwg.org/#arraybufferview-create>
 #[expect(clippy::result_unit_err)]

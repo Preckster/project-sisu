@@ -1,0 +1,26 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-shaping-check"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
+description = "Checks that HarfRust shapes text, Arabic and Devanagari included, as HarfBuzz did."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_shaping_check"
+path = "src/lib.rs"
+
+[dependencies]
+harfrust = { workspace = true }
+
+[lints]
+workspace = true

@@ -18,14 +18,14 @@ macro_rules! task {
         }
         #[expect(unsafe_code)]
         unsafe impl<F> js::gc::Traceable for $name<F> {
-            #[expect(unsafe_code)]
-            unsafe fn trace(&self, tracer: *mut ::js::jsapi::JSTracer) {
-                unsafe { $(self.$field.trace(tracer);)* }
-                // We cannot trace the actual task closure. This is safe because
-                // all referenced values from within the closure are either borrowed
-                // or moved into fields in the struct (and therefore traced).
-            }
+            // We cannot trace the actual task closure. This is safe because
+            // all referenced values from within the closure are either borrowed
+            // or moved into fields in the struct (and therefore traced).
+            js::custom_trace!(this, mark, {
+                $(mark(&this.$field);)*
+            });
         }
+        js::impl_finalize!([<F>] [] $name<F>);
         impl<F> $crate::task::NonSendTaskOnce for $name<F>
         where
             F: ::std::ops::FnOnce($($field_type,)*),
@@ -66,14 +66,14 @@ macro_rules! task {
         }
         #[expect(unsafe_code)]
         unsafe impl<F> js::gc::Traceable for $name<F> {
-            #[expect(unsafe_code)]
-            unsafe fn trace(&self, tracer: *mut ::js::jsapi::JSTracer) {
-                unsafe { $(self.$field.trace(tracer);)* }
-                // We cannot trace the actual task closure. This is safe because
-                // all referenced values from within the closure are either borrowed
-                // or moved into fields in the struct (and therefore traced).
-            }
+            // We cannot trace the actual task closure. This is safe because
+            // all referenced values from within the closure are either borrowed
+            // or moved into fields in the struct (and therefore traced).
+            js::custom_trace!(this, mark, {
+                $(mark(&this.$field);)*
+            });
         }
+        js::impl_finalize!([<F>] [] $name<F>);
         impl<F> $crate::tasks::NonSendTaskOnce for $name<F>
         where
             F: ::std::ops::FnOnce(&mut js::context::JSContext, $($field_type,)*),
@@ -164,6 +164,8 @@ impl fmt::Debug for dyn TaskBox {
     }
 }
 
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 /// Encapsulated state required to create cancellable tasks from non-script threads.
 #[derive(Clone, Default, JSTraceable, MallocSizeOf)]
 pub struct TaskCanceller {
@@ -171,6 +173,8 @@ pub struct TaskCanceller {
     pub cancelled: Arc<AtomicBool>,
 }
 
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 impl TaskCanceller {
     /// Returns a wrapped `task` that will be cancelled if the `TaskCanceller` says so.
     pub fn wrap_task<T>(&self, task: T) -> impl TaskOnce + use<T>
@@ -188,12 +192,16 @@ impl TaskCanceller {
     }
 }
 
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 /// A task that can be cancelled by toggling a shared flag.
 pub(crate) struct CancellableTask<T: TaskOnce> {
     canceller: TaskCanceller,
     inner: T,
 }
 
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 impl<T: TaskOnce> TaskOnce for CancellableTask<T> {
     fn name(&self) -> &'static str {
         self.inner.name()

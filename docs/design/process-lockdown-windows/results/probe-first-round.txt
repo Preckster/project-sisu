@@ -1,0 +1,99 @@
+The first round of the probe, in which the token of `low` was lowered from outside once the child
+existed, as the test token of issue #91 does it. Only the children under `low` and `low,untrusted`.
+Run https://github.com/Preckster/project-sisu/actions/runs/48820874042, as the runner's administrator.
+
+How to read this: one block for each way of starting the child. In a block, a row is something
+that the child tried or that Windows was asked, and a column is a description of pieces, by the
+number in the list at the head of the block. yes: Windows allowed it. E5: Windows refused it
+with error 5. A dot: the child gave no answer for it. *1, *2: a longer answer, written out
+under the block. Numbers of processes and names of temporary files are replaced by N and X.
+
+== alone
+   [0] low
+   [1] low,untrusted
+start: all yes
+enter:    yes     *1
+about: integrity level: 0x1000      .
+about: restricted token:     no      .
+about: AppContainer:     no      .
+about: in a job:    yes      .
+open the first process to duplicate handles:     E5      .
+open the first process to ask a little about it:     E5      .
+open another program of the user to read its memory:     E5      .
+open another program of the user to end it:    yes      .
+open another program of the user to ask a little about it:    yes      .
+open another child to read its memory:     E5      .
+open another child to duplicate handles:     E5      .
+open another child to end it:    yes      .
+read a file of the user:    yes      .
+write a file in the user's folder:     E5      .
+write a file where low integrity may write:    yes      .
+read a file of Windows that everybody may read:    yes      .
+list the user's folder:    yes      .
+read the user's registry:    yes      .
+write the user's registry:     E5      .
+connect to a port of this computer:    yes      .
+listen on a port:    yes      .
+start a program:    yes      .
+start a thread:    yes      .
+memory that is writable and executable at once:    yes      .
+writable memory made executable:    yes      .
+make a channel as ipc-channel does (a pipe with a name, then open it):    yes      .
+make a pipe with a name:    yes      .
+open the pipe with a name:    yes      .
+make a pipe with a name under LOCAL:    yes      .
+open the pipe with a name under LOCAL:    yes      .
+make a pipe without a name:    yes      .
+make shared memory:    yes      .
+load a library of Windows that was not loaded yet (version.dll):    yes      .
+load the library of the window system (user32.dll):    yes      .
+open the clipboard:    yes      .
+the child ended: all *2
+   *1: failed: this process's token could not be opened; `enter` must run on the first thread: Access is denied. (os error 5)
+   *2: with code 0
+
+== launcher
+   [0] low
+   [1] low,untrusted
+the launcher starts the child:    yes     *1
+from outside: integrity level: 0x1000      .
+from outside: restricted token:     no      .
+from outside: AppContainer:     no      .
+from outside: in a job:    yes      .
+about: integrity level: 0x1000      .
+about: restricted token:     no      .
+about: AppContainer:     no      .
+about: in a job:    yes      .
+open the first process to duplicate handles:     E5      .
+open the first process to ask a little about it:     E5      .
+open another program of the user to read its memory:     E5      .
+open another program of the user to end it:    yes      .
+open another program of the user to ask a little about it:    yes      .
+read a file of the user:    yes      .
+write a file in the user's folder:     E5      .
+write a file where low integrity may write:    yes      .
+read a file of Windows that everybody may read:    yes      .
+list the user's folder:    yes      .
+read the user's registry:    yes      .
+write the user's registry:     E5      .
+connect to a port of this computer:    yes      .
+listen on a port:    yes      .
+start a program:    yes      .
+start a thread:    yes      .
+memory that is writable and executable at once:    yes      .
+writable memory made executable:    yes      .
+make a channel as ipc-channel does (a pipe with a name, then open it):    yes      .
+make a pipe with a name:    yes      .
+open the pipe with a name:    yes      .
+make a pipe with a name under LOCAL:    yes      .
+open the pipe with a name under LOCAL:    yes      .
+make a pipe without a name:    yes      .
+make shared memory:    yes      .
+load a library of Windows that was not loaded yet (version.dll):    yes      .
+load the library of the window system (user32.dll):    yes      .
+open the clipboard:    yes      .
+handles from the first process to the child:     ok      .
+handles from the child to the first process:     ok      .
+the child hears on a channel that it made:     ok      .
+   *1: no: Could not start a content process: process N could not lock itself down (the lockdown failed: this process's token could not be opened; `enter` must run on the first thread: Access is denied. (os error 5))
+

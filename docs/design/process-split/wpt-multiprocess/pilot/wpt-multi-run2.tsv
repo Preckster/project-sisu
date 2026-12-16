@@ -1,0 +1,17 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Web platform tests of the pilot slice (cookies, webmessaging, webstorage, workers), several processes (--binary-arg=--multiprocess), run 2.
+# Commit d74ed062bc3d7afe6e69f364add23e7c79674c2e (dev), debug build of servoshell.
+# Tests chosen by tests/wpt/include.ini (631 test ids); the directories were named on the command line, which also runs 22 more, left out here.
+# Columns: see the docstring of docs/design/boa-swap/measure/wpt_summary.py, and baseline/README.md of the Boa swap.
+# Made with: python3 docs/design/boa-swap/measure/wpt_summary.py --only <ids> <the log of the slice>
+directory	tests	passed	subtests	sub_passed	timeout	crash	seconds
+cookies	67	40	1164	1036	1	0	130
+webmessaging	170	151	316	279	4	2	203
+webstorage	54	47	1293	1273	4	0	58
+workers	340	307	1554	1533	21	0	331
+TOTAL	631	545	4327	4121	30	2	723

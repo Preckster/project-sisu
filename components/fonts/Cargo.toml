@@ -16,13 +16,7 @@ test = true
 doctest = false
 
 [features]
-harfbuzz = ["dep:harfbuzz-sys"]
 harfrust = ["dep:harfrust", "fonts_traits/harfrust"]
-# Compile FreeType from source (freetype-sys/bundled) instead of searching
-# via pkg-config. If this feature is disabled, and pkg-config fails to find a
-# suitable freetype version, the build will fail!
-# Only affects targets where freetype-sys is a dependency (Linux/Android/OHOS)
-bundled_freetype = ["freetype-sys/bundled"]
 tracing = ["dep:tracing"]
 
 [dependencies]
@@ -35,8 +29,6 @@ font-types = { workspace = true }
 fonts_traits = { workspace = true }
 fontsan = { workspace = true }
 hashlink = { workspace = true }
-# FIXME (#34517): macOS only needs this when building servo without `--features media-gstreamer`
-harfbuzz-sys = { workspace = true, optional = true, default-features = false, features = ["bundled"] }
 harfrust = { workspace = true, optional = true }
 icu_locale_core = { workspace = true }
 icu_properties = { workspace = true, features = ["compiled_data"] }
@@ -73,16 +65,10 @@ uuid = { workspace = true, features = ["v4"] }
 webrender_api = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-harfbuzz-sys = { workspace = true, optional = true, features = ["coretext"] }
 objc2 = { workspace = true }
 objc2-core-foundation = { workspace = true }
 objc2-core-graphics = { workspace = true }
 objc2-core-text = { workspace = true }
-
-[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
-freetype-sys = { workspace = true }
-harfbuzz-sys = { workspace = true, optional = true, features = ["freetype"] }
-servo-allocator = { workspace = true }
 
 [target.'cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies]
 fontconfig_sys = { workspace = true }
@@ -90,13 +76,8 @@ fontconfig_sys = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 xml = { workspace = true }
 
-[target.'cfg(any(target_os = "android",target_env = "ohos"))'.dependencies]
-# Always bundle freetype on android and openharmony
-freetype-sys = { workspace = true, features = ["bundled"] }
-
 [target.'cfg(target_os = "windows")'.dependencies]
 dwrote = { workspace = true }
-harfbuzz-sys = { workspace = true, optional = true, features = ["directwrite"] }
 winapi = { workspace = true }
 
 [dev-dependencies]

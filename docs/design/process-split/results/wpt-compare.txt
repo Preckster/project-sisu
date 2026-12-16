@@ -1,0 +1,22 @@
+$ ./mach test-wpt --processes 4 --log-raw single.log webmessaging workers webstorage cookies
+$ ./mach test-wpt --processes 4 --binary-arg=--multiprocess --log-raw multi.log webmessaging workers webstorage cookies
+$ python3 docs/design/process-split/probe/wpt_compare.py 'one process' single.log 'several processes' multi.log
+one process: 653 tests finished, 562 passed completely, 16 timed out, 2 crashed; 4502 subtests, 4233 passed
+several processes: 653 tests finished, 549 passed completely, 16 timed out, 16 crashed; 4454 subtests, 4187 passed
+
+passed completely with one process and not with several processes: 13
+  /workers/Worker-base64.any.serviceworker.html  (several processes: CRASH)
+  /workers/Worker-constructor-proto.any.serviceworker.html  (several processes: CRASH)
+  /workers/Worker-custom-event.any.serviceworker.html  (several processes: CRASH)
+  /workers/Worker-replace-event-handler.any.serviceworker.html  (several processes: CRASH)
+  /workers/Worker-replace-global-constructor.any.serviceworker.html  (several processes: CRASH)
+  /workers/Worker-replace-self.any.serviceworker.html  (several processes: CRASH)
+  /workers/WorkerNavigator-hardware-concurrency.any.serviceworker.html  (several processes: CRASH)
+  /workers/WorkerNavigator.any.serviceworker.html  (several processes: CRASH)
+  /workers/examples/general.any.serviceworker.html  (several processes: CRASH)
+  /workers/importscripts_mime.any.serviceworker.html  (several processes: CRASH)
+  /workers/interfaces/WorkerGlobalScope/location/returns-same-object.any.serviceworker.html  (several processes: CRASH)
+  /workers/interfaces/WorkerGlobalScope/self.any.serviceworker.html  (several processes: CRASH)
+  /workers/interfaces/WorkerUtils/importScripts/catch.sub.any.serviceworker.html  (several processes: CRASH)
+
+passed completely with several processes and not with one process: 0

@@ -199,7 +199,7 @@ class MachCommands(CommandBase):
         assert os.path.exists(binary_dir)
 
         if "windows" in target_triple:
-            if not copy_windows_dlls_to_build_directory(built_binary, self.target):
+            if not copy_windows_dlls_to_build_directory(built_binary, self.target, self.enable_media):
                 return 1
 
         elif "darwin" in target_triple:
@@ -319,7 +319,7 @@ class MachCommands(CommandBase):
             env[cxxflags_target_var] += " -fsanitize=thread"
 
 
-def copy_windows_dlls_to_build_directory(servo_binary: str, target: BuildTarget) -> bool:
+def copy_windows_dlls_to_build_directory(servo_binary: str, target: BuildTarget, enable_media: bool) -> bool:
     servo_exe_dir = os.path.dirname(servo_binary)
     assert os.path.exists(servo_exe_dir)
 
@@ -339,9 +339,14 @@ def copy_windows_dlls_to_build_directory(servo_binary: str, target: BuildTarget)
     find_and_copy_built_dll("libEGL.dll")
     find_and_copy_built_dll("libGLESv2.dll")
 
-    print(" • Copying GStreamer DLLs to binary directory...")
-    if not package_gstreamer_dlls(servo_exe_dir, target):
-        return False
+    # A build made with `--media-stack dummy` does not use GStreamer, so none of its files go
+    # next to the program (issue #269).
+    if enable_media:
+        print(" • Copying GStreamer DLLs to binary directory...")
+        if not package_gstreamer_dlls(servo_exe_dir, target):
+            return False
+    else:
+        print(" • Not copying GStreamer DLLs: this is a build without the media stack (--media-stack dummy).")
 
     print(" • Copying MSVC DLLs to binary directory...")
     if not package_msvc_dlls(servo_exe_dir, target):

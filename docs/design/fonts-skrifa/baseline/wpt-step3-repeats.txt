@@ -1,0 +1,22 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The three tests that differed between the runs of step 3 (README.md, "Step 3"), each run ten
+# times in one ./mach test-wpt (--repeat 10 --processes 4), with the Skrifa binary (the default
+# build) and with the FreeType binary (--features freetype_backend), both of commit
+# 7a9a5cbecedd0aabe82d6616a2f4d649327124dc. Outcome of the test, and how many times.
+#
+# css-font-loading/fontfaceset-worker-fontface-crash.html
+#   Skrifa:   PASS 10
+#   FreeType: PASS 9, CRASH 1
+# css-fonts/font-feature-settings-descriptor-01.html
+#   Skrifa:   PASS 9, FAIL 1
+#   FreeType: PASS 10
+# css-fonts/variations/at-font-face-font-matching.html (harness OK 10 of 10 with both)
+#   subtest "Matching font-stretch: '110%' should prefer '105%' over '100%'":
+#   Skrifa:   PASS 10
+#   FreeType: PASS 10
+#   the 7 subtests about font-style 'oblique ...' fail 10 of 10 with both, as they do in the baseline.

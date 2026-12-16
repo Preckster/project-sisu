@@ -58,13 +58,11 @@ bundled = ["servo/bundled"]
 
 ## Individual features below this line
 baked-in-resources = ["servo/baked-in-resources"]
-bundled_freetype = ["servo/bundled_freetype"]
 crown = ["servo/crown"]
 debugmozjs = ["servo/debugmozjs"]
 devtools = ["servo/devtools"]
 gamepad = ["servo/gamepad"]
 harfrust = ["servo/harfrust"]
-harfbuzz = ["servo/harfbuzz"]
 jitspew = ["servo/jitspew"]
 js_backtrace = ["servo/js_backtrace"]
 js_jit = ["servo/js_jit"]

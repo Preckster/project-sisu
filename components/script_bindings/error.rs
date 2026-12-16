@@ -5,10 +5,14 @@
 use std::ffi::CString;
 
 use js::context::JSContext;
-use js::error::throw_type_error;
+use js::error::{throw_range_error, throw_type_error};
+use js::jsapi::ExceptionStackBehavior;
+use js::jsval::UndefinedValue;
+use js::rooted;
+use js::rust::MutableHandleValue;
 
 use crate::codegen::PrototypeList::proto_id_to_name;
-use crate::js::JS_IsExceptionPending;
+use crate::js::{JS_IsExceptionPending, JS_SetPendingException};
 use crate::num::Finite;
 
 /// DOM exceptions that can be thrown by a native DOM method.
@@ -113,6 +117,44 @@ pub fn throw_constructor_without_new(cx: &mut JSContext, name: &str) {
     error.extend_from_slice(b" constructor: 'new' is required");
     let error = CString::new(error).expect("WebIDL name should not contain nul byte");
     throw_type_error(cx, &error);
+}
+
+/// Leaves the JavaScript exception for `error` pending on `cx`: what `DomHelpers::throw_dom_exception` does,
+/// less the making of the `DOMException`, which is the embedder's interface (`script` makes its
+/// `DOMException`; the test build of the crate makes one of its own).
+///
+/// - `Error::Type` and `Error::Range` are a `TypeError` and a `RangeError` with the message;
+/// - `Error::JSFailed` says that the exception is pending already: it is left as it is (and must be there);
+/// - every other error is a `DOMException`, which `dom_exception` writes to the value it is given, and which
+///   is then made the pending exception.
+///
+/// The generated glue of both engines gives `Fallible<T>` to `DomHelpers::throw_dom_exception`; this is the
+/// part of it that is the same for every embedder and does not name the engine (milestone 3 of the Boa plan,
+/// issue 12). On Boa the native function throws what is pending when it returns (`js::dom::interface::native_call`).
+pub fn throw_error(
+    cx: &mut JSContext,
+    error: Error,
+    dom_exception: impl FnOnce(&mut JSContext, Error, MutableHandleValue),
+) {
+    match error {
+        Error::Type(message) => {
+            assert!(!JS_IsExceptionPending(cx));
+            throw_type_error(cx, &message);
+        },
+        Error::Range(message) => {
+            assert!(!JS_IsExceptionPending(cx));
+            throw_range_error(cx, &message);
+        },
+        Error::JSFailed => {
+            assert!(JS_IsExceptionPending(cx));
+        },
+        error => {
+            assert!(!JS_IsExceptionPending(cx));
+            rooted!(&in(cx) let mut thrown = UndefinedValue());
+            dom_exception(cx, error, thrown.handle_mut());
+            JS_SetPendingException(cx, thrown.handle(), ExceptionStackBehavior::Capture);
+        },
+    }
 }
 
 #[macro_export]

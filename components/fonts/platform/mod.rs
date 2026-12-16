@@ -22,14 +22,23 @@ use unicode_script::Script;
 ))]
 use crate::FallbackFontSelectionOptions;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-pub use crate::platform::freetype::{font, font_list};
+pub use crate::platform::freetype::font_list;
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::{font, font_list};
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+pub use crate::platform::skrifa::font;
 #[cfg(target_os = "windows")]
 pub use crate::platform::windows::{font, font_list};
 
+/// The lists of fonts for Linux, Android, FreeBSD and OpenHarmony. The directory is still called
+/// `freetype`, though nothing in it uses FreeType any more (see its `mod.rs`).
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub mod freetype;
+
+/// The font backend of Linux, Android, FreeBSD and OpenHarmony: fonts are read with Skrifa
+/// (step 6 of `docs/design/fonts-skrifa.md` removed the FreeType backend).
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+pub mod skrifa;
 
 #[cfg(target_os = "macos")]
 mod macos {

@@ -1,0 +1,55 @@
+OS: Microsoft Windows NT 10.0.26200.0; mode: frame
+window: left 104 top 104 right 1004 bottom 704; dpi 96; process 4800
+picture: frame-start.png (1024 x 768)
+--- UI Automation: what a screen reader is given (uia-dump dump) ---
+uia: uia-dump: window "Title bar probe (frame)" of process 4800
+uia: uia-dump: the tree
+uia:   Window "Title bar probe (frame)" said-as="window" focusable at=(104,104) size=900x600 framework="Win32"
+RESULT frame: INFO hit-test blank - WM_NCHITTEST at (520, 40) is HTCAPTION (2)
+RESULT frame: INFO hit-test min - WM_NCHITTEST at (805, 40) is HTMINBUTTON (8)
+RESULT frame: INFO hit-test max - WM_NCHITTEST at (851, 40) is HTMAXBUTTON (9)
+RESULT frame: INFO hit-test close - WM_NCHITTEST at (897, 40) is HTCLOSE (20)
+RESULT frame: INFO hit-test tab - WM_NCHITTEST at (128, 44) is HTCLIENT (1)
+RESULT frame: INFO hit-test page - WM_NCHITTEST at (470, 540) is HTCLIENT (1)
+RESULT frame: INFO hit-test left edge - WM_NCHITTEST is HTLEFT (10)
+RESULT frame: INFO hit-test right edge - WM_NCHITTEST is HTRIGHT (11)
+RESULT frame: INFO hit-test bottom edge - WM_NCHITTEST is HTBOTTOM (15)
+RESULT frame: INFO hit-test bottom right corner - WM_NCHITTEST is HTBOTTOMRIGHT (17)
+RESULT frame: INFO hit-test top edge, left of the bar - WM_NCHITTEST is HTTOP (12)
+RESULT frame: PASS snap layouts: the maximise button answers HTMAXBUTTON - Windows 11 shows its snap layouts menu when the mouse rests on a button that answers this
+RESULT frame: FAIL a press on the tab reaches the page - the probe counted none
+picture: frame-over-maximise.png (1024 x 768)
+RESULT frame: INFO the mouse rests on the maximise button for 1.5 s - a menu window is open: False (snap layouts is a flyout of Windows 11 only, and this is Microsoft Windows NT 10.0.26200.0)
+RESULT frame: FAIL dragging the empty part of the bar moves the window - moved by (0, 0) for a drag of (150, 100)
+picture: frame-after-drag.png (1024 x 768)
+RESULT frame: FAIL a double click on the empty part of the bar maximises - the window is not maximised
+picture: frame-maximised.png (1024 x 768)
+maximised window: left 20 top 20 right 920 bottom 620; screen 1024 x 768
+RESULT frame: PASS a second double click restores it - the window is not maximised
+RESULT frame: FAIL pressing the maximise button maximises - the window is not maximised
+RESULT frame: PASS pressing it again restores - the window is not maximised
+picture: frame-right-click.png (1024 x 768)
+RESULT frame: FAIL a right click on the empty part of the bar shows the system menu - no menu window is open
+picture: frame-alt-space.png (1024 x 768)
+RESULT frame: FAIL Alt+Space shows the system menu - no menu window is open
+RESULT frame: FAIL dragging the bottom right corner resizes the window - the window grew by 0 for a drag of 60
+picture: frame-after-resize.png (1024 x 768)
+before the press on minimise: window (20, 20, 920, 620), maximised: False, the press is at (805, 40), which answers HTMINBUTTON
+picture: frame-after-minimise.png (1024 x 768)
+after the press on the minimise button, minimised after 0.4 s, 0.8 s ...: False, False, False, False, False, False
+RESULT frame: FAIL pressing the minimise button minimises - the window is not minimised (the press was at (805, 40), which answers HTMINBUTTON)
+SystemParametersInfo(SPI_SETHIGHCONTRAST, on): True
+picture: frame-high-contrast.png (1024 x 768)
+RESULT frame: PASS the program is told that a high-contrast theme is on - the probe read it from Windows and drew the bar and the page in the theme colours (see the picture)
+picture: frame-high-contrast-off.png (1024 x 768)
+RESULT frame: FAIL pressing the close button closes the window - the program is still running
+--- what the probe printed ---
+probe: title-bar-probe: started, process 4800, mode frame; Iced 0.14.0 as published
+probe: title-bar-probe: attached a subclass to the window; DwmExtendFrameIntoClientArea: Ok(())
+probe: title-bar-probe: colours read (reading 1): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+probe: title-bar-probe: colours read (reading 6): high contrast on, window [32, 32, 32], window text [255, 255, 255], button face [32, 32, 32], highlight [142, 227, 240]
+probe: title-bar-probe: colours read (reading 11): high contrast on, window [32, 32, 32], window text [255, 255, 255], button face [32, 32, 32], highlight [142, 227, 240]
+probe: title-bar-probe: colours read (reading 16): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+probe: title-bar-probe: colours read (reading 17): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+probe: title-bar-probe: colours read (reading 19): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+probe: title-bar-probe: colours read (reading 21): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]

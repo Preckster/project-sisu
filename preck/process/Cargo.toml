@@ -1,0 +1,78 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-process"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
+description = "The one crate through which the engine starts its child processes, and where a lockdown is applied to them."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_process"
+path = "src/lib.rs"
+
+[features]
+# Set by an engine that makes machine code at run time (SpiderMonkey with its JIT), so that the
+# Linux lockdown does not ban new machine code (PR_SET_MDWE) in a child that could not run under
+# the ban. Servo's `js_jit` turns it on. Without it the ban is on.
+engine-makes-machine-code = []
+
+# The child that the tests start. It stands in for servoshell: a program that the embedder names
+# (gap G14 of docs/design/process-split.md) and that calls `preck_process::enter_with` at once.
+[[bin]]
+name = "preck-process-test-child"
+path = "test-support/child.rs"
+test = false
+
+# The child of the Linux lockdown's tests (issue #92): it enters the lockdown, then tries to open a
+# file, make sockets, start a program and map executable memory, and reports what came back.
+[[bin]]
+name = "preck-process-lockdown-child"
+path = "test-support/lockdown_child.rs"
+test = false
+
+# The child of the Windows test token's tests (issue #91): it says at which integrity level it
+# runs and whether it can open the process that started it, and passes handles both ways. On
+# other systems it is an empty program.
+[[bin]]
+name = "preck-process-token-child"
+path = "test-support/token_child.rs"
+test = false
+
+# The child of the probe of the Windows lockdown (issue #96): it enters the pieces that it was
+# started under, tries what a lockdown is to refuse, and reports what Windows answered. On other
+# systems it is an empty program.
+[[bin]]
+name = "preck-process-windows-lockdown-child"
+path = "test-support/windows_lockdown_child.rs"
+test = false
+
+[dependencies]
+ipc-channel = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+# The system call filter of the Linux test lockdown (issue #92). Pure Rust: it compiles the filter
+# itself and needs no C library. Its only dependency is `libc`.
+seccompiler = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# `Win32_System_LibraryLoader`, `Win32_System_Memory`, `Win32_System_Pipes` and
+# `Win32_System_Registry` are for the probe's child only (test-support/windows_lockdown_child.rs).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

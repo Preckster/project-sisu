@@ -1,0 +1,671 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Tests of the Boa back end of the binding generator (`boa.py`, issue 4 of docs/design/boa-swap/milestone-3.md).
+
+The golden files of its output on the small set are checked by `test_generator.py`, like those of
+SpiderMonkey's. These tests check what the goldens cannot say: that a stub replaces what it should and
+nothing else, that the stubs and notes are what `stub_count.py` counts, and that all the files of the real set
+generate, with the engine-independent half equal to SpiderMonkey's.
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from engine_independent import shared_half
+from harness import CODEGEN, SCRIPT_BINDINGS, generate_real_set, generate_small_set
+
+for path in (
+    CODEGEN,
+    os.path.join(SCRIPT_BINDINGS, "third_party", "WebIDL", "parser"),
+    os.path.join(SCRIPT_BINDINGS, "third_party", "ply"),
+):
+    sys.path.insert(0, path)
+
+from boa import load_missing_names, stub_conversions  # noqa: E402
+
+STUB_COUNT = os.path.join(SCRIPT_BINDINGS, "..", "..", "docs", "design", "boa-swap", "measure", "stub_count.py")
+# The directories of the crate's own Rust code that `stub_count.py` reads: the crate's files, `boa/`, and the test
+# build of issue 7 (`tests/generator_tests/`, with `main.rs` and the files that it includes).
+CRATE_DIRECTORIES = (
+    SCRIPT_BINDINGS,
+    os.path.join(SCRIPT_BINDINGS, "boa"),
+    os.path.join(SCRIPT_BINDINGS, "tests", "generator_tests"),
+)
+
+TEXT = """
+impl ToJSValConvertible for Colour {
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        pairs[*self as usize].0.to_jsval(cx, rval);
+    }
+}
+
+impl FromJSValConvertible for Colour {
+    type Config = ();
+
+    fn from_jsval(cx: &mut JSContext, value: HandleValue, _option: ())
+                         -> Result<ConversionResult<Colour>, ()> {
+        let text = "} find_enum_value {";
+        match find_enum_value(cx, value, pairs) {
+            Err(_) => Err(()),
+            Ok(_) => Ok(ConversionResult::Failure(c"'{}' is not a valid value".into())),
+        }
+    }
+}
+"""
+
+
+def run_stub_count(files: dict[str, str], library: str | None = None) -> str:
+    with tempfile.TemporaryDirectory() as directory:
+        for path, text in files.items():
+            target = os.path.join(directory, *path.split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8", newline="") as file:
+                file.write(text)
+        where = ["--library", library] if library else ["--no-library"]
+        result = subprocess.run(
+            [sys.executable, STUB_COUNT, directory, *where], capture_output=True, text=True, check=True
+        )
+        return result.stdout
+
+
+class StubTests(unittest.TestCase):
+    def test_a_conversion_that_names_what_is_not_on_boa_is_stubbed_and_the_rest_is_not(self) -> None:
+        stubbed = stub_conversions(TEXT, "enum", "Colour", frozenset({"find_enum_value"}))
+        self.assertIn('js::boa_stub!("enum Colour: from_jsval", "issue 12")', stubbed)
+        # The signature stays, so does the other conversion, and nothing of the body remains.
+        self.assertIn("-> Result<ConversionResult<Colour>, ()> {", stubbed)
+        self.assertIn("pairs[*self as usize].0.to_jsval(cx, rval);", stubbed)
+        self.assertEqual(1, stubbed.count("boa_stub"))
+        self.assertNotIn("Failure", stubbed)
+        # What follows the stubbed body is the end of the impl, not a piece of the body.
+        self.assertTrue(stubbed.rstrip().endswith("}\n}"))
+
+    def test_a_name_in_a_string_or_a_comment_is_not_a_use_of_it(self) -> None:
+        text = 'fn to_jsval() { let name = "find_enum_value"; /* find_enum_value */ // find_enum_value\n }'
+        self.assertEqual(text, stub_conversions(text, "enum", "Colour", frozenset({"find_enum_value"})))
+
+    def test_nothing_is_stubbed_when_nothing_is_missing(self) -> None:
+        self.assertEqual(TEXT, stub_conversions(TEXT, "enum", "Colour", frozenset()))
+
+    def test_every_kind_has_the_issue_that_writes_its_conversions(self) -> None:
+        for kind, issue in (
+            ("enum", "issue 12"),
+            ("dictionary", "issue 14"),
+            ("union", "issue 15"),
+            ("callback function", "issue 17"),
+            ("callback interface", "issue 17"),
+        ):
+            text = "fn to_jsval(&self) { find_enum_value(); }"
+            self.assertIn(f'"{issue}")', stub_conversions(text, kind, "X", frozenset({"find_enum_value"})))
+
+    def test_a_dictionary_with_a_member_that_a_later_issue_converts_waits_for_that_issue(self) -> None:
+        text = (
+            "pub fn new(cx: &mut JSContext) { done(); }\npub fn to_jsobject(&self) { done(); }\nfn other() { done(); }"
+        )
+        forced = {"new": "issue 15", "to_jsobject": "issue 15"}
+        stubbed = stub_conversions(text, "dictionary", "Options", frozenset(), forced)
+        self.assertIn('"dictionary Options: new", "issue 15")', stubbed)
+        self.assertIn('"dictionary Options: to_jsobject", "issue 15")', stubbed)
+        self.assertEqual(1, stubbed.count("done()"))
+
+    def test_a_function_with_generics_is_found(self) -> None:
+        text = (
+            "pub fn Call_<T: ThisReflector + OwnerWindow<D>>(&self, cx: &mut JSContext, thisObj: &T)"
+            " -> Fallible<()> {\n        call_setup(cx, self, None, |cx| { Ok(()) })\n    }\n\n"
+            "pub fn Call__<>(&self, cx: &mut JSContext) -> Fallible<()> {\n        call_setup(cx, self, None)\n    }\n"
+            "pub fn Other(&self) {\n        nothing()\n    }\n"
+        )
+        stubbed = stub_conversions(text, "callback function", "Task", frozenset({"call_setup"}))
+        self.assertEqual(2, stubbed.count("boa_stub"))
+        self.assertIn('"callback function Task: Call_"', stubbed)
+        self.assertIn('"callback function Task: Call__"', stubbed)
+        self.assertIn("nothing()", stubbed)
+
+    def test_the_list_of_missing_names_is_names(self) -> None:
+        missing = load_missing_names()
+        self.assertGreater(len(missing), 100)
+        for name in (
+            "exception_to_promise",
+            "RawHandleValue",
+            "typedarray",
+            "HeapUint8Array",
+        ):
+            self.assertIn(name, missing)
+        # `find_enum_value` is on Boa since issue 12, the properties of dictionaries since issue 14.
+        on_boa = ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString", "find_enum_value")
+        for name in on_boa + ("get_dictionary_property", "set_dictionary_property", "JS_NewObject"):
+            self.assertNotIn(name, missing, "a name that is on Boa")
+        for name in missing:
+            self.assertTrue(name.isidentifier(), name)
+
+
+class SmallSetTests(unittest.TestCase):
+    def test_boa_writes_the_files_that_spidermonkey_writes(self) -> None:
+        self.assertEqual(sorted(generate_small_set("spidermonkey")), sorted(generate_small_set("boa")))
+
+    def test_the_count_of_stubs_and_notes_is_what_the_files_hold(self) -> None:
+        boa = generate_small_set("boa")
+        stubs = sum(text.count("js::boa_stub!(") for text in boa.values())
+        notes = sum(text.count("// boa: not yet written: ") for text in boa.values())
+        self.assertGreater(stubs, 10)
+        self.assertGreater(notes, 20)
+        printed = run_stub_count(boa)
+        self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
+        self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)
+        self.assertIn(f"total: {stubs + notes}\n", printed)
+
+    def test_spidermonkey_has_neither(self) -> None:
+        printed = run_stub_count(generate_small_set("spidermonkey"))
+        self.assertIn("stubs (js::boa_stub!): 0\n", printed)
+        self.assertIn("glue not yet written (// boa: not yet written): 0\n", printed)
+
+    def test_every_stub_names_an_issue_or_a_later_milestone(self) -> None:
+        for path, text in generate_small_set("boa").items():
+            for line in text.splitlines():
+                if "js::boa_stub!(" in line:
+                    with self.subTest(file=path, line=line.strip()):
+                        self.assertRegex(line, r'"(issue \d+|6a|6e)"\)$')
+
+    def test_a_file_that_needs_glue_says_which(self) -> None:
+        event = generate_small_set("boa")["Bindings/EventBinding.rs"]
+        for note in (
+            "// boa: not yet written: entry points and member tables of the members that need unforgeable members (issue 16)",
+            "// boa: not yet written: unforgeable members (issue 16)",
+        ):
+            self.assertIn(note, event)
+        # Its constructor takes a dictionary, which issue 14 writes, so the constructor is written (issue 11).
+        self.assertNotIn("not yet written: constructors", event)
+        self.assertIn("fn _constructor<D: DomTypes>(", event)
+        # What both engines write is there: the trait, and the dictionary of the constructor.
+        self.assertIn("pub trait EventMethods<D: DomTypes> {", event)
+        self.assertIn("pub struct EventInit {", event)
+        # What step a writes (issue 9): the entry point of the one attribute that it can, the table of it, and `Wrap`.
+        self.assertIn("fn get_type<D: DomTypes>(", event)
+        self.assertIn("generic_getter::<D::Event>(this, args, context, |cx, this, rval| {", event)
+        self.assertIn("getter: get_type::<D>,", event)
+        self.assertIn("pub unsafe fn Wrap<D: DomTypes>(", event)
+        self.assertNotIn("// boa: not yet written: Wrap", event)
+        self.assertNotIn("JSClass", event)
+
+
+class EntryPointTests(unittest.TestCase):
+    """What the Boa back end writes since issue 12: `[Throws]` members, optional, default and variadic arguments,
+    overloads, enums, and `[Clamp]` and `[EnforceRange]`."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+
+    def test_an_overloaded_operation_is_one_entry_point_that_chooses_its_signature(self) -> None:
+        text = self.small["Bindings/TestOverloadsBinding.rs"]
+        self.assertEqual(1, text.count("fn send<D: DomTypes>("))
+        self.assertIn("generic_method::<D::TestOverloads>(this, args, context, 2, |cx, this, args, rval| {", text)
+        self.assertIn("let argcount = cmp::min(argc, 2);", text)
+        for call in ("this.Send();", "this.Send_(&arg0);", "this.Send__(arg0, arg1);"):
+            self.assertIn(call, text)
+        # The distinguishing argument is read from the arguments of the call, as every other argument.
+        self.assertIn("if args.get(0).get().is_object() {", text)
+        self.assertNotIn("from_raw", text)
+        self.assertIn('throw_type_error(cx, c"Not enough arguments to \\"TestOverloads.send\\".");', text)
+        self.assertIn('name: "send",\n            length: 0,', text)
+
+    def test_a_throws_member_gives_its_error_to_the_embedder(self) -> None:
+        text = self.small["Bindings/TestArgumentsBinding.rs"]
+        # The operation, the getter and the setter of `[Throws]`.
+        self.assertEqual(3, text.count("<D as DomHelpers<D>>::throw_dom_exception(cx, global, e);"))
+        self.assertIn("let result: Result<(), Error> = this.Fail(cx, arg0);", text)
+        self.assertIn("let result: Result<i32, Error> = this.GetLimit();", text)
+        self.assertIn("let result: Result<(), Error> = this.SetLimit(arg0);", text)
+
+    def test_optional_default_and_variadic_arguments(self) -> None:
+        text = self.small["Bindings/TestArgumentsBinding.rs"]
+        # A variadic operation reads all the arguments of the call; the others as many as they have.
+        self.assertIn(
+            "generic_method::<D::TestArguments>(this, args, context, args.len(), |cx, this, args, rval| {", text
+        )
+        self.assertIn("for variadicArg in 1..argc {", text)
+        self.assertIn("generic_method::<D::TestArguments>(this, args, context, 3, |cx, this, args, rval| {", text)
+        self.assertIn("let arg0: Option<DOMString> = if args.get(0).is_undefined() {\n            None", text)
+        self.assertIn("let arg1: i32 = if args.get(1).is_undefined() {\n            2", text)
+        self.assertIn("ConversionBehavior::Clamp", text)
+        self.assertIn("ConversionBehavior::EnforceRange", text)
+        for name, length in (("fail", 1), ("sum", 1), ("greet", 0), ("scale", 1)):
+            self.assertIn(f'name: "{name}",\n            length: {length},', text)
+
+    def test_an_enum_converts_and_is_not_a_stub(self) -> None:
+        text = self.small["Bindings/TestEnumsBinding.rs"]
+        self.assertNotIn("boa_stub", text)
+        self.assertIn("match find_enum_value(cx, value, pairs) {", text)
+        self.assertIn("fn resolve<D: DomTypes>(", text)
+        self.assertIn("            TestDirection::Auto\n", text)
+        self.assertIn("getter: get_direction::<D>,\n                setter: Some(set_direction::<D>),", text)
+
+    def test_no_stub_or_note_of_the_real_set_waits_for_issue_12(self) -> None:
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 12")', text)
+                self.assertNotIn("(issue 12)", text)
+
+    def test_a_member_that_returns_a_promise_rejects_in_place_of_throwing(self) -> None:
+        text = self.small["Bindings/TestPromisesBinding.rs"]
+        self.assertNotIn("boa_stub", text)
+        self.assertNotIn("not yet written: entry points", text)
+        # Every operation and the getter that return a promise go through the accessors that turn an exception,
+        # and a wrong `this`, into a rejected promise; none through the ones that throw.
+        for used in (0, 1):
+            self.assertIn(
+                f"generic_promise_method::<D::TestPromises>(this, args, context, {used}, |cx, this, args, rval| {{",
+                text,
+            )
+        self.assertEqual(text.count("generic_promise_method::"), 3)
+        self.assertIn("generic_promise_getter::<D::TestPromises>(this, args, context, |cx, this, rval| {", text)
+        self.assertNotIn("generic_method::", text)
+        self.assertNotIn("generic_getter::", text)
+        # A `Promise<T>` argument is the embedder's promise, converted by its `StackRoot` (`Promise.resolve`).
+        self.assertIn(
+            "let arg0: <D::Promise as PromiseHelpers<D>>::StackRoot = "
+            "match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {",
+            text,
+        )
+        # An error of a `[Throws]` member is given to the embedder, which leaves it pending to be the reason.
+        self.assertIn("<D as DomHelpers<D>>::throw_dom_exception(cx, global, e);\n                return false;", text)
+        # A member that does not return a promise still throws.
+        other = self.small["Bindings/TestArgumentsBinding.rs"]
+        self.assertNotIn("generic_promise_", other)
+
+    def test_no_stub_or_note_of_the_real_set_waits_for_issue_18(self) -> None:
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 18")', text)
+                self.assertNotIn("(issue 18)", text)
+
+    def test_the_class_of_a_call_is_put_back_after_an_overload_is_written(self) -> None:
+        import codegen
+        from boa import BoaMethodCall, BoaPerSignatureCall
+
+        original = codegen.CGPerSignatureCall
+        seen = []
+
+        def failing(*_: object) -> None:
+            seen.append(codegen.CGPerSignatureCall)
+            raise RuntimeError("the generator failed")
+
+        with mock.patch.object(codegen.CGMethodCall, "__init__", failing), self.assertRaises(RuntimeError):
+            BoaMethodCall("Send", None, None)  # ty: ignore[invalid-argument-type]
+        # The Boa class while the call is made, and SpiderMonkey's again after it, even when it fails.
+        self.assertEqual([BoaPerSignatureCall], seen)
+        self.assertIs(original, codegen.CGPerSignatureCall)
+
+
+def unbalanced(text: str) -> str | None:
+    """Where the brackets of Rust text do not pair, or None. Strings, raw strings, characters and comments are
+    skipped (a lifetime is not a character). It is what a missing newline before a closing brace, after a comment
+    that has no end but the line, looks like to the compiler: `} // mod X} // mod Y`."""
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[tuple[str, int]] = []
+    line = 1
+    i, size = 0, len(text)
+    while i < size:
+        char = text[i]
+        if char == "\n":
+            line += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = size if end < 0 else end
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            line += text.count("\n", i, end if end >= 0 else size)
+            i = size if end < 0 else end + 2
+            continue
+        elif match := re.match(r'r(#*)"', text[i:]):
+            if i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"):
+                closing = '"' + match.group(1)
+                end = text.find(closing, i + len(match.group(0)))
+                line += text.count("\n", i, end if end >= 0 else size)
+                i = size if end < 0 else end + len(closing)
+                continue
+        if char == '"':
+            j = i + 1
+            while j < size and text[j] != '"':
+                if text[j] == "\\":
+                    j += 1
+                if text[j] == "\n":
+                    line += 1
+                j += 1
+            i = j + 1
+            continue
+        if char == "'":
+            quoted = re.match(r"'(\\.[^']*|[^\\'])'", text[i:])
+            i += len(quoted.group(0)) if quoted else 1
+            continue
+        if char in "([{":
+            stack.append((char, line))
+        elif char in ")]}":
+            if not stack or stack[-1][0] != pairs[char]:
+                return f"{char} at line {line} has no opening bracket"
+            stack.pop()
+        i += 1
+    return f"{stack[-1][0]} of line {stack[-1][1]} is not closed" if stack else None
+
+
+class RealSetTests(unittest.TestCase):
+    """All the files of `webidls/` generate with the Boa back end, and the half that does not depend on the
+    engine is the same as SpiderMonkey's."""
+
+    def test_all_the_files_generate_and_the_shared_halves_are_equal(self) -> None:
+        spidermonkey = generate_real_set("spidermonkey")
+        boa = generate_real_set("boa")
+        self.assertEqual(sorted(spidermonkey), sorted(boa))
+        bindings = [path for path in boa if path.startswith("Bindings/") and path.endswith("Binding.rs")]
+        self.assertGreaterEqual(len(bindings), 570)
+        for directory in ("ConcreteBindings/", "WebCryptoConcreteBindings/", "WebGPUConcreteBindings/"):
+            self.assertTrue(any(path.startswith(directory) for path in boa), directory)
+        for name in ("PrototypeList", "InheritTypes", "Globals", "DomTypes", "InterfaceTypes", "GenericUnionTypes"):
+            self.assertIn(f"{name}.rs", boa)
+
+        first, other = shared_half(spidermonkey), shared_half(boa)
+        self.assertGreater(len(first), 1000)
+        self.assertEqual(sorted(first), sorted(other), "the back ends do not write the same items")
+        different = [key for key in first if first[key] != other[key]]
+        self.assertEqual([], different[:10], f"{len(different)} items differ")
+
+    def test_the_whole_crate_files_that_are_not_the_engines_are_the_same(self) -> None:
+        spidermonkey = generate_real_set("spidermonkey")
+        boa = generate_real_set("boa")
+        for path in (
+            "InheritTypes.rs",
+            "Globals.rs",
+            "DomTypeHolder.rs",
+            "InterfaceTypes.rs",
+            "UnionTypes.rs",
+            "ContentEventHandlerNames.rs",
+            "doc/apis.html",
+        ):
+            with self.subTest(file=path):
+                self.assertEqual(spidermonkey[path], boa[path])
+        # `DomTypes.rs` has, for each type of an interface that has an identity, the three traits of `js::dom` that
+        # the generated entry points need of it (issue 9), and is SpiderMonkey's text otherwise.
+        added = " + js::dom::DomObject + js::dom::HasPrototype + js::dom::PrototypeInitializer"
+        self.assertGreater(boa["DomTypes.rs"].count(added), 500)
+        self.assertEqual(spidermonkey["DomTypes.rs"], boa["DomTypes.rs"].replace(added, ""))
+        # `PrototypeList.rs` is SpiderMonkey's, with the table of ancestors after it (issue 8).
+        self.assertTrue(boa["PrototypeList.rs"].startswith(spidermonkey["PrototypeList.rs"]))
+
+    def test_every_file_of_the_boa_output_has_paired_brackets(self) -> None:
+        # The first compile of the output (issue 5) found `} // mod NodeFilterConstants} // mod NodeFilter_Binding`:
+        # the one callback interface that has constants. A parse error stops the compiler before any other
+        # error is reported, so this is checked here, where it takes a second.
+        for path, text in generate_real_set("boa").items():
+            if path.endswith(".rs"):
+                with self.subTest(file=path):
+                    self.assertIsNone(unbalanced(text))
+
+    def test_the_count_of_stubs_falls_to_what_is_not_written(self) -> None:
+        printed = run_stub_count(generate_real_set("boa"))
+        self.assertRegex(printed, r"stubs \(js::boa_stub!\): [1-9]\d*\n")
+        self.assertRegex(printed, r"glue not yet written \(// boa: not yet written\): [1-9]\d*\n")
+
+
+def interface_ranges(files: dict[str, str], directory: str) -> dict[str, tuple[int, int]]:
+    """`(PROTO_FIRST, PROTO_LAST)` of each `impl IDLInterface for X` in the files under `directory`."""
+    pattern = re.compile(
+        r"^impl IDLInterface for (\w+) \{.*?const PROTO_FIRST: u16 = (\d+);\s*const PROTO_LAST: u16 = (\d+);",
+        re.MULTILINE | re.DOTALL,
+    )
+    ranges = {}
+    for path, text in files.items():
+        if path.startswith(directory):
+            for name, first, last in pattern.findall(text):
+                ranges[name] = (int(first), int(last))
+    return ranges
+
+
+class IdentityTests(unittest.TestCase):
+    """What the Boa back end writes for the identity of an interface (issue 8), on all the 589 files: the prototype
+    ids and their table of ancestors, `IDLInterface`, the traits of `js::dom` and `Inherits`."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.spidermonkey = generate_real_set("spidermonkey")
+        cls.boa = generate_real_set("boa")
+        cls.inherit_types = cls.boa["ConcreteInheritTypes.rs"]
+
+    def test_the_identity_moves_from_the_bindings_to_the_inherit_types_and_is_the_same_set(self) -> None:
+        moved = interface_ranges(self.spidermonkey, "ConcreteBindings/")
+        self.assertGreater(len(moved), 500)
+        self.assertEqual(moved, interface_ranges(self.boa, "ConcreteInheritTypes.rs"))
+        self.assertEqual({}, interface_ranges(self.boa, "ConcreteBindings/"))
+        spidermonkey_asserts = sum(
+            text.count("fn __assert_parent_type")
+            for path, text in self.spidermonkey.items()
+            if path.startswith("ConcreteBindings/")
+        )
+        self.assertGreater(spidermonkey_asserts, 400)
+        self.assertEqual(spidermonkey_asserts, self.inherit_types.count("fn __assert_parent_type"))
+        # The sub-crates' files keep what they have: what they import is theirs.
+        for directory in ("WebCryptoConcreteBindings/", "WebGPUConcreteBindings/"):
+            for path in self.boa:
+                if path.startswith(directory) and path.endswith("Binding.rs"):
+                    self.assertEqual(self.spidermonkey[path], self.boa[path], path)
+
+    def test_every_interface_has_the_traits_of_js_dom_and_a_derives_over_its_range(self) -> None:
+        ranges = interface_ranges(self.boa, "ConcreteInheritTypes.rs")
+        text = self.inherit_types
+        found = re.findall(
+            r"unsafe impl js::dom::DomObject for (\w+) \{.*?\((\d+)\.\.=(\d+)\)\.contains\(&proto_id\)", text, re.DOTALL
+        )
+        self.assertEqual(ranges, {name: (int(first), int(last)) for name, first, last in found})
+        names = set(ranges)
+        self.assertEqual(names, set(re.findall(r"impl js::dom::HasPrototype for (\w+) \{", text)))
+        self.assertEqual(names, set(re.findall(r"impl js::dom::PrototypeInitializer for (\w+) \{", text)))
+        # And a check that what `#[dom_struct]` wrote says the same id.
+        self.assertEqual(len(names), text.count("::PROTOTYPE_ID as u16 == PrototypeList::ID::"))
+        self.assertNotIn("Class.get()", text)
+
+    def test_inherits_is_written_for_every_pair_that_derived_from_is(self) -> None:
+        text = self.inherit_types
+        derived = {
+            (base, name)
+            for base, name in re.findall(r"^impl DerivedFrom<(\w+)> for (\w+) \{\}", text, re.MULTILINE)
+            if base != name
+        }
+        inherits = set(re.findall(r"unsafe impl js::dom::Inherits<(\w+)> for (\w+) \{", text))
+        self.assertGreater(len(derived), 700)
+        self.assertEqual(derived, inherits)
+        self.assertEqual(len(inherits), text.count("unsafe impl js::dom::Inherits<"), "a pair is written twice")
+        # An interface that derives from nothing and has nothing derived from it has no `Inherits` and no `Castable`.
+        self.assertNotIn("Inherits<Reflector", text)
+
+    def test_the_table_of_ancestors_and_the_ranges_agree(self) -> None:
+        text = self.boa["PrototypeList.rs"]
+        enum = text[text.index("pub enum ID {") : text.index("Last = ")]
+        names = re.findall(r"^\s+(\w+)(?: = \d+)?,$", enum, re.MULTILINE)
+        table = text[text.index("pub const ANCESTORS") : text.index("pub const LAST_DESCENDANT")]
+        chains = [re.findall(r"ID::(\w+)", row) for row in re.findall(r"^\s+&\[(.*)\],$", table, re.MULTILINE)]
+        listed = re.search(r"LAST_DESCENDANT: \[u16; ID::Last as usize\] = \[([\d, ]+)\]", text)
+        self.assertIsNotNone(listed)
+        last = [int(n) for n in listed.group(1).split(", ")] if listed else []
+        self.assertGreater(len(names), 500)
+        self.assertEqual(len(names), len(chains))
+        self.assertEqual(len(names), len(last))
+        index = {name: i for i, name in enumerate(names)}
+        for i, name in enumerate(names):
+            chain = chains[i]
+            self.assertEqual(name, chain[-1], f"the chain of {name} ends in itself")
+            self.assertGreaterEqual(last[i], i)
+            self.assertLess(last[i], len(names))
+            if len(chain) > 1:
+                parent = index[chain[-2]]
+                self.assertEqual(chains[parent], chain[:-1], f"the chain of {name} is its parent's and itself")
+                # Depth-first order: a child is inside its parent's range, and ends where or before it does.
+                self.assertTrue(parent < i <= last[parent] and last[i] <= last[parent], name)
+        # `IDLInterface` and `derives` say the range of the table.
+        for name, (first, end) in interface_ranges(self.boa, "ConcreteInheritTypes.rs").items():
+            self.assertEqual((index[name], last[index[name]]), (first, end), name)
+
+    def test_the_stub_count_does_not_rise_for_the_identity(self) -> None:
+        # The `type_id` accessors of the top interfaces, which SpiderMonkey reads from a `DOMClass`, are written
+        # from the prototype id (issue 9): no note and no stub.
+        self.assertEqual(0, self.inherit_types.count("// boa: not yet written"))
+        self.assertEqual(0, self.inherit_types.count("js::boa_stub!"))
+        self.assertGreater(self.inherit_types.count("pub(crate) fn type_id(&self) -> &'static"), 3)
+        self.assertNotIn("get_dom_class", self.inherit_types)
+
+
+def enclosing_item_is_left_out(lines: list[str], number: int) -> bool:
+    """Whether the item that holds line `number` (an indented line) has a `// not yet ported` marker of its own.
+
+    The header of the enclosing item is the nearest line above that starts in the first column and is not the
+    rest of a header or the end of something (`where`, `{`, `}`, `)`); its attributes and comments are the lines
+    above it.
+    """
+    index = number - 1
+    while index >= 0:
+        text = lines[index]
+        if text and not text[0].isspace() and not text.startswith(("}", "{", ")", "]", ">", "where")):
+            break
+        index -= 1
+    else:
+        return False
+    index -= 1
+    while index >= 0 and lines[index] and lines[index].startswith(("#[", "//", " ", ")", "]")):
+        if lines[index].startswith("// not yet ported"):
+            return True
+        index -= 1
+    return False
+
+
+class LibraryTests(unittest.TestCase):
+    """The files of `script_bindings` that are left out under `--features boa` (issue 5): each one, or each
+    item of one, has `// not yet ported: issue N` above `#[cfg(feature = "spidermonkey")]`, and
+    `stub_count.py` counts them with the stubs."""
+
+    def test_the_markers_of_a_library_are_counted_by_issue(self) -> None:
+        with tempfile.TemporaryDirectory() as library:
+            os.makedirs(os.path.join(library, "boa"))
+            os.makedirs(os.path.join(library, "tests", "generator_tests"))
+            os.makedirs(os.path.join(library, "tests", "webidls"))
+            for path, text in {
+                # The test build of issue 7 is counted too: its root and the files that the root includes.
+                "tests/generator_tests/main.rs": '// not yet ported: issue 6\n#[cfg(feature = "spidermonkey")]\nmod dom;\n',
+                "tests/generator_tests/h.rs": 'fn s() { js::boa_stub!("in a test", "issue 9") }\n',
+                # Not counted: not Rust, or not a file of the test build.
+                "tests/webidls/i.rs": "// not yet ported: issue 9\n",
+                "tests/j.rs": "// not yet ported: issue 9\n",
+                "a.rs": '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn f() {}\n'
+                '// not yet ported: issue 9\n#[cfg(feature = "spidermonkey")]\nfn g() {}\n'
+                '// not yet ported: issue 20\n#[cfg(feature = "spidermonkey")]\nmod m;\n',
+                "boa/b.rs": '// not yet ported: 6e\n#[cfg(feature = "spidermonkey")]\nfn h() {}\n'
+                # A stub of the library's own: counted, on one line or on several.
+                'fn s() { js::boa_stub!("a conversion", "issue 9") }\n'
+                'fn t() {\n    js::boa_stub!(\n        "another",\n        "issue 12",\n    )\n}\n'
+                # Not a stub: it is in a comment.
+                '// js::boa_stub!("in a comment", "issue 9")\n',
+                # Not counted: not a marker, or not a file of the crate's own code.
+                "c.rs": "// the code that is not yet ported uses this\nfn i() {}\n",
+                "d.txt": '// not yet ported: issue 9\njs::boa_stub!("x", "issue 9")\n',
+            }.items():
+                with open(os.path.join(library, *path.split("/")), "w", encoding="utf-8") as file:
+                    file.write(text)
+            printed = run_stub_count({}, library)
+        self.assertIn("library not yet ported (// not yet ported): 5\n", printed)
+        self.assertIn("       2  issue 9\n", printed)
+        self.assertIn("       1  issue 20\n", printed)
+        self.assertIn("       1  6e\n", printed)
+        self.assertIn("       1  issue 6\n", printed)
+        self.assertIn(
+            "library stubs (js::boa_stub! in the crate's own files): 3\n       2  issue 9\n       1  issue 12\n",
+            printed,
+        )
+        # The total holds the four kinds.
+        self.assertIn("total: 8\n", printed)
+
+    def test_every_marker_of_the_crate_names_an_issue_and_has_its_cfg(self) -> None:
+        markers = 0
+        for directory in CRATE_DIRECTORIES:
+            if not os.path.isdir(directory):
+                continue
+            for name in sorted(os.listdir(directory)):
+                if not name.endswith(".rs"):
+                    continue
+                with open(os.path.join(directory, name), encoding="utf-8") as file:
+                    lines = file.read().splitlines()
+                for number, line in enumerate(lines):
+                    if "// not yet ported" not in line:
+                        continue
+                    markers += 1
+                    with self.subTest(file=name, line=number + 1):
+                        self.assertRegex(line.strip(), r"^// not yet ported: (issue \d+|6[ae])$")
+                        # The cfg is on the next line, or after other attributes of the same item.
+                        following = [text.strip() for text in lines[number + 1 : number + 4]]
+                        self.assertIn('#[cfg(feature = "spidermonkey")]', following)
+                        # An item inside an item that is left out is left out with it, and not counted again.
+                        if line[0].isspace():
+                            self.assertFalse(
+                                enclosing_item_is_left_out(lines, number),
+                                "this marker is inside an item that is left out already: remove it",
+                            )
+        self.assertGreater(markers, 10)
+
+    def test_a_marker_inside_a_left_out_item_is_noticed(self) -> None:
+        lines = [
+            "// not yet ported: issue 6",
+            '#[cfg(feature = "spidermonkey")]',
+            "impl<T> Thing<T>",
+            "where",
+            "    T: Other,",
+            "{",
+            "    // not yet ported: issue 6",
+            '    #[cfg(feature = "spidermonkey")]',
+            "    fn inner() {}",
+            "}",
+            "",
+            "impl<T> Free<T> {",
+            "    // not yet ported: issue 9",
+            '    #[cfg(feature = "spidermonkey")]',
+            "    fn inner() {}",
+            "}",
+        ]
+        self.assertTrue(enclosing_item_is_left_out(lines, 6))
+        self.assertFalse(enclosing_item_is_left_out(lines, 12))
+
+    def test_the_count_that_the_script_prints_is_the_markers_and_stubs_of_the_crate(self) -> None:
+        printed = run_stub_count({}, SCRIPT_BINDINGS)
+        match = re.search(r"library not yet ported \(// not yet ported\): (\d+)\n", printed)
+        assert match is not None, printed
+        stub_match = re.search(r"library stubs \(js::boa_stub! in the crate's own files\): (\d+)\n", printed)
+        assert stub_match is not None, printed
+        total = 0
+        stubs = 0
+        for directory in CRATE_DIRECTORIES:
+            if os.path.isdir(directory):
+                for name in os.listdir(directory):
+                    if name.endswith(".rs"):
+                        with open(os.path.join(directory, name), encoding="utf-8") as file:
+                            text = file.read()
+                        total += text.count("// not yet ported: ")
+                        # `js::boa_stub!(` outside a comment line; the macro itself is not in these files.
+                        stubs += sum(
+                            line.count("js::boa_stub!(")
+                            for line in text.splitlines()
+                            if not line.lstrip().startswith("//")
+                        )
+        self.assertEqual(total, int(match.group(1)))
+        self.assertEqual(stubs, int(stub_match.group(1)))
+        # Issue 11 wrote the last of the library's own stubs, so the count is not above 0 any more; what is
+        # checked is that the script counts what the files say.
+        self.assertGreaterEqual(stubs, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

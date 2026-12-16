@@ -1,0 +1,47 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# A RECORD, NOT A WORKFLOW. This is the one step that the trial of issue #72
+# added to .github/workflows/build-windows.yml on its branch, after the step
+# "Smoke test": it starts the servoshell that the job has just built on a page
+# and reads its window through UI Automation. The branch was never merged.
+# docs/design/accessibility-route.md, section 10, says how to run it again.
+
+- name: Accessibility trial, a page in servoshell (throwaway)
+  if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+  continue-on-error: true
+  run: |
+    $probe = 'docs/design/accessibility-route/probe'
+    cargo build --manifest-path "$probe/Cargo.toml" --bin uia-dump
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build of uia-dump failed' }
+
+    $page = Join-Path $env:RUNNER_TEMP 'a11y-page.html'
+    Set-Content -Path $page -Encoding utf8 -Value '<!DOCTYPE html><html><head><title>Trial page</title></head><body><h1>A heading in a page</h1><p>A paragraph in a page.</p><h2>A second heading</h2><p><a href="https://example.org/">A link in a page</a></p><ul><li>A list item in a page</li></ul><button>A button in a page</button><input type="text" aria-label="A field in a page" value="some text"><img alt="An image in a page" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="><main><p>Text inside the main part.</p></main></body></html>'
+    $url = 'file:///' + ($page -replace '\\', '/')
+    $log = Join-Path $env:RUNNER_TEMP 'servoshell.log'
+    $err = Join-Path $env:RUNNER_TEMP 'servoshell.err'
+    $servo = Start-Process -FilePath 'target\debug\servoshell.exe' -ArgumentList '--pref', 'accessibility_enabled=true', $url `
+      -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+    "servoshell process: $($servo.Id), page: $url"
+
+    & "$probe/target/debug/uia-dump.exe" --pid $servo.Id --wait 120 `
+      dump sleep 10000 `
+      dump `
+      expect-heading 'A heading in a page' `
+      expect-heading 'A second heading' `
+      expect Hyperlink 'A link in a page' `
+      focused `
+      invoke 'A link in a page' sleep 8000 `
+      dump
+    $code = $LASTEXITCODE
+
+    Stop-Process -Id $servo.Id -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+    '--- what servoshell printed'
+    Get-Content $log -ErrorAction SilentlyContinue | Select-Object -First 60
+    '--- what servoshell printed as errors'
+    Get-Content $err -ErrorAction SilentlyContinue | Select-Object -First 60
+    if ($code -ne 0) { throw "uia-dump ended with $code" }

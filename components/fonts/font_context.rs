@@ -56,12 +56,15 @@ use webrender_api::{
     FontInstanceFlags, FontInstanceKey, FontInstancePlatformOptions, FontKey, FontVariation,
 };
 
-use crate::font::{Font, FontFamilyDescriptor, FontGroup, FontRef, FontSearchScope};
+use crate::font::{
+    Font, FontFamilyDescriptor, FontGroup, FontRef, FontSearchScope, PlatformFontMethods,
+};
 use crate::font_feature_values::{
     AlternateKindRequiringResolution, FontFeatureValue, FontFeatureValueMap,
     ResolvedFontVariantAlternates,
 };
 use crate::font_store::{CrossThreadFontStore, FontStore};
+use crate::platform::font::PlatformFont;
 use crate::system_font_service_proxy::SystemFontServiceProxy;
 use crate::{FontData, LowercaseFontFamilyName, SkrifaFont};
 
@@ -283,7 +286,16 @@ impl FontContext {
             FontIdentifier::Web(_) | FontIdentifier::ArrayBuffer(_) => {
                 self.font_data.read().get(identifier).cloned()
             },
-            FontIdentifier::Local(_) => None,
+            FontIdentifier::Local(local_font_identifier) => {
+                // A system font's bytes come from the system font service, so that this
+                // process does not open the file: a content process may not.
+                if !PlatformFont::LOCAL_FONTS_FROM_DATA {
+                    return None;
+                }
+                self.system_font_service_proxy
+                    .local_font_data(local_font_identifier)
+                    .map(|data_and_index| data_and_index.data)
+            },
         }
     }
 
@@ -1103,6 +1115,17 @@ impl FontContext {
             })
             .ok()?;
         bytes.shrink_to_fit();
+        self.construct_web_font_from_sanitised_data(bytes, descriptors)
+    }
+
+    /// Make a font template from the bytes of a font that the caller has sanitised, and keep the
+    /// bytes in this context. [`Self::construct_web_font_from_data`] is this after the sanitiser.
+    /// It is public for the tests of this crate, whose hand-made fonts the sanitiser rejects.
+    pub fn construct_web_font_from_sanitised_data(
+        &self,
+        bytes: Vec<u8>,
+        descriptors: CSSFontFaceDescriptors,
+    ) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
         let font_data = FontData::from_vec(bytes);
 
         let identifier = FontIdentifier::ArrayBuffer(Uuid::new_v4());

@@ -1,0 +1,91 @@
+fork probe process: 8152
+uia-dump: window "Accessibility probe on the fork" of process 8152
+uia-dump: the tree
+  Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=916x639 framework="Win32"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe on the fork"] at=(180,159) size=884x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(925,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(972,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1018,157) size=47x30
+uia-dump: the tree
+  Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=916x639 framework="Win32"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe on the fork"] at=(180,159) size=884x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(925,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(972,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1018,157) size=47x30
+uia-dump: resize to 940x660: done
+uia-dump: the tree
+  Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=940x660 framework="Win32"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe on the fork"] at=(180,159) size=908x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(949,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(996,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1042,157) size=47x30
+    Button "Back" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(170,193) size=30x30
+      Text "<" said-as="text" at=(180,198) size=10x20
+    Button "Forward" said-as="button" aria-role="button" disabled patterns=[Invoke] at=(208,193) size=30x30
+      Text ">" said-as="text" at=(218,198) size=10x20
+    Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(247,193) size=68x30
+      Text "Reload" said-as="text" at=(257,198) size=48x20
+    Edit "Address" said-as="edit" aria-role="textbox" help="Address" focusable patterns=[Value="https://example.org/second"] at=(324,193) size=733x30
+    Text "Showing https://example.org/second" said-as="text" at=(164,229) size=228x18
+    Text "The second page" said-as="text" at=(164,248) size=225x39
+    Text "This text stands in for a page." said-as="text" at=(164,287) size=206x20
+uia-dump: PASS expect Button "Back": name and type as a screen reader pairs them: "Back, button"
+uia-dump:      Button "Back" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(170,193) size=30x30
+uia-dump: PASS expect Edit "Address": name and type as a screen reader pairs them: "Address, edit"
+uia-dump:      Edit "Address" said-as="edit" aria-role="textbox" help="Address" focusable patterns=[Value="https://example.org/second"] at=(324,193) size=733x30
+uia-dump: the keyboard is on: Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=940x660 framework="Win32"
+uia-dump: invoke "Back": done
+uia-dump: the tree
+  Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=940x660 framework="Win32"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe on the fork"] at=(180,159) size=908x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(949,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(996,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1042,157) size=47x30
+    Button "Back" said-as="button" aria-role="button" disabled patterns=[Invoke] at=(170,193) size=30x30
+      Text "<" said-as="text" at=(180,198) size=10x20
+    Button "Forward" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(208,193) size=30x30
+      Text ">" said-as="text" at=(218,198) size=10x20
+    Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(247,193) size=68x30
+      Text "Reload" said-as="text" at=(257,198) size=48x20
+    Edit "Address" said-as="edit" aria-role="textbox" help="Address" focusable patterns=[Value="https://example.org/first"] at=(324,193) size=757x30
+    Text "Went back to https://example.org/first" said-as="text" at=(164,229) size=236x18
+    Text "The first page" said-as="text" at=(164,248) size=181x39
+    Text "This text stands in for a page." said-as="text" at=(164,287) size=206x20
+uia-dump: set-value "Address" to "https://example.org/third": done
+uia-dump: focus "Address": done
+uia-dump: the keyboard is on: Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=940x660 framework="Win32"
+uia-dump: select-text "Address" 8 15: FAILED
+uia-dump: the keyboard is on: Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=940x660 framework="Win32"
+uia-dump: focus "Reload": done
+uia-dump: the keyboard is on: Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=940x660 framework="Win32"
+uia-dump: the tree
+  Window "Accessibility probe on the fork" said-as="region" aria-role="region" focusable HAS-KEYBOARD at=(156,156) size=940x660 framework="Win32"
+    TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Accessibility probe on the fork"] at=(180,159) size=908x28
+      MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(164,164) size=22x22
+        MenuItem "System" said-as="menu item" focusable patterns=[Invoke] at=(164,164) size=22x22
+      Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(949,157) size=47x30
+      Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(996,157) size=46x30
+      Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(1042,157) size=47x30
+    Button "Back" said-as="button" aria-role="button" disabled patterns=[Invoke] at=(170,193) size=30x30
+      Text "<" said-as="text" at=(180,198) size=10x20
+    Button "Forward" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(208,193) size=30x30
+      Text ">" said-as="text" at=(218,198) size=10x20
+    Button "Reload" said-as="button" aria-role="button" focusable patterns=[Invoke] at=(247,193) size=68x30
+      Text "Reload" said-as="text" at=(257,198) size=48x20
+    Edit "Address" said-as="edit" aria-role="textbox" help="Address" focusable patterns=[Value="https://example.org/first"] at=(324,193) size=757x30
+    Text "Went back to https://example.org/first" said-as="text" at=(164,229) size=236x18
+    Text "The first page" said-as="text" at=(164,248) size=181x39
+    Text "This text stands in for a page." said-as="text" at=(164,287) size=206x20
+--- what the fork probe printed
+fork-probe: started, process 8152; plushie-iced 0.8.4 with its a11y feature
+fork-probe: Back was pressed
+--- what the fork probe printed as errors
+uia-dump ended with 1

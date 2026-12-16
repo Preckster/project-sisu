@@ -10,7 +10,9 @@
 <title>Network and scripts</title>
 <h1 id="out">Waiting for data.json</h1>
 <script>
-  fetch("/data.json")
+  // The server holds its answer back for 300 ms (?delay=300), so that the data arrives after
+  // this page's load event for certain. A test that reads the page once, at once, fails here.
+  fetch("/data.json?delay=300")
     .then(function (response) { return response.json(); })
     .then(function (data) {
       document.getElementById("out").textContent = "Fetched: " + data.greeting + " (" + data.items.length + " items)";

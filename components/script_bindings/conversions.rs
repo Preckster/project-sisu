@@ -5,23 +5,33 @@
 use std::{ffi, ptr, slice};
 
 use js::context::JSContext;
-use js::conversions::{
-    ConversionResult, FromJSValConvertible, ToJSValConvertible, jsstr_to_string,
-};
+// SpiderMonkey's text names it; the string conversions on Boa are in `mod strings`.
+#[cfg(feature = "spidermonkey")]
+use js::conversions::jsstr_to_string;
+use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
 use js::error::throw_type_error;
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use js::glue::{
     GetProxyHandlerExtra, GetProxyReservedSlot, IsProxyHandlerFamily, IsWrapper, JS_GetReservedSlot,
 };
-use js::jsapi::{Heap, IsWindowProxy, JS_DeprecatedStringHasLatin1Chars, JSObject};
+use js::jsapi::{Heap, JSObject};
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::{IsWindowProxy, JS_DeprecatedStringHasLatin1Chars};
 use js::jsval::{ObjectValue, StringValue, UndefinedValue};
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     IsArrayObject, JS_GetLatin1StringCharsAndLength, JS_GetTwoByteStringCharsAndLength,
     JS_NewStringCopyN, UnwrapObjectDynamic,
 };
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 use js::rust::{
-    HandleId, HandleObject, HandleValue, MutableHandleValue, ToString, get_object_class,
-    is_dom_class, is_dom_object, maybe_wrap_value,
+    HandleId, ToString, get_object_class, is_dom_class, is_dom_object, maybe_wrap_value,
 };
+use js::rust::{HandleObject, HandleValue, MutableHandleValue};
 use keyboard_types::Modifiers;
 use num_traits::Float;
 
@@ -36,7 +46,10 @@ use crate::reflector::{DomObject, Reflector};
 use crate::root::{Dom, DomRoot};
 use crate::str::{ByteString, DOMString, USVString};
 use crate::trace::RootedTraceableBox;
-use crate::utils::{DOMClass, DOMJSClass};
+use crate::utils::DOMClass;
+// SpiderMonkey's class of a DOM object; Boa has none.
+#[cfg(feature = "spidermonkey")]
+use crate::utils::DOMJSClass;
 
 /// A trait to check whether a given `JSObject` implements an IDL interface.
 pub trait IDLInterface {
@@ -71,6 +84,8 @@ pub enum StringificationBehavior {
     Empty,
 }
 
+// SpiderMonkey's; the Boa version is in `mod strings` at the end of the file.
+#[cfg(feature = "spidermonkey")]
 // https://heycam.github.io/webidl/#es-DOMString
 impl FromJSValConvertible for DOMString {
     type Config = StringificationBehavior;
@@ -91,6 +106,8 @@ impl FromJSValConvertible for DOMString {
     }
 }
 
+// SpiderMonkey's; the Boa version is in `mod strings` at the end of the file.
+#[cfg(feature = "spidermonkey")]
 // http://heycam.github.io/webidl/#es-USVString
 impl FromJSValConvertible for USVString {
     type Config = ();
@@ -112,6 +129,8 @@ impl FromJSValConvertible for USVString {
     }
 }
 
+// SpiderMonkey's; the Boa version is in `mod strings` at the end of the file.
+#[cfg(feature = "spidermonkey")]
 // http://heycam.github.io/webidl/#es-ByteString
 impl ToJSValConvertible for ByteString {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
@@ -129,6 +148,8 @@ impl ToJSValConvertible for ByteString {
     }
 }
 
+// SpiderMonkey's; the Boa version is in `mod strings` at the end of the file.
+#[cfg(feature = "spidermonkey")]
 // http://heycam.github.io/webidl/#es-ByteString
 impl FromJSValConvertible for ByteString {
     type Config = ();
@@ -173,6 +194,9 @@ impl FromJSValConvertible for ByteString {
     }
 }
 
+// On Boa this conversion is `js::dom`'s (`preck/js/src/boa/dom/conversions.rs`): the types and
+// the trait are both foreign.
+#[cfg(feature = "spidermonkey")]
 impl<T> ToJSValConvertible for Reflector<T> {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
         let obj = self.get_jsobject().get();
@@ -182,6 +206,8 @@ impl<T> ToJSValConvertible for Reflector<T> {
     }
 }
 
+// As above.
+#[cfg(feature = "spidermonkey")]
 impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
     type Config = ();
 
@@ -197,12 +223,16 @@ impl<T: DomObject + IDLInterface> FromJSValConvertible for DomRoot<T> {
     }
 }
 
+// As above.
+#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ToJSValConvertible for DomRoot<T> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
         self.reflector().to_jsval(cx, rval);
     }
 }
 
+// As above.
+#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ToJSValConvertible for Dom<T> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
         let root = self.as_rooted();
@@ -210,6 +240,8 @@ impl<T: DomObject> ToJSValConvertible for Dom<T> {
     }
 }
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get the `DOMClass` from `obj`, or `Err(())` if `obj` is not a DOM object.
 ///
 /// # Safety
@@ -236,6 +268,8 @@ pub unsafe fn get_dom_class(obj: *mut JSObject) -> Result<&'static DOMClass, ()>
     Err(())
 }
 
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 /// Returns whether `obj` is a DOM object implemented as a proxy.
 ///
 /// # Safety
@@ -253,6 +287,8 @@ pub unsafe fn is_dom_proxy(obj: *mut JSObject) -> bool {
 // globals and non-globals.
 pub const DOM_OBJECT_SLOT: u32 = 0;
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get the private pointer of a DOM object from a given reflector.
 ///
 /// # Safety
@@ -279,6 +315,8 @@ pub enum PrototypeCheck {
     Depth { depth: usize, proto_id: u16 },
 }
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const libc::c_void` for the given DOM object, unwrapping any
 /// wrapper around it first, and checking if the object is of the correct type.
 ///
@@ -332,6 +370,8 @@ pub unsafe fn private_from_proto_check(
     }
 }
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const T` for a DOM object accessible from a `JSObject`.
 ///
 /// # Safety
@@ -348,6 +388,8 @@ where
     }
 }
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for the given DOM object, unwrapping any wrapper
 /// around it first, and checking if the object is of the correct type.
 ///
@@ -366,6 +408,8 @@ where
     unsafe { native_from_object(cx, obj).map(|ptr| DomRoot::from_ref(&*ptr)) }
 }
 
+// SpiderMonkey's; the Boa version is at the end of the file.
+#[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for a DOM object accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
 ///
@@ -385,6 +429,8 @@ where
     }
 }
 
+// not yet ported: issue 20
+#[cfg(feature = "spidermonkey")]
 /// Convert `id` to a `DOMString`. Returns `None` if `id` is not a string or
 /// integer.
 ///
@@ -442,6 +488,8 @@ impl<T: Float + FromJSValConvertible<Config = ()>> FromJSValConvertible for Fini
     }
 }
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const libc::c_void` for the given DOM object, unless it is a DOM
 /// wrapper, and checking if the object is of the correct type.
 ///
@@ -465,6 +513,8 @@ unsafe fn private_from_proto_check_static(
     }
 }
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const T` for a DOM object accessible from a `JSObject`, where the DOM object
 /// is guaranteed not to be a wrapper.
 ///
@@ -478,6 +528,8 @@ where
     unsafe { private_from_proto_check_static(obj, T::derives).map(|ptr| ptr as *const T) }
 }
 
+// SpiderMonkey's: it reads the class of the object. Boa has none; it unwraps by prototype id (`root_from_handlevalue`).
+#[cfg(feature = "spidermonkey")]
 /// Get a `*const T` for a DOM object accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
 ///
@@ -506,6 +558,8 @@ impl<T: ToJSValConvertible + JSTraceable> ToJSValConvertible for RootedTraceable
     }
 }
 
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 impl<T> FromJSValConvertible for RootedTraceableBox<Heap<T>>
 where
     T: FromJSValConvertible + js::rust::GCMethods + Copy,
@@ -527,6 +581,8 @@ where
     }
 }
 
+// not yet ported: issue 15
+#[cfg(feature = "spidermonkey")]
 /// Returns whether `value` is an array-like object (Array, FileList,
 /// HTMLCollection, HTMLFormControlsCollection, HTMLOptionsCollection,
 /// NodeList, DOMTokenList).
@@ -567,6 +623,8 @@ pub fn is_array_like<D: crate::DomTypes>(cx: &mut JSContext, value: HandleValue)
     false
 }
 
+// not yet ported: issue 22
+#[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for a WindowProxy accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
 pub(crate) unsafe fn windowproxy_from_handlevalue<D: crate::DomTypes>(
@@ -674,4 +732,109 @@ where
         Ok(ConversionResult::Failure(error)) => Err(Error::Type(error.into_owned())),
         Err(()) => Err(Error::JSFailed),
     }
+}
+
+// The conversions of the strings and of the handles of DOM objects on Boa (milestone 3, issue 9 of
+// `docs/design/boa-swap/milestone-3.md`): what the SpiderMonkey ones above are, over the stand-in's names for
+// the same functions of `mozjs` (`js::rust::ToString`, `js::conversions::jsstr_to_string`). A string of the
+// engine is read as a Rust string, which is what `DOMString::from_js_string` does here too (`domstring.rs`):
+// the `DOMString` that holds a `JSString` is the one that SpiderMonkey makes to avoid the copy of a Latin-1
+// string, and Boa's strings are not read in place yet. (The conversions of the handles of DOM objects to and from
+// a value are `js::dom`'s: the types are not this crate's.)
+#[cfg(not(feature = "spidermonkey"))]
+mod strings {
+    use js::conversions::jsstr_to_string;
+    use js::rust::ToString;
+
+    use super::*;
+
+    // https://heycam.github.io/webidl/#es-DOMString
+    impl FromJSValConvertible for DOMString {
+        type Config = StringificationBehavior;
+
+        fn from_jsval(
+            cx: &mut JSContext,
+            value: HandleValue,
+            null_behavior: StringificationBehavior,
+        ) -> Result<ConversionResult<DOMString>, ()> {
+            if null_behavior == StringificationBehavior::Empty && value.get().is_null() {
+                Ok(ConversionResult::Success(DOMString::new()))
+            } else {
+                match DOMString::from_js_string(cx, value) {
+                    Ok(domstring) => Ok(ConversionResult::Success(domstring)),
+                    Err(_) => Err(()),
+                }
+            }
+        }
+    }
+
+    // http://heycam.github.io/webidl/#es-USVString
+    impl FromJSValConvertible for USVString {
+        type Config = ();
+
+        fn from_jsval(
+            cx: &mut JSContext,
+            value: HandleValue,
+            _: (),
+        ) -> Result<ConversionResult<USVString>, ()> {
+            let Some(jsstr) = ptr::NonNull::new(unsafe { ToString(cx, value) }) else {
+                debug!("ToString failed");
+                return Err(());
+            };
+            // The string of the engine holds UTF-16 code units, and a lone surrogate in it becomes U+FFFD
+            // in the Rust string, which is what a `USVString` is.
+            Ok(ConversionResult::Success(USVString(unsafe {
+                jsstr_to_string(cx, jsstr)
+            })))
+        }
+    }
+
+    // http://heycam.github.io/webidl/#es-ByteString
+    impl ToJSValConvertible for ByteString {
+        fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+            // Each byte is one code unit of Latin-1.
+            let string: String = self.iter().map(|&byte| char::from(byte)).collect();
+            string.to_jsval(cx, rval);
+        }
+    }
+
+    // http://heycam.github.io/webidl/#es-ByteString
+    impl FromJSValConvertible for ByteString {
+        type Config = ();
+
+        fn from_jsval(
+            cx: &mut JSContext,
+            value: HandleValue,
+            _option: (),
+        ) -> Result<ConversionResult<ByteString>, ()> {
+            let Some(jsstr) = ptr::NonNull::new(unsafe { ToString(cx, value) }) else {
+                debug!("ToString failed");
+                return Err(());
+            };
+            // A code unit above 0xFF is not a byte. A lone surrogate is U+FFFD in the Rust string, which is
+            // above 0xFF as well, so it is refused as it is on SpiderMonkey.
+            let string = unsafe { jsstr_to_string(cx, jsstr) };
+            if string.chars().any(|c| u32::from(c) > 0xFF) {
+                throw_type_error(cx, c"Invalid ByteString");
+                Err(())
+            } else {
+                Ok(ConversionResult::Success(ByteString::new(
+                    string.chars().map(|c| c as u8).collect(),
+                )))
+            }
+        }
+    }
+}
+
+/// Get a `DomRoot<T>` for a DOM object accessible from a `HandleValue`: the DOM object that the wrapper stands
+/// for, if the value is a wrapper whose prototype id says that it is a `T` or derived from one.
+/// Caller is responsible for throwing a JS exception if needed in case of error.
+#[cfg(not(feature = "spidermonkey"))]
+#[allow(clippy::result_unit_err)]
+pub fn root_from_handlevalue<T>(_cx: &mut JSContext, v: HandleValue) -> Result<DomRoot<T>, ()>
+where
+    T: js::dom::DomObject,
+{
+    let value = js::dom::interface::value_of(v);
+    js::dom::unwrap_dom_value::<T>(&value).ok_or(())
 }

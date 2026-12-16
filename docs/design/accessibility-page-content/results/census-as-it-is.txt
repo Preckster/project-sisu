@@ -1,0 +1,581 @@
+=== census of the accessibility tree
+page: page.html
+tree updates received: 6
+
+=== every node, as Servo sent it (+ kept by AccessKit's filter, - passed over but its children kept, x left out with everything under it)
++ role: Window,  focusable
+-   role: GenericContainer, tree_id: TreeId(00f6eb55-da2f-4280-aa71-2e5d2da0a8ca)
++     role: ScrollView,  has-bounds
+-       role: GenericContainer, tree_id: TreeId(879211fb-8799-5492-9a31-95a35c05a192)
+-         role: GenericContainer, html_tag: "html",  has-bounds
+x           role: GenericContainer, is_hidden: true, html_tag: "head"
+x             role: TextRun
+x             role: GenericContainer, html_tag: "meta"
+x             role: TextRun
+x             role: GenericContainer, html_tag: "title"
+x               role: TextRun
+x             role: TextRun
+x             role: GenericContainer, html_tag: "style"
+x               role: TextRun
+x             role: TextRun
+x           role: TextRun, is_hidden: true
++           role: RootWebArea, html_tag: "body",  has-bounds
+x             role: TextRun, is_hidden: true
++             role: Banner, html_id: "banner", html_tag: "header",  has-bounds
++               role: Paragraph, html_id: "banner-text", html_tag: "p",  has-bounds
+-                 role: TextRun, value: "Words in the banner."
+x             role: TextRun, is_hidden: true
++             role: Navigation, label: "Navigation of the census", html_id: "nav", html_tag: "nav",  has-bounds
+-               role: TextRun, value: " "
++               role: Link, actions: [Click, Focus, Blur], label: "Skip to the text", html_id: "nav-link", html_tag: "a", url: "#text",  has-bounds focusable invocable
+-                 role: TextRun, value: "Skip to the text"
+-               role: TextRun, value: " "
+x             role: TextRun, is_hidden: true
++             role: Main, html_id: "main", html_tag: "main",  has-bounds
+x               role: TextRun, is_hidden: true
++               role: Heading, label: "Census heading one", html_id: "h1", html_tag: "h1", level: 1,  has-bounds
+-                 role: TextRun, value: "Census heading one"
+x               role: TextRun, is_hidden: true
++               role: Region, label: "Text", html_id: "text", html_tag: "section",  has-bounds
+x                 role: TextRun, is_hidden: true
++                 role: Heading, label: "Text", html_id: "h2-text", html_tag: "h2", level: 2,  has-bounds
+-                   role: TextRun, value: "Text"
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "p-plain", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "A plain paragraph of the census."
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "p-inline", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "A paragraph with "
++                   role: Emphasis, html_id: "em", html_tag: "em",  has-bounds
+-                     role: TextRun, value: "stressed"
+-                   role: TextRun, value: " and "
++                   role: Strong, html_id: "strong", html_tag: "strong",  has-bounds
+-                     role: TextRun, value: "strong"
+-                   role: TextRun, value: " words, a "
++                   role: Link, actions: [Click, Focus, Blur], label: "link inside it", html_id: "link", html_tag: "a", url: "https://example.org/",  has-bounds focusable invocable
+-                     role: TextRun, value: "link inside it"
+-                   role: TextRun, value: ", some "
++                   role: Code, html_id: "code", html_tag: "code",  has-bounds
+-                     role: TextRun, value: "code"
+-                   role: TextRun, value: ","
+-                   role: GenericContainer, html_id: "br", html_tag: "br",  has-bounds
+-                   role: TextRun, value: " and a second line after a break."
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "p-long", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "A long paragraph that wraps over several lines in a narrow window, so that it becomes more than one line of text and more than two hundred and fifty-five characters in one piece. It goes on for a while with ordinary words, one sentence after another, until it is certainly long enough. This is its third sentence, and this clause brings it past the three hundredth character."
+x                 role: TextRun, is_hidden: true
++                 role: Blockquote, html_id: "quote", html_tag: "blockquote",  has-bounds
++                   role: Paragraph, html_id: "quote-text", html_tag: "p",  has-bounds
+-                     role: TextRun, value: "Words inside a quotation."
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "pre", html_tag: "pre",  has-bounds
+-                   role: TextRun, value: "Preformatted words\non two lines."
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "p-lang", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "Tämä kappale on suomea."
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "generated", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "Words after generated content."
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "invisible", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "Words that are not visible."
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "hidden-aria", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "Words hidden from assistive tools."
+x                 role: TextRun, is_hidden: true
++                 role: Paragraph, html_id: "p-title", html_tag: "p",  has-bounds
+-                   role: TextRun, value: "A paragraph with a title attribute."
+x                 role: TextRun, is_hidden: true
++                 role: Splitter, html_id: "hr", html_tag: "hr",  has-bounds
+x                 role: TextRun, is_hidden: true
+x               role: TextRun, is_hidden: true
++               role: Region, label: "Lists", html_id: "lists", html_tag: "section",  has-bounds
+x                 role: TextRun, is_hidden: true
++                 role: Heading, label: "Lists", html_id: "h2-lists", html_tag: "h2", level: 2,  has-bounds
+-                   role: TextRun, value: "Lists"
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "ul", html_tag: "ul",  has-bounds
+x                   role: TextRun, is_hidden: true
+-                   role: GenericContainer, html_id: "ul-li-1", html_tag: "li",  has-bounds
+-                     role: TextRun, value: "First bullet"
+x                   role: TextRun, is_hidden: true
+-                   role: GenericContainer, html_id: "ul-li-2", html_tag: "li",  has-bounds
+-                     role: TextRun, value: "Second bullet "
+-                     role: GenericContainer, html_id: "ul-nested", html_tag: "ul",  has-bounds
+-                       role: GenericContainer, html_id: "ul-nested-li", html_tag: "li",  has-bounds
+-                         role: TextRun, value: "Nested bullet"
+x                     role: TextRun, is_hidden: true
+x                   role: TextRun, is_hidden: true
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "ol", html_tag: "ol",  has-bounds
+x                   role: TextRun, is_hidden: true
+-                   role: GenericContainer, html_id: "ol-li-1", html_tag: "li",  has-bounds
+-                     role: TextRun, value: "Numbered item three"
+x                   role: TextRun, is_hidden: true
+-                   role: GenericContainer, html_id: "ol-li-2", html_tag: "li",  has-bounds
+-                     role: TextRun, value: "Numbered item four"
+x                   role: TextRun, is_hidden: true
+x                 role: TextRun, is_hidden: true
++                 role: DescriptionList, html_id: "dl", html_tag: "dl",  has-bounds
+x                   role: TextRun, is_hidden: true
++                   role: Term, html_id: "dt", html_tag: "dt",  has-bounds
+-                     role: TextRun, value: "A term"
+x                   role: TextRun, is_hidden: true
++                   role: Definition, html_id: "dd", html_tag: "dd",  has-bounds
+-                     role: TextRun, value: "Its description"
+x                   role: TextRun, is_hidden: true
+x                 role: TextRun, is_hidden: true
++                 role: List, html_id: "aria-list", html_tag: "div",  has-bounds
+-                   role: GenericContainer, html_id: "aria-listitem", html_tag: "div",  has-bounds
+-                     role: TextRun, value: "An item by role"
+x                 role: TextRun, is_hidden: true
+x               role: TextRun, is_hidden: true
++               role: Region, label: "Buttons", html_id: "controls", html_tag: "section",  has-bounds
+x                 role: TextRun, is_hidden: true
++                 role: Heading, label: "Buttons", html_id: "h2-controls", html_tag: "h2", level: 2,  has-bounds
+-                   role: TextRun, value: "Buttons"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "button", html_tag: "button",  has-bounds
+-                   role: TextRun, value: "A button"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "button-disabled", html_tag: "button",  has-bounds
+-                   role: TextRun, value: "A disabled button"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "button-labelled", html_tag: "button",  has-bounds
+-                   role: TextRun, value: "X"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "input-button", html_tag: "input",  has-bounds
+-                   role: TextRun, value: "An input button"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "input-submit", html_tag: "input",  has-bounds
+-                   role: TextRun, value: "A submit button"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "div-button", html_tag: "div",  has-bounds
+-                   role: TextRun, value: "A button by role"
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "div-tabindex", html_tag: "div",  has-bounds
+-                   role: TextRun, value: "A plain element that takes the keyboard"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "button-pressed", html_tag: "button",  has-bounds
+-                   role: TextRun, value: "A pressed toggle"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "button-expanded", html_tag: "button",  has-bounds
+-                   role: TextRun, value: "A collapsed disclosure"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "details", html_tag: "details",  has-bounds
+-                   role: GenericContainer, html_tag: "slot"
+-                     role: GenericContainer, html_id: "summary", html_tag: "summary",  has-bounds
+-                       role: TextRun, value: "A summary"
+x                   role: GenericContainer, is_hidden: true, html_tag: "slot"
+x                     role: Paragraph, html_id: "details-text", html_tag: "p"
+x                       role: TextRun
+x                 role: TextRun, is_hidden: true
+x               role: TextRun, is_hidden: true
++               role: Region, label: "Form fields", html_id: "fields", html_tag: "section",  has-bounds
+x                 role: TextRun, is_hidden: true
++                 role: Heading, label: "Form fields", html_id: "h2-fields", html_tag: "h2", level: 2,  has-bounds
+-                   role: TextRun, value: "Form fields"
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "form", html_tag: "form",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "label-text", html_tag: "label",  has-bounds
+-                     role: TextRun, value: "Text field label"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-text", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "text field value"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-placeholder", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: GenericContainer, is_hidden: true, html_tag: "div"
+x                         role: TextRun
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "A placeholder"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "label-wrap", html_tag: "label",  has-bounds
+-                     role: TextRun, value: "Wrapping label "
+-                     role: GenericContainer, html_id: "input-wrapped", html_tag: "input",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: TextRun, value: "wrapped value"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-password", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "●●●●●●"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-email", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "a@example.org"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-search", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "query"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-number", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "7"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-range", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-readonly", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "read-only value"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "input-disabled", html_tag: "input",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "disabled value"
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "checkbox", html_tag: "input",  has-bounds
+x                     role: TextRun, is_hidden: true
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "checkbox-off", html_tag: "input",  has-bounds
+x                     role: TextRun, is_hidden: true
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "fieldset", html_tag: "fieldset",  has-bounds
+x                     role: TextRun, is_hidden: true
+-                     role: GenericContainer, html_id: "legend", html_tag: "legend",  has-bounds
+-                       role: TextRun, value: "A group of radio buttons"
+-                     role: TextRun, value: " "
+-                     role: GenericContainer, html_id: "label-radio-1", html_tag: "label",  has-bounds
+-                       role: GenericContainer, html_id: "radio-1", html_tag: "input",  has-bounds
+x                         role: TextRun, is_hidden: true
+-                       role: TextRun, value: " First radio"
+-                     role: TextRun, value: " "
+-                     role: GenericContainer, html_id: "label-radio-2", html_tag: "label",  has-bounds
+-                       role: GenericContainer, html_id: "radio-2", html_tag: "input",  has-bounds
+x                         role: TextRun, is_hidden: true
+-                       role: TextRun, value: " Second radio"
+-                     role: TextRun, value: " "
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "select", html_tag: "select",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "Option two"
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "select-multiple", html_tag: "select",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "Choice one"
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "textarea", html_tag: "textarea",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: TextRun, value: "Words in a text area\non two lines."
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "progress", html_tag: "progress",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "meter", html_tag: "meter",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "output", html_tag: "output",  has-bounds
+-                     role: TextRun, value: "Words in an output"
+-                   role: TextRun, value: " "
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "editable", html_tag: "div",  has-bounds
+-                   role: TextRun, value: "Editable words."
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "aria-checkbox", html_tag: "div",  has-bounds
+-                   role: TextRun, value: "A checkbox by role"
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "aria-textbox", html_tag: "div",  has-bounds
+-                   role: TextRun, value: "text box words"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "described-by", html_tag: "span",  has-bounds
+-                   role: TextRun, value: "A description for a field."
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "input-described", html_tag: "input",  has-bounds
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "labelling", html_tag: "span",  has-bounds
+-                   role: TextRun, value: "A name from another element"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "input-labelledby", html_tag: "input",  has-bounds
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                 role: TextRun, value: " "
+x               role: TextRun, is_hidden: true
++               role: Region, label: "Images", html_id: "images", html_tag: "section",  has-bounds
+x                 role: TextRun, is_hidden: true
++                 role: Heading, label: "Images", html_id: "h2-images", html_tag: "h2", level: 2,  has-bounds
+-                   role: TextRun, value: "Images"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "img-alt", html_tag: "img",  has-bounds
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "img-decorative", html_tag: "img",  has-bounds
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "img-no-alt", html_tag: "img",  has-bounds
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "img-title", html_tag: "img",  has-bounds
+-                 role: TextRun, value: " "
++                 role: Link, actions: [Click, Focus, Blur], label: "", html_id: "link-image", html_tag: "a", url: "https://example.org/image",  has-bounds focusable invocable
+-                   role: GenericContainer, html_id: "img-in-link", html_tag: "img",  has-bounds
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "figure", html_tag: "figure",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "img-figure", html_tag: "img",  has-bounds
+-                   role: TextRun, value: " "
+-                   role: GenericContainer, html_id: "figcaption", html_tag: "figcaption",  has-bounds
+-                     role: TextRun, value: "A caption of a figure"
+x                   role: TextRun, is_hidden: true
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "svg", html_tag: "svg",  has-bounds
+x                   role: GenericContainer, is_hidden: true, html_id: "svg-title", html_tag: "title"
+x                     role: TextRun
+x                   role: GenericContainer, is_hidden: true, html_tag: "rect"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "canvas", html_tag: "canvas",  has-bounds
+x                   role: TextRun, is_hidden: true
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "input-image", html_tag: "input",  has-bounds
+-                   role: GenericContainer, html_tag: "img",  has-bounds
+-                 role: TextRun, value: " "
+x               role: TextRun, is_hidden: true
++               role: Region, label: "Tables", html_id: "tables", html_tag: "section",  has-bounds
+x                 role: TextRun, is_hidden: true
++                 role: Heading, label: "Tables", html_id: "h2-tables", html_tag: "h2", level: 2,  has-bounds
+-                   role: TextRun, value: "Tables"
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "table", html_tag: "table",  has-bounds
+x                   role: TextRun, is_hidden: true
+-                   role: GenericContainer, html_id: "caption", html_tag: "caption",  has-bounds
+-                     role: TextRun, value: "A caption of a table"
+x                   role: TextRun, is_hidden: true
+-                   role: GenericContainer, html_tag: "thead",  has-bounds
+-                     role: GenericContainer, html_id: "tr-head", html_tag: "tr",  has-bounds
+-                       role: GenericContainer, html_id: "th-1", html_tag: "th",  has-bounds
+-                         role: TextRun, value: "Column one"
+-                       role: GenericContainer, html_id: "th-2", html_tag: "th",  has-bounds
+-                         role: TextRun, value: "Column two"
+x                   role: TextRun, is_hidden: true
+-                   role: GenericContainer, html_tag: "tbody",  has-bounds
+-                     role: GenericContainer, html_id: "tr-body", html_tag: "tr",  has-bounds
+-                       role: GenericContainer, html_id: "th-row", html_tag: "th",  has-bounds
+-                         role: TextRun, value: "Row one"
+-                       role: GenericContainer, html_id: "td", html_tag: "td",  has-bounds
+-                         role: TextRun, value: "A cell"
+x                   role: TextRun, is_hidden: true
+x                 role: TextRun, is_hidden: true
+x               role: TextRun, is_hidden: true
++               role: Region, label: "Other content", html_id: "other", html_tag: "section",  has-bounds
+x                 role: TextRun, is_hidden: true
++                 role: Heading, label: "Other content", html_id: "h2-other", html_tag: "h2", level: 2,  has-bounds
+-                   role: TextRun, value: "Other content"
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "iframe", html_tag: "iframe",  has-bounds
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "live", html_tag: "div",  has-bounds
+-                   role: TextRun, value: "Words in a live region."
+x                 role: TextRun, is_hidden: true
++                 role: Alert, html_id: "alert", html_tag: "div",  has-bounds
+-                   role: TextRun, value: "Words in an alert."
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "dialog", html_tag: "dialog",  has-bounds
++                   role: Paragraph, html_id: "dialog-text", html_tag: "p",  has-bounds
+-                     role: TextRun, value: "Words inside a dialog."
+x                 role: TextRun, is_hidden: true
+-                 role: GenericContainer, html_id: "clipped", html_tag: "div",  has-bounds
++                   role: Paragraph, html_id: "clipped-1", html_tag: "p",  has-bounds
+-                     role: TextRun, value: "First line of a scrolling box."
++                   role: Paragraph, html_id: "clipped-2", html_tag: "p",  has-bounds
+-                     role: TextRun, value: "Second line."
++                   role: Paragraph, html_id: "clipped-3", html_tag: "p",  has-bounds
+-                     role: TextRun, value: "Third line."
++                   role: Paragraph, html_id: "clipped-4", html_tag: "p",  has-bounds
+-                     role: TextRun, value: "Fourth line, out of view."
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "audio", html_tag: "audio",  has-bounds
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "play-pause-button", html_tag: "button",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "scrubber-stack", html_tag: "div",  has-bounds
+x                         role: TextRun, is_hidden: true
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: TextRun, value: " "
+-                           role: GenericContainer, html_id: "buffer-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: TextRun, is_hidden: true
+-                           role: GenericContainer, html_id: "progress-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: TextRun, is_hidden: true
+x                         role: TextRun, is_hidden: true
+-                         role: GenericContainer, html_id: "scrubber", html_tag: "input",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+x                         role: TextRun, is_hidden: true
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "position-duration-box", html_tag: "span",  has-bounds
+-                         role: TextRun, value: " "
+-                         role: GenericContainer, html_id: "position-text", html_tag: "span",  has-bounds
+-                           role: TextRun, value: "00:00"
+-                         role: TextRun, value: " "
+-                         role: GenericContainer, html_id: "duration", html_tag: "span",  has-bounds
+-                           role: TextRun, value: " / 00:00"
+-                         role: TextRun, value: " "
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "mute-button", html_tag: "button",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "volume-level", html_tag: "input",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: TextRun, is_hidden: true
+x                   role: GenericContainer, is_hidden: true, html_tag: "script"
+x                     role: TextRun
+x                   role: GenericContainer, is_hidden: true, html_tag: "style"
+x                     role: TextRun
+-                 role: TextRun, value: " "
+-                 role: GenericContainer, html_id: "video", html_tag: "video",  has-bounds
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "play-pause-button", html_tag: "button",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "scrubber-stack", html_tag: "div",  has-bounds
+x                         role: TextRun, is_hidden: true
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: TextRun, value: " "
+-                           role: GenericContainer, html_id: "buffer-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: TextRun, is_hidden: true
+-                           role: GenericContainer, html_id: "progress-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: TextRun, is_hidden: true
+x                         role: TextRun, is_hidden: true
+-                         role: GenericContainer, html_id: "scrubber", html_tag: "input",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+x                         role: TextRun, is_hidden: true
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "position-duration-box", html_tag: "span",  has-bounds
+-                         role: TextRun, value: " "
+-                         role: GenericContainer, html_id: "position-text", html_tag: "span",  has-bounds
+-                           role: TextRun, value: "00:00"
+-                         role: TextRun, value: " "
+-                         role: GenericContainer, html_id: "duration", html_tag: "span",  has-bounds
+-                           role: TextRun, value: " / 00:00"
+-                         role: TextRun, value: " "
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "mute-button", html_tag: "button",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "volume-level", html_tag: "input",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: TextRun, is_hidden: true
+-                       role: GenericContainer, html_id: "fullscreen-switch", html_tag: "button",  has-bounds
+x                       role: TextRun, is_hidden: true
+x                   role: GenericContainer, is_hidden: true, html_tag: "script"
+x                     role: TextRun
+x                   role: GenericContainer, is_hidden: true, html_tag: "style"
+x                     role: TextRun
+-                 role: TextRun, value: " "
+x               role: TextRun, is_hidden: true
+x             role: TextRun, is_hidden: true
++             role: ContentInfo, html_id: "footer", html_tag: "footer",  has-bounds
++               role: Paragraph, html_id: "footer-text", html_tag: "p",  has-bounds
+-                 role: TextRun, value: "Words in the footer."
+x             role: TextRun, is_hidden: true
+x             role: GenericContainer, is_hidden: true, html_tag: "script"
+x               role: TextRun
+x             role: TextRun, is_hidden: true
+
+=== nodes by role
+    1  Alert
+    1  Banner
+    1  Blockquote
+    1  Code
+    1  ContentInfo
+    1  Definition
+    1  DescriptionList
+    1  Emphasis
+  181  GenericContainer
+    8  Heading
+    3  Link
+    1  List
+    1  Main
+    1  Navigation
+   17  Paragraph
+    7  Region
+    1  RootWebArea
+    1  ScrollView
+    1  Splitter
+    1  Strong
+    1  Term
+  264  TextRun
+    1  Window
+
+=== the tree a platform adapter walks: the kept nodes, each with the name it would be given
+Window (no name) focusable
+  ScrollView (no name)
+    RootWebArea (no name) <body>
+      Banner (no name) <header id=banner>
+        Paragraph (no name) <p id=banner-text>
+      Navigation "Navigation of the census" <nav id=nav>
+        Link "Skip to the text" <a id=nav-link> focusable invocable
+      Main (no name) <main id=main>
+        Heading "Census heading one" <h1 id=h1>
+        Region "Text" <section id=text>
+          Heading "Text" <h2 id=h2-text>
+          Paragraph (no name) <p id=p-plain>
+          Paragraph (no name) <p id=p-inline>
+            Emphasis (no name) <em id=em>
+            Strong (no name) <strong id=strong>
+            Link "link inside it" <a id=link> focusable invocable
+            Code (no name) <code id=code>
+          Paragraph (no name) <p id=p-long>
+          Blockquote (no name) <blockquote id=quote>
+            Paragraph (no name) <p id=quote-text>
+          Paragraph (no name) <p id=p-lang>
+          Paragraph (no name) <p id=generated>
+          Paragraph (no name) <p id=invisible>
+          Paragraph (no name) <p id=hidden-aria>
+          Paragraph (no name) <p id=p-title>
+          Splitter (no name) <hr id=hr>
+        Region "Lists" <section id=lists>
+          Heading "Lists" <h2 id=h2-lists>
+          DescriptionList (no name) <dl id=dl>
+            Term (no name) <dt id=dt>
+            Definition (no name) <dd id=dd>
+          List (no name) <div id=aria-list>
+        Region "Buttons" <section id=controls>
+          Heading "Buttons" <h2 id=h2-controls>
+        Region "Form fields" <section id=fields>
+          Heading "Form fields" <h2 id=h2-fields>
+        Region "Images" <section id=images>
+          Heading "Images" <h2 id=h2-images>
+          Link "" <a id=link-image> focusable invocable
+        Region "Tables" <section id=tables>
+          Heading "Tables" <h2 id=h2-tables>
+        Region "Other content" <section id=other>
+          Heading "Other content" <h2 id=h2-other>
+          Alert (no name) <div id=alert>
+          Paragraph (no name) <p id=dialog-text>
+          Paragraph (no name) <p id=clipped-1>
+          Paragraph (no name) <p id=clipped-2>
+          Paragraph (no name) <p id=clipped-3>
+          Paragraph (no name) <p id=clipped-4>
+      ContentInfo (no name) <footer id=footer>
+        Paragraph (no name) <p id=footer-text>
+=== end of the census

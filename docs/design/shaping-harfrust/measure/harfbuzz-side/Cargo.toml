@@ -1,0 +1,51 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The HarfBuzz side of `preck-shaping-check`: it records the golden file again, compares HarfRust
+# with a live HarfBuzz and times the two. It is a measuring tool and is not part of the browser:
+# the `[workspace]` table below keeps it out of the browser's workspace, so `cargo tree` for the
+# browser never lists `harfbuzz-sys`, and `Cargo.lock` at the root of the repository has no entry
+# for it. Run it from this directory (see `README.md`). It builds a copy of HarfBuzz that
+# `harfbuzz-sys` carries, which needs a C++ compiler.
+#
+# The workspace tables are here only because `./mach test-tidy` asks every `Cargo.toml` to inherit
+# its lints and to declare path dependencies in a workspace table.
+
+[workspace]
+
+[workspace.dependencies]
+preck-shaping-check = { path = "../../../../../preck/shaping-check" }
+
+[workspace.lints.rust]
+
+[package]
+name = "preck-shaping-check-harfbuzz"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+description = "The HarfBuzz side of preck-shaping-check: records the golden file, compares and times."
+license = "MPL-2.0"
+edition = "2024"
+rust-version = "1.88.0"
+publish = false
+
+[lib]
+name = "preck_shaping_check_harfbuzz"
+path = "src/lib.rs"
+
+[[bin]]
+name = "preck-shaping-compare"
+path = "src/bin/compare.rs"
+
+[[bin]]
+name = "preck-shaping-bench"
+path = "src/bin/bench.rs"
+
+[dependencies]
+harfbuzz-sys = { version = "0.8", default-features = false, features = ["bundled"] }
+preck-shaping-check = { workspace = true }
+
+[lints]
+workspace = true

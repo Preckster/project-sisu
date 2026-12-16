@@ -25,6 +25,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,21 @@ use crate::webdriver::Client;
 
 /// The environment variable that names the servoshell to run.
 pub const SERVOSHELL_ENV: &str = "PRECK_SERVOSHELL";
+
+/// The refusals of the test lockdown that the shells of this program have logged and that nobody
+/// has taken yet (see [`take_refusals`]).
+static REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Every refusal of the test lockdown (issue #92) that the runs of this program have logged since
+/// the last call, as the lines of servoshell's log that say them, and forget them. A shell logs
+/// them when it is dropped. The smoke test asks at its end, because with `--sandbox` it requires
+/// that there were none (issue #94, `docs/design/process-other-files.md`).
+pub fn take_refusals() -> Vec<String> {
+    REFUSALS
+        .lock()
+        .map(|mut refusals| std::mem::take(&mut *refusals))
+        .unwrap_or_default()
+}
 
 /// How the shell is started.
 #[derive(Clone, Debug)]
@@ -55,6 +71,16 @@ pub struct ShellOptions {
     pub listen: IpAddr,
     /// How long to wait for the WebDriver server to come up.
     pub start_timeout: Duration,
+    /// Run page content in content processes of its own (servoshell's `--multiprocess`),
+    /// not in threads of the one servoshell process. On by default; `--single-process` turns it
+    /// off.
+    pub multiprocess: bool,
+    /// Ask for the test lockdown of content processes (servoshell's `--sandbox`, issue #92). On
+    /// Linux a content process then cannot open files, make sockets or start programs, and its
+    /// standard error, which is servoshell's log, says what it asked for. On Windows it runs
+    /// under the pieces of the Windows lockdown that are turned on (issue #270). It needs
+    /// `multiprocess`. Off by default.
+    pub sandbox: bool,
 }
 
 impl Default for ShellOptions {
@@ -66,6 +92,8 @@ impl Default for ShellOptions {
             port: None,
             listen: IpAddr::V4(Ipv4Addr::LOCALHOST),
             start_timeout: Duration::from_secs(60),
+            multiprocess: true,
+            sandbox: false,
         }
     }
 }
@@ -75,6 +103,8 @@ pub struct Shell {
     child: Option<Child>,
     port: u16,
     listen: IpAddr,
+    multiprocess: bool,
+    sandbox: bool,
     log_path: PathBuf,
     _scratch: TempDir,
 }
@@ -128,6 +158,12 @@ impl Shell {
         if options.profile_dir.is_none() {
             command.arg("--temporary-storage");
         }
+        if options.multiprocess {
+            command.arg("--multiprocess");
+        }
+        if options.sandbox {
+            command.arg("--sandbox");
+        }
         command
             .arg("about:blank")
             .env("HOME", dir_of("home"))
@@ -150,6 +186,8 @@ impl Shell {
             child: Some(child),
             port,
             listen: options.listen,
+            multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             log_path,
             _scratch: scratch,
         };
@@ -193,6 +231,31 @@ impl Shell {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The process ids of the engine's content processes: the children of servoshell that it
+    /// started with `--content-process`. There are none when the engine runs in one process.
+    ///
+    /// Linux reads `/proc` and Windows asks PowerShell. On other systems this is an error, so
+    /// that a check cannot pass without having looked.
+    pub fn content_processes(&self) -> Result<Vec<u32>> {
+        match &self.child {
+            Some(child) => content_processes_of(child.id()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The process id of servoshell, the engine's first process, while it runs.
+    pub fn engine_process(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    /// The process ids of the content processes that have written the start line of the test
+    /// lockdown to the log so far (`preck-lockdown: content process 4242: open, socket and exec
+    /// are refused ...`, written by `LinuxLockdown::enter` before the process is told anything).
+    #[cfg(target_os = "linux")]
+    pub fn content_processes_locked_down(&self) -> Vec<u32> {
+        lockdown_started_in(&fs::read_to_string(&self.log_path).unwrap_or_default())
     }
 
     /// What servoshell has written to its output so far (the last 4000 characters).
@@ -257,10 +320,32 @@ impl Shell {
         }
     }
 
-    fn kill(&mut self) {
+    /// Kills servoshell at once, as a crash or `kill -9` would, and does nothing about its content
+    /// processes. They are for the caller to look for: the engine is meant to take them with it
+    /// (docs/design/process-split.md, gap G10). Unlike [`Shell::stop`], this does not end them
+    /// afterwards.
+    pub fn kill_engine_only(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // A servoshell that is killed leaves its content processes running
+            // (docs/design/process-split.md), so they are looked up first and ended after it.
+            // Only where they can be listed and ended without another program: Linux.
+            let content = if self.multiprocess && cfg!(target_os = "linux") {
+                content_processes_of(child.id()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let _ = child.kill();
+            let _ = child.wait();
+            for pid in content {
+                end_process(pid);
+            }
         }
     }
 }
@@ -268,7 +353,408 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         self.kill();
+        self.report_refusals();
     }
+}
+
+impl Shell {
+    /// With the test lockdown on, say on standard error what it refused in this run: the lines of
+    /// the log that begin with `preck-lockdown:`, and the panics that followed, since a refusal
+    /// that the engine does not expect usually ends in one. They are the work list of issues #93
+    /// and #94 (docs/design/process-lockdown-linux.md), so they must not be lost with the profile.
+    fn report_refusals(&self) {
+        if !self.sandbox {
+            return;
+        }
+        let text = fs::read_to_string(&self.log_path).unwrap_or_default();
+        // With PRECK_LOCKDOWN_STACKS set, the child also writes the stack of each refusal, one
+        // frame to a line, ending in the address in brackets.
+        let stacks = std::env::var_os("PRECK_LOCKDOWN_STACKS").is_some_and(|value| value != "0");
+        for line in text.lines().filter(|line| {
+            line.starts_with("preck-lockdown:") ||
+                line.contains("panicked at") ||
+                (stacks && line.contains(" [0x"))
+        }) {
+            eprintln!("servoshell log: {line}");
+            if line.starts_with("preck-lockdown:") &&
+                (line.contains("was refused") || line.contains("that is enough")) &&
+                let Ok(mut refusals) = REFUSALS.lock()
+            {
+                refusals.push(line.to_owned());
+            }
+        }
+    }
+}
+
+/// The process ids in the start lines of the test lockdown in `log`. A line counts when it begins
+/// `preck-lockdown: content process <number>: open, socket and exec are refused with EPERM and
+/// logged`, which is what `LinuxLockdown::enter` (preck/process/src/linux.rs) writes, in one
+/// `write`, when a content process is locked down. A worker's line does not count.
+#[cfg(target_os = "linux")]
+fn lockdown_started_in(log: &str) -> Vec<u32> {
+    let mut found: Vec<u32> = log
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("preck-lockdown: content process ")?;
+            let (number, rest) = rest.split_once(": ")?;
+            rest.starts_with("open, socket and exec are refused with EPERM and logged")
+                .then(|| number.parse().ok())
+                .flatten()
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Those of `pids` that are running content processes of an engine now. Used after an engine
+/// was stopped, to see whether it left any behind.
+pub fn running_content_processes(pids: &[u32]) -> Result<Vec<u32>> {
+    if pids.is_empty() {
+        return Ok(Vec::new());
+    }
+    running_among(pids)
+}
+
+#[cfg(target_os = "linux")]
+fn content_processes_of(parent: u32) -> Result<Vec<u32>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc").context("cannot read /proc")? {
+        let pid = entry
+            .ok()
+            .and_then(|entry| entry.file_name().to_str()?.parse::<u32>().ok());
+        if let Some(pid) = pid &&
+            running_content_process(pid) == Some(parent)
+        {
+            found.push(pid);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+#[cfg(target_os = "linux")]
+fn running_among(pids: &[u32]) -> Result<Vec<u32>> {
+    Ok(pids
+        .iter()
+        .copied()
+        .filter(|&pid| running_content_process(pid).is_some())
+        .collect())
+}
+
+/// The parent of process `pid`, if `pid` is a content process that is running (a process that
+/// has ended and waits to be collected by its parent does not count).
+#[cfg(target_os = "linux")]
+fn running_content_process(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (state, parent) = parse_stat(&stat)?;
+    let command_line = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let is_content = command_line
+        .split(|&byte| byte == 0)
+        .any(|argument| argument == b"--content-process");
+    (state != 'Z' && state != 'X' && is_content).then_some(parent)
+}
+
+/// The state letter and the parent's process id from the text of `/proc/<pid>/stat`, which looks
+/// like `1234 (name of the program) S 1200 …`. The name may itself hold brackets and spaces.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat(stat: &str) -> Option<(char, u32)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let parent = fields.next()?.parse().ok()?;
+    Some((state, parent))
+}
+
+#[cfg(windows)]
+fn content_processes_of(parent: u32) -> Result<Vec<u32>> {
+    list_content_processes(&format!("ParentProcessId = {parent}"))
+}
+
+#[cfg(windows)]
+fn running_among(pids: &[u32]) -> Result<Vec<u32>> {
+    let filter: Vec<String> = pids
+        .iter()
+        .map(|pid| format!("ProcessId = {pid}"))
+        .collect();
+    list_content_processes(&filter.join(" OR "))
+}
+
+/// Asks PowerShell for the processes that match `filter` (in the query language of Windows'
+/// management interface) and returns the content processes among them.
+#[cfg(windows)]
+fn list_content_processes(filter: &str) -> Result<Vec<u32>> {
+    // One line for each process: its id, a tab, its command line.
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter '{filter}' | \
+         ForEach-Object {{ [string]$_.ProcessId + [char]9 + $_.CommandLine }}"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .output()
+        .context("cannot run powershell to list the engine's processes")?;
+    if !output.status.success() {
+        return Err(Error::new(format!(
+            "powershell could not list the engine's processes: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(parse_process_list(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The ids of the content processes in lines of the form `<id><tab><command line>`.
+#[cfg(any(windows, test))]
+fn parse_process_list(lines: &str) -> Vec<u32> {
+    lines
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, command_line)| command_line.contains("--content-process"))
+        .filter_map(|(pid, _)| pid.trim().parse().ok())
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn content_processes_of(_parent: u32) -> Result<Vec<u32>> {
+    Err(Error::new(
+        "listing the engine's processes is not implemented on this system",
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn running_among(_pids: &[u32]) -> Result<Vec<u32>> {
+    Err(Error::new(
+        "listing the engine's processes is not implemented on this system",
+    ))
+}
+
+/// Ends the content processes among `pids` that are still running, at once. For a test that has
+/// found some left behind: it must not leave them running on the machine.
+pub fn end_content_processes(pids: &[u32]) {
+    for &pid in pids {
+        end_process(pid);
+    }
+}
+
+/// Ends a process at once. Only called for content processes found by [`content_processes_of`].
+#[cfg(unix)]
+fn end_process(pid: u32) {
+    // SAFETY: `kill` only sends a signal; it touches no memory of this program.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
+}
+
+#[cfg(windows)]
+fn end_process(pid: u32) {
+    // Stop-Process -Force ends the process at once, as `kill -9` does.
+    let _ = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn end_process(_pid: u32) {}
+
+/// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
+/// environment names nothing else (issue #270, `docs/design/process-lockdown-windows.md`).
+///
+/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke test
+/// is no part of the engine, and says for itself what it expects to find on a content process; a
+/// piece that is turned on or off in the engine is changed here in the same pull request, or
+/// `smoke --sandbox` fails on Windows.
+pub const WINDOWS_PIECES_TURNED_ON: &str =
+    "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
+
+/// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
+/// inherits it from this program, so what the smoke test expects follows it.
+pub const WINDOWS_PIECES_VARIABLE: &str = "PRECK_WINDOWS_LOCKDOWN";
+
+/// The integrity level of a content process under the pieces at low integrity, which are all
+/// but `untrusted`. Medium, a user's programs, is `0x2000`, and high, an administrator's, is
+/// `0x3000`.
+pub const LOW_INTEGRITY: u32 = 0x1000;
+
+/// The integrity level of a content process under the piece `untrusted`.
+pub const UNTRUSTED_INTEGRITY: u32 = 0;
+
+/// A mitigation policy that a piece of the Windows lockdown turns on, and that Windows reports
+/// for a process: the piece, the policy by the name that `preck-process` gives it, the class to
+/// ask Windows for (a `PROCESS_MITIGATION_POLICY`), and the bit of the answer that says that the
+/// policy is on.
+///
+/// The piece `policies` also turns on two kinds of randomisation, which Windows reports as on
+/// without it, and a policy of the heap, which Windows does not report; they are not here.
+pub const WINDOWS_POLICIES_OF_PIECES: [(&str, &str, i32, u32); 10] = [
+    ("policies", "images are always moved", 1, 0x2),
+    ("policies", "no extension points", 6, 0x1),
+    ("policies", "no images from other machines", 10, 0x1),
+    ("policies", "no images with a low label", 10, 0x2),
+    ("no-new-code", "no new machine code", 2, 0x1),
+    ("no-win32k", "no Win32k calls", 4, 0x1),
+    ("microsoft-only", "Microsoft-signed images only", 8, 0x1),
+    ("system-fonts", "system fonts only", 9, 0x1),
+    ("no-child", "no child processes", 13, 0x1),
+    ("strict-handles", "strict handle checks", 3, 0x1),
+];
+
+/// Whether `pieces`, names with commas between them, names `piece`.
+fn names_piece(pieces: &str, piece: &str) -> bool {
+    pieces.split(',').any(|name| name.trim() == piece)
+}
+
+/// The integrity level that a content process is to run at under `pieces`.
+pub fn windows_level_under(pieces: &str) -> u32 {
+    if names_piece(pieces, "untrusted") {
+        UNTRUSTED_INTEGRITY
+    } else {
+        LOW_INTEGRITY
+    }
+}
+
+/// The policies that Windows is to report as on for a content process under `pieces`, by name.
+pub fn windows_policies_under(pieces: &str) -> Vec<&'static str> {
+    WINDOWS_POLICIES_OF_PIECES
+        .iter()
+        .filter(|(piece, ..)| names_piece(pieces, piece))
+        .map(|&(_, policy, ..)| policy)
+        .collect()
+}
+
+/// The integrity level of a running process, as Windows keeps it in the process's token.
+///
+/// The smoke test reads it from outside, to see that a content process really runs at the level
+/// of the pieces of the Windows lockdown (`preck/process/src/windows_lockdown.rs`), and not only
+/// that the engine said so. This program is never a content process, so it may open one:
+/// `etc/ci/openprocess_allowed.txt` lists this file for that reason.
+#[cfg(windows)]
+pub fn integrity_level(pid: u32) -> Result<u32> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let failed = |what: &str| {
+        Error::new(format!(
+            "{what} of process {pid}: {}",
+            std::io::Error::last_os_error()
+        ))
+    };
+    // The label is a structure with a pointer, followed by the identifier that it points to. An
+    // array of `u64` gives the alignment; 128 bytes hold both.
+    let mut buffer = [0u64; 16];
+    let mut needed = 0;
+    // SAFETY: each call's result is checked before the next one uses it. The two handles are
+    // owned as soon as they exist, so they are closed on every way out. `buffer` is writable for
+    // the length that is passed and aligned for the structure; after a call that succeeded it
+    // holds a `TOKEN_MANDATORY_LABEL` whose `Sid` points into the buffer.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(failed("cannot open a handle"));
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(failed("cannot open the token"));
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        let read = GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer) as u32,
+            &mut needed,
+        );
+        if read == 0 {
+            return Err(failed("cannot read the integrity level"));
+        }
+        let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let count = *GetSidSubAuthorityCount(label.Label.Sid);
+        if count == 0 {
+            return Err(Error::new(format!(
+                "the integrity level of process {pid} has no number"
+            )));
+        }
+        Ok(*GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
+    }
+}
+
+/// The policies of [`WINDOWS_POLICIES_OF_PIECES`] that Windows reports as on for a running
+/// process, by name.
+///
+/// The smoke test asks from outside, as it does for the integrity level: what Windows says of a
+/// content process, and not what the engine says of it.
+#[cfg(windows)]
+pub fn policies_that_are_on(pid: u32) -> Result<Vec<&'static str>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::System::Threading::{
+        GetProcessMitigationPolicy, OpenProcess, PROCESS_QUERY_INFORMATION, ProcessASLRPolicy,
+        ProcessChildProcessPolicy, ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy,
+        ProcessFontDisablePolicy, ProcessImageLoadPolicy, ProcessSignaturePolicy,
+        ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy,
+    };
+
+    // The table gives the classes as numbers, so that it is the same on every system. They are
+    // the numbers of Windows.
+    const _: () = assert!(
+        ProcessASLRPolicy == 1 &&
+            ProcessDynamicCodePolicy == 2 &&
+            ProcessStrictHandleCheckPolicy == 3 &&
+            ProcessSystemCallDisablePolicy == 4 &&
+            ProcessExtensionPointDisablePolicy == 6 &&
+            ProcessSignaturePolicy == 8 &&
+            ProcessFontDisablePolicy == 9 &&
+            ProcessImageLoadPolicy == 10 &&
+            ProcessChildProcessPolicy == 13
+    );
+
+    let failed = |what: &str| {
+        Error::new(format!(
+            "{what} of process {pid}: {}",
+            std::io::Error::last_os_error()
+        ))
+    };
+    let mut on = Vec::new();
+    // SAFETY: each call's result is checked before the next one uses it. The handle is owned as
+    // soon as it exists, so it is closed on every way out. Every policy of the table is reported
+    // as one 32-bit number of flags, and `flags` is where it is written.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(failed("cannot open a handle"));
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        for (_, policy, class, bit) in WINDOWS_POLICIES_OF_PIECES {
+            let mut flags = 0u32;
+            let read = GetProcessMitigationPolicy(
+                process.as_raw_handle(),
+                class,
+                std::ptr::addr_of_mut!(flags).cast(),
+                std::mem::size_of::<u32>(),
+            );
+            if read == 0 {
+                return Err(failed(&format!("cannot read the policy \"{policy}\"")));
+            }
+            if flags & bit != 0 {
+                on.push(policy);
+            }
+        }
+    }
+    Ok(on)
 }
 
 /// The addresses on which something listens on TCP port `port`, from the kernel's table
@@ -424,5 +910,91 @@ mod tests {
     fn an_empty_or_odd_table_gives_nothing() {
         assert!(parse_listening("", 4444).is_empty());
         assert!(parse_listening("header\nnonsense\n", 4444).is_empty());
+    }
+
+    #[test]
+    fn the_state_and_the_parent_are_read_from_a_stat_line() {
+        assert_eq!(
+            parse_stat("4321 (servoshell) S 4300 4321 4321 0 -1"),
+            Some(('S', 4300))
+        );
+        // The name of the program may hold spaces and brackets.
+        assert_eq!(parse_stat("4321 (a (odd) name) Z 1 4321"), Some(('Z', 1)));
+        assert_eq!(parse_stat(""), None);
+        assert_eq!(parse_stat("4321 (servoshell)"), None);
+    }
+
+    #[test]
+    fn content_processes_are_picked_from_a_process_list() {
+        let list = "812\tC:\\x\\servoshell.exe --content-process 0b5e\r\n\
+                    900\tC:\\x\\gst-plugin-scanner.exe -l\r\n\
+                    901\t\r\n\
+                    1044\t\"C:\\x y\\servoshell.exe\" --content-process 77aa\r\n";
+        assert_eq!(parse_process_list(list), [812, 1044]);
+        assert!(parse_process_list("").is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_start_lines_of_the_lockdown_give_the_content_processes_that_it_covers() {
+        let log = "servoshell log line\n\
+            preck-lockdown: content process 4242: open, socket and exec are refused with EPERM and logged (a few files)\n\
+            preck-lockdown: worker process 4300: open, socket and exec are refused with EPERM and logged\n\
+            preck-lockdown: content process 4100: open, socket and exec are refused with EPERM and logged\n\
+            preck-lockdown: content process 4242: openat(\"/etc/hosts\") was refused (EPERM)\n\
+            preck-lockdown: content process x: open, socket and exec are refused with EPERM and logged\n\
+            content process 4999: open, socket and exec are refused with EPERM and logged\n";
+        assert_eq!(lockdown_started_in(log), [4100, 4242]);
+        assert!(lockdown_started_in("").is_empty());
+        // A refusal is not a start line.
+        assert!(
+            lockdown_started_in(
+                "preck-lockdown: content process 7: openat(\"/x\") was refused (EPERM)"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn nothing_runs_among_no_processes() {
+        assert!(running_content_processes(&[]).expect("no error").is_empty());
+    }
+
+    /// What `smoke --sandbox` expects Windows to report for a content process follows the
+    /// pieces: those that are turned on, or the ones that the environment names.
+    #[test]
+    fn the_level_and_the_policies_follow_the_pieces() {
+        assert_eq!(windows_level_under(WINDOWS_PIECES_TURNED_ON), LOW_INTEGRITY);
+        assert_eq!(
+            windows_policies_under(WINDOWS_PIECES_TURNED_ON),
+            [
+                "images are always moved",
+                "no extension points",
+                "no images from other machines",
+                "no images with a low label",
+                "system fonts only",
+                "no child processes",
+                "strict handle checks",
+            ]
+        );
+        // A piece that is not named asks for nothing, and `job-ui` is not `job`.
+        assert_eq!(windows_level_under("low"), LOW_INTEGRITY);
+        assert!(windows_policies_under("low,job,job-ui").is_empty());
+        assert_eq!(
+            windows_policies_under("low, no-new-code"),
+            ["no new machine code"]
+        );
+        assert_eq!(
+            windows_level_under("lockdown,untrusted,job"),
+            UNTRUSTED_INTEGRITY
+        );
+        // Every piece of the table has a name of its own for each of its policies.
+        let mut names: Vec<&str> = WINDOWS_POLICIES_OF_PIECES
+            .iter()
+            .map(|&(_, policy, ..)| policy)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), WINDOWS_POLICIES_OF_PIECES.len());
     }
 }

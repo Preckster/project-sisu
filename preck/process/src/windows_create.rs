@@ -1,0 +1,463 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Making a process on Windows with what Rust's `Command` cannot pass
+//! (`docs/design/process-lockdown-windows.md`, section 3).
+//!
+//! On Windows most of what confines a process is an argument of the call that makes it: the
+//! token that it runs under, the exact list of handles that it inherits, whether it is an
+//! AppContainer, and the mitigation policies that it cannot take off again. Rust's `Command`
+//! passes none of them in a stable release, so a lockdown that needs one of them makes the
+//! process here, with `CreateProcessW` or `CreateProcessAsUserW` and a list of attributes.
+//!
+//! Every process made here
+//!
+//! * is made **suspended**: not one instruction of it runs until the lockdown has looked at it
+//!   from outside and resumed its first thread;
+//! * inherits **only the handles that are listed**, and no others, whatever else in the first
+//!   process happens to be inheritable at that moment;
+//! * has **no console**, and no standard input. A console is shared with the program that
+//!   started the browser, and a process that holds it can put keystrokes into it. Standard
+//!   output and standard error are passed on when they are a file or a pipe, so that a child's
+//!   log lines still reach the log of a run that collects them.
+
+use std::any::Any;
+use std::ffi::{OsStr, OsString, c_void};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{
+    AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
+};
+use std::os::windows::process::ExitStatusExt;
+use std::process::{Command, ExitStatus};
+use std::{io, mem, ptr};
+
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
+use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+use windows_sys::Win32::System::Threading::{
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
+    DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
+};
+
+use crate::command_line::command_line;
+
+/// The value of the attribute that keeps a process from making child processes
+/// (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`).
+const NO_CHILD_PROCESSES: u32 = 0x01;
+
+/// The value of the attribute that takes an AppContainer out of the group "all application
+/// packages", which makes it a less privileged AppContainer
+/// (`PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT`).
+const NOT_ALL_APPLICATION_PACKAGES: u32 = 0x01;
+
+/// What a process is to be made with, beyond its command.
+pub(crate) struct Creation<'a> {
+    /// The token that the process runs under. `None` is the token of this process, or, with
+    /// `app_container`, the one that Windows makes of it.
+    pub(crate) token: Option<BorrowedHandle<'a>>,
+    /// The handles that the process inherits. Each must be inheritable when `create` is called.
+    pub(crate) inherit: &'a [RawHandle],
+    /// The identifier of the AppContainer that the process is to run in, with no capabilities.
+    pub(crate) app_container: Option<*mut c_void>,
+    /// With `app_container`: a less privileged AppContainer.
+    pub(crate) less_privileged: bool,
+    /// The mitigation policies, as the two numbers of `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`.
+    pub(crate) mitigations: [u64; 2],
+    /// The process may not make child processes (a property of its token).
+    pub(crate) no_child_processes: bool,
+}
+
+/// A process that was made here: its handle, the handle of its first thread, and its number.
+#[derive(Debug)]
+pub(crate) struct MadeProcess {
+    process: OwnedHandle,
+    first_thread: OwnedHandle,
+    pid: u32,
+    /// What the lockdown made for this process and takes back when the launcher lets go of it.
+    /// It is dropped after the handles above.
+    kept: Vec<Box<dyn Any + Send + Sync>>,
+}
+
+impl MadeProcess {
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Keep `what` for as long as this value lives, and drop it with it.
+    pub(crate) fn keep(&mut self, what: Box<dyn Any + Send + Sync>) {
+        self.kept.push(what);
+    }
+
+    pub(crate) fn first_thread(&self) -> RawHandle {
+        self.first_thread.as_raw_handle()
+    }
+
+    /// How the process ended, if it has ended. This does not wait.
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.wait_for(0)
+    }
+
+    pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.wait_for(INFINITE)?
+            .ok_or_else(|| io::Error::other("a wait without a limit ended without the process"))
+    }
+
+    pub(crate) fn kill(&mut self) -> io::Result<()> {
+        // SAFETY: the handle is a process handle that this value owns.
+        #[allow(unsafe_code)]
+        let ended = unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };
+        if ended == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn wait_for(&mut self, milliseconds: u32) -> io::Result<Option<ExitStatus>> {
+        // SAFETY: the handle is a process handle that this value owns, and `code` is where the
+        // exit code is written.
+        #[allow(unsafe_code)]
+        unsafe {
+            match WaitForSingleObject(self.process.as_raw_handle(), milliseconds) {
+                WAIT_OBJECT_0 => {},
+                WAIT_TIMEOUT => return Ok(None),
+                _ => return Err(io::Error::last_os_error()),
+            }
+            let mut code = 0;
+            if GetExitCodeProcess(self.process.as_raw_handle(), &mut code) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Some(ExitStatus::from_raw(code)))
+        }
+    }
+}
+
+impl AsRawHandle for MadeProcess {
+    fn as_raw_handle(&self) -> RawHandle {
+        self.process.as_raw_handle()
+    }
+}
+
+impl AsHandle for MadeProcess {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.process.as_handle()
+    }
+}
+
+/// Make the process that `command` describes, suspended, with what `creation` says.
+///
+/// Of `command`, its program (taken as the path that it is, with no search), its arguments, its
+/// changes to the environment and its directory are used. What it says about standard input,
+/// output and error is not: see the module's documentation.
+pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<MadeProcess> {
+    let program = wide(command.get_program())?;
+    let arguments: Vec<Vec<u16>> = command
+        .get_args()
+        .map(|argument| argument.encode_wide().collect())
+        .collect();
+    // The line without the zero at the end of `program`.
+    let mut line = command_line(&program[..program.len() - 1], &arguments)?;
+    let environment = environment(command)?;
+    let directory = command
+        .get_current_dir()
+        .map(|directory| wide(directory.as_os_str()))
+        .transpose()?;
+
+    // Standard output and standard error, when they are a file or a pipe: a copy of each that
+    // the child may inherit, which is closed again when this returns.
+    let output = inheritable_copy_of_standard(STD_OUTPUT_HANDLE);
+    let error = inheritable_copy_of_standard(STD_ERROR_HANDLE);
+    let mut handles: Vec<HANDLE> = creation.inherit.to_vec();
+    handles.extend(output.iter().chain(&error).map(AsRawHandle::as_raw_handle));
+
+    let capabilities = creation
+        .app_container
+        .map(|identifier| SECURITY_CAPABILITIES {
+            AppContainerSid: identifier,
+            Capabilities: ptr::null_mut(),
+            CapabilityCount: 0,
+            Reserved: 0,
+        });
+    let no_child_processes = NO_CHILD_PROCESSES;
+    let not_all_packages = NOT_ALL_APPLICATION_PACKAGES;
+
+    let mut attributes = Attributes::new(5)?;
+    if !handles.is_empty() {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            handles.as_ptr().cast(),
+            mem::size_of_val(handles.as_slice()),
+        )?;
+    }
+    if creation.mitigations != [0, 0] {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+            creation.mitigations.as_ptr().cast(),
+            mem::size_of_val(&creation.mitigations),
+        )?;
+    }
+    if let Some(capabilities) = &capabilities {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            ptr::from_ref(capabilities).cast(),
+            mem::size_of::<SECURITY_CAPABILITIES>(),
+        )?;
+        if creation.less_privileged {
+            attributes.set(
+                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                ptr::from_ref(&not_all_packages).cast(),
+                mem::size_of::<u32>(),
+            )?;
+        }
+    }
+    if creation.no_child_processes {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+            ptr::from_ref(&no_child_processes).cast(),
+            mem::size_of::<u32>(),
+        )?;
+    }
+
+    // SAFETY: the structure is plain numbers and pointers, and all zero is a valid value of it.
+    #[allow(unsafe_code)]
+    let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };
+    startup.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = ptr::null_mut();
+    startup.StartupInfo.hStdOutput = output
+        .as_ref()
+        .map_or(ptr::null_mut(), AsRawHandle::as_raw_handle);
+    startup.StartupInfo.hStdError = error
+        .as_ref()
+        .map_or(ptr::null_mut(), AsRawHandle::as_raw_handle);
+    startup.lpAttributeList = attributes.list();
+
+    let flags = CREATE_SUSPENDED |
+        CREATE_UNICODE_ENVIRONMENT |
+        DETACHED_PROCESS |
+        EXTENDED_STARTUPINFO_PRESENT;
+    let inherit_handles = i32::from(!handles.is_empty());
+    let directory_pointer = directory
+        .as_ref()
+        .map_or(ptr::null(), |directory| directory.as_ptr());
+    // SAFETY: the structure is plain numbers and pointers; the call fills it in.
+    #[allow(unsafe_code)]
+    let mut made: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+
+    // SAFETY: every pointer is to memory that lives until the call has returned: the program's
+    // name, the command line (writable, as the call wants it), the environment and the
+    // directory end in a zero; `startup` is the extended structure that the flag announces, and
+    // its list of attributes and everything that the list points to (the handles, the
+    // policies, the capabilities) are alive in this function. The token, if there is one, is
+    // borrowed for the length of the call.
+    #[allow(unsafe_code)]
+    let created = unsafe {
+        match creation.token {
+            Some(token) => CreateProcessAsUserW(
+                token.as_raw_handle(),
+                program.as_ptr(),
+                line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                inherit_handles,
+                flags,
+                environment.as_ptr().cast(),
+                directory_pointer,
+                ptr::addr_of!(startup.StartupInfo),
+                &mut made,
+            ),
+            None => CreateProcessW(
+                program.as_ptr(),
+                line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                inherit_handles,
+                flags,
+                environment.as_ptr().cast(),
+                directory_pointer,
+                ptr::addr_of!(startup.StartupInfo),
+                &mut made,
+            ),
+        }
+    };
+    if created == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so both are handles that Windows has just made for this
+    // process and that nothing else owns.
+    #[allow(unsafe_code)]
+    let (process, first_thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(made.hProcess),
+            OwnedHandle::from_raw_handle(made.hThread),
+        )
+    };
+    Ok(MadeProcess {
+        process,
+        first_thread,
+        pid: made.dwProcessId,
+        kept: Vec::new(),
+    })
+}
+
+/// A list of attributes for the making of a process, and the memory that it lives in.
+struct Attributes {
+    /// The memory of the list. Words, so that it is aligned for anything that Windows keeps
+    /// in it.
+    memory: Vec<usize>,
+}
+
+impl Attributes {
+    /// A list with room for `count` attributes.
+    fn new(count: u32) -> io::Result<Attributes> {
+        let mut size = 0;
+        // SAFETY: with no list, the call only writes the size that a list needs.
+        #[allow(unsafe_code)]
+        unsafe {
+            InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
+            if GetLastError() != ERROR_INSUFFICIENT_BUFFER {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let mut memory = vec![0usize; size.div_ceil(mem::size_of::<usize>())];
+        // SAFETY: `memory` is at least `size` bytes, writable and aligned.
+        #[allow(unsafe_code)]
+        let initialised = unsafe {
+            InitializeProcThreadAttributeList(memory.as_mut_ptr().cast(), count, 0, &mut size)
+        };
+        if initialised == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Attributes { memory })
+    }
+
+    fn list(&mut self) -> *mut c_void {
+        self.memory.as_mut_ptr().cast()
+    }
+
+    /// Set one attribute. The list keeps the pointer and not a copy, so what `value` points to
+    /// must outlive the list; every caller passes something that lives as long as its
+    /// function, which is where the list lives too.
+    fn set(&mut self, attribute: u32, value: *const c_void, size: usize) -> io::Result<()> {
+        // SAFETY: the list was initialised with room for every attribute that `create` sets,
+        // and `value` points to `size` readable bytes.
+        #[allow(unsafe_code)]
+        let set = unsafe {
+            UpdateProcThreadAttribute(
+                self.list(),
+                0,
+                attribute as usize,
+                value,
+                size,
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        if set == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: the list was initialised in `new` and is not used after this.
+        #[allow(unsafe_code)]
+        unsafe {
+            DeleteProcThreadAttributeList(self.list());
+        }
+    }
+}
+
+/// `text` as Windows takes it: UTF-16 with a zero at the end. A zero inside is an error.
+fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = text.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a zero inside a name",
+        ));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// The environment of the new process, as one block: that of this process with the changes
+/// that `command` asks for, each variable as `name=value` and a zero, sorted by name without
+/// regard to case as Windows asks, and one more zero at the end.
+fn environment(command: &Command) -> io::Result<Vec<u16>> {
+    let mut variables: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    for (name, value) in command.get_envs() {
+        variables.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+        if let Some(value) = value {
+            variables.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    variables.sort_by_key(|(name, _)| name.to_ascii_uppercase());
+
+    let mut block = Vec::new();
+    for (name, value) in &variables {
+        let before = block.len();
+        block.extend(name.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        if block[before..].contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a zero inside an environment variable",
+            ));
+        }
+        block.push(0);
+    }
+    if variables.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+/// A copy of this process's standard output or standard error that a child may inherit, if it
+/// is a file or a pipe. A console is not passed on, and neither is anything else.
+fn inheritable_copy_of_standard(which: u32) -> Option<OwnedHandle> {
+    // SAFETY: plain calls. `GetStdHandle` returns a handle that this process owns, or nothing;
+    // `GetFileType` only reads; `DuplicateHandle` writes the new handle to `copy`.
+    #[allow(unsafe_code)]
+    unsafe {
+        let standard = GetStdHandle(which);
+        if standard.is_null() || standard == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let kind = GetFileType(standard);
+        if kind != FILE_TYPE_DISK && kind != FILE_TYPE_PIPE {
+            return None;
+        }
+        let mut copy = ptr::null_mut();
+        let this_process = GetCurrentProcess();
+        if DuplicateHandle(
+            this_process,
+            standard,
+            this_process,
+            &mut copy,
+            0,
+            1,
+            DUPLICATE_SAME_ACCESS,
+        ) == 0
+        {
+            return None;
+        }
+        Some(OwnedHandle::from_raw_handle(copy))
+    }
+}

@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Replacing SpiderMonkey with Boa: the plan
 
 - **Status:** proposed; it becomes the plan when its pull request is merged
@@ -440,6 +446,8 @@ Each milestone ends with a check that can be run. Numbers called *proposed* are 
 **Check.** The probe's 16 checks, and checks of what phase 0's trial covered (inheritance, wrapper identity, events, collection, jobs, realms and proxies), pass as unit tests, and pass again in the mode that collects at every allocation. `Dom<T>` and `Option<Dom<T>>` are 8 bytes (asserted, as `tests/unit/script/size_of.rs` does for today's types). A tree of 100,000 and of 1,000,000 real `Node` structs is built and collected, and the pause and the bytes per node are recorded beside the probe's figures. No DOM object is alive after teardown.
 
 **Depends on.** Milestone 1.
+
+**Issues.** The work is broken into 18 issues in [`boa-swap/milestone-2.md`](boa-swap/milestone-2.md), which also says where this section does not hold as written.
 
 ### Milestone 3: the generator writes Boa glue
 

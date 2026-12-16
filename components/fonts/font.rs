@@ -79,7 +79,7 @@ pub enum FontMetricsType {
 }
 
 // PlatformFont encapsulates access to the platform's font API,
-// e.g. quartz, FreeType. It provides access to metrics and tables
+// e.g. quartz, Skrifa. It provides access to metrics and tables
 // needed by the text shaper as well as access to the underlying font
 // resources needed by the graphics layer to draw glyphs.
 
@@ -89,13 +89,18 @@ pub trait PlatformFontMethods: Sized {
         template: FontTemplateRef,
         pt_size: Option<Au>,
         data: &Option<FontData>,
-    ) -> Result<PlatformFont, &'static str> {
+    ) -> Result<Self, &'static str> {
         let template = template.borrow();
         let font_identifier = template.identifier.clone();
 
         match font_identifier {
-            FontIdentifier::Local(font_identifier) => {
-                Self::new_from_local_font_identifier(font_identifier, pt_size)
+            FontIdentifier::Local(font_identifier) => match data {
+                // The bytes came from the system font service, so this process does not open
+                // the file.
+                Some(data) if Self::LOCAL_FONTS_FROM_DATA => {
+                    Self::new_from_local_font_data(font_identifier, data, pt_size)
+                },
+                _ => Self::new_from_local_font_identifier(font_identifier, pt_size),
             },
             FontIdentifier::Web(_) | FontIdentifier::ArrayBuffer(_) => Self::new_from_data(
                 font_identifier,
@@ -106,16 +111,33 @@ pub trait PlatformFontMethods: Sized {
         }
     }
 
+    /// Whether this backend can make a system font from its bytes, with
+    /// [`Self::new_from_local_font_data`]. If so, [`crate::FontContext`] gets the bytes from the
+    /// [`crate::SystemFontService`], and a content process never opens a font file. A backend
+    /// that asks the operating system for its fonts by name (macOS, Windows) cannot, and keeps
+    /// [`Self::new_from_local_font_identifier`].
+    const LOCAL_FONTS_FROM_DATA: bool = false;
+
+    /// Make a system font from its bytes, which the [`crate::SystemFontService`] read. Only
+    /// called when [`Self::LOCAL_FONTS_FROM_DATA`] is true.
+    fn new_from_local_font_data(
+        font_identifier: LocalFontIdentifier,
+        _data: &FontData,
+        pt_size: Option<Au>,
+    ) -> Result<Self, &'static str> {
+        Self::new_from_local_font_identifier(font_identifier, pt_size)
+    }
+
     fn new_from_local_font_identifier(
         font_identifier: LocalFontIdentifier,
         pt_size: Option<Au>,
-    ) -> Result<PlatformFont, &'static str>;
+    ) -> Result<Self, &'static str>;
 
     fn new_from_data(
         font_identifier: FontIdentifier,
         data: &FontData,
         pt_size: Option<Au>,
-    ) -> Result<PlatformFont, &'static str>;
+    ) -> Result<Self, &'static str>;
 
     /// Create a [`skrifa::Font`] for this `PlatformFont`. Generally, this should not be
     /// used and you should try to retrieve the cached version of the [`SkrifaFont`] from
@@ -329,8 +351,16 @@ impl Font {
         let mut handle =
             PlatformFont::new_from_template(template.clone(), Some(descriptor.pt_size), &data)?;
 
+        // A web font has no index. A system font's bytes come from the system font service,
+        // with the index of the face in the file. (Asking for the index is not free on
+        // Windows, so it is asked only when there are bytes.)
         let data_and_index = data
-            .map(|data| OnceLock::from(FontDataAndIndex { data, index: 0 }))
+            .map(|data| {
+                OnceLock::from(FontDataAndIndex {
+                    index: template.identifier().index(),
+                    data,
+                })
+            })
             .unwrap_or_default();
         let Some(mut skrifa_font) =
             skrifa_font_cache.get(&template.identifier(), || handle.create_skrifa_font())
@@ -604,11 +634,6 @@ impl Font {
                 value: variation.value,
             })
             .collect()
-    }
-
-    #[cfg(feature = "harfbuzz")]
-    pub(crate) fn variations(&self) -> &[Variation] {
-        &self.variations
     }
 }
 

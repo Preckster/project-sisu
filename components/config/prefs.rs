@@ -109,6 +109,46 @@ macro_rules! pref {
     };
 }
 
+/// The groups of preferences that a content process is given, by the start of their names
+/// (`Preferences::for_content_process`): the DOM, the JavaScript engine, layout and style, fonts,
+/// media, and the smaller groups that script and layout read. The list is written out in
+/// `docs/design/process-other-files.md`; a test holds both to the same names.
+pub const CONTENT_PROCESS_PREFIXES: &[&str] = &[
+    "accessibility_",
+    "container_",
+    "css_",
+    "dom_",
+    "editing_",
+    "expensive_accessibility_",
+    "expose_",
+    "fonts_",
+    "inspector_",
+    "intl_",
+    "js_",
+    "largest_",
+    "layout_",
+    "mathml_",
+    "media_",
+    "perf_",
+    "viewport_",
+    "webgl_",
+];
+
+/// The preferences that a content process is given and that are not in a group of
+/// [`CONTENT_PROCESS_PREFIXES`]: the one of the developer tools that script reads, the colour
+/// behind the page, the thread pools of the content process itself, and the user agent that
+/// `navigator` reports. Not given, so that only the first process has them: the whole `network_`
+/// group, the proxies among them, `gfx_`, the address of the developer tools' server, the size of
+/// the session history, the log filter and the embedder's name.
+pub const CONTENT_PROCESS_NAMES: &[&str] = &[
+    "devtools_server_enabled",
+    "shell_background_color_rgba",
+    "thread_pool_canvas_workers",
+    "thread_pool_fallback_workers",
+    "thread_pool_workers_max",
+    "user_agent",
+];
+
 /// The set of global preferences supported by Servo.
 ///
 /// Each preference has a default value that determines its initial state. These defaults
@@ -127,11 +167,9 @@ pub struct Preferences {
     pub fonts_monospace: String,
     pub fonts_default_size: u64,
     pub fonts_default_monospace_size: u64,
-    /// Shaping backend:
-    ///
-    /// - harfrust - Use HarfRust shaper
-    /// - harfbuzz - Use HarfBuzz shaper
-    /// - compare  - debug setting which runs both shaping backends, diffs output and compares performance.
+    /// Shaping backend. HarfRust is the only one, so the empty default and `harfrust` mean the
+    /// same; any other value stops the browser with a message when the first font is shaped.
+    /// (The values `harfbuzz` and `compare` were removed with HarfBuzz.)
     pub fonts_shaping_backend: String,
     /// The amount of time that a half cycle of a text caret blink takes in milliseconds.
     /// If this value is less than or equal to zero, then caret blink is disabled.
@@ -659,6 +697,33 @@ impl Preferences {
         }
     }
 
+    /// The preferences that a content process is given (issue #94, gap G13 of
+    /// `docs/design/process-split.md`, `docs/design/process-other-files.md`): those whose names
+    /// are on the written list [`CONTENT_PROCESS_PREFIXES`] and [`CONTENT_PROCESS_NAMES`]. Every
+    /// other preference has its built-in default in the copy, so a content process does not learn
+    /// the first process's proxy (which may carry a password), the address its developer tools
+    /// listen on, or the size of its caches. The defaults do not read the environment.
+    pub fn for_content_process(&self) -> Self {
+        let mut given = Self::const_default();
+        for name in Self::all_fields() {
+            if Self::is_given_to_content_processes(name) {
+                given.set_value(name, self.get_value(name));
+            }
+        }
+        given
+    }
+
+    /// Whether a content process is given the preference with this name. A new preference is
+    /// given only if its name starts with one of the prefixes (the groups that script, layout and
+    /// the other crates of a content process read), so one that is not on the list is withheld
+    /// until somebody adds it, and the test that holds the list says so.
+    pub fn is_given_to_content_processes(name: &str) -> bool {
+        CONTENT_PROCESS_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix)) ||
+            CONTENT_PROCESS_NAMES.contains(&name)
+    }
+
     /// The amount of time that a half cycle of a text caret blink takes. If blinking is disabled
     /// this returns `None`.
     pub fn editing_caret_blink_time(&self) -> Option<Duration> {
@@ -719,37 +784,345 @@ impl UserAgentPlatform {
 impl UserAgentPlatform {
     /// Convert this [`UserAgentPlatform`] into its corresponding `String` value, ie the
     /// default user-agent to use for this platform.
+    ///
+    /// This is the one place that builds the user agent (issue #220,
+    /// `docs/design/user-agent.md`). Its inputs are the system and the version, and
+    /// nothing else: not the protection mode, not the person, not the site. Everybody
+    /// who runs one version on one system sends the same string.
     pub fn to_user_agent_string(&self) -> String {
-        const SERVO_VERSION: &str = env!("CARGO_PKG_VERSION");
+        user_agent_string(
+            &self.system_token(),
+            env!("CARGO_PKG_VERSION"),
+            FIREFOX_COMPATIBILITY_VERSION,
+        )
+    }
+
+    /// What the user agent says about the system. It is as coarse as the systems
+    /// allow: the family and the kind of processor, and no version of the system
+    /// that is finer than the one that the family has frozen.
+    fn system_token(&self) -> String {
         match self {
             UserAgentPlatform::Desktop
                 if cfg!(all(target_os = "windows", target_arch = "x86_64")) =>
             {
-                format!(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; {ARCH}; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
+                format!("Windows NT 10.0; Win64; {ARCH}")
             },
             UserAgentPlatform::Desktop if cfg!(target_os = "macos") => {
-                format!(
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
+                "Macintosh; Intel Mac OS X 10.15".to_owned()
             },
-            UserAgentPlatform::Desktop => {
+            UserAgentPlatform::Desktop => format!("X11; Linux {ARCH}"),
+            UserAgentPlatform::Android => "Android 10; Mobile".to_owned(),
+            UserAgentPlatform::OpenHarmony => "OpenHarmony; Mobile".to_owned(),
+            UserAgentPlatform::Ios => "iPhone; CPU iPhone OS 18_6 like Mac OS X".to_owned(),
+        }
+    }
+}
+
+/// The name that the browser gives itself to sites, in the user agent (issue #220).
+///
+/// The product has no name yet, so this is a neutral placeholder. It is the one place
+/// that holds the name: replace this constant and nothing else, and the tests below
+/// follow it. It must be a single token of the characters that HTTP allows in a
+/// product name (letters, digits, `-`, `.` and `_`), with no `/` and no space.
+pub const PRODUCT_TOKEN: &str = "UnnamedBrowser";
+
+/// The version of Firefox that the user agent names as a compatibility token, or
+/// `None` for a user agent that names no other browser.
+///
+/// Servo is not Firefox, and the user agent says so by naming the engine and the
+/// product. The token stays, with the version that the sites were measured against,
+/// because some of the target sites refuse or simplify their pages for a browser they
+/// do not know (Google's home pages, and the bot walls of Kohl's, NBA and Expedia, in the
+/// measurement of `docs/design/user-agent.md`). When the sites know the product, set this
+/// to `None`, run the measurement of the note again, and the user agent names only what
+/// it is. The version is kept at a recent release of Firefox and moves with it.
+pub const FIREFOX_COMPATIBILITY_VERSION: Option<&str> = Some("153.0");
+
+/// The user agent for a system and a version, in one of two forms.
+///
+/// With a compatibility version: `Mozilla/5.0 (SYSTEM; rv:F) Servo/V PRODUCT/V Firefox/F`.
+/// Without: `Mozilla/5.0 (SYSTEM) Servo/V PRODUCT/V`. `Mozilla/5.0` and the system are
+/// what every browser sends and what sites that read the string for the system look for;
+/// `Servo/V` and `PRODUCT/V` are the engine and the product, each with its version.
+fn user_agent_string(system: &str, version: &str, firefox_compatibility: Option<&str>) -> String {
+    let own = format!("Servo/{version} {PRODUCT_TOKEN}/{version}");
+    match firefox_compatibility {
+        Some(firefox) => format!("Mozilla/5.0 ({system}; rv:{firefox}) {own} Firefox/{firefox}"),
+        None => format!("Mozilla/5.0 ({system}) {own}"),
+    }
+}
+
+#[cfg(test)]
+mod user_agent_tests {
+    use super::*;
+
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    /// Every platform, so that the tests do not depend on the system that they run on
+    /// (the desktop's token is that of the system the test runs on).
+    fn every_platform() -> [UserAgentPlatform; 4] {
+        [
+            UserAgentPlatform::Desktop,
+            UserAgentPlatform::Android,
+            UserAgentPlatform::OpenHarmony,
+            UserAgentPlatform::Ios,
+        ]
+    }
+
+    #[test]
+    fn the_user_agent_names_the_engine_and_the_product() {
+        for platform in every_platform() {
+            let user_agent = platform.to_user_agent_string();
+            let system = platform.system_token();
+            let own = format!("Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION}");
+            assert!(user_agent.starts_with(&format!("Mozilla/5.0 ({system}")));
+            assert!(user_agent.contains(&format!(") {own}")), "{user_agent:?}");
+            assert_eq!(user_agent.matches(PRODUCT_TOKEN).count(), 1);
+            assert_eq!(user_agent.matches("Servo/").count(), 1);
+        }
+    }
+
+    #[test]
+    fn the_shipped_user_agent_has_the_form_that_was_measured() {
+        // The form of docs/design/user-agent.md, section 3, mode `compat`.
+        for platform in every_platform() {
+            let system = platform.system_token();
+            let firefox = FIREFOX_COMPATIBILITY_VERSION.expect("the measured form has the token");
+            assert_eq!(
+                platform.to_user_agent_string(),
                 format!(
-                    "Mozilla/5.0 (X11; Linux {ARCH}; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
+                    "Mozilla/5.0 ({system}; rv:{firefox}) Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION} Firefox/{firefox}"
                 )
-            },
-            UserAgentPlatform::Android => {
-                format!(
-                    "Mozilla/5.0 (Android 10; Mobile; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
-            },
-            UserAgentPlatform::OpenHarmony => format!(
-                "Mozilla/5.0 (OpenHarmony; Mobile; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-            ),
-            UserAgentPlatform::Ios => format!(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-            ),
+            );
+        }
+    }
+
+    #[test]
+    fn the_only_other_browser_it_names_is_the_compatibility_token() {
+        for platform in every_platform() {
+            let user_agent = platform.to_user_agent_string();
+            for other in ["Gecko", "Chrome", "Safari", "AppleWebKit"] {
+                assert!(!user_agent.contains(other), "{user_agent:?} names {other}");
+            }
+            assert_eq!(
+                user_agent.matches("Firefox").count(),
+                usize::from(FIREFOX_COMPATIBILITY_VERSION.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_compatibility_token_it_names_no_other_browser_at_all() {
+        for platform in every_platform() {
+            let system = platform.system_token();
+            let user_agent = user_agent_string(&system, VERSION, None);
+            assert_eq!(
+                user_agent,
+                format!("Mozilla/5.0 ({system}) Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION}")
+            );
+            for other in ["Firefox", "Gecko", "rv:", "Chrome", "Safari"] {
+                assert!(!user_agent.contains(other), "{user_agent:?} names {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_compatibility_version_is_the_same_in_both_places_that_say_it() {
+        if let Some(firefox) = FIREFOX_COMPATIBILITY_VERSION {
+            // Major and minor, as Firefox writes it in its own string.
+            let (major, minor) = firefox.split_once('.').expect("MAJOR.MINOR");
+            assert!(major.parse::<u32>().is_ok() && minor.parse::<u32>().is_ok());
+            let user_agent = user_agent_string("X11; Linux x86_64", VERSION, Some(firefox));
+            assert!(user_agent.contains(&format!("; rv:{firefox})")));
+            assert!(user_agent.ends_with(&format!(" Firefox/{firefox}")));
+        }
+    }
+
+    #[test]
+    fn the_product_token_is_one_token() {
+        assert!(!PRODUCT_TOKEN.is_empty());
+        assert!(
+            PRODUCT_TOKEN
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')),
+            "{PRODUCT_TOKEN:?} must be one HTTP product name"
+        );
+    }
+
+    #[test]
+    fn the_string_is_a_valid_header_value() {
+        for platform in every_platform() {
+            for compatibility in [FIREFOX_COMPATIBILITY_VERSION, None] {
+                let user_agent =
+                    user_agent_string(&platform.system_token(), VERSION, compatibility);
+                // Printable ASCII, no line break.
+                assert!(user_agent.bytes().all(|b| (0x20..0x7f).contains(&b)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_user_agent_is_the_same_everywhere_it_is_read() {
+        // The preference that the net code and `navigator.userAgent` read, and the
+        // address `servo:default-user-agent`, all come from this one function, and it
+        // has no input that could make two people's strings differ: no mode, no
+        // profile, no site, no time.
+        let platform = UserAgentPlatform::default();
+        assert_eq!(
+            Preferences::default().user_agent,
+            platform.to_user_agent_string()
+        );
+        assert_eq!(
+            platform.to_user_agent_string(),
+            UserAgentPlatform::default().to_user_agent_string()
+        );
+    }
+}
+
+#[cfg(test)]
+mod content_process_tests {
+    use super::*;
+
+    /// The written list of the document, which this test holds the code to (issue #94). Read when
+    /// the test runs, so that editing the document does not make the crate build again.
+    fn document() -> String {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/design/process-other-files.md"
+        );
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {path}: {error}"))
+    }
+
+    fn withheld() -> Vec<&'static str> {
+        Preferences::all_fields()
+            .into_iter()
+            .filter(|name| !Preferences::is_given_to_content_processes(name))
+            .collect()
+    }
+
+    #[test]
+    fn a_content_process_is_not_given_the_proxy_or_the_caches() {
+        let mut first = Preferences::default();
+        first.network_http_proxy_uri = "http://user:password@proxy.example:3128".into();
+        first.network_https_proxy_uri = "http://user:password@proxy.example:3128".into();
+        first.network_http_no_proxy = "internal.example".into();
+        first.network_http_cache_size = 1;
+        first.network_http_disk_cache_size = 2;
+        first.devtools_server_listen_address = "0.0.0.0:6080".into();
+        first.embedder_name = "a browser".into();
+        first.log_filter = "trace".into();
+        first.dom_bluetooth_enabled = true;
+        first.user_agent = "A user agent".into();
+        first.thread_pool_workers_max = 9;
+
+        let given = first.for_content_process();
+        let text = serde_json::to_string(&given).unwrap();
+        assert!(
+            !text.contains("password") && !text.contains("proxy.example") && !text.contains("6080"),
+            "{text}"
+        );
+        let built_in = Preferences::const_default();
+        assert_eq!(
+            given.network_http_proxy_uri,
+            built_in.network_http_proxy_uri
+        );
+        assert_eq!(
+            given.network_http_cache_size,
+            built_in.network_http_cache_size
+        );
+        assert_eq!(
+            given.network_http_disk_cache_size,
+            built_in.network_http_disk_cache_size
+        );
+        assert_eq!(given.embedder_name, built_in.embedder_name);
+        assert_eq!(given.log_filter, built_in.log_filter);
+        // What a content process reads is given.
+        assert!(given.dom_bluetooth_enabled);
+        assert_eq!(given.user_agent, "A user agent");
+        assert_eq!(given.thread_pool_workers_max, 9);
+    }
+
+    #[test]
+    fn every_preference_is_either_given_whole_or_has_its_built_in_value() {
+        let mut first = Preferences::default();
+        // A value that differs from the default in every preference that can be turned.
+        for name in Preferences::all_fields() {
+            let changed = match first.get_value(name) {
+                PrefValue::Bool(value) => PrefValue::Bool(!value),
+                PrefValue::Str(value) => PrefValue::Str(format!("{value} changed")),
+                PrefValue::Int(value) => PrefValue::Int(value.saturating_add(1)),
+                PrefValue::UInt(value) => PrefValue::UInt(value.saturating_add(1)),
+                PrefValue::Float(value) => PrefValue::Float(value + 1.0),
+                other => other,
+            };
+            first.set_value(name, changed);
+        }
+        let given = first.for_content_process();
+        let built_in = Preferences::const_default();
+        for name in Preferences::all_fields() {
+            let expected = if Preferences::is_given_to_content_processes(name) {
+                first.get_value(name)
+            } else {
+                built_in.get_value(name)
+            };
+            assert_eq!(given.get_value(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_preferences_that_a_content_process_reads_are_given() {
+        // Each of these is read by script, layout, the fonts or the profilers' reporters in a
+        // content process; the list was found by searching their source for each name.
+        for name in [
+            "dom_webgpu_enabled",
+            "js_ion_enabled",
+            "layout_threads",
+            "layout_css_columns_enabled",
+            "fonts_default",
+            "media_testing_enabled",
+            "devtools_server_enabled",
+            "shell_background_color_rgba",
+            "user_agent",
+            "viewport_meta_enabled",
+            "thread_pool_workers_max",
+            "thread_pool_canvas_workers",
+            "perf_thread_boost_enabled",
+            "accessibility_enabled",
+        ] {
+            assert!(Preferences::exists(name), "{name} is not a preference");
+            assert!(Preferences::is_given_to_content_processes(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_preferences_that_are_withheld_are_the_ones_the_document_lists() {
+        let withheld = withheld();
+        let document = document();
+        assert!(
+            withheld.contains(&"network_http_proxy_uri") &&
+                withheld.contains(&"network_https_proxy_uri") &&
+                withheld.contains(&"devtools_server_listen_address"),
+            "{withheld:?}"
+        );
+        for name in &withheld {
+            assert!(
+                document.contains(&format!("`{name}`")),
+                "the preference {name} is withheld from content processes and \
+                 docs/design/process-other-files.md does not say so"
+            );
+        }
+        for prefix in CONTENT_PROCESS_PREFIXES {
+            assert!(
+                document.contains(&format!("`{prefix}*`")),
+                "the group {prefix}* is given to content processes and the document does not say so"
+            );
+        }
+        for name in CONTENT_PROCESS_NAMES {
+            assert!(Preferences::exists(name), "{name} is not a preference");
+            assert!(
+                document.contains(&format!("`{name}`")),
+                "the preference {name} is given to content processes and the document does not say so"
+            );
         }
     }
 }

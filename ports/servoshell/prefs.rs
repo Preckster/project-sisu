@@ -117,13 +117,18 @@ pub(crate) struct ServoShellPreferences {
     pub memory_output: bool,
 }
 
+/// The address servoshell starts on when it is given none (issue #219). It is both
+/// the fallback of the positional `url` of [`CmdArgs`] and the default `homepage`.
+/// `about:blank` is built in, so starting on it makes no request.
+pub(crate) const START_URL: &str = "about:blank";
+
 impl Default for ServoShellPreferences {
     fn default() -> Self {
         Self {
             clean_shutdown: false,
             device_pixel_ratio_override: None,
             headless: false,
-            homepage: "https://servo.org".into(),
+            homepage: START_URL.into(),
             initial_window_size: Size2D::new(1024, 740),
             no_native_titlebar: true,
             screen_size_override: None,
@@ -527,7 +532,16 @@ struct CmdArgs {
     /// A fixed seed for repeatbility of random pipeline closure.
     random_pipeline_closure_seed: Option<usize>,
 
-    /// Run in a sandbox if multiprocess.
+    /// Ask for the test lockdown of content processes, with `--multiprocess`. On Linux a content
+    /// process then cannot open files, make sockets or start programs (each fails with an error,
+    /// and the log says what was asked for), and it also cannot make new machine code where the
+    /// engine allows that. On Windows it then runs under the pieces of the Windows lockdown that
+    /// today's engine runs under: at low integrity, where it cannot open the first process, in a
+    /// job of its own, and under some mitigation policies. Both are test tools, not security
+    /// boundaries. On a system with no lockdown yet, a content process that is asked to be
+    /// locked down is not started, and servoshell says so and ends. Without `--multiprocess`
+    /// (or in a build without it) there are no content processes to lock down, and servoshell
+    /// says so and ends.
     #[bpaf(short('S'), long)]
     sandbox: bool,
 
@@ -597,8 +611,9 @@ struct CmdArgs {
     #[bpaf(long)]
     zealous_gc: bool,
 
-    /// The url we should load.
-    #[bpaf(positional("URL"), fallback(String::from("https://www.servo.org")))]
+    /// The url we should load. With none, servoshell starts on `about:blank`: it
+    /// loads nothing that the person did not ask for.
+    #[bpaf(positional("URL"), fallback(String::from(START_URL)))]
     url: String,
 }
 
@@ -775,6 +790,15 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         log::error!("IPC was disabled at compile time. IPC and multiprocess modes are disabled");
     }
 
+    // `--sandbox` asks for a lockdown of content processes, and only a multi-process run has any.
+    // Without them it would change nothing and say nothing, so it is refused, before anything starts.
+    if let Some(message) =
+        sandbox_without_content_processes(cmd_args.sandbox, cmd_args.multiprocess)
+    {
+        report_argument_error(message);
+        return ArgumentParsingResult::ErrorParsing;
+    }
+
     let opts = Opts {
         debug: debug_options,
         time_profiling: cmd_args.profile,
@@ -785,6 +809,8 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         multiprocess: cmd_args.multiprocess,
         background_hang_monitor: cmd_args.background_hang_monitor,
         sandbox: cmd_args.sandbox,
+        // servoshell is its own content process: it passes itself.
+        content_process_program: std::env::current_exe().ok(),
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,
         random_pipeline_closure_seed: cmd_args.random_pipeline_closure_seed,
         storage_directory,
@@ -833,6 +859,38 @@ fn parse_diagnostics_logging(cli_options: Vec<String>) -> Result<DiagnosticsLogg
     }
 
     Ok(diagnostics_logging)
+}
+
+/// Why `--sandbox` cannot be honoured, if it cannot: it locks down content processes, so it needs
+/// a build with `multiprocess` and a run with `--multiprocess`. (`--multiprocess --sandbox` in a
+/// build that has content processes but no lockdown for the system is refused later, by
+/// `preck-process`, before a child is started: `docs/design/process-launch.md`, section 5.)
+fn sandbox_without_content_processes(sandbox: bool, multiprocess: bool) -> Option<&'static str> {
+    if !sandbox {
+        return None;
+    }
+    if !cfg!(feature = "multiprocess") {
+        Some(
+            "--sandbox asks for a lockdown of content processes, and this build was made without \
+             multiprocess, so it has none; nothing was started",
+        )
+    } else if !multiprocess {
+        Some(
+            "--sandbox asks for a lockdown of content processes, and there are none without \
+             --multiprocess, so it would change nothing; nothing was started. Add --multiprocess",
+        )
+    } else {
+        None
+    }
+}
+
+/// Say that an argument cannot be used. The logger is not set up yet when arguments are read, so on
+/// a desktop this goes to standard error; on Android and OpenHarmony there is no such stream.
+fn report_argument_error(message: &str) {
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
+    log::error!("{message}");
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+    eprintln!("servoshell: {message}");
 }
 
 #[cfg(test)]
@@ -922,6 +980,27 @@ fn test_parse(arg: &str) -> (Opts, Preferences, ServoShellPreferences) {
 }
 
 #[test]
+fn starts_on_about_blank_with_no_address() {
+    // Issue #219: with no address servoshell loads nothing that was not asked for.
+    let (_, _, servoshell_preferences) = test_parse("");
+    assert_eq!(servoshell_preferences.url.as_deref(), Some("about:blank"));
+    assert_eq!(ServoShellPreferences::default().homepage, "about:blank");
+    let initial_url = crate::parser::get_default_url(
+        servoshell_preferences.url.as_deref(),
+        "/fake/cwd",
+        |_| false,
+        &servoshell_preferences,
+    );
+    assert_eq!(initial_url.as_str(), "about:blank");
+    // An address that is given still wins.
+    let (_, _, servoshell_preferences) = test_parse("https://example.net");
+    assert_eq!(
+        servoshell_preferences.url.as_deref(),
+        Some("https://example.net")
+    );
+}
+
+#[test]
 fn test_profiling_args() {
     assert_eq!(
         test_parse("-p").0.time_profiling.unwrap(),
@@ -966,4 +1045,33 @@ fn test_servoshell_cmd() {
         let p = test_parse("--zealous-gc").1;
         p.js_mem_gc_zeal_level == 2 && p.js_mem_gc_zeal_frequency == 1
     });
+}
+
+#[test]
+fn sandbox_without_content_processes_is_refused_and_says_so() {
+    // A run that is not multi-process has no content process to lock down.
+    assert!(matches!(
+        parse_command_line_arguments(["--sandbox"].as_slice()),
+        ArgumentParsingResult::ErrorParsing
+    ));
+    let message = sandbox_without_content_processes(true, false).expect("refused");
+    assert!(message.contains("--sandbox"), "{message}");
+    // Without --sandbox, nothing changes.
+    assert!(sandbox_without_content_processes(false, false).is_none());
+    assert!(matches!(
+        parse_command_line_arguments(["--headless"].as_slice()),
+        ArgumentParsingResult::ChromeProcess(..)
+    ));
+    // With --multiprocess, a build that has the feature goes on to preck-process, which refuses
+    // when it has no lockdown; a build without the feature refuses here.
+    let multiprocess = parse_command_line_arguments(["--multiprocess", "--sandbox"].as_slice());
+    if cfg!(feature = "multiprocess") {
+        assert!(sandbox_without_content_processes(true, true).is_none());
+        assert!(matches!(
+            multiprocess,
+            ArgumentParsingResult::ChromeProcess(..)
+        ));
+    } else {
+        assert!(matches!(multiprocess, ArgumentParsingResult::ErrorParsing));
+    }
 }

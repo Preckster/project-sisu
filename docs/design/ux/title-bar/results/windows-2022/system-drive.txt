@@ -1,0 +1,72 @@
+OS: Microsoft Windows NT 10.0.20348.0; mode: system
+window: left 130 top 130 right 1046 bottom 769; dpi 96; process 5744
+picture: system-start.png (1024 x 768)
+--- UI Automation: what a screen reader is given (uia-dump dump) ---
+uia: uia-dump: window "Title bar probe (system)" of process 5744
+uia: uia-dump: the tree
+uia:   Window "Title bar probe (system)" said-as="window" focusable HAS-KEYBOARD at=(130,130) size=916x639 framework="Win32"
+uia:     TitleBar "" said-as="title bar" id="TitleBar" focusable patterns=[Value="Title bar probe (system)"] at=(154,133) size=884x28
+uia:       MenuBar "System" said-as="menu bar" id="SystemMenuBar" focusable at=(138,138) size=22x22
+uia:         MenuItem "System" said-as="menu item" focusable patterns=[Invoke, ExpandCollapse=collapsed] at=(138,138) size=22x22
+uia:       Button "Minimize" said-as="button" id="Minimize-Restore" patterns=[Invoke] at=(899,131) size=47x30
+uia:       Button "Maximize" said-as="button" id="Maximize-Restore" patterns=[Invoke] at=(946,131) size=46x30
+uia:       Button "Close" said-as="button" id="Close" patterns=[Invoke] at=(992,131) size=47x30
+scan of the system title bar at y=32: HTLEFT from x=20 to x=27
+scan of the system title bar at y=32: HTSYSMENU from x=28 to x=46
+scan of the system title bar at y=32: HTCAPTION from x=47 to x=859
+scan of the system title bar at y=32: HTMINBUTTON from x=825 to x=857
+scan of the system title bar at y=32: HTMAXBUTTON from x=860 to x=892
+scan of the system title bar at y=32: HTCLOSE from x=893 to x=927
+scan of the system title bar at y=32: HTRIGHT from x=928 to x=935
+RESULT system: INFO hit-test blank - WM_NCHITTEST at (453, 32) is HTCAPTION (2)
+RESULT system: INFO hit-test min - WM_NCHITTEST at (814, 32) is HTCAPTION (2)
+RESULT system: INFO hit-test max - WM_NCHITTEST at (860, 32) is HTMAXBUTTON (9)
+RESULT system: INFO hit-test close - WM_NCHITTEST at (906, 32) is HTCLOSE (20)
+RESULT system: INFO hit-test sysmenu - WM_NCHITTEST at (37, 32) is HTSYSMENU (3)
+RESULT system: INFO hit-test page - WM_NCHITTEST at (478, 579) is HTCLIENT (1)
+RESULT system: INFO hit-test left edge - WM_NCHITTEST is HTLEFT (10)
+RESULT system: INFO hit-test right edge - WM_NCHITTEST is HTRIGHT (11)
+RESULT system: INFO hit-test bottom edge - WM_NCHITTEST is HTBOTTOM (15)
+RESULT system: INFO hit-test bottom right corner - WM_NCHITTEST is HTBOTTOMRIGHT (17)
+RESULT system: INFO hit-test top edge, left of the bar - WM_NCHITTEST is HTTOP (12)
+RESULT system: PASS snap layouts: the maximise button answers HTMAXBUTTON - Windows 11 shows its snap layouts menu when the mouse rests on a button that answers this
+picture: system-over-maximise.png (1024 x 768)
+RESULT system: INFO the mouse rests on the maximise button for 1.5 s - a menu window is open: False (snap layouts is a flyout of Windows 11 only, and this is Microsoft Windows NT 10.0.20348.0)
+RESULT system: PASS dragging the empty part of the bar moves the window - moved by (150, 100) for a drag of (150, 100)
+picture: system-after-drag.png (1024 x 768)
+RESULT system: PASS a double click on the empty part of the bar maximises - the window is maximised
+picture: system-maximised.png (1024 x 768)
+maximised window: left -8 top -8 right 1032 bottom 736; screen 1024 x 768
+RESULT system: PASS a second double click restores it - the window is not maximised
+RESULT system: PASS pressing the maximise button maximises - the window is maximised
+RESULT system: PASS pressing it again restores - the window is not maximised
+picture: system-right-click.png (1024 x 768)
+RESULT system: PASS a right click on the empty part of the bar shows the system menu - a menu window is open
+picture: system-alt-space.png (1024 x 768)
+RESULT system: PASS Alt+Space shows the system menu - a menu window is open
+RESULT system: PASS dragging the bottom right corner resizes the window - the window grew by 60 for a drag of 60
+picture: system-after-resize.png (1024 x 768)
+before the press on minimise: window (20, 20, 936, 659), maximised: False, the press is at (814, 32), which answers HTCAPTION
+picture: system-after-minimise.png (1024 x 768)
+after the press on the minimise button, minimised after 0.4 s, 0.8 s ...: True, True, True, True, True, True
+RESULT system: PASS pressing the minimise button minimises - the window is minimised
+SystemParametersInfo(SPI_SETHIGHCONTRAST, on): True
+picture: system-high-contrast.png (1024 x 768)
+RESULT system: PASS the program is told that a high-contrast theme is on - the probe read it from Windows and drew the bar and the page in the theme colours (see the picture)
+picture: system-high-contrast-off.png (1024 x 768)
+RESULT system: PASS pressing the close button closes the window - the program ended with 0
+--- what the probe printed ---
+probe: title-bar-probe: started, process 5744, mode system; Iced 0.14.0 as published
+probe: title-bar-probe: attached a subclass to the window
+probe: title-bar-probe: colours read (reading 1): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: colours read (reading 4): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 18): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 22): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 24): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 25): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 29): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 48): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: colours read (reading 50): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: colours read (reading 51): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: colours read (reading 55): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: colours read (reading 57): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]

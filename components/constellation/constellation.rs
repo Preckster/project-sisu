@@ -115,8 +115,9 @@ use embedder_traits::{
     GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome, JSValue,
     JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
     MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
-    NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
-    WebDriverCommandMsg, WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme, ViewportDetails,
+    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverLoadStatus,
+    WebDriverLoadStatusMessage, WebDriverScriptCommand,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -160,6 +161,7 @@ use servo_bluetooth_traits::BluetoothRequest;
 use servo_canvas::canvas_paint_thread::CanvasPaintThread;
 use servo_canvas_traits::ConstellationCanvasMsg;
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
+use servo_config::prefs::Preferences;
 use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
@@ -1048,7 +1050,19 @@ where
             is_private,
         ) {
             Ok(event_loop) => event_loop,
-            Err(error) => return self.handle_send_error(new_pipeline_id, error),
+            Err(error) => {
+                // There is no pipeline yet, so `handle_send_error` would ignore this. The page
+                // cannot run without an event loop, and a crash page would need one too, so
+                // all that can be done is to tell the embedder.
+                error!("Could not start an event loop for {webview_id:?}: {error}");
+                self.constellation_to_embedder_proxy
+                    .send(ConstellationToEmbedderMsg::Panic(
+                        webview_id,
+                        format!("Could not start a content process ({error})"),
+                        None,
+                    ));
+                return;
+            },
         };
 
         let user_content_manager_id = self
@@ -1307,7 +1321,18 @@ where
                 self.handle_request_from_background_hang_monitor(message);
             },
             #[cfg(feature = "multiprocess")]
-            Request::RemoveProcess(index) => self.process_manager.remove(index),
+            Request::RemoveProcess(index) => {
+                // The lifeline of a content process has closed: the process has ended. If
+                // pages were still running in it, it did not end because they were done.
+                if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
+                    self.process_manager.remove(index)
+                {
+                    self.handle_event_loop_lost(
+                        event_loop_id,
+                        "The content process of this page ended unexpectedly".to_string(),
+                    );
+                }
+            },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
         }
@@ -1520,17 +1545,22 @@ where
                 }
             },
             EmbedderToConstellationMessage::PreferencesUpdated(updates) => {
-                let event_loops = self
-                    .pipelines
-                    .values()
-                    .map(|pipeline| pipeline.event_loop.clone());
-                for event_loop in event_loops {
-                    let _ = event_loop.send(ScriptThreadMessage::PreferencesUpdated(
-                        updates
-                            .iter()
-                            .map(|(name, value)| (String::from(*name), value.clone()))
-                            .collect(),
-                    ));
+                // Only the preferences that a content process is given at its start
+                // (`Preferences::for_content_process`, issue #94) are passed on when they change.
+                let updates: Vec<_> = updates
+                    .iter()
+                    .filter(|(name, _)| Preferences::is_given_to_content_processes(name))
+                    .map(|(name, value)| (String::from(*name), value.clone()))
+                    .collect();
+                if !updates.is_empty() {
+                    let event_loops = self
+                        .pipelines
+                        .values()
+                        .map(|pipeline| pipeline.event_loop.clone());
+                    for event_loop in event_loops {
+                        let _ = event_loop
+                            .send(ScriptThreadMessage::PreferencesUpdated(updates.clone()));
+                    }
                 }
             },
             EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id) => {
@@ -1567,6 +1597,9 @@ where
             },
             EmbedderToConstellationMessage::StoreCacheToDisk(sender) => {
                 self.public_resource_threads.store_cache_to_disk(sender);
+            },
+            EmbedderToConstellationMessage::ResetPermission(webview_id, feature) => {
+                self.handle_reset_permission(webview_id, feature);
             },
         }
     }
@@ -2864,6 +2897,7 @@ where
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
                     system_font_service_sender: self.system_font_service.to_sender(),
+                    namespace_request_sender: self.namespace_ipc_sender.clone(),
                 };
 
                 #[cfg(feature = "multiprocess")]
@@ -2875,7 +2909,11 @@ where
 
                     if let Ok(process) = content.spawn_multiprocess() {
                         let crossbeam_receiver = receiver.route_preserving_errors();
-                        self.process_manager.add(crossbeam_receiver, process);
+                        self.process_manager.add(
+                            crossbeam_receiver,
+                            process,
+                            crate::process_manager::ProcessOwner::ServiceWorkerManager,
+                        );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
                     }
@@ -3336,12 +3374,58 @@ where
             return;
         };
 
+        // A script event loop in a process of its own cannot be reached any more, so the whole
+        // process is lost, not only this pipeline. Treating it so means that the other pipelines
+        // in it are reported at once and that the crash page is not put in the dead process again.
+        if pipeline.event_loop.is_in_own_process() {
+            let event_loop_id = pipeline.event_loop.id();
+            return self.handle_event_loop_lost(
+                event_loop_id,
+                format!("The content process of this page could not be reached ({error})"),
+            );
+        }
+
         // Treat send error the same as receiving a panic message
         self.handle_panic_in_webview(
             pipeline.webview_id,
             &format!("Send failed ({error})"),
             &None,
         );
+    }
+
+    /// The script event loop `event_loop_id` can no longer run its pages: its process has ended,
+    /// or cannot be reached. Every tab that had a page in it is told to the embedder
+    /// (`WebViewDelegate::notify_crashed`, once for each tab) and shows a crash page that can be
+    /// reloaded, exactly as after a panic in a script thread. A process that ended after its last
+    /// page was closed has nothing to report.
+    fn handle_event_loop_lost(&mut self, event_loop_id: ScriptEventLoopId, reason: String) {
+        if self.shutting_down {
+            return;
+        }
+
+        // Nothing new may be put in the lost event loop, or the crash page of the tab that was in
+        // it would be started in the process that is gone.
+        for webview in self.webviews.values() {
+            webview
+                .browsing_context_group()
+                .borrow_mut()
+                .event_loops
+                .retain(|_, event_loop| {
+                    event_loop
+                        .upgrade()
+                        .is_some_and(|event_loop| event_loop.id() != event_loop_id)
+                });
+        }
+
+        if !self
+            .pipelines
+            .values()
+            .any(|pipeline| pipeline.event_loop.id() == event_loop_id)
+        {
+            return;
+        }
+        warn!("{event_loop_id:?}: {reason}");
+        self.handle_panic(Some(event_loop_id), reason, None);
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -3607,6 +3691,22 @@ where
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request),
             "Action request failed: sending message to pipeline failed.",
         );
+    }
+
+    /// Make every document of the `WebView` that is fully active (the page and its frames) forget
+    /// what it was told about a permission.
+    fn handle_reset_permission(&mut self, webview_id: WebViewId, feature: PermissionFeature) {
+        let pipeline_ids: Vec<PipelineId> = self
+            .fully_active_browsing_contexts_iter(webview_id)
+            .map(|browsing_context| browsing_context.pipeline_id)
+            .collect();
+        for pipeline_id in pipeline_ids {
+            self.send_message_to_pipeline(
+                pipeline_id,
+                ScriptThreadMessage::ResetPermission(pipeline_id, feature),
+                "Reset permission after closure",
+            );
+        }
     }
 
     fn handle_clear_session_history(&mut self, webview_id: WebViewId) {
@@ -4466,12 +4566,18 @@ where
             // cares about a navigation that follows it.
             self.handle_allow_navigation_response(source_id, true);
         } else {
+            // Whether the pipeline is the top-level document of the webview or one of the frames
+            // in it: an embedder may treat what a frame asks for as the page's own matter.
+            let top_level = self.pipelines.get(&source_id).is_some_and(|pipeline| {
+                pipeline.browsing_context_id == BrowsingContextId::from(webview_id)
+            });
             // Allow the embedder to handle the url itself
             self.constellation_to_embedder_proxy.send(
                 ConstellationToEmbedderMsg::AllowNavigationRequest(
                     webview_id,
                     source_id,
                     load_data.url,
+                    top_level,
                 ),
             );
         }

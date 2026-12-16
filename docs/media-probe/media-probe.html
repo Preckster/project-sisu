@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<!-- The probe of issue #191, section 4.1 of docs/licences-native.md, and of issue #269: what the
+     engine says about media. It prints, one to a line, whether five interfaces are defined and what
+     `canPlayType` answers for sixteen types. `media-probe.expected.txt` is what a build without
+     GStreamer (`--media-stack dummy`, which is how the published builds are made) prints. A build
+     with GStreamer answers "probably" or "maybe" for most of the types. See docs/building.md,
+     "Building with GStreamer", and docs/checks.md. -->
+<meta charset="utf-8">
+<title>What the engine says about media</title>
+<pre id="out"></pre>
+<script>
+  const lines = [];
+  for (const name of ['MediaSource', 'MediaKeySystemAccess', 'VideoDecoder', 'RTCPeerConnection', 'AudioContext']) {
+    lines.push(name + ': ' + typeof window[name]);
+  }
+  const types = [
+    ['video', 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"'],
+    ['video', 'video/mp4; codecs="avc1.64001F, mp4a.40.2"'],
+    ['video', 'video/mp4; codecs="av01.0.05M.08"'],
+    ['video', 'video/mp4; codecs="hev1.1.6.L93.B0"'],
+    ['video', 'video/webm; codecs="vp8, vorbis"'],
+    ['video', 'video/webm; codecs="vp9, opus"'],
+    ['video', 'video/webm; codecs="av01.0.05M.08"'],
+    ['video', 'video/ogg; codecs="theora, vorbis"'],
+    ['audio', 'audio/mp4; codecs="mp4a.40.2"'],
+    ['audio', 'audio/ogg; codecs="vorbis"'],
+    ['audio', 'audio/ogg; codecs="opus"'],
+    ['audio', 'audio/webm; codecs="opus"'],
+    ['audio', 'audio/mpeg'],
+    ['audio', 'audio/wav'],
+    ['audio', 'audio/flac'],
+    ['audio', 'application/vnd.apple.mpegurl'],
+  ];
+  for (const [kind, type] of types) {
+    lines.push(type + ' -> "' + document.createElement(kind).canPlayType(type) + '"');
+  }
+  document.getElementById('out').textContent = lines.join('\n');
+</script>

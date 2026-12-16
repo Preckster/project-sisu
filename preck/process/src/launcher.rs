@@ -1,0 +1,466 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+use std::{io, thread};
+
+use ipc_channel::TryRecvError;
+use ipc_channel::ipc::{IpcReceiver, IpcSender};
+
+use crate::error::StartError;
+use crate::first_channel::{Accepted, Meeting};
+use crate::kind::{ChildKind, Confinement};
+use crate::lockdown::{Lockdown, lockdown_for_this_system};
+use crate::process::ChildProcess;
+use crate::protocol::{FromChild, ToChild};
+use crate::{Payload, lifetime};
+
+/// The argument that tells a program that it is to run as a child. It is followed by what the
+/// child needs to reach the launcher: on Windows the numbers of three handles that it inherited,
+/// and elsewhere the name of the connection to make. A program that is named for a child must
+/// pass both to [`enter`](crate::enter), and it must do so before it does anything else.
+pub const CONTENT_PROCESS_ARGUMENT: &str = "--content-process";
+
+/// How long a new child has to connect, then to lock itself down, then to start, before the start
+/// counts as failed. Each of the steps takes a fraction of a second.
+const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How often the launcher looks at a child that has not yet finished a step of its start.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long the launcher waits to learn how a child ended, once the child's end of the first
+/// channel has closed. A process's handles are closed a moment before its end can be read.
+const END_AFTER_CLOSE: Duration = Duration::from_secs(1);
+
+/// On Windows, how long a large message that a process with children sends may wait for a
+/// receiver that is there and takes nothing (issue #243,
+/// `docs/decisions/0004-windows-transport.md`). A large message is one of more than about
+/// 64 KiB. After this time its `send` returns an error whose number is
+/// `ipc_channel::platform::broker::LARGE_SEND_TIMED_OUT`, and the message is lost. A receiver
+/// that has ended is noticed in about a tenth of a second, whatever this is.
+///
+/// The launcher sets it for the whole process when it starts its first child, unless the program
+/// has set a limit of its own with `ipc_channel::platform::broker::set_large_send_limit` before.
+/// The other systems have no such limit.
+pub const LARGE_SEND_LIMIT: Duration = Duration::from_secs(30);
+
+/// What the launcher waits for a child to say, once it has told it to begin.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Step {
+    LockedDown,
+    Started,
+}
+
+impl Step {
+    /// What the child could not do, for an error message.
+    fn verb(self) -> &'static str {
+        match self {
+            Step::LockedDown => "lock itself down",
+            Step::Started => "start",
+        }
+    }
+}
+
+/// The launcher's ends of its connection to a child: what the child says, and where to tell it.
+type Connection<P> = (IpcReceiver<FromChild<P>>, IpcSender<ToChild<P>>);
+
+/// Starts children.
+pub struct Launcher {
+    program: Option<PathBuf>,
+    lockdown: Option<Arc<dyn Lockdown>>,
+    start_timeout: Duration,
+}
+
+impl Default for Launcher {
+    /// A launcher that runs the program that is running now, with the lockdown that this build has
+    /// for this system, if any.
+    fn default() -> Launcher {
+        Launcher {
+            program: None,
+            lockdown: lockdown_for_this_system(),
+            start_timeout: DEFAULT_START_TIMEOUT,
+        }
+    }
+}
+
+impl Launcher {
+    pub fn new() -> Launcher {
+        Launcher::default()
+    }
+
+    /// The program that serves as a child (gap G14 of `docs/design/process-split.md`). `None` is
+    /// the program that is running now. servoshell names itself.
+    pub fn program(mut self, program: Option<PathBuf>) -> Launcher {
+        self.program = program;
+        self
+    }
+
+    /// The lockdown to apply to children that are to be locked down. `None` has none, so such a
+    /// child is not started. Only a test has a reason to call this: the default is the build's own.
+    pub fn lockdown(mut self, lockdown: Option<Arc<dyn Lockdown>>) -> Launcher {
+        self.lockdown = lockdown;
+        self
+    }
+
+    /// How long each step of a start may take. The default is 15 seconds.
+    pub fn start_timeout(mut self, timeout: Duration) -> Launcher {
+        self.start_timeout = timeout;
+        self
+    }
+
+    /// Start a child of `kind` and send it `payload`, after it has been locked down if
+    /// `confinement` says so.
+    ///
+    /// This waits, for at most the start timeout for each step, until the child has said that it
+    /// has started. A child that cannot start is an error with a message that says why, and is
+    /// ended: it never leaves its caller waiting for ever.
+    pub fn spawn<P: Payload>(
+        &self,
+        kind: ChildKind,
+        confinement: Confinement,
+        payload: P,
+    ) -> Result<ChildProcess, StartError> {
+        let lockdown = match (confinement, &self.lockdown) {
+            (Confinement::Open, _) => None,
+            (Confinement::LockedDown, Some(lockdown)) => Some(lockdown),
+            (Confinement::LockedDown, None) => {
+                return Err(StartError::new(
+                    kind,
+                    io::ErrorKind::Unsupported,
+                    "a lockdown was asked for (the --sandbox option), and this build has none \
+                     for this system yet; nothing was started",
+                ));
+            },
+        };
+
+        let mut meeting = Meeting::<P>::new().map_err(|error| {
+            StartError::new(
+                kind,
+                error.kind(),
+                format!("the connection point for it could not be made ({error})"),
+            )
+        })?;
+
+        let program = match &self.program {
+            Some(program) => program.clone(),
+            None => std::env::current_exe().map_err(|error| {
+                StartError::new(
+                    kind,
+                    error.kind(),
+                    format!("the path of the program to run for it is not known ({error})"),
+                )
+            })?,
+        };
+        let mut command = Command::new(&program);
+        command.arg(CONTENT_PROCESS_ARGUMENT).arg(meeting.token());
+        for name in ["RUST_BACKTRACE", "RUST_LOG"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        if let Some(lockdown) = lockdown {
+            lockdown.prepare(kind, &mut command).map_err(|error| {
+                StartError::new(
+                    kind,
+                    error.kind(),
+                    format!("the lockdown could not prepare it ({error})"),
+                )
+            })?;
+        }
+
+        // Tie the child's life to this process's, whatever happens to this one (issue #87).
+        lifetime::before_spawn(&mut command);
+
+        // A lockdown may have to start the child itself (`Lockdown::start`): on Windows the
+        // token, the handles that are inherited and the policies are given when a process is
+        // made. Without a lockdown the child is started as Rust starts any program.
+        let started = meeting.spawn(&mut command, |command, inherited| match lockdown {
+            Some(lockdown) => lockdown.start(kind, command, inherited),
+            None => ChildProcess::spawn(kind, command),
+        });
+        let mut process = started.map_err(|error| {
+            StartError::new(
+                kind,
+                error.kind(),
+                format!(
+                    "the program {} could not be run ({error})",
+                    program.display()
+                ),
+            )
+        })?;
+        lifetime::after_spawn(&process);
+
+        // From here the child exists, and every way out ends it.
+        match self.finish_start(&mut process, meeting, lockdown, payload) {
+            Ok(()) => Ok(process),
+            Err(error) => {
+                process.kill();
+                Err(error)
+            },
+        }
+    }
+
+    fn finish_start<P: Payload>(
+        &self,
+        process: &mut ChildProcess,
+        mut meeting: Meeting<P>,
+        lockdown: Option<&Arc<dyn Lockdown>>,
+        payload: P,
+    ) -> Result<(), StartError> {
+        let kind = process.kind();
+        meeting.child_exists(process).map_err(|error| {
+            StartError::new(
+                kind,
+                error.kind(),
+                format!(
+                    "handles cannot be passed to and from process {} ({error})",
+                    process.pid()
+                ),
+            )
+        })?;
+        if let Some(lockdown) = lockdown {
+            lockdown.adopt(kind, process).map_err(|error| {
+                StartError::new(
+                    kind,
+                    error.kind(),
+                    format!(
+                        "the lockdown could not take hold of process {} ({error})",
+                        process.pid()
+                    ),
+                )
+            })?;
+        }
+
+        let (receiver, sender) = self.wait_for_connection(meeting, process)?;
+        let confinement = match lockdown {
+            Some(_) => Confinement::LockedDown,
+            None => Confinement::Open,
+        };
+        send(&sender, ToChild::Begin { kind, confinement }, process)?;
+        if lockdown.is_some() {
+            // The payload is not even serialised until the child has said that it is locked down.
+            self.wait_for_step(&receiver, process, Step::LockedDown)?;
+        }
+        send(&sender, ToChild::Payload(payload), process)?;
+        self.wait_for_step(&receiver, process, Step::Started)
+    }
+
+    /// Wait for a child to speak for the first time. The thread that waits cannot be stopped from
+    /// outside. On Windows it ends when the child does, because the child holds the only sending
+    /// end of its first channel; elsewhere, if the child never connects, it ends with the
+    /// process.
+    fn wait_for_connection<P: Payload>(
+        &self,
+        meeting: Meeting<P>,
+        process: &mut ChildProcess,
+    ) -> Result<Connection<P>, StartError> {
+        let kind = process.kind();
+        let (result_sender, result_receiver) = channel();
+        thread::Builder::new()
+            .name("ChildProcessAccept".to_owned())
+            .spawn(move || {
+                let _ = result_sender.send(meeting.accept());
+            })
+            .map_err(|error| {
+                StartError::new(
+                    kind,
+                    error.kind(),
+                    format!("the thread that waits for it could not be started ({error})"),
+                )
+            })?;
+
+        let deadline = Instant::now() + self.start_timeout;
+        loop {
+            match result_receiver.recv_timeout(POLL_INTERVAL) {
+                Ok(Ok(Accepted {
+                    from_child,
+                    first_message: FromChild::Connected(from_the_child),
+                    to_child,
+                })) => {
+                    // The channel on which the child is told things was made by exactly one
+                    // of the two: by this process on Windows, where the child inherited its
+                    // receiving end, and by the child elsewhere, which then sent its sending
+                    // end in this message.
+                    return match (to_child, from_the_child) {
+                        (Some(sender), None) | (None, Some(sender)) => Ok((from_child, sender)),
+                        (Some(_), Some(_)) => Err(StartError::new(
+                            kind,
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "process {} sent a channel on which to be told things, and it \
+                                 inherited one",
+                                process.pid()
+                            ),
+                        )),
+                        (None, None) => Err(StartError::new(
+                            kind,
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "process {} sent no channel on which to be told things",
+                                process.pid()
+                            ),
+                        )),
+                    };
+                },
+                Ok(Ok(Accepted {
+                    first_message: FromChild::Failed(reason),
+                    ..
+                })) => {
+                    return Err(StartError::new(
+                        kind,
+                        io::ErrorKind::ConnectionAborted,
+                        format!("process {} could not connect ({reason})", process.pid()),
+                    ));
+                },
+                Ok(Ok(_)) => {
+                    return Err(StartError::new(
+                        kind,
+                        io::ErrorKind::InvalidData,
+                        format!("process {} sent a message out of turn", process.pid()),
+                    ));
+                },
+                Ok(Err(error)) => {
+                    // The first channel closed without a message. On Windows that is how a
+                    // child that has ended is seen first, so say how it ended if that can be
+                    // read within a moment.
+                    let closed = Instant::now();
+                    let status = loop {
+                        match process.exit_status() {
+                            Some(status) => break Some(status),
+                            None if closed.elapsed() >= END_AFTER_CLOSE => break None,
+                            None => thread::sleep(POLL_INTERVAL / 10),
+                        }
+                    };
+                    let reason = match status {
+                        Some(status) => format!(
+                            "process {} ended before it could connect ({status})",
+                            process.pid()
+                        ),
+                        None => format!("process {} did not connect ({error})", process.pid()),
+                    };
+                    return Err(StartError::new(
+                        kind,
+                        io::ErrorKind::ConnectionAborted,
+                        reason,
+                    ));
+                },
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(StartError::new(
+                        kind,
+                        io::ErrorKind::ConnectionAborted,
+                        format!("the thread that waits for process {} ended", process.pid()),
+                    ));
+                },
+                Err(RecvTimeoutError::Timeout) => {},
+            }
+            self.check_is_starting(process, deadline, "connect")?;
+        }
+    }
+
+    /// Wait for a child to say that it has finished a step. A child that locks itself down can
+    /// fail here and end, because it is the child itself that enters its lockdown; its end closes
+    /// the channel and is seen at once.
+    fn wait_for_step<P: Payload>(
+        &self,
+        receiver: &IpcReceiver<FromChild<P>>,
+        process: &mut ChildProcess,
+        step: Step,
+    ) -> Result<(), StartError> {
+        let kind = process.kind();
+        let deadline = Instant::now() + self.start_timeout;
+        loop {
+            match receiver.try_recv_timeout(POLL_INTERVAL) {
+                Ok(FromChild::LockedDown) if step == Step::LockedDown => return Ok(()),
+                Ok(FromChild::Started) if step == Step::Started => return Ok(()),
+                Ok(FromChild::Failed(reason)) => {
+                    return Err(StartError::new(
+                        kind,
+                        io::ErrorKind::ConnectionAborted,
+                        format!(
+                            "process {} could not {} ({reason})",
+                            process.pid(),
+                            step.verb()
+                        ),
+                    ));
+                },
+                Ok(_) => {
+                    return Err(StartError::new(
+                        kind,
+                        io::ErrorKind::InvalidData,
+                        format!("process {} sent a message out of turn", process.pid()),
+                    ));
+                },
+                Err(TryRecvError::Empty) => {},
+                Err(TryRecvError::IpcError(error)) => {
+                    return Err(StartError::new(
+                        kind,
+                        io::ErrorKind::ConnectionAborted,
+                        format!(
+                            "process {} ended before it could {} ({error})",
+                            process.pid(),
+                            step.verb()
+                        ),
+                    ));
+                },
+            }
+            self.check_is_starting(process, deadline, step.verb())?;
+        }
+    }
+
+    /// Look at a child that has not yet finished a step of its start: an error if it has ended, or
+    /// if `deadline` has passed.
+    fn check_is_starting(
+        &self,
+        process: &mut ChildProcess,
+        deadline: Instant,
+        step: &str,
+    ) -> Result<(), StartError> {
+        let kind = process.kind();
+        if let Some(status) = process.exit_status() {
+            return Err(StartError::new(
+                kind,
+                io::ErrorKind::ConnectionAborted,
+                format!(
+                    "process {} ended before it could {step} ({status})",
+                    process.pid()
+                ),
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(StartError::new(
+                kind,
+                io::ErrorKind::TimedOut,
+                format!(
+                    "process {} did not {step} within {} seconds",
+                    process.pid(),
+                    self.start_timeout.as_secs()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn send<P: Payload>(
+    sender: &IpcSender<ToChild<P>>,
+    message: ToChild<P>,
+    process: &ChildProcess,
+) -> Result<(), StartError> {
+    sender.send(message).map_err(|error| {
+        StartError::new(
+            process.kind(),
+            io::ErrorKind::BrokenPipe,
+            format!(
+                "process {} could not be sent its data ({error})",
+                process.pid()
+            ),
+        )
+    })
+}

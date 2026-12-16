@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use data_url::mime::Mime;
 use dom_struct::dom_struct;
-use embedder_traits::EmbedderMsg;
+use embedder_traits::{ClipboardReader, EmbedderMsg};
 use js::context::JSContext;
 use js::realm::CurrentRealm;
 use js::rust::HandleValue as SafeHandleValue;
@@ -25,6 +25,7 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::blob::Blob;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::permissions::permission_source;
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
 use crate::dom::window::Window;
@@ -106,16 +107,22 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
 
         // Step 3 Run the following steps in parallel:
 
-        // TODO Step 3.1 Let r be the result of running check clipboard read permission.
+        // Step 3.1 Let r be the result of running check clipboard read permission.
         // Step 3.2 If r is false, then:
         // Step 3.2.1 Queue a global task on the permission task source, given realm’s global object,
         // to reject p with "NotAllowedError" DOMException in realm.
         // Step 3.2.2 Abort these steps.
+        // NOTE: The embedder decides, and is told which document reads. It refuses with an
+        // error, and `handle_response` rejects p with "NotAllowedError" (issue #334).
 
         // Step 3.3 Let data be a copy of the system clipboard data.
         let window = global.as_window();
         let callback = callback_promise(&p, self, global.task_manager().clipboard_task_source());
-        window.send_to_embedder(EmbedderMsg::GetClipboardText(window.webview_id(), callback));
+        window.send_to_embedder(EmbedderMsg::GetClipboardText(
+            window.webview_id(),
+            ClipboardReader::Page(permission_source(&global)),
+            callback,
+        ));
 
         // Step 3.4 Queue a global task on the clipboard task source,
         // given realm’s global object, to perform the below steps:
@@ -139,6 +146,15 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
         // Step 3.2.1 Queue a global task on the permission task source, given realm’s global object,
         // to reject p with "NotAllowedError" DOMException in realm.
         // Step 3.2.2 Abort these steps.
+        // NOTE: A write needs transient activation: a click or key press on the page in the
+        // last five seconds, and at no other time (issue #334).
+        if !global.as_window().has_transient_activation() {
+            p.reject_error(
+                realm,
+                Error::NotAllowed(Some("a write needs a click or key press".into())),
+            );
+            return p;
+        }
 
         let trusted_promise = TrustedPromise::from(&p);
         let bytes = Vec::from(data);
@@ -188,7 +204,15 @@ impl RoutedPromiseListener<crate::DomTypeHolder, Result<String, String>> for Cli
         promise: &RootedPromise,
     ) {
         let global = self.global();
-        let text = response.unwrap_or_default();
+        // The embedder refused (step 3.2.1 of `readText`, which the embedder takes): the page is
+        // told that it is not allowed, with the embedder's words, and is given nothing.
+        let text = match response {
+            Ok(text) => text,
+            Err(message) => {
+                promise.reject_error(cx, Error::NotAllowed(Some(message)));
+                return;
+            },
+        };
 
         // Step 3.4.1 For each systemClipboardItem in data:
         // Step 3.4.1.1 For each systemClipboardRepresentation in systemClipboardItem:

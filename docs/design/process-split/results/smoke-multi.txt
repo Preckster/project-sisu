@@ -1,0 +1,10 @@
+$ target/debug/preck-headless smoke --multiprocess
+ok    fetch.html
+ok    hello.html
+ok    layout.html
+ok    text.html
+ok    a page that cannot be loaded is reported as an error
+ok    multi-process: the page runs in a content process, and none is left behind
+ok    isolation: a second run shares no cookies, storage or cache
+smoke: 7 passed, 0 failed
+exit code: 0

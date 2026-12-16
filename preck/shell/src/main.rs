@@ -1,0 +1,78 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `preck-shell` command line.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use preck_shell::cli::{self, Command};
+use preck_shell::licences;
+
+fn main() -> ExitCode {
+    let options = match cli::parse(std::env::args().skip(1)) {
+        Ok(Command::Run(options)) => options,
+        Ok(Command::Help) => {
+            print!("{}", cli::USAGE);
+            return ExitCode::SUCCESS;
+        },
+        Ok(Command::Version) => {
+            println!("preck-shell {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        },
+        Err(message) => {
+            eprintln!("preck-shell: {message}\n\n{}", cli::USAGE);
+            return ExitCode::from(2);
+        },
+    };
+
+    // The page is part of the program: writing it needs no window and no engine.
+    if let Some(file) = &options.write_licences {
+        if file == "-" {
+            return match licences::print_page() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("preck-shell: cannot print the licences: {error}");
+                    ExitCode::from(2)
+                },
+            };
+        }
+        return match licences::write_page(Path::new(file)) {
+            Ok(()) => {
+                eprintln!("preck-shell: wrote the licences to {file}");
+                ExitCode::SUCCESS
+            },
+            Err(error) => {
+                eprintln!("preck-shell: cannot write {file}: {error}");
+                ExitCode::from(2)
+            },
+        };
+    }
+
+    // `--licences` opens the window on the page: a copy in a folder of its own, which is
+    // removed when this function ends.
+    let mut options = options;
+    let _page = if options.licences {
+        match licences::Shown::write() {
+            Ok(shown) => {
+                options.address = Some(shown.path().to_string_lossy().into_owned());
+                Some(shown)
+            },
+            Err(error) => {
+                eprintln!("preck-shell: the licences could not be written for the window: {error}");
+                return ExitCode::from(2);
+            },
+        }
+    } else {
+        None
+    };
+
+    if let Err(error) = preck_shell::app::run(options) {
+        eprintln!("preck-shell: the window could not be opened: {error}");
+        return ExitCode::from(2);
+    }
+    ExitCode::from(preck_shell::app::exit_code() as u8)
+}

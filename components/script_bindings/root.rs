@@ -94,13 +94,13 @@ where
         where
             T: DomObject,
         {
-            unsafe fn trace(&self, tracer: *mut JSTracer) {
-                if self.0.reflector().get_jsobject().is_null() {
-                    unsafe { self.0.trace(tracer) };
+            js::custom_trace!(this, mark, {
+                if this.0.reflector().get_jsobject().is_null() {
+                    mark(&this.0);
                 } else {
-                    unsafe { self.0.reflector().trace(tracer) }
+                    mark(this.0.reflector());
                 }
-            }
+            });
         }
         unsafe { &*(self.ptr.as_ptr() as *const T as *const MaybeUnreflectedStackRoot<T>) }
     }
@@ -385,9 +385,9 @@ unsafe impl<T> JSTraceable for DomRoot<T>
 where
     T: DomObject,
 {
-    unsafe fn trace(&self, _: *mut JSTracer) {
+    js::custom_trace!(this, mark, {
         // Already traced.
-    }
+    });
 }
 
 /// A rooting mechanism for reflectors on the stack.

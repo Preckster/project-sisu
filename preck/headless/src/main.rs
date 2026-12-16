@@ -14,8 +14,8 @@ use std::time::Duration;
 use preck_headless::error::{Error, Result, ResultExt};
 use preck_headless::load::{self, LoadOptions};
 use preck_headless::shell::{Shell, ShellOptions};
-use preck_headless::signal;
 use preck_headless::smoke::{self, SmokeOptions};
+use preck_headless::{licences, signal};
 
 const USAGE: &str = "\
 preck-headless: run the engine with no window, for scripts, tests and AI agents.
@@ -25,6 +25,7 @@ Usage:
   preck-headless element <URL|FILE> <CSS-SELECTOR>
   preck-headless webdriver [--port PORT] [--address IP]
   preck-headless smoke [--pages DIR] [--out DIR] [--skip-isolation]
+  preck-headless licences [--output FILE]
 
 Commands:
   load       Load a page in a new, isolated engine process. Write a screenshot (default
@@ -41,16 +42,43 @@ Commands:
              reach the port can drive the engine and read local files.
   smoke      Load the test pages and check them, then check that a second run shares nothing
              with the first. Exit code 0: all passed; 1: a check failed; 2: could not run.
+  licences   Write the page of third-party licences (HTML) to a file: the licences of the packages
+             this program is built from. It needs no network and no other file. The file is
+             LICENCES.html in the current directory unless --output names another; --output -
+             prints the page on standard output.
 
 Options for every command:
   --servoshell PATH    The servoshell to run. Default: $PRECK_SERVOSHELL, or the servoshell next
                        to this program.
   --window-size WxH    Size of the page area in pixels. Default 1024x740.
   --timeout SECONDS    How long loading a page may take. Default 60.
+  --single-process     Run every page in a thread of the servoshell process, as the engine did
+                       before. By default page content runs in content processes, apart from the
+                       servoshell process (servoshell's --multiprocess), and `smoke` also checks
+                       that a page really ran in a content process and that none is left behind.
+  --multiprocess       The default, kept so that older scripts still work. It cannot be combined
+                       with --single-process.
+  --sandbox            Start the content processes with the test lockdown (servoshell's
+                       --sandbox, issue #92): on Linux they cannot open files, make sockets or
+                       start programs, and servoshell's log says what each one asked for. A test
+                       tool, not a security boundary. Pages that need what it refuses fail; that
+                       is the point (docs/design/process-lockdown-linux.md). On Windows it is
+                       the pieces of the Windows lockdown that today's engine runs under
+                       (issue #270): the content processes run at low integrity, each in a job
+                       of its own and under some mitigation policies, the pages are expected
+                       to pass, and `smoke` also asks Windows for the level and the policies
+                       of each (docs/design/process-lockdown-windows.md). It cannot be
+                       combined with --single-process.
 
 Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
                        run with the same DIR sees what this one left. For testing only.
+
+Source code: https://github.com/Preckster/project-sisu
+Licences: this program is made available by Preck.Dev under the Mozilla Public License 2.0. The
+command `licences` writes the page of the licences of the packages it is built from, with the tag or
+commit that its source is at. The engine is the servoshell that this program starts; it carries a
+page of its own.
 ";
 
 fn main() -> ExitCode {
@@ -80,6 +108,21 @@ fn main() -> ExitCode {
 }
 
 fn run(command: &str, mut args: Args) -> Result<ExitCode> {
+    // The page is part of this program: no engine, no options for one.
+    if command == "licences" {
+        let output = args
+            .value("--output")?
+            .unwrap_or_else(|| licences::FILE_NAME.into());
+        args.finish()?;
+        if output == "-" {
+            licences::print_page().context("cannot print the licences")?;
+        } else {
+            licences::write_page(Path::new(&output)).context(format!("cannot write {output}"))?;
+            eprintln!("licences:   {output} ({} bytes)", licences::PAGE.len());
+            eprintln!("source:     {}", licences::SOURCE_ADDRESS);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let options = load_options(&mut args)?;
     match command {
         "load" => {
@@ -206,6 +249,21 @@ fn load_options(args: &mut Args) -> Result<LoadOptions> {
         profile_dir: args.value("--profile-dir")?.map(PathBuf::from),
         ..ShellOptions::default()
     };
+    // Several processes are the default; `--multiprocess` only says so again.
+    let multiprocess = args.flag("--multiprocess");
+    let single_process = args.flag("--single-process");
+    if multiprocess && single_process {
+        return Err(usage(
+            "--multiprocess and --single-process cannot be used together",
+        ));
+    }
+    options.shell.multiprocess = !single_process;
+    options.shell.sandbox = args.flag("--sandbox");
+    if options.shell.sandbox && single_process {
+        return Err(usage(
+            "--sandbox locks down content processes, and --single-process has none",
+        ));
+    }
     if let Some(size) = args.value("--window-size")? {
         options.shell.window_size = parse_size(&size)?;
     }
@@ -329,6 +387,44 @@ impl Args {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options_for(arguments: &[&str]) -> Result<LoadOptions> {
+        load_options(&mut Args(arguments.iter().map(|a| a.to_string()).collect()))
+    }
+
+    #[test]
+    fn several_processes_are_the_default() {
+        assert!(options_for(&[]).unwrap().shell.multiprocess);
+    }
+
+    #[test]
+    fn multiprocess_says_the_default_again() {
+        assert!(options_for(&["--multiprocess"]).unwrap().shell.multiprocess);
+    }
+
+    #[test]
+    fn single_process_turns_it_off() {
+        assert!(
+            !options_for(&["--single-process"])
+                .unwrap()
+                .shell
+                .multiprocess
+        );
+    }
+
+    #[test]
+    fn the_two_options_cannot_be_combined() {
+        let error = options_for(&["--multiprocess", "--single-process"]).unwrap_err();
+        assert!(error.to_string().starts_with("usage:"), "{error}");
+    }
+
+    #[test]
+    fn sandbox_is_off_unless_asked_for_and_needs_content_processes() {
+        assert!(!options_for(&[]).unwrap().shell.sandbox);
+        assert!(options_for(&["--sandbox"]).unwrap().shell.sandbox);
+        let error = options_for(&["--sandbox", "--single-process"]).unwrap_err();
+        assert!(error.to_string().starts_with("usage:"), "{error}");
+    }
 
     #[test]
     fn addresses_are_left_alone() {

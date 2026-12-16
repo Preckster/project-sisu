@@ -1,0 +1,139 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::io;
+use std::process::{Child, Command, ExitStatus};
+
+use log::warn;
+
+use crate::kind::ChildKind;
+
+/// A child that has started. Every kind of child is looked at, ended and collected the same way.
+/// Dropping it neither ends nor collects the child.
+#[derive(Debug)]
+pub struct ChildProcess {
+    child: Started,
+    kind: ChildKind,
+}
+
+/// How the child came to be.
+#[derive(Debug)]
+enum Started {
+    /// By Rust's `Command::spawn`.
+    ByRust(Child),
+    /// By the Windows lockdown, which has to make the process itself
+    /// (`docs/design/process-lockdown-windows.md`).
+    #[cfg(windows)]
+    ByTheLockdown(crate::windows_create::MadeProcess),
+}
+
+impl ChildProcess {
+    /// Start `command` as Rust's `Command::spawn` does. This is what
+    /// [`Lockdown::start`](crate::Lockdown::start) does unless a lockdown starts the child itself.
+    pub fn spawn(kind: ChildKind, command: &mut Command) -> io::Result<ChildProcess> {
+        Ok(ChildProcess {
+            child: Started::ByRust(command.spawn()?),
+            kind,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn made(kind: ChildKind, process: crate::windows_create::MadeProcess) -> Self {
+        ChildProcess {
+            child: Started::ByTheLockdown(process),
+            kind,
+        }
+    }
+
+    /// The first thread of a child that the Windows lockdown made and has not let run yet.
+    #[cfg(windows)]
+    pub(crate) fn first_thread(&self) -> Option<std::os::windows::io::RawHandle> {
+        match &self.child {
+            Started::ByRust(_) => None,
+            Started::ByTheLockdown(process) => Some(process.first_thread()),
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        match &self.child {
+            Started::ByRust(child) => child.id(),
+            #[cfg(windows)]
+            Started::ByTheLockdown(process) => process.pid(),
+        }
+    }
+
+    pub fn kind(&self) -> ChildKind {
+        self.kind
+    }
+
+    /// How the child ended, if it is known to have ended. This does not wait.
+    pub fn exit_status(&mut self) -> Option<ExitStatus> {
+        match &mut self.child {
+            Started::ByRust(child) => child.try_wait().ok().flatten(),
+            #[cfg(windows)]
+            Started::ByTheLockdown(process) => process.try_wait().ok().flatten(),
+        }
+    }
+
+    /// End a child that was started and did not come up, and collect it.
+    pub fn kill(&mut self) {
+        // An error here means that the child has ended already.
+        match &mut self.child {
+            Started::ByRust(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            },
+            #[cfg(windows)]
+            Started::ByTheLockdown(process) => {
+                let _ = process.kill();
+                let _ = process.wait();
+            },
+        }
+    }
+
+    /// Wait for the child to end, and collect it. Returns how it ended, if that could be read.
+    pub fn wait(&mut self) -> Option<ExitStatus> {
+        let waited = match &mut self.child {
+            Started::ByRust(child) => child.wait(),
+            #[cfg(windows)]
+            Started::ByTheLockdown(process) => process.wait(),
+        };
+        match waited {
+            Ok(status) => Some(status),
+            Err(error) => {
+                warn!("Could not wait for process {}: {error}", self.pid());
+                None
+            },
+        }
+    }
+}
+
+#[cfg(windows)]
+mod handles {
+    use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, RawHandle};
+
+    use super::{ChildProcess, Started};
+
+    impl AsRawHandle for ChildProcess {
+        /// The handle of the process, with every right over it: the one that starting the child
+        /// returned.
+        fn as_raw_handle(&self) -> RawHandle {
+            match &self.child {
+                Started::ByRust(child) => child.as_raw_handle(),
+                Started::ByTheLockdown(process) => process.as_raw_handle(),
+            }
+        }
+    }
+
+    impl AsHandle for ChildProcess {
+        fn as_handle(&self) -> BorrowedHandle<'_> {
+            match &self.child {
+                Started::ByRust(child) => child.as_handle(),
+                Started::ByTheLockdown(process) => process.as_handle(),
+            }
+        }
+    }
+}

@@ -1,0 +1,232 @@
+servoshell with the channels of issue #272, as the runner's administrator.
+Run https://github.com/Preckster/project-sisu/actions/runs/48939398725, jobs "The engine (as it is)" and "The engine (counting)", commit
+c17cd62541b77af49aad24ee2947173d39a0fbf5. The second is a build in which the first process notes each request of a child for a channel
+(trial/channel_count.py); it differs from the commit in that and in nothing else.
+
+As it is: for each set of pieces, `servoshell --headless --multiprocess --sandbox --exit about:blank`, with
+the pieces named in PRECK_WINDOWS_LOCKDOWN (not set for the first), and how each run ended; where every run
+ended with 0, what `preck-headless smoke --sandbox` said; and, under the pieces that are turned on and under
+`lockdown`, the same with a page with text from a file in place of the empty page. Of servoshell's log the
+step kept the first 5 lines of a run of an empty page that ended with 0, the first 120 of one that did not,
+and the first 60 of a run of a page with text, before which it says how many lines the log had. The lines
+of a stack that hold no name (`N: <unknown>`) are left out here. Counting: for each content process, the
+requests that it had made when it last asked for a channel, and what they come to; the last two are under
+the token `lockdown`. Numbers of processes are replaced by N, and those of sessions by S.
+
+== as it is
+engine-log|(the pieces that are turned on)|run 3, ended with 0|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\dd1cb11\src\platform\windows\mod.rs:1630)
+engine-log|(the pieces that are turned on)|run 4, ended with 0|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\dd1cb11\src\platform\windows\mod.rs:1630)
+engine|(the pieces that are turned on)|an empty page, 10 times|exit codes: 0 0 0 0 0 0 0 0 0 0
+engine-smoke|(the pieces that are turned on)|ok    fetch.html
+engine-smoke|(the pieces that are turned on)|ok    hello.html
+engine-smoke|(the pieces that are turned on)|ok    layout.html
+engine-smoke|(the pieces that are turned on)|ok    text.html
+engine-smoke|(the pieces that are turned on)|ok    a page that cannot be loaded is reported as an error
+engine-smoke|(the pieces that are turned on)|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|(the pieces that are turned on)|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|(the pieces that are turned on)|        pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles
+engine-smoke|(the pieces that are turned on)|        integrity levels: servoshell 0x3000, content processes [0x1000, 0x1000]
+engine-smoke|(the pieces that are turned on)|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+engine-smoke|(the pieces that are turned on)|        policies that are on for content process N: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
+engine-smoke|(the pieces that are turned on)|ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|(the pieces that are turned on)|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|(the pieces that are turned on)|smoke: 9 passed, 0 failed
+engine|(the pieces that are turned on)|the smoke test|exit code 0
+engine-log|low,untrusted|run 1, ended with 0|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\dd1cb11\src\platform\windows\mod.rs:1630)
+engine-log|low,untrusted|run 2, ended with 0|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\dd1cb11\src\platform\windows\mod.rs:1630)
+engine|low,untrusted|an empty page, 3 times|exit codes: 0 0 0
+engine-smoke|low,untrusted|ok    fetch.html
+engine-smoke|low,untrusted|ok    hello.html
+engine-smoke|low,untrusted|ok    layout.html
+engine-smoke|low,untrusted|ok    text.html
+engine-smoke|low,untrusted|ok    a page that cannot be loaded is reported as an error
+engine-smoke|low,untrusted|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|low,untrusted|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|low,untrusted|        pieces: low,untrusted
+engine-smoke|low,untrusted|        integrity levels: servoshell 0x3000, content processes [0x0, 0x0]
+engine-smoke|low,untrusted|        policies that are on for content process N: none of those that a piece turns on
+engine-smoke|low,untrusted|        policies that are on for content process N: none of those that a piece turns on
+engine-smoke|low,untrusted|ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|low,untrusted|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|low,untrusted|smoke: 9 passed, 0 failed
+engine|low,untrusted|the smoke test|exit code 0
+engine-log|restricted|run 3, ended with 0|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\dd1cb11\src\platform\windows\mod.rs:1630)
+engine|restricted|an empty page, 3 times|exit codes: 0 0 0
+engine-smoke|restricted|ok    fetch.html
+engine-smoke|restricted|ok    hello.html
+engine-smoke|restricted|ok    layout.html
+engine-smoke|restricted|ok    text.html
+engine-smoke|restricted|ok    a page that cannot be loaded is reported as an error
+engine-smoke|restricted|ok    multi-process: the page runs in a content process, and none is left behind
+engine-smoke|restricted|ok    multi-process: killing the engine leaves no content process behind
+engine-smoke|restricted|        pieces: restricted
+engine-smoke|restricted|        integrity levels: servoshell 0x3000, content processes [0x1000, 0x1000]
+engine-smoke|restricted|        policies that are on for content process N: none of those that a piece turns on
+engine-smoke|restricted|        policies that are on for content process N: none of those that a piece turns on
+engine-smoke|restricted|ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|restricted|ok    isolation: a second run shares no cookies, storage or cache
+engine-smoke|restricted|smoke: 9 passed, 0 failed
+engine|restricted|the smoke test|exit code 0
+engine-log|lockdown|run 3, ended with 0|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\dd1cb11\src\platform\windows\mod.rs:1630)
+engine|lockdown|an empty page, 3 times|exit codes: 0 0 0
+engine-smoke|lockdown|FAIL  fetch.html
+engine-smoke|lockdown|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  hello.html
+engine-smoke|lockdown|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  layout.html
+engine-smoke|lockdown|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  text.html
+engine-smoke|lockdown|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  a page that cannot be loaded is reported as an error
+engine-smoke|lockdown|        expected "could not be loaded", got: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  multi-process: the page runs in a content process, and none is left behind
+engine-smoke|lockdown|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  multi-process: killing the engine leaves no content process behind
+engine-smoke|lockdown|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|lockdown|        could not read the integrity levels and the policies: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|FAIL  isolation: a second run shares no cookies, storage or cache
+engine-smoke|lockdown|        run 1 failed: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown|smoke: 0 passed, 9 failed
+engine|lockdown|the smoke test|exit code 1
+engine-log|lockdown,untrusted|run 1, ended with 0|Windows IPC ReceiverSet got notification for a receiver it doesn't know about (thread ResourceManager, at C:\Users\U\.cargo\git\checkouts\ipc-channel-fe49c84cb417589b\dd1cb11\src\platform\windows\mod.rs:1630)
+engine|lockdown,untrusted|an empty page, 3 times|exit codes: 0 0 0
+engine-smoke|lockdown,untrusted|FAIL  fetch.html
+engine-smoke|lockdown,untrusted|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  hello.html
+engine-smoke|lockdown,untrusted|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  layout.html
+engine-smoke|lockdown,untrusted|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  text.html
+engine-smoke|lockdown,untrusted|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  a page that cannot be loaded is reported as an error
+engine-smoke|lockdown,untrusted|        expected "could not be loaded", got: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  multi-process: the page runs in a content process, and none is left behind
+engine-smoke|lockdown,untrusted|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  multi-process: killing the engine leaves no content process behind
+engine-smoke|lockdown,untrusted|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|lockdown,untrusted|        could not read the integrity levels and the policies: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|FAIL  isolation: a second run shares no cookies, storage or cache
+engine-smoke|lockdown,untrusted|        run 1 failed: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted|smoke: 0 passed, 9 failed
+engine|lockdown,untrusted|the smoke test|exit code 1
+engine|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|an empty page, 3 times|exit codes: 0 0 0
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  fetch.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  hello.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  layout.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  text.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  a page that cannot be loaded is reported as an error
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        expected "could not be loaded", got: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  multi-process: the page runs in a content process, and none is left behind
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  multi-process: killing the engine leaves no content process behind
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        could not read the integrity levels and the policies: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|FAIL  isolation: a second run shares no cookies, storage or cache
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|        run 1 failed: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|smoke: 0 passed, 9 failed
+engine|lockdown,untrusted,job,job-ui,policies,no-child,strict-handles|the smoke test|exit code 1
+engine|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|an empty page, 3 times|exit codes: 0 0 0
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  fetch.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  hello.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  layout.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  text.html
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        could not load the page: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  a page that cannot be loaded is reported as an error
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        expected "could not be loaded", got: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  multi-process: the page runs in a content process, and none is left behind
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  multi-process: killing the engine leaves no content process behind
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        could not look for content processes: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        could not read the integrity levels and the policies: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|FAIL  isolation: a second run shares no cookies, storage or cache
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|        run 1 failed: POST /session/S/url: timeout (status 500): Load timed out
+engine-smoke|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|smoke: 0 passed, 9 failed
+engine|lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles|the smoke test|exit code 1
+engine-log|(the pieces that are turned on), a page with text|run 1, ended with 0|lines in the log: 0
+engine-log|(the pieces that are turned on), a page with text|run 2, ended with 0|lines in the log: 0
+engine-log|(the pieces that are turned on), a page with text|run 3, ended with 0|lines in the log: 0
+engine|(the pieces that are turned on)|a page with text, 3 times|exit codes: 0 0 0
+engine-log|lockdown, a page with text|run 1, ended with 1|lines in the log: 168
+engine-log|lockdown, a page with text|run 1, ended with 1|assertion failed: !dwrite_dll.is_null() (thread Script#1, at C:\Users\U\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\dwrote-0.11.5\src\lib.rs:125)
+engine-log|lockdown, a page with text|run 2, ended with 1|lines in the log: 168
+engine-log|lockdown, a page with text|run 2, ended with 1|assertion failed: !dwrite_dll.is_null() (thread Script#1, at C:\Users\U\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\dwrote-0.11.5\src\lib.rs:125)
+engine-log|lockdown, a page with text|run 3, ended with 1|lines in the log: 168
+engine-log|lockdown, a page with text|run 3, ended with 1|assertion failed: !dwrite_dll.is_null() (thread Script#1, at C:\Users\U\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\dwrote-0.11.5\src\lib.rs:125)
+engine|lockdown|a page with text, 3 times|exit codes: 1 1 1
+
+== counting
+engine|counting|an empty page, 3 times, option: sandbox|exit codes: 0 0 0
+engine-count|an empty page, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 68 ms after the child was served
+engine-count|an empty page, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|an empty page, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 54 ms after the child was served
+engine-count-summary|an empty page, option: sandbox|content processes: 3|first processes: 3|channels asked for, least: 9, median: 9, most: 9, together: 27
+engine|counting|an empty page, 3 times, option: none|exit codes: 0 0 0
+engine-count|an empty page, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count|an empty page, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count|an empty page, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 56 ms after the child was served
+engine-count-summary|an empty page, option: none|content processes: 3|first processes: 3|channels asked for, least: 9, median: 9, most: 9, together: 27
+engine-smoke|counting, option: sandbox|smoke: 9 passed, 0 failed
+engine|counting|the smoke test, option: sandbox|exit code 0
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 8, received: 6|the last request came 353 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 7, received: 1|the last request came 127 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 10|in its first second: 10|by then, messages with handles sent: 5, received: 1|the last request came 102 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 20|in its first second: 20|by then, messages with handles sent: 15, received: 1|the last request came 155 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 51 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 12|in its first second: 6|by then, messages with handles sent: 7, received: 1|the last request came 2066 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 54 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 8, received: 6|the last request came 350 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 8, received: 6|the last request came 349 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 56 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 8, received: 6|the last request came 351 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 22|in its first second: 22|by then, messages with handles sent: 20, received: 6|the last request came 404 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 51 ms after the child was served
+engine-count|the smoke test, option: sandbox|first process N, child N.0|channels asked for: 15|in its first second: 15|by then, messages with handles sent: 11, received: 1|the last request came 99 ms after the child was served
+engine-count-summary|the smoke test, option: sandbox|content processes: 20|first processes: 10|channels asked for, least: 9, median: 9.5, most: 22, together: 229
+engine-smoke|counting, option: none|smoke: 8 passed, 0 failed
+engine|counting|the smoke test, option: none|exit code 0
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 14|in its first second: 14|by then, messages with handles sent: 9, received: 6|the last request came 350 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 7, received: 1|the last request came 65 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 54 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 7, received: 1|the last request came 66 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 21|in its first second: 21|by then, messages with handles sent: 16, received: 1|the last request came 70 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 54 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 12|in its first second: 6|by then, messages with handles sent: 7, received: 1|the last request came 2067 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 8, received: 6|the last request came 349 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 54 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 12|in its first second: 12|by then, messages with handles sent: 8, received: 6|the last request came 349 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 54 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 22|in its first second: 22|by then, messages with handles sent: 20, received: 6|the last request came 389 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 53 ms after the child was served
+engine-count|the smoke test, option: none|first process N, child N.0|channels asked for: 15|in its first second: 15|by then, messages with handles sent: 11, received: 1|the last request came 95 ms after the child was served
+engine-count-summary|the smoke test, option: none|content processes: 18|first processes: 9|channels asked for, least: 9, median: 10.5, most: 22, together: 213
+engine|counting|an empty page, 3 times, under lockdown|exit codes: 0 0 0
+engine-count|an empty page, under lockdown|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 54 ms after the child was served
+engine-count|an empty page, under lockdown|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count|an empty page, under lockdown|first process N, child N.0|channels asked for: 9|in its first second: 9|by then, messages with handles sent: 3, received: 1|the last request came 52 ms after the child was served
+engine-count-summary|an empty page, under lockdown|content processes: 3|first processes: 3|channels asked for, least: 9, median: 9, most: 9, together: 27
+engine|counting|a page with text, 3 times, under lockdown|exit codes: 1 1 1
+engine-count|a page with text, under lockdown|first process N, child N.0|channels asked for: 7|in its first second: 7|by then, messages with handles sent: 3, received: 1|the last request came 56 ms after the child was served
+engine-count|a page with text, under lockdown|first process N, child N.0|channels asked for: 7|in its first second: 7|by then, messages with handles sent: 3, received: 1|the last request came 56 ms after the child was served
+engine-count|a page with text, under lockdown|first process N, child N.0|channels asked for: 7|in its first second: 7|by then, messages with handles sent: 3, received: 1|the last request came 55 ms after the child was served
+engine-count-summary|a page with text, under lockdown|content processes: 3|first processes: 3|channels asked for, least: 7, median: 7, most: 7, together: 21

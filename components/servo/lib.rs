@@ -73,6 +73,7 @@ pub use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 pub use media::{
     GlApi as MediaGlApi, GlContext as MediaGlContext, NativeDisplay as MediaNativeDisplay,
 };
+pub use net::download::{Download, DownloadEvent, DownloadHead};
 pub use net::image_cache::should_panic_hook_suppress_termination;
 pub use net_traits::CookieSource;
 // This API should probably not be exposed in this way. Instead there should be a fully
@@ -106,13 +107,13 @@ pub use webrender_api::units::{
     DeviceIntPoint, DeviceIntRect, DeviceIntSize, DevicePixel, DevicePoint, DeviceVector2D,
 };
 
-pub use crate::clipboard_delegate::{ClipboardDelegate, StringRequest};
+pub use crate::clipboard_delegate::{ClipboardDelegate, DefaultClipboardDelegate, StringRequest};
 #[cfg(feature = "gamepad")]
 pub use crate::gamepad_delegate::{
     GamepadDelegate, GamepadHapticEffectRequest, GamepadHapticEffectRequestType,
 };
 pub use crate::geolocation_delegate::{GeolocationDelegate, PositionRequest, PositionWatch};
-pub use crate::network_manager::{CacheEntry, NetworkManager};
+pub use crate::network_manager::{CacheEntry, DownloadFetch, NetworkManager};
 #[cfg(feature = "multiprocess")]
 pub use crate::servo::run_content_process;
 pub use crate::servo::{Servo, ServoBuilder};

@@ -2,43 +2,26 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::process::Child;
-
 use crossbeam_channel::{Receiver, Select};
-use log::{debug, warn};
+use log::debug;
+pub(crate) use preck_process::ChildProcess as Process;
 use profile_traits::mem::{ProfilerChan, ProfilerMsg};
 use servo_base::generic_channel::SendError;
-
-pub enum Process {
-    Unsandboxed(Child),
-    Sandboxed(u32),
-}
-
-impl Process {
-    fn pid(&self) -> u32 {
-        match self {
-            Self::Unsandboxed(child) => child.id(),
-            Self::Sandboxed(pid) => *pid,
-        }
-    }
-
-    fn wait(&mut self) {
-        match self {
-            Self::Unsandboxed(child) => {
-                let _ = child.wait();
-            },
-            Self::Sandboxed(_pid) => {
-                // TODO: use nix::waitpid() on supported platforms.
-                warn!("wait() is not yet implemented for sandboxed processes.");
-            },
-        }
-    }
-}
+use servo_base::id::ScriptEventLoopId;
 
 type ProcessReceiver = Receiver<Result<(), SendError>>;
 
+/// What a child process was started for. When the process ends, this says whose work was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProcessOwner {
+    /// A script event loop: the pages of one or more tabs run in it.
+    ScriptEventLoop(ScriptEventLoopId),
+    /// The service worker manager of one origin.
+    ServiceWorkerManager,
+}
+
 pub(crate) struct ProcessManager {
-    processes: Vec<(Process, ProcessReceiver)>,
+    processes: Vec<(Process, ProcessReceiver, ProcessOwner)>,
     mem_profiler_chan: ProfilerChan,
 }
 
@@ -50,26 +33,29 @@ impl ProcessManager {
         }
     }
 
-    pub fn add(&mut self, receiver: ProcessReceiver, process: Process) {
-        debug!("Adding process pid={}", process.pid());
-        self.processes.push((process, receiver));
+    pub fn add(&mut self, receiver: ProcessReceiver, process: Process, owner: ProcessOwner) {
+        debug!("Adding process pid={} for {owner:?}", process.pid());
+        self.processes.push((process, receiver, owner));
     }
 
     pub fn register<'a>(&'a self, select: &mut Select<'a>) {
-        for (_, receiver) in &self.processes {
+        for (_, receiver, _) in &self.processes {
             select.recv(receiver);
         }
     }
 
     pub fn receiver_at(&self, index: usize) -> &ProcessReceiver {
-        let (_, receiver) = &self.processes[index];
+        let (_, receiver, _) = &self.processes[index];
         receiver
     }
 
+    /// Take a process whose lifeline has closed off the list and collect it. Returns what it
+    /// was started for, so that the caller can tell whose work was lost.
     #[servo_tracing::instrument(skip_all)]
-    pub fn remove(&mut self, index: usize) {
-        let (process, _) = self.processes.swap_remove(index);
+    pub fn remove(&mut self, index: usize) -> ProcessOwner {
+        let (process, _, owner) = self.processes.swap_remove(index);
         self.reap(process);
+        owner
     }
 
     pub(crate) fn reap(&self, mut process: Process) {

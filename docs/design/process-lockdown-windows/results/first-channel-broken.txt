@@ -1,0 +1,131 @@
+Broken versions of the start of a child on Windows (issue #271), as the runner's administrator.
+Run https://github.com/Preckster/project-sisu/actions/runs/48920072514, jobs "The fork's tests, as they are and broken" and "Broken versions
+of the start", commit 9176127be6c16bf5188235bcb3938c205d783f1f. The script is trial/first_channel_broken.py.
+
+First the tests of our fork of ipc-channel at the pinned commit: as they are, and on each broken version of
+the topic `receiver-handle`, with the tests of the topic and how each ended, and a row for each version at
+the end. Then the probe on each broken version of preck/process: its lines about what was not as required,
+what the two children of issue #271 said of the start, and a row for each version at the end.
+
+== the fork's tests, as they are and broken
+===== the fork's tests, as they are
+test platform::windows::tests::a_receiving_end_survives_being_a_handle ... ok
+test platform::windows::tests::a_receiving_end_that_holds_bytes_does_not_become_a_handle ... ok
+test platform::windows::tests::a_receiving_end_that_waited_for_nothing_becomes_a_handle ... ok
+test platform::windows::tests::cross_process_receiving_end_as_an_inherited_handle ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 2.12s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 2.08s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 2.11s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 3.28s
+test result: ok. 123 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.13s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.69s
+===== a receiving end that holds bytes becomes a handle, and the bytes stay behind
+test platform::windows::tests::a_receiving_end_that_waited_for_nothing_becomes_a_handle ... ok
+test platform::windows::tests::a_receiving_end_survives_being_a_handle ... ok
+test platform::windows::tests::cross_process_receiving_end_as_an_inherited_handle ... ok
+test platform::windows::tests::a_receiving_end_that_holds_bytes_does_not_become_a_handle ... FAILED
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.03s
+===== a read that waits is not given up before the handle is taken
+test platform::windows::tests::a_receiving_end_survives_being_a_handle ... ok
+test platform::windows::tests::a_receiving_end_that_holds_bytes_does_not_become_a_handle ... ok
+test platform::windows::tests::cross_process_receiving_end_as_an_inherited_handle ... ok
+test platform::windows::tests::a_receiving_end_that_waited_for_nothing_becomes_a_handle ... FAILED
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.02s
+===== summary
+fork|as it is|exit 0|passed: a_receiving_end_survives_being_a_handle, a_receiving_end_that_waited_for_nothing_becomes_a_handle, a_receiving_end_that_holds_bytes_does_not_become_a_handle, cross_process_receiving_end_as_an_inherited_handle|as expected: True
+fork|a receiving end that holds bytes becomes a handle, and the bytes stay behind|exit 101|failed: a_receiving_end_that_holds_bytes_does_not_become_a_handle|as expected: True
+fork|a read that waits is not given up before the handle is taken|exit 101|failed: a_receiving_end_that_waited_for_nothing_becomes_a_handle|as expected: True
+the fork's tests pass on the code as it is, and each broken version fails the tests that it names
+
+== the probe on broken versions of the start
+===== restored
+probe|launcher|restricted|the launcher starts the child|yes
+probe|launcher|lockdown, step 2 without the starting token|the launcher starts the child|yes
+probe|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when the program began|has one
+probe|launcher|lockdown, step 2 without the starting token|the start: the starting token is taken off before step 2|works
+probe|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when step 2 was done|none (error 1008)
+probe|launcher|lockdown, step 2 without the starting token|the start: the starting token is put back before `enter`|works
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.82s
+===== the child makes the channel of step 2 itself, as before issue #271
+probe-requirement|the start|the launcher starts the child|under `restricted` the answer is Some("no: Could not start a content process: process N ended before it could connect (exit code: 1)") and not "yes"
+probe-requirement|the start|from outside: restricted token|under `restricted` the answer is None and not "yes"
+probe-requirement|the start|make a channel as ipc-channel does (a pipe with a name, then open it)|under `restricted` the answer is None and not "refused (error 0x80070005)"
+probe-requirement|the start|handles from the first process to the child|under `restricted` the answer is None and not "ok"
+probe-requirement|the start|the launcher starts the child|under `lockdown, step 2 without the starting token` the answer is Some("no: Could not start a content process: process N ended before it could connect (exit code: 1)") and not "yes"
+probe-requirement|the start|from outside: restricted token|under `lockdown, step 2 without the starting token` the answer is None and not "yes"
+probe-requirement|the start|the start: the thread's own token when the program began|under `lockdown, step 2 without the starting token` the answer is None and not "has one"
+probe-requirement|the start|the start: the starting token is taken off before step 2|under `lockdown, step 2 without the starting token` the answer is None and not "works"
+probe-requirement|the start|the start: the thread's own token when step 2 was done|under `lockdown, step 2 without the starting token` the answer is None and not "none (error 1008)"
+probe-requirement|the start|the start: the starting token is put back before `enter`|under `lockdown, step 2 without the starting token` the answer is None and not "works"
+probe-requirement|the start|make a channel as ipc-channel does (a pipe with a name, then open it)|under `lockdown, step 2 without the starting token` the answer is None and not "refused (error 0x80070005)"
+probe-requirement|the start|handles from the first process to the child|under `lockdown, step 2 without the starting token` the answer is None and not "ok"
+probe|launcher|restricted|the launcher starts the child|no: Could not start a content process: process N ended before it could connect (exit code: 1)
+probe|launcher|lockdown, step 2 without the starting token|the launcher starts the child|no: Could not start a content process: process N ended before it could connect (exit code: 1)
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.21s
+===== the child does not inherit its end of the channel that the launcher made
+probe-requirement|job|about: limits of the innermost job|as --sandbox the answer is None and not "0x408, processes at most: 1"
+probe-requirement|job|about: limits of the innermost job|under `low` the answer is None, so it does not show the piece
+probe-requirement|job-ui|about: limits of the innermost job on the window system|as --sandbox the answer is None and not "0xff"
+probe-requirement|job-ui|about: limits of the innermost job on the window system|under `low` the answer is None, so it does not show the piece
+probe-requirement|job-ui|open the clipboard and ask for its text|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|open the clipboard and ask for its text|under `low` the answer is None, so it does not show the piece
+probe-requirement|job-ui|make a desktop|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|job-ui|make a desktop|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: images are always moved|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: images are always moved|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: no extension points|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no extension points|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: no images from other machines|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images from other machines|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|from outside: policy: no images with a low label|as --sandbox the answer is None and not "on"
+probe-requirement|policies|from outside: policy: no images with a low label|under `low` the answer is None, so it does not show the piece
+probe-requirement|policies|load a library that has a low label|as --sandbox the answer is None and not "refused (error 5)"
+probe-requirement|policies|load a library that has a low label|under `low` the answer is None, so it does not show the piece
+probe-requirement|system-fonts|from outside: policy: system fonts only|as --sandbox the answer is None and not "on"
+probe-requirement|system-fonts|from outside: policy: system fonts only|under `low` the answer is None, so it does not show the piece
+probe-requirement|system-fonts|give the window system a font that is not one of its own|as --sandbox the answer is None and not "refused (error 0)"
+probe-requirement|system-fonts|give the window system a font that is not one of its own|under `low` the answer is None, so it does not show the piece
+probe-requirement|no-child|from outside: policy: no child processes|as --sandbox the answer is None and not "on"
+probe-requirement|no-child|from outside: policy: no child processes|under `low` the answer is None, so it does not show the piece
+probe-requirement|no-child|start a program|as --sandbox the answer is None and not "refused (error 367)"
+probe-requirement|no-child|start a program|under `low` the answer is None, so it does not show the piece
+probe-requirement|strict-handles|from outside: policy: strict handle checks|as --sandbox the answer is None and not "on"
+probe-requirement|strict-handles|from outside: policy: strict handle checks|under `low` the answer is None, so it does not show the piece
+probe-requirement|low|from outside: integrity level|as --sandbox the answer is None, and for this process Some("0x3000")
+probe-requirement|low|open the first process to duplicate handles|as --sandbox the answer is None
+probe-requirement|the transport|the launcher starts the child|as --sandbox the answer is Some("no: Could not start a content process: process N ended before it could connect (exit code: 1)")
+probe-requirement|the transport|handles from the first process to the child|as --sandbox the answer is None
+probe-requirement|the transport|handles from the child to the first process|as --sandbox the answer is None
+probe-requirement|the transport|the child hears on a channel that it made|as --sandbox the answer is None
+probe-requirement|the start|the launcher starts the child|under `restricted` the answer is Some("no: Could not start a content process: process N ended before it could connect (exit code: 1)") and not "yes"
+probe-requirement|the start|from outside: restricted token|under `restricted` the answer is None and not "yes"
+probe-requirement|the start|make a channel as ipc-channel does (a pipe with a name, then open it)|under `restricted` the answer is None and not "refused (error 0x80070005)"
+probe-requirement|the start|handles from the first process to the child|under `restricted` the answer is None and not "ok"
+probe-requirement|the start|the launcher starts the child|under `lockdown, step 2 without the starting token` the answer is Some("no: Could not start a content process: process N ended before it could connect (exit code: 1)") and not "yes"
+probe-requirement|the start|from outside: restricted token|under `lockdown, step 2 without the starting token` the answer is None and not "yes"
+probe-requirement|the start|the start: the thread's own token when the program began|under `lockdown, step 2 without the starting token` the answer is None and not "has one"
+probe-requirement|the start|the start: the starting token is taken off before step 2|under `lockdown, step 2 without the starting token` the answer is None and not "works"
+probe-requirement|the start|the start: the thread's own token when step 2 was done|under `lockdown, step 2 without the starting token` the answer is None and not "none (error 1008)"
+probe-requirement|the start|the start: the starting token is put back before `enter`|under `lockdown, step 2 without the starting token` the answer is None and not "works"
+probe-requirement|the start|make a channel as ipc-channel does (a pipe with a name, then open it)|under `lockdown, step 2 without the starting token` the answer is None and not "refused (error 0x80070005)"
+probe-requirement|the start|handles from the first process to the child|under `lockdown, step 2 without the starting token` the answer is None and not "ok"
+probe|launcher|restricted|the launcher starts the child|no: Could not start a content process: process N ended before it could connect (exit code: 1)
+probe|launcher|lockdown, step 2 without the starting token|the launcher starts the child|no: Could not start a content process: process N ended before it could connect (exit code: 1)
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.30s
+===== the probe's child does step 2 with the starting token still on its thread
+probe-requirement|the start|the start: the thread's own token when step 2 was done|under `lockdown, step 2 without the starting token` the answer is Some("has one") and not "none (error 1008)"
+probe|launcher|restricted|the launcher starts the child|yes
+probe|launcher|lockdown, step 2 without the starting token|the launcher starts the child|yes
+probe|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when the program began|has one
+probe|launcher|lockdown, step 2 without the starting token|the start: the starting token is taken off before step 2|works
+probe|launcher|lockdown, step 2 without the starting token|the start: the thread's own token when step 2 was done|has one
+probe|launcher|lockdown, step 2 without the starting token|the start: the starting token is put back before `enter`|works
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.71s
+===== summary
+broken|restored|exit 0|lines about: nothing|as expected: True
+broken|the child makes the channel of step 2 itself, as before issue #271|exit 101|lines about: the start|as expected: True
+broken|the child does not inherit its end of the channel that the launcher made|exit 101|lines about: job, job-ui, low, no-child, policies, strict-handles, system-fonts, the start, the transport|as expected: True
+broken|the probe's child does step 2 with the starting token still on its thread|exit 101|lines about: the start|as expected: True
+the probe passes on the code as it is, and fails on every broken version, each on the start

@@ -1,0 +1,839 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The test lockdown on Linux (issue #92, `docs/design/process-lockdown-linux.md`).
+//!
+//! **This is a test tool, not a security boundary.** It makes the gaps of
+//! `docs/design/process-split.md` (G4 to G7) visible where they can be fixed quickly: a child that
+//! has entered it cannot open a file, make a socket or start a program, and says what it asked
+//! for. It is a list of what to refuse, not of what to allow, so a system call that is not on the
+//! list works as before, and a child that tries hard enough gets round it.
+//!
+//! What it does, in the child, from [`Lockdown::enter`]:
+//!
+//! 1. It installs a handler for `SIGSYS`.
+//! 2. It installs a system call filter (seccomp, through the crate `seccompiler`) that answers the
+//!    refused calls with `SECCOMP_RET_TRAP` and lets every other call through.
+//! 3. A refused call therefore does not run. The kernel sends the calling thread `SIGSYS`; the
+//!    handler writes one line to standard error that names what was asked for (the path of an
+//!    open, the family of a socket, the program of an exec), and makes the call return `-EPERM`.
+//!    The program sees an ordinary error (`PermissionDenied` in Rust), and nothing is killed.
+//! 4. If it was asked to, it also bans new machine code (`PR_SET_MDWE`).
+//!
+//! The handler reads the name of the path from the process's own memory with `process_vm_readv`,
+//! which answers `EFAULT` for a bad address and does not fault, and it builds its line in a buffer
+//! on the stack: it allocates nothing and takes no lock, as a signal handler must.
+//!
+//! **One exception, a short list of files that tell a program about the machine** (issue #94,
+//! `docs/design/process-other-files.md`): how many cores there are, how long the process has run,
+//! what the control group allows. The C library, the JavaScript engine and the Rust standard
+//! library read them (`/proc/stat`, `/sys/devices/system/cpu/online` and a few more, in
+//! [`MACHINE_INFORMATION`]), in code that Servo does not own, so that no change of Servo's can
+//! remove the read. The handler opens these, read-only, **itself**: before the filter is applied
+//! the lockdown holds a descriptor of `/` (`O_PATH`), the filter lets `openat` through when its
+//! directory is that descriptor, and the handler calls `openat(root, "proc/stat", ...)` for a path
+//! on the list. A path that is not on the list is refused as before, and so is any open that
+//! writes, when it reaches the handler. **That is not all of what the descriptor lets through:**
+//! the filter passes every `openat` whose directory is the descriptor, whatever its path and
+//! flags, without the handler seeing it, so a process that finds the descriptor's number can open
+//! any file through it, for writing too (`openat(fd, "/etc/passwd", O_WRONLY)`; an absolute path
+//! ignores the directory but the call is still `openat`). This is a hole of a test tool, which
+//! only lists what to refuse; it is not how a lockdown that is a security boundary would be built
+//! (there the list would be answered by a broker, with no descriptor of `/` in the child). See
+//! `docs/design/process-lockdown-linux.md`, section 2.2.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+
+use libc::{c_int, c_long, c_void};
+use seccompiler::{
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule, TargetArch, apply_filter_all_threads,
+};
+
+use crate::kind::ChildKind;
+use crate::lockdown::Lockdown;
+
+/// `prctl` options from `linux/prctl.h` (Linux 6.3). The `libc` crate does not have them.
+const PR_SET_MDWE: c_int = 65;
+const PR_MDWE_REFUSE_EXEC_GAIN: libc::c_ulong = 1;
+
+/// The most refusals that the handler writes. A page that tries a refused call in a loop must
+/// not fill the log.
+const MAXIMUM_LINES: usize = 5_000;
+
+/// The size of the line that the handler builds. A longer line is cut, and still ends in a newline.
+const LINE_CAPACITY: usize = 1024;
+
+/// The most bytes of a path that the handler reads.
+const PATH_CAPACITY: usize = 512;
+
+/// The kind of the child that is locked down, for the handler to name it. Set before the filter.
+static CHILD_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// A descriptor of `/` (opened with `O_PATH`) that the handler opens the files of
+/// [`MACHINE_INFORMATION`] through, or -1 before the lockdown is entered. The filter lets an
+/// `openat` through whose directory is this descriptor.
+static ROOT_DIRECTORY: AtomicI32 = AtomicI32::new(-1);
+
+/// The files that a program reads to learn about the machine and that the handler opens for it,
+/// read-only (see the module documentation). Each was seen in the log of a run of the smoke test:
+/// the number of cores and the cores that are on (`/sys/devices/system/cpu/...`, `/proc/stat`) by
+/// SpiderMonkey, glibc's `malloc` and Servo's thread booster; the process's own start time
+/// (`/proc/self/stat` and the same for each thread) by SpiderMonkey's `mozglue`; and the limit of
+/// the control group (`/proc/self/cgroup`, `/proc/self/mountinfo` and a file `cpu.max`, below)
+/// by Rust's `available_parallelism`; from Servo's own thread booster, the capacity of each core
+/// (`/sys/devices/system/cpu/cpuN/cpu_capacity`, below); from the allocator, the kernel's setting
+/// for overcommitting memory; and from `jiff`, which a page's `Last-Modified` goes through, the
+/// time zone of the machine (`/etc/localtime` and the directories of [`TIME_ZONE_DATABASES`]).
+/// The paths are written out in `docs/design/process-other-files.md`.
+pub const MACHINE_INFORMATION: &[&str] = &[
+    "/etc/localtime",
+    "/proc/sys/vm/overcommit_memory",
+    "/proc/stat",
+    "/proc/self/stat",
+    "/proc/self/cgroup",
+    "/proc/self/mountinfo",
+    "/sys/devices/system/cpu/online",
+    "/sys/devices/system/cpu/possible",
+];
+
+/// The directories of the time zone database that `jiff` looks in, on the systems that it knows:
+/// the files in them are read to work out the local time. They are public data of the system, and
+/// a path under one of them is read as well as the directory itself (some of them do not exist on
+/// a given system, and then the answer is "not found", not a refusal).
+pub const TIME_ZONE_DATABASES: &[&str] = &[
+    "/usr/share/zoneinfo",
+    "/usr/share/lib/zoneinfo",
+    "/etc/zoneinfo",
+    "/system/usr/share/zoneinfo/tzdata",
+    "/data/misc/zoneinfo/current/tzdata",
+];
+
+/// Whether `path` is one of [`MACHINE_INFORMATION`], or in a directory of [`TIME_ZONE_DATABASES`];
+/// or the `stat` file of one of this process's
+/// threads (`/proc/self/task/<number>/stat`); or the file of a control group that says how much
+/// processor time it may use (`/sys/fs/cgroup/.../cpu.max`, and the older `cpu.cfs_quota_us` and
+/// `cpu.cfs_period_us`); or the capacity of one core (`/sys/devices/system/cpu/cpu<number>/
+/// cpu_capacity`). A path with `..` or `//` in it is none of them.
+fn is_machine_information(path: &[u8]) -> bool {
+    if path.windows(3).any(|part| part == b"/..") || path.windows(2).any(|part| part == b"//") {
+        return false;
+    }
+    if MACHINE_INFORMATION
+        .iter()
+        .any(|allowed| allowed.as_bytes() == path)
+    {
+        return true;
+    }
+    if TIME_ZONE_DATABASES.iter().any(|directory| {
+        path.strip_prefix(directory.as_bytes())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    }) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix(b"/proc/self/task/") &&
+        let Some(thread) = rest.strip_suffix(b"/stat")
+    {
+        return !thread.is_empty() && thread.iter().all(u8::is_ascii_digit);
+    }
+    if let Some(rest) = path.strip_prefix(b"/sys/devices/system/cpu/cpu") &&
+        let Some(core) = rest.strip_suffix(b"/cpu_capacity")
+    {
+        return !core.is_empty() && core.iter().all(u8::is_ascii_digit);
+    }
+    path.starts_with(b"/sys/fs/cgroup/") &&
+        [
+            &b"/cpu.max"[..],
+            b"/cpu.cfs_quota_us",
+            b"/cpu.cfs_period_us",
+        ]
+        .iter()
+        .any(|name| path.ends_with(name))
+}
+
+/// How many refusals have been seen, written or not.
+static REFUSALS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the handler also writes the stack of each refused call. Set from the environment
+/// variable below when the lockdown is entered.
+static WRITE_STACKS: AtomicBool = AtomicBool::new(false);
+
+/// If this is set in a child's environment (and is not `0`), the log also holds the stack of each
+/// refused call, as the module and offset of each frame, for `addr2line`. It is how a refusal is
+/// traced to the code that asked (see the work list in `docs/design/process-lockdown-linux.md`).
+/// On glibc only. It is a debugging aid: it makes the handler call `backtrace`, which is not safe
+/// in a signal handler if the thread was inside the allocator or the loader.
+pub const STACKS_VARIABLE: &str = "PRECK_LOCKDOWN_STACKS";
+
+/// The Linux test lockdown. See the [module documentation](self).
+#[derive(Clone, Debug)]
+pub struct LinuxLockdown {
+    forbid_new_machine_code: bool,
+}
+
+impl LinuxLockdown {
+    /// The lockdown that refuses opening files, making sockets and starting programs, and also
+    /// bans new machine code.
+    pub fn new() -> LinuxLockdown {
+        LinuxLockdown {
+            forbid_new_machine_code: true,
+        }
+    }
+
+    /// Whether the child also bans new machine code (`prctl(PR_SET_MDWE)`, Linux 6.3). The ban
+    /// cannot be lifted, and an engine that makes machine code at run time (SpiderMonkey with its
+    /// JIT) cannot run under it, so it is on only where the engine allows it. Default: on.
+    pub fn forbid_new_machine_code(mut self, forbid: bool) -> LinuxLockdown {
+        self.forbid_new_machine_code = forbid;
+        self
+    }
+}
+
+impl Default for LinuxLockdown {
+    fn default() -> LinuxLockdown {
+        LinuxLockdown::new()
+    }
+}
+
+impl Lockdown for LinuxLockdown {
+    fn enter(&self, kind: ChildKind) -> io::Result<()> {
+        CHILD_KIND.store(kind_code(kind), Ordering::Relaxed);
+        if std::env::var_os(STACKS_VARIABLE).is_some_and(|value| value != "0") {
+            prepare_stacks();
+            WRITE_STACKS.store(true, Ordering::Relaxed);
+        }
+        install_handler()?;
+
+        let machine_code = if self.forbid_new_machine_code {
+            match ban_new_machine_code() {
+                Ok(()) => "banned",
+                Err(error) => {
+                    eprintln!(
+                        "preck-lockdown: {} {}: new machine code is NOT banned, because the kernel \
+                         refused PR_SET_MDWE ({error}); it needs Linux 6.3",
+                        kind.label(),
+                        std::process::id()
+                    );
+                    "not banned (the kernel refused)"
+                },
+            }
+        } else {
+            "not banned (this engine makes machine code)"
+        };
+
+        let root = open_root_directory()?;
+        ROOT_DIRECTORY.store(root, Ordering::Relaxed);
+
+        for program in build_filters(root)? {
+            apply_filter_all_threads(&program).map_err(|error| {
+                io::Error::other(format!("the system call filter was refused: {error}"))
+            })?;
+        }
+        // One `write`, so that a line of another process cannot come in between its pieces:
+        // `preck-headless smoke --sandbox` reads the process number from the start of this line
+        // (`lockdown_started_in` in preck/headless/src/shell.rs) and requires it of every content
+        // process, so that a run in which none was locked down cannot pass (issue #94). Change
+        // the words "open, socket and exec are refused with EPERM and logged" in both places,
+        // and in the test `the_child_says_that_it_is_locked_down`.
+        let line = format!(
+            "preck-lockdown: {} {}: open, socket and exec are refused with EPERM and logged (a few files \
+             that describe the machine may be read); new \
+             machine code is {machine_code}\n",
+            kind.label(),
+            std::process::id()
+        );
+        let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
+        Ok(())
+    }
+}
+
+fn kind_code(kind: ChildKind) -> u8 {
+    match kind {
+        ChildKind::Worker => 1,
+        _ => 0,
+    }
+}
+
+/// The system calls that the lockdown refuses, with the argument that names what was asked for.
+fn refused_calls() -> Vec<c_long> {
+    let mut calls = vec![
+        libc::SYS_openat,
+        libc::SYS_openat2,
+        libc::SYS_open_by_handle_at,
+        libc::SYS_open_tree,
+        libc::SYS_io_uring_setup,
+        libc::SYS_socket,
+        libc::SYS_execve,
+        libc::SYS_execveat,
+    ];
+    // The older calls that x86-64 still has and aarch64 never had.
+    #[cfg(target_arch = "x86_64")]
+    calls.extend([libc::SYS_open, libc::SYS_creat]);
+    calls
+}
+
+/// The filters, which are applied one after the other. Where two give different answers to one
+/// call, the kernel takes the stricter, and these never overlap.
+fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
+    #[cfg(target_arch = "x86_64")]
+    let arch = TargetArch::x86_64;
+    #[cfg(target_arch = "aarch64")]
+    let arch = TargetArch::aarch64;
+
+    // The refused calls, which trap, so that the handler can say what was asked for.
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = refused_calls()
+        .into_iter()
+        // An empty list of rules matches every call to it.
+        .map(|call| (call, Vec::new()))
+        .collect();
+    // Except `openat` in the directory that the handler opens the machine's information through.
+    let not_the_root = SeccompRule::new(vec![
+        SeccompCondition::new(
+            0,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::Ne,
+            root as u32 as u64,
+        )
+        .map_err(invalid)?,
+    ])
+    .map_err(invalid)?;
+    rules.insert(libc::SYS_openat, vec![not_the_root]);
+    let refusing = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Trap, arch)
+        .map_err(invalid)?;
+
+    // `SIGSYS` keeps its handler. A library may reset the handlers of a process before it starts a
+    // program: glibc's `posix_spawn`, which Rust's `Command` uses, does so in the child, and a
+    // refused `execve` would then end that child with `SIGSYS` instead of an error and a line in
+    // the log. A call that sets the action for `SIGSYS` is therefore answered with success and
+    // does nothing. Asking what the action is (a null new action) works as before.
+    let sets_sigsys = SeccompRule::new(vec![
+        SeccompCondition::new(
+            0,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::Eq,
+            libc::SIGSYS as u64,
+        )
+        .map_err(invalid)?,
+        // A new action, and no place for the old one: the call that glibc makes.
+        SeccompCondition::new(1, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, 0).map_err(invalid)?,
+        SeccompCondition::new(2, SeccompCmpArgLen::Qword, SeccompCmpOp::Eq, 0).map_err(invalid)?,
+    ])
+    .map_err(invalid)?;
+    let keeping = SeccompFilter::new(
+        BTreeMap::from([(libc::SYS_rt_sigaction, vec![sets_sigsys])]),
+        SeccompAction::Allow,
+        SeccompAction::Errno(0),
+        arch,
+    )
+    .map_err(invalid)?;
+
+    // `clone3` is answered with "not implemented", so that the C library starts its children
+    // with `clone`, which it does when the kernel is older than `clone3`. A child that glibc
+    // 2.41's `posix_spawn` starts with `clone3` was ended by `SIGSYS` at its first refused call
+    // (`execve`) without running the handler, whatever the filter above did, which is what the
+    // tests of this crate saw; started with `clone`, it gets the handler and an error. A thread
+    // is started the same way, and glibc falls back to `clone` for it as well.
+    let without_clone3 = SeccompFilter::new(
+        BTreeMap::from([(libc::SYS_clone3, Vec::new())]),
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::ENOSYS as u32),
+        arch,
+    )
+    .map_err(invalid)?;
+
+    let mut programs = Vec::new();
+    for filter in [refusing, keeping, without_clone3] {
+        let program: BpfProgram = filter.try_into().map_err(invalid)?;
+        programs.push(program);
+    }
+    Ok(programs)
+}
+
+/// An error of the filter's making, as an `io::Error`.
+fn invalid(error: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!("the system call filter could not be made: {error}"))
+}
+
+/// A descriptor of `/` for the handler to open [`MACHINE_INFORMATION`] through. It is moved up to
+/// 512 or above, so that no descriptor that the process makes by itself is the same number, and
+/// it is closed on `exec`.
+fn open_root_directory() -> io::Result<c_int> {
+    // SAFETY: `open` is given a valid NUL-terminated path and flags; `fcntl` and `close` are given
+    // the descriptor that `open` just made.
+    unsafe {
+        let low = libc::open(
+            c"/".as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        );
+        if low < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let high = libc::fcntl(low, libc::F_DUPFD_CLOEXEC, 512);
+        if high < 0 {
+            // A limit on descriptors below 512: the low one will do.
+            return Ok(low);
+        }
+        libc::close(low);
+        Ok(high)
+    }
+}
+
+fn ban_new_machine_code() -> io::Result<()> {
+    // SAFETY: `prctl` with these arguments reads nothing from memory.
+    let result = unsafe { libc::prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn install_handler() -> io::Result<()> {
+    // SAFETY: `sigaction` is given a fully initialised structure, and the handler is an
+    // `extern "C"` function with the signature that `SA_SIGINFO` asks for.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_refused as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        libc::sigemptyset(&mut action.sa_mask);
+        if libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The handler of `SIGSYS`: it runs on the thread that made a refused call, instead of the call.
+///
+/// Everything it does is safe in a signal handler: it reads registers, builds a line in a buffer
+/// on the stack, and calls `write`, `getpid` and `process_vm_readv`, which the filter lets
+/// through. It then sets the return value of the refused call to `-EPERM`.
+extern "C" fn on_refused(_signal: c_int, _info: *mut libc::siginfo_t, context: *mut c_void) {
+    // SAFETY: `context` is the `ucontext_t` that the kernel gave this handler, for a thread that
+    // was stopped at a system call; its registers are those of that call.
+    unsafe {
+        let saved_errno = *libc::__errno_location();
+        let call = Registers::read(context);
+        if let Some(result) = open_machine_information(&call) {
+            Registers::set_result(context, result);
+        } else {
+            if write_line(&call) && WRITE_STACKS.load(Ordering::Relaxed) {
+                write_stack();
+            }
+            Registers::set_result(context, -i64::from(libc::EPERM));
+        }
+        *libc::__errno_location() = saved_errno;
+    }
+}
+
+/// What the refused call was, as its registers say.
+struct Registers {
+    number: c_long,
+    first: u64,
+    second: u64,
+    third: u64,
+}
+
+impl Registers {
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn read(context: *mut c_void) -> Registers {
+        // SAFETY: the caller's.
+        let registers = unsafe { &(*(context as *mut libc::ucontext_t)).uc_mcontext.gregs };
+        Registers {
+            // The kernel restores `rax` to the call's number before it signals.
+            number: registers[libc::REG_RAX as usize] as c_long,
+            first: registers[libc::REG_RDI as usize] as u64,
+            second: registers[libc::REG_RSI as usize] as u64,
+            third: registers[libc::REG_RDX as usize] as u64,
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn read(context: *mut c_void) -> Registers {
+        // SAFETY: the caller's.
+        let registers = unsafe { &(*(context as *mut libc::ucontext_t)).uc_mcontext.regs };
+        Registers {
+            number: registers[8] as c_long,
+            first: registers[0],
+            second: registers[1],
+            third: registers[2],
+        }
+    }
+
+    /// Make the refused call return `result` (a descriptor, or `-EPERM`, or another `-errno`)
+    /// when the handler returns.
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn set_result(context: *mut c_void, result: i64) {
+        // SAFETY: the caller's.
+        unsafe {
+            (*(context as *mut libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RAX as usize] =
+                result;
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn set_result(context: *mut c_void, result: i64) {
+        // SAFETY: the caller's.
+        unsafe {
+            (*(context as *mut libc::ucontext_t)).uc_mcontext.regs[0] = result as u64;
+        }
+    }
+}
+
+/// If the refused call is an `open` of one of the files of [`MACHINE_INFORMATION`] for reading,
+/// make it, through the directory that the filter lets through, and give its result (the
+/// descriptor, or `-errno`). `None` for any other call, which is refused. It runs in the handler,
+/// so it uses nothing that is not safe there: no allocation and no lock.
+fn open_machine_information(call: &Registers) -> Option<i64> {
+    let root = ROOT_DIRECTORY.load(Ordering::Relaxed);
+    if root < 0 {
+        return None;
+    }
+    let (path_address, flags) = if call.number == libc::SYS_openat {
+        (call.second, call.third)
+    } else {
+        #[cfg(target_arch = "x86_64")]
+        if call.number == libc::SYS_open {
+            // `open(path, flags, mode)`: the flags are the second argument.
+            return open_through_root(root, call.first, call.second);
+        }
+        return None;
+    };
+    open_through_root(root, path_address, flags)
+}
+
+/// See [`open_machine_information`].
+fn open_through_root(root: c_int, path_address: u64, flags: u64) -> Option<i64> {
+    let flags = flags as c_int;
+    // Only to read: not to write, create, truncate or fail if it exists.
+    if flags & libc::O_ACCMODE != libc::O_RDONLY ||
+        flags & (libc::O_CREAT | libc::O_TRUNC | libc::O_EXCL) != 0
+    {
+        return None;
+    }
+    let mut path = [0u8; PATH_CAPACITY];
+    let read = read_own_memory(path_address, &mut path)?;
+    let end = path[..read].iter().position(|&byte| byte == 0)?;
+    if !is_machine_information(&path[..end]) {
+        return None;
+    }
+    // The path is absolute (it is on the list), so it is made relative to the root directory by
+    // leaving off its first byte; the buffer's NUL ends it.
+    // SAFETY: `path` holds a NUL-terminated string at and after index 1 (`end` is at least the
+    // length of the shortest listed path); `root` is a descriptor of this process.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_openat,
+            root as c_long,
+            path.as_ptr().add(1),
+            flags as c_long,
+            0 as c_long,
+        )
+    };
+    Some(if result < 0 {
+        // SAFETY: `__errno_location` is always valid; the handler saves and restores it.
+        -i64::from(unsafe { *libc::__errno_location() })
+    } else {
+        result
+    })
+}
+
+/// A line that is built in a buffer of fixed size, with no allocation.
+struct Line {
+    bytes: [u8; LINE_CAPACITY],
+    length: usize,
+}
+
+impl Line {
+    fn new() -> Line {
+        Line {
+            bytes: [0; LINE_CAPACITY],
+            length: 0,
+        }
+    }
+
+    /// Add text. What does not fit is dropped; the last byte is kept for the newline.
+    fn text(&mut self, text: &[u8]) {
+        for &byte in text {
+            if self.length < LINE_CAPACITY - 1 {
+                self.bytes[self.length] = byte;
+                self.length += 1;
+            }
+        }
+    }
+
+    fn number(&mut self, mut number: u64) {
+        let mut digits = [0u8; 20];
+        let mut start = digits.len();
+        loop {
+            start -= 1;
+            digits[start] = b'0' + (number % 10) as u8;
+            number /= 10;
+            if number == 0 {
+                break;
+            }
+        }
+        self.text(&digits[start..]);
+    }
+
+    /// Add text that came from the child, so that it cannot add a line or an escape sequence to
+    /// the log: anything that is not printable ASCII is written as `\xNN`, and `"` and `\` get a
+    /// backslash before them.
+    fn escaped(&mut self, text: &[u8]) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for &byte in text {
+            match byte {
+                b'"' | b'\\' => self.text(&[b'\\', byte]),
+                0x20..=0x7e => self.text(&[byte]),
+                _ => self.text(&[
+                    b'\\',
+                    b'x',
+                    HEX[(byte >> 4) as usize],
+                    HEX[(byte & 15) as usize],
+                ]),
+            }
+        }
+    }
+
+    fn finish(&mut self) -> &[u8] {
+        self.bytes[self.length] = b'\n';
+        &self.bytes[..=self.length]
+    }
+}
+
+/// Write the line about one refused call to standard error. Returns whether a line was written.
+///
+/// # Safety
+///
+/// Called only from the handler.
+unsafe fn write_line(call: &Registers) -> bool {
+    let count = REFUSALS.fetch_add(1, Ordering::Relaxed);
+    if count > MAXIMUM_LINES {
+        return false;
+    }
+
+    let mut line = Line::new();
+    line.text(b"preck-lockdown: ");
+    line.text(match CHILD_KIND.load(Ordering::Relaxed) {
+        1 => b"worker process ",
+        _ => b"content process ",
+    });
+    // SAFETY: `getpid` takes no arguments.
+    line.number(unsafe { libc::getpid() } as u64);
+    line.text(b": ");
+
+    if count == MAXIMUM_LINES {
+        line.text(b"that is enough: further refusals are counted but not written");
+    } else {
+        describe(&mut line, call);
+        line.text(b" was refused (EPERM)");
+    }
+
+    let bytes = line.finish();
+    // One write, so that lines of several threads do not mix. If it fails there is nowhere else
+    // to say so.
+    // SAFETY: `bytes` is a valid buffer of the length given.
+    let _ = unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+    count < MAXIMUM_LINES
+}
+
+/// The stack of the refused call, one frame to a line (`module(symbol+offset) [address]`),
+/// written by glibc without allocating.
+#[cfg(target_env = "gnu")]
+fn write_stack() {
+    let mut frames = [std::ptr::null_mut::<c_void>(); 40];
+    // SAFETY: `frames` has room for the number of addresses asked for.
+    unsafe {
+        let count = libc::backtrace(frames.as_mut_ptr(), frames.len() as c_int);
+        libc::backtrace_symbols_fd(frames.as_ptr(), count, libc::STDERR_FILENO);
+    }
+}
+
+#[cfg(not(target_env = "gnu"))]
+fn write_stack() {}
+
+/// Make the first call of `backtrace` now, because it loads a library (`libgcc_s`), which opens a
+/// file, which the lockdown refuses.
+#[cfg(target_env = "gnu")]
+fn prepare_stacks() {
+    let mut frames = [std::ptr::null_mut::<c_void>(); 4];
+    // SAFETY: as in `write_stack`.
+    unsafe {
+        libc::backtrace(frames.as_mut_ptr(), frames.len() as c_int);
+    }
+}
+
+#[cfg(not(target_env = "gnu"))]
+fn prepare_stacks() {}
+
+/// Say what the call was: `openat("/etc/hosts")`, `socket(family AF_INET)`, `execve("/bin/ls")`.
+fn describe(line: &mut Line, call: &Registers) {
+    let number = call.number;
+    let (name, path) = match number {
+        n if n == libc::SYS_openat => ("openat", Some(call.second)),
+        n if n == libc::SYS_openat2 => ("openat2", Some(call.second)),
+        n if n == libc::SYS_execve => ("execve", Some(call.first)),
+        n if n == libc::SYS_execveat => ("execveat", Some(call.second)),
+        n if n == libc::SYS_open_tree => ("open_tree", Some(call.second)),
+        _ => {
+            #[cfg(target_arch = "x86_64")]
+            if number == libc::SYS_open {
+                return describe_path(line, "open", call.first);
+            } else if number == libc::SYS_creat {
+                return describe_path(line, "creat", call.first);
+            }
+            if number == libc::SYS_socket {
+                line.text(b"socket(family ");
+                describe_family(line, call.first as c_int);
+                line.text(b")");
+            } else if number == libc::SYS_open_by_handle_at {
+                line.text(b"open_by_handle_at()");
+            } else if number == libc::SYS_io_uring_setup {
+                line.text(b"io_uring_setup()");
+            } else {
+                line.text(b"system call ");
+                line.number(number as u64);
+            }
+            return;
+        },
+    };
+    if let Some(address) = path {
+        describe_path(line, name, address);
+    }
+}
+
+fn describe_path(line: &mut Line, name: &str, address: u64) {
+    line.text(name.as_bytes());
+    line.text(b"(");
+    let mut path = [0u8; PATH_CAPACITY];
+    match read_own_memory(address, &mut path) {
+        Some(read) => {
+            line.text(b"\"");
+            match path[..read].iter().position(|&byte| byte == 0) {
+                Some(end) => line.escaped(&path[..end]),
+                None => {
+                    line.escaped(&path[..read]);
+                    line.text(b"...");
+                },
+            }
+            line.text(b"\"");
+        },
+        None => line.text(b"an unreadable path"),
+    }
+    line.text(b")");
+}
+
+/// Read up to `buffer.len()` bytes at `address` of this process, and say how many were read, or
+/// `None` if none could be. A bad address is `EFAULT` here and not a fault in the handler.
+fn read_own_memory(address: u64, buffer: &mut [u8]) -> Option<usize> {
+    let local = libc::iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
+    let remote = libc::iovec {
+        iov_base: address as usize as *mut c_void,
+        iov_len: buffer.len(),
+    };
+    // SAFETY: both vectors are valid structures; the kernel checks the remote address.
+    let read = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+    (read > 0).then_some(read as usize)
+}
+
+/// The name of an address family, or its number if it is not one of the common ones.
+fn describe_family(line: &mut Line, family: c_int) {
+    let name: &[u8] = match family {
+        libc::AF_UNIX => b"AF_UNIX",
+        libc::AF_INET => b"AF_INET",
+        libc::AF_INET6 => b"AF_INET6",
+        libc::AF_NETLINK => b"AF_NETLINK",
+        libc::AF_PACKET => b"AF_PACKET",
+        libc::AF_VSOCK => b"AF_VSOCK",
+        other => {
+            line.number(u64::from(other as u32));
+            return;
+        },
+    };
+    line.text(name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_machine_information;
+
+    #[test]
+    fn the_files_on_the_list_are_machine_information() {
+        for path in [
+            "/proc/stat",
+            "/proc/self/stat",
+            "/proc/self/cgroup",
+            "/proc/self/mountinfo",
+            "/sys/devices/system/cpu/online",
+            "/sys/devices/system/cpu/possible",
+            "/proc/self/task/12345/stat",
+            "/sys/fs/cgroup/user.slice/user-1000.slice/cpu.max",
+            "/sys/fs/cgroup/cpu.max",
+            "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+            "/sys/fs/cgroup/cpu,cpuacct/user.slice/cpu.cfs_period_us",
+            "/sys/devices/system/cpu/cpu0/cpu_capacity",
+            "/sys/devices/system/cpu/cpu127/cpu_capacity",
+            "/etc/localtime",
+            "/proc/sys/vm/overcommit_memory",
+            "/usr/share/zoneinfo",
+            "/usr/share/zoneinfo/Europe/Berlin",
+            "/usr/share/lib/zoneinfo/UTC",
+            "/etc/zoneinfo",
+            "/system/usr/share/zoneinfo/tzdata",
+            "/data/misc/zoneinfo/current/tzdata",
+        ] {
+            assert!(is_machine_information(path.as_bytes()), "{path}");
+        }
+    }
+
+    #[test]
+    fn nothing_else_is() {
+        for path in [
+            "",
+            "/",
+            "/proc",
+            "/proc/self/status",
+            "/proc/self/environ",
+            "/proc/self/maps",
+            "/proc/1/stat",
+            "/proc/self/task//stat",
+            "/proc/self/task/12a/stat",
+            "/proc/self/task/1/status",
+            "/proc/self/task/../../../etc/passwd/../stat",
+            "/proc/stat/",
+            "/proc/self/../stat",
+            "/proc//stat",
+            "/etc/passwd",
+            "proc/stat",
+            "/sys/fs/cgroup/cpu.max/..",
+            "/sys/fs/cgroup/../../../etc/shadow/cpu.max",
+            "/sys/fs/cgroup/cpu.stat",
+            "/sys/devices/system/cpu/cpu0/online",
+            "/sys/devices/system/cpu/cpu/cpu_capacity",
+            "/sys/devices/system/cpu/cpux/cpu_capacity",
+            "/sys/devices/system/cpu/cpu0/cpu_capacity/x",
+            "/sys/devices/system/cpu/cpu0/../cpu_capacity",
+            "/sys/fs/cgroup/memory.max",
+            "/etc/localtime/x",
+            "/etc/localtimes",
+            "/etc/passwd",
+            "/proc/sys/vm/overcommit_ratio",
+            "/proc/sys/kernel/random/uuid",
+            "/usr/share/zoneinfox",
+            "/usr/share/zoneinfo../shadow",
+            "/usr/share/zoneinfo/../../../etc/shadow",
+            "/usr/share",
+            "/etc/zoneinfo2/UTC",
+        ] {
+            assert!(!is_machine_information(path.as_bytes()), "{path:?}");
+        }
+    }
+}

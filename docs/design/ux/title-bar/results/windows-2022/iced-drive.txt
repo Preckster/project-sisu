@@ -1,0 +1,70 @@
+OS: Microsoft Windows NT 10.0.20348.0; mode: iced
+window: left 78 top 78 right 978 bottom 678; dpi 96; process 6192
+picture: iced-start.png (1024 x 768)
+--- UI Automation: what a screen reader is given (uia-dump dump) ---
+uia: uia-dump: window "Title bar probe (iced)" of process 6192
+uia: uia-dump: the tree
+uia:   Window "Title bar probe (iced)" said-as="window" focusable HAS-KEYBOARD at=(78,78) size=900x600 framework="Win32"
+RESULT iced: INFO hit-test blank - WM_NCHITTEST at (520, 40) is HTCLIENT (1)
+RESULT iced: INFO hit-test min - WM_NCHITTEST at (805, 40) is HTCLIENT (1)
+RESULT iced: INFO hit-test max - WM_NCHITTEST at (851, 40) is HTCLIENT (1)
+RESULT iced: INFO hit-test close - WM_NCHITTEST at (897, 40) is HTCLIENT (1)
+RESULT iced: INFO hit-test tab - WM_NCHITTEST at (128, 44) is HTCLIENT (1)
+RESULT iced: INFO hit-test page - WM_NCHITTEST at (470, 540) is HTCLIENT (1)
+RESULT iced: INFO hit-test left edge - WM_NCHITTEST is HTCLIENT (1)
+RESULT iced: INFO hit-test right edge - WM_NCHITTEST is HTCLIENT (1)
+RESULT iced: INFO hit-test bottom edge - WM_NCHITTEST is HTCLIENT (1)
+RESULT iced: INFO hit-test bottom right corner - WM_NCHITTEST is HTCLIENT (1)
+RESULT iced: INFO hit-test top edge, left of the bar - WM_NCHITTEST is HTCLIENT (1)
+RESULT iced: FAIL snap layouts: the maximise button answers HTMAXBUTTON - it answers HTCLIENT, so Windows 11 shows no snap layouts menu there
+RESULT iced: PASS a press on the tab reaches the page - the probe counted 1
+picture: iced-over-maximise.png (1024 x 768)
+RESULT iced: INFO the mouse rests on the maximise button for 1.5 s - a menu window is open: False (snap layouts is a flyout of Windows 11 only, and this is Microsoft Windows NT 10.0.20348.0)
+RESULT iced: PASS dragging the empty part of the bar moves the window - moved by (150, 100) for a drag of (150, 100)
+picture: iced-after-drag.png (1024 x 768)
+RESULT iced: PASS a double click on the empty part of the bar maximises - the window is maximised
+picture: iced-maximised.png (1024 x 768)
+maximised window: left -8 top -8 right 1032 bottom 736; screen 1024 x 768
+RESULT iced: PASS a second double click restores it - the window is not maximised
+RESULT iced: PASS pressing the maximise button maximises - the window is maximised
+RESULT iced: PASS pressing it again restores - the window is not maximised
+picture: iced-right-click.png (1024 x 768)
+RESULT iced: PASS a right click on the empty part of the bar shows the system menu - a menu window is open
+picture: iced-alt-space.png (1024 x 768)
+RESULT iced: PASS Alt+Space shows the system menu - a menu window is open
+RESULT iced: PASS dragging the bottom right corner resizes the window - the window grew by 60 for a drag of 60
+picture: iced-after-resize.png (1024 x 768)
+before the press on minimise: window (20, 20, 920, 620), maximised: False, the press is at (805, 40), which answers HTCLIENT
+picture: iced-after-minimise.png (1024 x 768)
+after the press on the minimise button, minimised after 0.4 s, 0.8 s ...: True, True, True, True, True, True
+RESULT iced: PASS pressing the minimise button minimises - the window is minimised
+SystemParametersInfo(SPI_SETHIGHCONTRAST, on): True
+picture: iced-high-contrast.png (1024 x 768)
+RESULT iced: PASS the program is told that a high-contrast theme is on - the probe read it from Windows and drew the bar and the page in the theme colours (see the picture)
+picture: iced-high-contrast-off.png (1024 x 768)
+RESULT iced: PASS pressing the close button closes the window - the program ended with 0
+--- what the probe printed ---
+probe: title-bar-probe: started, process 6192, mode iced; Iced 0.14.0 as published
+probe: title-bar-probe: attached a subclass to the window
+probe: title-bar-probe: colours read (reading 1): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: the tab was pressed (1 so far)
+probe: title-bar-probe: Iced was asked to drag the window
+probe: title-bar-probe: Iced was asked to drag the window
+probe: title-bar-probe: Iced was asked to drag the window
+probe: title-bar-probe: Iced was asked to maximise or restore the window
+probe: title-bar-probe: Iced was asked to drag the window
+probe: title-bar-probe: Iced was asked to drag the window
+probe: title-bar-probe: Iced was asked to maximise or restore the window
+probe: title-bar-probe: Iced was asked to maximise or restore the window
+probe: title-bar-probe: Iced was asked to maximise or restore the window
+probe: title-bar-probe: Iced was asked to show the system menu
+probe: title-bar-probe: Iced was asked to resize the window: SouthEast
+probe: title-bar-probe: Iced was asked to minimise the window
+probe: title-bar-probe: colours read (reading 22): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 24): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 25): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 29): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+probe: title-bar-probe: colours read (reading 50): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: colours read (reading 51): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: colours read (reading 57): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+probe: title-bar-probe: Iced was asked to close the window

@@ -1,0 +1,9 @@
+title-bar-probe: started, process 4800, mode frame; Iced 0.14.0 as published
+title-bar-probe: attached a subclass to the window; DwmExtendFrameIntoClientArea: Ok(())
+title-bar-probe: colours read (reading 1): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+title-bar-probe: colours read (reading 6): high contrast on, window [32, 32, 32], window text [255, 255, 255], button face [32, 32, 32], highlight [142, 227, 240]
+title-bar-probe: colours read (reading 11): high contrast on, window [32, 32, 32], window text [255, 255, 255], button face [32, 32, 32], highlight [142, 227, 240]
+title-bar-probe: colours read (reading 16): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+title-bar-probe: colours read (reading 17): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+title-bar-probe: colours read (reading 19): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]
+title-bar-probe: colours read (reading 21): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 212]

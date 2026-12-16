@@ -1,0 +1,27 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The slices of the whole suite: the default slices of docs/design/boa-swap/baseline/wpt-slices.txt.
+# Each line is the name of a slice and the directories passed to ./mach test-wpt (run_slice.sh).
+s01 css/CSS2 ecmascript html/canvas preload
+s02 _webgl css/css-painting css/css-style-attr css/css-text-decor html/semantics
+d01 css/css-easing css/selectors referrer-policy
+d02 css/WOFF2 css/css-device-adapt css/css-grid wasm
+d03 compat css/css-flexbox encoding
+d04 css/compositing fetch svg
+d05 acid content-security-policy css/css-motion-path css/css-text css/fetching selection
+d06 console css/reference dom editing streams
+d07 IndexedDB css/css-zoom html/browsers html/meta mathml
+d08 _mozilla css/css-box css/css-writing-modes websockets
+d09 css/css-overflow css/css-sizing html/rendering html/syntax xhr
+d10 css/css-anchor-position css/css-lists css/css-ui css/css-values mixed-content shadow-dom
+d11 WebCryptoAPI css/css-borders css/css-conditional css/css-link-params css/css-transforms html/webappapis webaudio
+d12 container-timing css/css-align css/css-fonts css/css-gaps css/cssom html/dom pointerevents workers
+d13 css/css-backgrounds css/css-break css/css-masking css/css-tables css/cssom-view custom-elements html/editing trusted-types webdriver
+d14 css/css-animations css/css-color css/css-images css/css-position css/css-pseudo css/filter-effects html/interaction old-tests resource-timing upgrade-insecure-requests webmessaging webxr
+d15 FileAPI compression cookiestore css/css-cascade css/css-display css/css-inline css/css-logical css/css-navigation css/css-properties-values-api css/css-shadow css/css-transitions css/css-variables domparsing eventsource fullscreen html/infrastructure infrastructure intersection-observer performance-timeline url
+d16 clipboard-apis close-watcher contenteditable cookies cors css/css-content css/css-font-loading css/css-mixins css/css-nesting css/css-paint-api css/css-syntax css/css-viewport css/geometry css/mediaqueries domxpath encoding-detection focus geolocation hr-time html/anonymous-iframe html/document-isolation-policy html/user-activation import-maps inert js largest-contentful-paint navigation-timing notifications paint-timing png quirks reporting resize-observer sanitizer-api service-workers subresource-integrity uievents urlpattern user-timing visual-viewport web-animations webgl webidl webstorage webvtt
+d17 beacon credential-management css/css-color-hdr css/css-env css/css-forms css/css-image-animation css/css-namespaces css/css-will-change css/fill-stroke entries-api gamepad html/capability-delegation html/links html/obsolete html/the-xhtml-syntax imagebitmap-renderingcontext mediasession mimesniff page-visibility permissions screen-wake-lock secure-contexts speech-api touch-events x-frame-options

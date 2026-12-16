@@ -19,8 +19,13 @@ on:
 permissions:
   contents: read
 
+# A pull request has one group for all its runs, and a new push to it cancels
+# the run that it makes out of date. A push to dev or main has a group of its
+# own (the run id), so no run of a push is cancelled, and none waits behind
+# another: with one group for the branch, GitHub cancels a run that is waiting
+# when a newer one arrives, and a cancelled run turns the badges red.
 concurrency:
-  group: clippy-${{ github.event.pull_request.number || github.ref }}
+  group: clippy-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -89,6 +94,21 @@ jobs:
 
       - name: Clippy (./mach clippy)
         run: ./mach clippy --locked -- -- --deny warnings
+
+      # `./mach clippy` builds with SpiderMonkey, so the stand-in on Boa (issue #39) is not
+      # looked at by it. This is the same lint, for `preck-js` and its test crate on Boa.
+      - name: Clippy of the stand-in on Boa (cargo clippy)
+        run: >
+          cargo clippy --locked --all-targets
+          -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa
+          -- --deny warnings
+
+      # The bindings crate on Boa (issue #299, milestone 3 of the Boa plan): `./mach clippy` builds it with
+      # SpiderMonkey, so the Boa side (`--features boa`, which the generator and `import.rs` choose by) is
+      # never compiled by it. The files that do not compile on Boa yet are left out with the marker
+      # `not yet ported: issue N`, so this is the check that the rest, and the generator's Boa output, do.
+      - name: Check of servo-script-bindings on Boa (cargo check)
+        run: cargo check --locked -p servo-script-bindings --no-default-features --features boa
 
       - name: Report disk and memory use
         if: ${{ always() }}

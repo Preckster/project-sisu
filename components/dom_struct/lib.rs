@@ -162,6 +162,7 @@ fn test_valid_dom_struct_generation() {
                 crate::DomObject::reflector(self) == crate::DomObject::reflector(other)
             }
         }
+        js::dom_struct_impl!([] [] DomElement, reflector);
         impl crate::HasParent for DomElement {
             type Parent = Reflector;
             /// This is used in a type assertion to ensure that

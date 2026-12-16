@@ -1,0 +1,815 @@
+=== census of the accessibility tree
+page: page.html
+tree updates received: 6
+
+=== every node, as Servo sent it (+ kept by AccessKit's filter, - passed over but its children kept, x left out with everything under it)
++ role: Window,  focusable
+-   role: GenericContainer, tree_id: TreeId(bf4582bd-06b7-4a22-82c8-4ffac2525975)
++     role: ScrollView,  has-bounds
+-       role: GenericContainer, tree_id: TreeId(879211fb-8799-5492-9a31-95a35c05a192)
+-         role: GenericContainer, html_tag: "html",  has-bounds
+x           role: GenericContainer, is_hidden: true, html_tag: "head"
+x             role: Label
+x             role: GenericContainer, html_tag: "meta"
+x             role: Label
+x             role: GenericContainer, html_tag: "title"
+x               role: Label
+x             role: Label
+x             role: GenericContainer, html_tag: "style"
+x               role: Label
+x             role: Label
+x           role: Label, is_hidden: true
++           role: RootWebArea, html_tag: "body",  has-bounds
+x             role: Label, is_hidden: true
++             role: Banner, html_id: "banner", html_tag: "header",  has-bounds
++               role: Paragraph, html_id: "banner-text", html_tag: "p",  has-bounds
++                 role: Label, value: "Words in the banner."
+x             role: Label, is_hidden: true
++             role: Navigation, label: "Navigation of the census", html_id: "nav", html_tag: "nav",  has-bounds
++               role: Label, value: " "
++               role: Link, actions: [Click, Focus, Blur], label: "Skip to the text", html_id: "nav-link", html_tag: "a", url: "#text",  has-bounds focusable invocable
++                 role: Label, value: "Skip to the text"
++               role: Label, value: " "
+x             role: Label, is_hidden: true
++             role: Main, html_id: "main", html_tag: "main",  has-bounds
+x               role: Label, is_hidden: true
++               role: Heading, label: "Census heading one", html_id: "h1", html_tag: "h1", level: 1,  has-bounds
++                 role: Label, value: "Census heading one"
+x               role: Label, is_hidden: true
++               role: Region, label: "Text", html_id: "text", html_tag: "section",  has-bounds
+x                 role: Label, is_hidden: true
++                 role: Heading, label: "Text", html_id: "h2-text", html_tag: "h2", level: 2,  has-bounds
++                   role: Label, value: "Text"
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "p-plain", html_tag: "p",  has-bounds
++                   role: Label, value: "A plain paragraph of the census."
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "p-inline", html_tag: "p",  has-bounds
++                   role: Label, value: "A paragraph with "
++                   role: Emphasis, html_id: "em", html_tag: "em",  has-bounds
++                     role: Label, value: "stressed"
++                   role: Label, value: " and "
++                   role: Strong, html_id: "strong", html_tag: "strong",  has-bounds
++                     role: Label, value: "strong"
++                   role: Label, value: " words, a "
++                   role: Link, actions: [Click, Focus, Blur], label: "link inside it", html_id: "link", html_tag: "a", url: "https://example.org/",  has-bounds focusable invocable
++                     role: Label, value: "link inside it"
++                   role: Label, value: ", some "
++                   role: Code, html_id: "code", html_tag: "code",  has-bounds
++                     role: Label, value: "code"
++                   role: Label, value: ","
+-                   role: GenericContainer, html_id: "br", html_tag: "br",  has-bounds
++                   role: Label, value: " and a second line after a break."
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "p-long", html_tag: "p",  has-bounds
++                   role: Label, value: "A long paragraph that wraps over several lines in a narrow window, so that it becomes more than one line of text and more than two hundred and fifty-five characters in one piece. It goes on for a while with ordinary words, one sentence after another, until it is certainly long enough. This is its third sentence, and this clause brings it past the three hundredth character."
+x                 role: Label, is_hidden: true
++                 role: Blockquote, html_id: "quote", html_tag: "blockquote",  has-bounds
++                   role: Paragraph, html_id: "quote-text", html_tag: "p",  has-bounds
++                     role: Label, value: "Words inside a quotation."
+x                 role: Label, is_hidden: true
+-                 role: GenericContainer, html_id: "pre", html_tag: "pre",  has-bounds
++                   role: Label, value: "Preformatted words\non two lines."
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "p-lang", html_tag: "p",  has-bounds
++                   role: Label, value: "Tämä kappale on suomea."
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "generated", html_tag: "p",  has-bounds
++                   role: Label, value: "Words after generated content."
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "invisible", html_tag: "p",  has-bounds
++                   role: Label, value: "Words that are not visible."
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "hidden-aria", html_tag: "p",  has-bounds
++                   role: Label, value: "Words hidden from assistive tools."
+x                 role: Label, is_hidden: true
++                 role: Paragraph, html_id: "p-title", html_tag: "p",  has-bounds
++                   role: Label, value: "A paragraph with a title attribute."
+x                 role: Label, is_hidden: true
++                 role: Splitter, html_id: "hr", html_tag: "hr",  has-bounds
+x                 role: Label, is_hidden: true
+x               role: Label, is_hidden: true
++               role: Region, label: "Lists", html_id: "lists", html_tag: "section",  has-bounds
+x                 role: Label, is_hidden: true
++                 role: Heading, label: "Lists", html_id: "h2-lists", html_tag: "h2", level: 2,  has-bounds
++                   role: Label, value: "Lists"
+x                 role: Label, is_hidden: true
++                 role: List, html_id: "ul", html_tag: "ul",  has-bounds
+x                   role: Label, is_hidden: true
++                   role: ListItem, html_id: "ul-li-1", html_tag: "li",  has-bounds
++                     role: Label, value: "First bullet"
+x                   role: Label, is_hidden: true
++                   role: ListItem, html_id: "ul-li-2", html_tag: "li",  has-bounds
++                     role: Label, value: "Second bullet "
++                     role: List, html_id: "ul-nested", html_tag: "ul",  has-bounds
++                       role: ListItem, html_id: "ul-nested-li", html_tag: "li",  has-bounds
++                         role: Label, value: "Nested bullet"
+x                     role: Label, is_hidden: true
+x                   role: Label, is_hidden: true
+x                 role: Label, is_hidden: true
++                 role: List, html_id: "ol", html_tag: "ol",  has-bounds
+x                   role: Label, is_hidden: true
++                   role: ListItem, html_id: "ol-li-1", html_tag: "li",  has-bounds
++                     role: Label, value: "Numbered item three"
+x                   role: Label, is_hidden: true
++                   role: ListItem, html_id: "ol-li-2", html_tag: "li",  has-bounds
++                     role: Label, value: "Numbered item four"
+x                   role: Label, is_hidden: true
+x                 role: Label, is_hidden: true
++                 role: DescriptionList, html_id: "dl", html_tag: "dl",  has-bounds
+x                   role: Label, is_hidden: true
++                   role: Term, html_id: "dt", html_tag: "dt",  has-bounds
++                     role: Label, value: "A term"
+x                   role: Label, is_hidden: true
++                   role: Definition, html_id: "dd", html_tag: "dd",  has-bounds
++                     role: Label, value: "Its description"
+x                   role: Label, is_hidden: true
+x                 role: Label, is_hidden: true
++                 role: List, html_id: "aria-list", html_tag: "div",  has-bounds
+-                   role: GenericContainer, html_id: "aria-listitem", html_tag: "div",  has-bounds
++                     role: Label, value: "An item by role"
+x                 role: Label, is_hidden: true
+x               role: Label, is_hidden: true
++               role: Region, label: "Buttons", html_id: "controls", html_tag: "section",  has-bounds
+x                 role: Label, is_hidden: true
++                 role: Heading, label: "Buttons", html_id: "h2-controls", html_tag: "h2", level: 2,  has-bounds
++                   role: Label, value: "Buttons"
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], label: "A button", html_id: "button", html_tag: "button",  has-bounds focusable invocable
++                   role: Label, value: "A button"
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], is_disabled: true, label: "A disabled button", html_id: "button-disabled", html_tag: "button",  has-bounds focusable invocable
++                   role: Label, value: "A disabled button"
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], label: "A button named by aria-label", html_id: "button-labelled", html_tag: "button",  has-bounds focusable invocable
++                   role: Label, value: "X"
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], label: "An input button", html_id: "input-button", html_tag: "input",  has-bounds focusable invocable
++                   role: Label, value: "An input button"
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], label: "A submit button", html_id: "input-submit", html_tag: "input",  has-bounds focusable invocable
++                   role: Label, value: "A submit button"
++                 role: Label, value: " "
+-                 role: GenericContainer, html_id: "div-button", html_tag: "div",  has-bounds
++                   role: Label, value: "A button by role"
+x                 role: Label, is_hidden: true
+-                 role: GenericContainer, html_id: "div-tabindex", html_tag: "div",  has-bounds
++                   role: Label, value: "A plain element that takes the keyboard"
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], label: "A pressed toggle", html_id: "button-pressed", html_tag: "button",  has-bounds focusable invocable
++                   role: Label, value: "A pressed toggle"
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], label: "A collapsed disclosure", html_id: "button-expanded", html_tag: "button",  has-bounds focusable invocable
++                   role: Label, value: "A collapsed disclosure"
++                 role: Label, value: " "
+-                 role: GenericContainer, html_id: "details", html_tag: "details",  has-bounds
+-                   role: GenericContainer, html_tag: "slot"
+-                     role: GenericContainer, html_id: "summary", html_tag: "summary",  has-bounds
++                       role: Label, value: "A summary"
+x                   role: GenericContainer, is_hidden: true, html_tag: "slot"
+x                     role: Paragraph, html_id: "details-text", html_tag: "p"
+x                       role: Label
+x                 role: Label, is_hidden: true
+x               role: Label, is_hidden: true
++               role: Region, label: "Form fields", html_id: "fields", html_tag: "section",  has-bounds
+x                 role: Label, is_hidden: true
++                 role: Heading, label: "Form fields", html_id: "h2-fields", html_tag: "h2", level: 2,  has-bounds
++                   role: Label, value: "Form fields"
+x                 role: Label, is_hidden: true
+-                 role: GenericContainer, label: "A form", html_id: "form", html_tag: "form",  has-bounds
++                   role: Label, value: " "
+-                   role: GenericContainer, html_id: "label-text", html_tag: "label",  has-bounds
++                     role: Label, value: "Text field label"
++                   role: Label, value: " "
++                   role: TextInput, actions: [Click, Focus, Blur], value: "text field value", html_id: "input-text", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "text field value"
++                   role: Label, value: " "
++                   role: TextInput, actions: [Click, Focus, Blur], label: "Field with a placeholder", html_id: "input-placeholder", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: GenericContainer, is_hidden: true, html_tag: "div"
+x                         role: Label
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "A placeholder"
++                   role: Label, value: " "
+-                   role: GenericContainer, html_id: "label-wrap", html_tag: "label",  has-bounds
++                     role: Label, value: "Wrapping label "
++                     role: TextInput, actions: [Click, Focus, Blur], value: "wrapped value", html_id: "input-wrapped", html_tag: "input",  has-bounds focusable
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
++                           role: Label, value: "wrapped value"
++                   role: Label, value: " "
++                   role: PasswordInput, actions: [Click, Focus, Blur], label: "Password field", value: "secret", html_id: "input-password", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "●●●●●●"
++                   role: Label, value: " "
++                   role: EmailInput, actions: [Click, Focus, Blur], label: "Email field", value: "a@example.org", html_id: "input-email", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "a@example.org"
++                   role: Label, value: " "
++                   role: SearchInput, actions: [Click, Focus, Blur], label: "Search field", value: "query", html_id: "input-search", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "query"
++                   role: Label, value: " "
++                   role: NumberInput, actions: [Click, Focus, Blur], label: "Number field", value: "7", html_id: "input-number", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "7"
++                   role: Label, value: " "
++                   role: Slider, actions: [Click, Focus, Blur], label: "Range field", html_id: "input-range", html_tag: "input", numeric_value: 30.0, min_numeric_value: 0.0, max_numeric_value: 100.0,  has-bounds focusable invocable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
++                   role: Label, value: " "
++                   role: TextInput, actions: [Click, Focus, Blur], label: "Read-only field", value: "read-only value", html_id: "input-readonly", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "read-only value"
++                   role: Label, value: " "
++                   role: TextInput, actions: [Click, Focus, Blur], is_disabled: true, label: "Disabled field", value: "disabled value", html_id: "input-disabled", html_tag: "input",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "disabled value"
++                   role: Label, value: " "
++                   role: CheckBox, actions: [Click, Focus, Blur], label: "A ticked checkbox", html_id: "checkbox", html_tag: "input", toggled: True,  has-bounds focusable
+x                     role: Label, is_hidden: true
++                   role: Label, value: " "
++                   role: CheckBox, actions: [Click, Focus, Blur], label: "An empty checkbox", html_id: "checkbox-off", html_tag: "input", toggled: False,  has-bounds focusable
+x                     role: Label, is_hidden: true
++                   role: Label, value: " "
+-                   role: GenericContainer, html_id: "fieldset", html_tag: "fieldset",  has-bounds
+x                     role: Label, is_hidden: true
+-                     role: GenericContainer, html_id: "legend", html_tag: "legend",  has-bounds
++                       role: Label, value: "A group of radio buttons"
++                     role: Label, value: " "
+-                     role: GenericContainer, html_id: "label-radio-1", html_tag: "label",  has-bounds
++                       role: RadioButton, actions: [Click, Focus, Blur], html_id: "radio-1", html_tag: "input", toggled: True,  has-bounds focusable
+x                         role: Label, is_hidden: true
++                       role: Label, value: " First radio"
++                     role: Label, value: " "
+-                     role: GenericContainer, html_id: "label-radio-2", html_tag: "label",  has-bounds
++                       role: RadioButton, actions: [Click, Focus, Blur], html_id: "radio-2", html_tag: "input", toggled: False,  has-bounds focusable
+x                         role: Label, is_hidden: true
++                       role: Label, value: " Second radio"
++                     role: Label, value: " "
++                   role: Label, value: " "
++                   role: ComboBox, actions: [Click, Focus, Blur], label: "A drop-down", html_id: "select", html_tag: "select",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "Option two"
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                   role: Label, value: " "
++                   role: ListBox, actions: [Click, Focus, Blur], label: "A list box", html_id: "select-multiple", html_tag: "select",  has-bounds focusable invocable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "Choice one"
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                   role: Label, value: " "
++                   role: MultilineTextInput, actions: [Click, Focus, Blur], label: "A text area", html_id: "textarea", html_tag: "textarea",  has-bounds focusable
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                       role: GenericContainer, html_tag: "div",  has-bounds
++                         role: Label, value: "Words in a text area\non two lines."
++                   role: Label, value: " "
+-                   role: GenericContainer, label: "A progress bar", html_id: "progress", html_tag: "progress",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
++                   role: Label, value: " "
+-                   role: GenericContainer, label: "A meter", html_id: "meter", html_tag: "meter",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
++                   role: Label, value: " "
+-                   role: GenericContainer, label: "An output", html_id: "output", html_tag: "output",  has-bounds
++                     role: Label, value: "Words in an output"
++                   role: Label, value: " "
+x                 role: Label, is_hidden: true
+-                 role: GenericContainer, label: "An editable region", html_id: "editable", html_tag: "div",  has-bounds
++                   role: Label, value: "Editable words."
+x                 role: Label, is_hidden: true
+-                 role: GenericContainer, html_id: "aria-checkbox", html_tag: "div",  has-bounds
++                   role: Label, value: "A checkbox by role"
+x                 role: Label, is_hidden: true
+-                 role: GenericContainer, label: "A text box by role", html_id: "aria-textbox", html_tag: "div",  has-bounds
++                   role: Label, value: "text box words"
++                 role: Label, value: " "
+-                 role: GenericContainer, html_id: "described-by", html_tag: "span",  has-bounds
++                   role: Label, value: "A description for a field."
++                 role: Label, value: " "
++                 role: TextInput, actions: [Click, Focus, Blur], label: "Described field", html_id: "input-described", html_tag: "input",  has-bounds focusable
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: Label, is_hidden: true
++                 role: Label, value: " "
+-                 role: GenericContainer, html_id: "labelling", html_tag: "span",  has-bounds
++                   role: Label, value: "A name from another element"
++                 role: Label, value: " "
++                 role: TextInput, actions: [Click, Focus, Blur], html_id: "input-labelledby", html_tag: "input",  has-bounds focusable
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: Label, is_hidden: true
++                 role: Label, value: " "
+x               role: Label, is_hidden: true
++               role: Region, label: "Images", html_id: "images", html_tag: "section",  has-bounds
+x                 role: Label, is_hidden: true
++                 role: Heading, label: "Images", html_id: "h2-images", html_tag: "h2", level: 2,  has-bounds
++                   role: Label, value: "Images"
++                 role: Label, value: " "
++                 role: Image, label: "An image with a description", html_id: "img-alt", html_tag: "img",  has-bounds
++                 role: Label, value: " "
+-                 role: GenericContainer, html_id: "img-decorative", html_tag: "img",  has-bounds
++                 role: Label, value: " "
++                 role: Image, html_id: "img-no-alt", html_tag: "img",  has-bounds
++                 role: Label, value: " "
++                 role: Image, html_id: "img-title", html_tag: "img",  has-bounds
++                 role: Label, value: " "
++                 role: Link, actions: [Click, Focus, Blur], label: "", html_id: "link-image", html_tag: "a", url: "https://example.org/image",  has-bounds focusable invocable
++                   role: Image, label: "An image inside a link", html_id: "img-in-link", html_tag: "img",  has-bounds
++                 role: Label, value: " "
++                 role: Figure, html_id: "figure", html_tag: "figure",  has-bounds
++                   role: Label, value: " "
++                   role: Image, label: "An image in a figure", html_id: "img-figure", html_tag: "img",  has-bounds
++                   role: Label, value: " "
++                   role: Caption, html_id: "figcaption", html_tag: "figcaption",  has-bounds
++                     role: Label, value: "A caption of a figure"
+x                   role: Label, is_hidden: true
++                 role: Label, value: " "
+-                 role: GenericContainer, label: "A drawing", html_id: "svg", html_tag: "svg",  has-bounds
+x                   role: GenericContainer, is_hidden: true, html_id: "svg-title", html_tag: "title"
+x                     role: Label
+x                   role: GenericContainer, is_hidden: true, html_tag: "rect"
++                 role: Label, value: " "
+-                 role: GenericContainer, label: "A canvas", html_id: "canvas", html_tag: "canvas",  has-bounds
+x                   role: Label, is_hidden: true
++                 role: Label, value: " "
++                 role: Button, actions: [Click, Focus, Blur], label: "An image button", html_id: "input-image", html_tag: "input",  has-bounds focusable invocable
++                   role: Image, label: "An image button", html_tag: "img",  has-bounds
++                 role: Label, value: " "
+x               role: Label, is_hidden: true
++               role: Region, label: "Tables", html_id: "tables", html_tag: "section",  has-bounds
+x                 role: Label, is_hidden: true
++                 role: Heading, label: "Tables", html_id: "h2-tables", html_tag: "h2", level: 2,  has-bounds
++                   role: Label, value: "Tables"
+x                 role: Label, is_hidden: true
++                 role: Table, html_id: "table", html_tag: "table",  has-bounds
+x                   role: Label, is_hidden: true
++                   role: Caption, html_id: "caption", html_tag: "caption",  has-bounds
++                     role: Label, value: "A caption of a table"
+x                   role: Label, is_hidden: true
+-                   role: GenericContainer, html_tag: "thead",  has-bounds
++                     role: Row, html_id: "tr-head", html_tag: "tr",  has-bounds
++                       role: ColumnHeader, html_id: "th-1", html_tag: "th",  has-bounds
++                         role: Label, value: "Column one"
++                       role: ColumnHeader, html_id: "th-2", html_tag: "th",  has-bounds
++                         role: Label, value: "Column two"
+x                   role: Label, is_hidden: true
+-                   role: GenericContainer, html_tag: "tbody",  has-bounds
++                     role: Row, html_id: "tr-body", html_tag: "tr",  has-bounds
++                       role: ColumnHeader, html_id: "th-row", html_tag: "th",  has-bounds
++                         role: Label, value: "Row one"
++                       role: Cell, html_id: "td", html_tag: "td",  has-bounds
++                         role: Label, value: "A cell"
+x                   role: Label, is_hidden: true
+x                 role: Label, is_hidden: true
+x               role: Label, is_hidden: true
++               role: Region, label: "Other content", html_id: "other", html_tag: "section",  has-bounds
+x                 role: Label, is_hidden: true
++                 role: Heading, label: "Other content", html_id: "h2-other", html_tag: "h2", level: 2,  has-bounds
++                   role: Label, value: "Other content"
++                 role: Label, value: " "
+-                 role: GenericContainer, html_id: "iframe", html_tag: "iframe",  has-bounds
++                 role: Label, value: " "
+-                 role: GenericContainer, html_id: "live", html_tag: "div",  has-bounds
++                   role: Label, value: "Words in a live region."
+x                 role: Label, is_hidden: true
++                 role: Alert, html_id: "alert", html_tag: "div",  has-bounds
++                   role: Label, value: "Words in an alert."
++                 role: Label, value: " "
+-                 role: GenericContainer, label: "A dialog", html_id: "dialog", html_tag: "dialog",  has-bounds
++                   role: Paragraph, html_id: "dialog-text", html_tag: "p",  has-bounds
++                     role: Label, value: "Words inside a dialog."
+x                 role: Label, is_hidden: true
+-                 role: GenericContainer, html_id: "clipped", html_tag: "div",  has-bounds
++                   role: Paragraph, html_id: "clipped-1", html_tag: "p",  has-bounds
++                     role: Label, value: "First line of a scrolling box."
++                   role: Paragraph, html_id: "clipped-2", html_tag: "p",  has-bounds
++                     role: Label, value: "Second line."
++                   role: Paragraph, html_id: "clipped-3", html_tag: "p",  has-bounds
++                     role: Label, value: "Third line."
++                   role: Paragraph, html_id: "clipped-4", html_tag: "p",  has-bounds
++                     role: Label, value: "Fourth line, out of view."
++                 role: Label, value: " "
+-                 role: GenericContainer, label: "An audio player", html_id: "audio", html_tag: "audio",  has-bounds
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: Label, is_hidden: true
++                       role: Button, actions: [Click, Focus, Blur], label: "", html_id: "play-pause-button", html_tag: "button",  has-bounds focusable invocable
+x                       role: Label, is_hidden: true
+-                       role: GenericContainer, html_id: "scrubber-stack", html_tag: "div",  has-bounds
+x                         role: Label, is_hidden: true
+-                         role: GenericContainer, html_tag: "div",  has-bounds
++                           role: Label, value: " "
+-                           role: GenericContainer, html_id: "buffer-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: Label, is_hidden: true
+-                           role: GenericContainer, html_id: "progress-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: Label, is_hidden: true
+x                         role: Label, is_hidden: true
++                         role: Slider, actions: [Click, Focus, Blur], html_id: "scrubber", html_tag: "input", numeric_value: 0.0, min_numeric_value: 0.0, max_numeric_value: 100.0,  has-bounds focusable invocable
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+x                         role: Label, is_hidden: true
+x                       role: Label, is_hidden: true
+-                       role: GenericContainer, html_id: "position-duration-box", html_tag: "span",  has-bounds
++                         role: Label, value: " "
+-                         role: GenericContainer, html_id: "position-text", html_tag: "span",  has-bounds
++                           role: Label, value: "00:00"
++                         role: Label, value: " "
+-                         role: GenericContainer, html_id: "duration", html_tag: "span",  has-bounds
++                           role: Label, value: " / 00:00"
++                         role: Label, value: " "
+x                       role: Label, is_hidden: true
++                       role: Button, actions: [Click, Focus, Blur], label: "", html_id: "mute-button", html_tag: "button",  has-bounds focusable invocable
+x                       role: Label, is_hidden: true
++                       role: Slider, actions: [Click, Focus, Blur], html_id: "volume-level", html_tag: "input", numeric_value: 100.0, min_numeric_value: 0.0, max_numeric_value: 100.0,  has-bounds focusable invocable
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: Label, is_hidden: true
+x                   role: GenericContainer, is_hidden: true, html_tag: "script"
+x                     role: Label
+x                   role: GenericContainer, is_hidden: true, html_tag: "style"
+x                     role: Label
++                 role: Label, value: " "
+-                 role: GenericContainer, label: "A video player", html_id: "video", html_tag: "video",  has-bounds
+-                   role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+-                     role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: Label, is_hidden: true
++                       role: Button, actions: [Click, Focus, Blur], label: "", html_id: "play-pause-button", html_tag: "button",  has-bounds focusable invocable
+x                       role: Label, is_hidden: true
+-                       role: GenericContainer, html_id: "scrubber-stack", html_tag: "div",  has-bounds
+x                         role: Label, is_hidden: true
+-                         role: GenericContainer, html_tag: "div",  has-bounds
++                           role: Label, value: " "
+-                           role: GenericContainer, html_id: "buffer-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: Label, is_hidden: true
+-                           role: GenericContainer, html_id: "progress-bar", html_tag: "progress",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+x                           role: Label, is_hidden: true
+x                         role: Label, is_hidden: true
++                         role: Slider, actions: [Click, Focus, Blur], html_id: "scrubber", html_tag: "input", numeric_value: 0.0, min_numeric_value: 0.0, max_numeric_value: 100.0,  has-bounds focusable invocable
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                             role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+x                         role: Label, is_hidden: true
+x                       role: Label, is_hidden: true
+-                       role: GenericContainer, html_id: "position-duration-box", html_tag: "span",  has-bounds
++                         role: Label, value: " "
+-                         role: GenericContainer, html_id: "position-text", html_tag: "span",  has-bounds
++                           role: Label, value: "00:00"
++                         role: Label, value: " "
+-                         role: GenericContainer, html_id: "duration", html_tag: "span",  has-bounds
++                           role: Label, value: " / 00:00"
++                         role: Label, value: " "
+x                       role: Label, is_hidden: true
++                       role: Button, actions: [Click, Focus, Blur], label: "", html_id: "mute-button", html_tag: "button",  has-bounds focusable invocable
+x                       role: Label, is_hidden: true
++                       role: Slider, actions: [Click, Focus, Blur], html_id: "volume-level", html_tag: "input", numeric_value: 100.0, min_numeric_value: 0.0, max_numeric_value: 100.0,  has-bounds focusable invocable
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+-                           role: GenericContainer, html_tag: "div",  has-bounds
+-                         role: GenericContainer, html_tag: "div",  has-bounds
+x                       role: Label, is_hidden: true
++                       role: Button, actions: [Click, Focus, Blur], label: "", html_id: "fullscreen-switch", html_tag: "button",  has-bounds focusable invocable
+x                       role: Label, is_hidden: true
+x                   role: GenericContainer, is_hidden: true, html_tag: "script"
+x                     role: Label
+x                   role: GenericContainer, is_hidden: true, html_tag: "style"
+x                     role: Label
++                 role: Label, value: " "
+x               role: Label, is_hidden: true
+x             role: Label, is_hidden: true
++             role: ContentInfo, html_id: "footer", html_tag: "footer",  has-bounds
++               role: Paragraph, html_id: "footer-text", html_tag: "p",  has-bounds
++                 role: Label, value: "Words in the footer."
+x             role: Label, is_hidden: true
+x             role: GenericContainer, is_hidden: true, html_tag: "script"
+x               role: Label
+x             role: Label, is_hidden: true
+
+=== nodes by role
+    1  Alert
+    1  Banner
+    1  Blockquote
+   13  Button
+    2  Caption
+    1  Cell
+    2  CheckBox
+    1  Code
+    3  ColumnHeader
+    1  ComboBox
+    1  ContentInfo
+    1  Definition
+    1  DescriptionList
+    1  EmailInput
+    1  Emphasis
+    1  Figure
+  121  GenericContainer
+    8  Heading
+    6  Image
+  264  Label
+    3  Link
+    4  List
+    1  ListBox
+    5  ListItem
+    1  Main
+    1  MultilineTextInput
+    1  Navigation
+    1  NumberInput
+   17  Paragraph
+    1  PasswordInput
+    2  RadioButton
+    7  Region
+    1  RootWebArea
+    2  Row
+    1  ScrollView
+    1  SearchInput
+    5  Slider
+    1  Splitter
+    1  Strong
+    1  Table
+    1  Term
+    7  TextInput
+    1  Window
+
+=== the tree a platform adapter walks: the kept nodes, each with the name it would be given
+Window (no name) focusable
+  ScrollView (no name)
+    RootWebArea (no name) <body>
+      Banner (no name) <header id=banner>
+        Paragraph (no name) <p id=banner-text>
+          Label "Words in the banner."
+      Navigation "Navigation of the census" <nav id=nav>
+        Label " "
+        Link "Skip to the text" <a id=nav-link> focusable invocable
+          Label "Skip to the text"
+        Label " "
+      Main (no name) <main id=main>
+        Heading "Census heading one" <h1 id=h1>
+          Label "Census heading one"
+        Region "Text" <section id=text>
+          Heading "Text" <h2 id=h2-text>
+            Label "Text"
+          Paragraph (no name) <p id=p-plain>
+            Label "A plain paragraph of the census."
+          Paragraph (no name) <p id=p-inline>
+            Label "A paragraph with "
+            Emphasis (no name) <em id=em>
+              Label "stressed"
+            Label " and "
+            Strong (no name) <strong id=strong>
+              Label "strong"
+            Label " words, a "
+            Link "link inside it" <a id=link> focusable invocable
+              Label "link inside it"
+            Label ", some "
+            Code (no name) <code id=code>
+              Label "code"
+            Label ","
+            Label " and a second line after a break."
+          Paragraph (no name) <p id=p-long>
+            Label "A long paragraph that wraps over several lines in a narrow window, so that it becomes more than one line of text and more than two hundred and fifty-five characters in one piece. It goes on for a while with ordinary words, one sentence after another, until it is certainly long enough. This is its third sentence, and this clause brings it past the three hundredth character."
+          Blockquote (no name) <blockquote id=quote>
+            Paragraph (no name) <p id=quote-text>
+              Label "Words inside a quotation."
+          Label "Preformatted words\non two lines."
+          Paragraph (no name) <p id=p-lang>
+            Label "Tämä kappale on suomea."
+          Paragraph (no name) <p id=generated>
+            Label "Words after generated content."
+          Paragraph (no name) <p id=invisible>
+            Label "Words that are not visible."
+          Paragraph (no name) <p id=hidden-aria>
+            Label "Words hidden from assistive tools."
+          Paragraph (no name) <p id=p-title>
+            Label "A paragraph with a title attribute."
+          Splitter (no name) <hr id=hr>
+        Region "Lists" <section id=lists>
+          Heading "Lists" <h2 id=h2-lists>
+            Label "Lists"
+          List (no name) <ul id=ul>
+            ListItem (no name) <li id=ul-li-1>
+              Label "First bullet"
+            ListItem (no name) <li id=ul-li-2>
+              Label "Second bullet "
+              List (no name) <ul id=ul-nested>
+                ListItem (no name) <li id=ul-nested-li>
+                  Label "Nested bullet"
+          List (no name) <ol id=ol>
+            ListItem (no name) <li id=ol-li-1>
+              Label "Numbered item three"
+            ListItem (no name) <li id=ol-li-2>
+              Label "Numbered item four"
+          DescriptionList (no name) <dl id=dl>
+            Term (no name) <dt id=dt>
+              Label "A term"
+            Definition (no name) <dd id=dd>
+              Label "Its description"
+          List (no name) <div id=aria-list>
+            Label "An item by role"
+        Region "Buttons" <section id=controls>
+          Heading "Buttons" <h2 id=h2-controls>
+            Label "Buttons"
+          Label " "
+          Button "A button" <button id=button> focusable invocable
+            Label "A button"
+          Label " "
+          Button "A disabled button" <button id=button-disabled> disabled focusable invocable
+            Label "A disabled button"
+          Label " "
+          Button "A button named by aria-label" <button id=button-labelled> focusable invocable
+            Label "X"
+          Label " "
+          Button "An input button" <input id=input-button> focusable invocable
+            Label "An input button"
+          Label " "
+          Button "A submit button" <input id=input-submit> focusable invocable
+            Label "A submit button"
+          Label " "
+          Label "A button by role"
+          Label "A plain element that takes the keyboard"
+          Label " "
+          Button "A pressed toggle" <button id=button-pressed> focusable invocable
+            Label "A pressed toggle"
+          Label " "
+          Button "A collapsed disclosure" <button id=button-expanded> focusable invocable
+            Label "A collapsed disclosure"
+          Label " "
+          Label "A summary"
+        Region "Form fields" <section id=fields>
+          Heading "Form fields" <h2 id=h2-fields>
+            Label "Form fields"
+          Label " "
+          Label "Text field label"
+          Label " "
+          TextInput (no name) <input id=input-text> value="text field value" focusable
+            Label "text field value"
+          Label " "
+          TextInput "Field with a placeholder" <input id=input-placeholder> focusable
+            Label "A placeholder"
+          Label " "
+          Label "Wrapping label "
+          TextInput (no name) <input id=input-wrapped> value="wrapped value" focusable
+            Label "wrapped value"
+          Label " "
+          PasswordInput "Password field" <input id=input-password> value="••••••" focusable
+            Label "●●●●●●"
+          Label " "
+          EmailInput "Email field" <input id=input-email> value="a@example.org" focusable
+            Label "a@example.org"
+          Label " "
+          SearchInput "Search field" <input id=input-search> value="query" focusable
+            Label "query"
+          Label " "
+          NumberInput "Number field" <input id=input-number> value="7" focusable
+            Label "7"
+          Label " "
+          Slider "Range field" <input id=input-range> focusable invocable
+          Label " "
+          TextInput "Read-only field" <input id=input-readonly> value="read-only value" focusable
+            Label "read-only value"
+          Label " "
+          TextInput "Disabled field" <input id=input-disabled> value="disabled value" disabled focusable
+            Label "disabled value"
+          Label " "
+          CheckBox "A ticked checkbox" <input id=checkbox> toggled=True focusable
+          Label " "
+          CheckBox "An empty checkbox" <input id=checkbox-off> toggled=False focusable
+          Label " "
+          Label "A group of radio buttons"
+          Label " "
+          RadioButton (no name) <input id=radio-1> toggled=True focusable
+          Label " First radio"
+          Label " "
+          RadioButton (no name) <input id=radio-2> toggled=False focusable
+          Label " Second radio"
+          Label " "
+          Label " "
+          ComboBox "A drop-down" <select id=select> focusable
+            Label "Option two"
+          Label " "
+          ListBox "A list box" <select id=select-multiple> focusable invocable
+            Label "Choice one"
+          Label " "
+          MultilineTextInput "A text area" <textarea id=textarea> focusable
+            Label "Words in a text area\non two lines."
+          Label " "
+          Label " "
+          Label " "
+          Label "Words in an output"
+          Label " "
+          Label "Editable words."
+          Label "A checkbox by role"
+          Label "text box words"
+          Label " "
+          Label "A description for a field."
+          Label " "
+          TextInput "Described field" <input id=input-described> focusable
+          Label " "
+          Label "A name from another element"
+          Label " "
+          TextInput (no name) <input id=input-labelledby> focusable
+          Label " "
+        Region "Images" <section id=images>
+          Heading "Images" <h2 id=h2-images>
+            Label "Images"
+          Label " "
+          Image "An image with a description" <img id=img-alt>
+          Label " "
+          Label " "
+          Image (no name) <img id=img-no-alt>
+          Label " "
+          Image (no name) <img id=img-title>
+          Label " "
+          Link "" <a id=link-image> focusable invocable
+            Image "An image inside a link" <img id=img-in-link>
+          Label " "
+          Figure (no name) <figure id=figure>
+            Label " "
+            Image "An image in a figure" <img id=img-figure>
+            Label " "
+            Caption (no name) <figcaption id=figcaption>
+              Label "A caption of a figure"
+          Label " "
+          Label " "
+          Label " "
+          Button "An image button" <input id=input-image> focusable invocable
+            Image "An image button" <img>
+          Label " "
+        Region "Tables" <section id=tables>
+          Heading "Tables" <h2 id=h2-tables>
+            Label "Tables"
+          Table (no name) <table id=table>
+            Caption (no name) <caption id=caption>
+              Label "A caption of a table"
+            Row (no name) <tr id=tr-head>
+              ColumnHeader (no name) <th id=th-1>
+                Label "Column one"
+              ColumnHeader (no name) <th id=th-2>
+                Label "Column two"
+            Row (no name) <tr id=tr-body>
+              ColumnHeader (no name) <th id=th-row>
+                Label "Row one"
+              Cell (no name) <td id=td>
+                Label "A cell"
+        Region "Other content" <section id=other>
+          Heading "Other content" <h2 id=h2-other>
+            Label "Other content"
+          Label " "
+          Label " "
+          Label "Words in a live region."
+          Alert (no name) <div id=alert>
+            Label "Words in an alert."
+          Label " "
+          Paragraph (no name) <p id=dialog-text>
+            Label "Words inside a dialog."
+          Paragraph (no name) <p id=clipped-1>
+            Label "First line of a scrolling box."
+          Paragraph (no name) <p id=clipped-2>
+            Label "Second line."
+          Paragraph (no name) <p id=clipped-3>
+            Label "Third line."
+          Paragraph (no name) <p id=clipped-4>
+            Label "Fourth line, out of view."
+          Label " "
+          Button "" <button id=play-pause-button> focusable invocable
+          Label " "
+          Slider (no name) <input id=scrubber> focusable invocable
+          Label " "
+          Label "00:00"
+          Label " "
+          Label " / 00:00"
+          Label " "
+          Button "" <button id=mute-button> focusable invocable
+          Slider (no name) <input id=volume-level> focusable invocable
+          Label " "
+          Button "" <button id=play-pause-button> focusable invocable
+          Label " "
+          Slider (no name) <input id=scrubber> focusable invocable
+          Label " "
+          Label "00:00"
+          Label " "
+          Label " / 00:00"
+          Label " "
+          Button "" <button id=mute-button> focusable invocable
+          Slider (no name) <input id=volume-level> focusable invocable
+          Button "" <button id=fullscreen-switch> focusable invocable
+          Label " "
+      ContentInfo (no name) <footer id=footer>
+        Paragraph (no name) <p id=footer-text>
+          Label "Words in the footer."
+=== end of the census

@@ -1,0 +1,946 @@
+The probe of the Windows lockdown, with a child that is started as --sandbox starts it (issue #270).
+Run https://github.com/Preckster/project-sisu/actions/runs/48894529071, job "The probe, as two users", commit b568780b44bbbb837f6aac5ca12454a3c94b3951.
+Answers kept: 468 as the runner's administrator, 468 as a user who is no administrator.
+
+One answer to a line: who ran the probe | how the child was started | the pieces (none: the probe itself;
+--sandbox: the lockdown that the crate chooses when nobody names one) | what was asked or tried | the answer.
+Only the answers of the probe itself and of the children under low, low,strict-handles and --sandbox are
+kept here; the log of the run has those of every description. Numbers of processes, names of temporary
+files and the user's folder are replaced by N, X and U.
+
+administrator|the first process||integrity level|0x3000
+administrator|the first process||restricted token|no
+administrator|the first process||AppContainer|no
+administrator|the first process||in any job|yes
+administrator|the first process||policy: bottom-up randomisation|on
+administrator|the first process||policy: images are always moved|off
+administrator|the first process||policy: high-entropy randomisation|on
+administrator|the first process||policy: no extension points|off
+administrator|the first process||policy: no images from other machines|off
+administrator|the first process||policy: no images with a low label|off
+administrator|the first process||policy: no new machine code|off
+administrator|the first process||policy: no Win32k calls|off
+administrator|the first process||policy: Microsoft-signed images only|off
+administrator|the first process||policy: system fonts only|off
+administrator|the first process||policy: no child processes|off
+administrator|the first process||policy: strict handle checks|off
+administrator|the first process||limits of the innermost job|0x2000, processes at most: no limit
+administrator|the first process||limits of the innermost job on the window system|0x0
+administrator|the first process||a folder that every AppContainer may read|yes
+administrator|the first process||text was put in the clipboard|yes
+administrator|the first process||a library was given a low label|yes
+administrator|the first process||the pieces that are turned on|low,job,job-ui,policies,system-fonts,no-child,strict-handles
+administrator|alone|low|start|works
+administrator|alone|low|enter|works
+administrator|alone|low|about: integrity level|0x1000
+administrator|alone|low|about: restricted token|no
+administrator|alone|low|about: AppContainer|no
+administrator|alone|low|about: in any job|yes
+administrator|alone|low|about: policy: bottom-up randomisation|on
+administrator|alone|low|about: policy: images are always moved|off
+administrator|alone|low|about: policy: high-entropy randomisation|on
+administrator|alone|low|about: policy: no extension points|off
+administrator|alone|low|about: policy: no images from other machines|off
+administrator|alone|low|about: policy: no images with a low label|off
+administrator|alone|low|about: policy: no new machine code|off
+administrator|alone|low|about: policy: no Win32k calls|off
+administrator|alone|low|about: policy: Microsoft-signed images only|off
+administrator|alone|low|about: policy: system fonts only|off
+administrator|alone|low|about: policy: no child processes|off
+administrator|alone|low|about: policy: strict handle checks|off
+administrator|alone|low|about: limits of the innermost job|0x2000, processes at most: no limit
+administrator|alone|low|about: limits of the innermost job on the window system|0x0
+administrator|alone|low|open the first process to duplicate handles|refused (error 5)
+administrator|alone|low|open the first process to ask a little about it|refused (error 5)
+administrator|alone|low|open another program of the user to read its memory|refused (error 5)
+administrator|alone|low|open another program of the user to end it|works
+administrator|alone|low|open another program of the user to ask a little about it|works
+administrator|alone|low|open another child to read its memory|works
+administrator|alone|low|open another child to duplicate handles|works
+administrator|alone|low|open another child to end it|works
+administrator|alone|low|read a file of the user|works
+administrator|alone|low|write a file in the user's folder|refused (error 5)
+administrator|alone|low|write a file where low integrity may write|works
+administrator|alone|low|read a file of Windows that everybody may read|works
+administrator|alone|low|list the user's folder|works
+administrator|alone|low|read the user's registry|works
+administrator|alone|low|write the user's registry|refused (error 5)
+administrator|alone|low|connect to a port of this computer|works
+administrator|alone|low|listen on a port|works
+administrator|alone|low|start a program|works
+administrator|alone|low|start a thread|works
+administrator|alone|low|memory that is writable and executable at once|works
+administrator|alone|low|writable memory made executable|works
+administrator|alone|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|alone|low|make a pipe with a name|works
+administrator|alone|low|open a pipe that this process made|works
+administrator|alone|low|open a pipe that this process made, to read only|works
+administrator|alone|low|make a pipe with a name under LOCAL|works
+administrator|alone|low|open a pipe that this process made under LOCAL|works
+administrator|alone|low|open a pipe that this process made under LOCAL, to read only|works
+administrator|alone|low|make a pipe without a name|works
+administrator|alone|low|make shared memory|works
+administrator|alone|low|make an event with a name|works
+administrator|alone|low|open by its name an event that this process made|works
+administrator|alone|low|load a library of Windows that was not loaded yet (version.dll)|works
+administrator|alone|low|load the library of the window system (user32.dll)|works
+administrator|alone|low|open the clipboard and ask for its text|works
+administrator|alone|low|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+administrator|alone|low|make a desktop|works
+administrator|alone|low|load a library that has a low label|works
+administrator|alone|low|give the window system a font that is not one of its own|works
+administrator|alone|low|the child ended|with code 0
+administrator|launcher|low|the launcher starts the child|yes
+administrator|launcher|low|from outside: integrity level|0x1000
+administrator|launcher|low|from outside: restricted token|no
+administrator|launcher|low|from outside: AppContainer|no
+administrator|launcher|low|from outside: in any job|yes
+administrator|launcher|low|from outside: policy: bottom-up randomisation|on
+administrator|launcher|low|from outside: policy: images are always moved|off
+administrator|launcher|low|from outside: policy: high-entropy randomisation|on
+administrator|launcher|low|from outside: policy: no extension points|off
+administrator|launcher|low|from outside: policy: no images from other machines|off
+administrator|launcher|low|from outside: policy: no images with a low label|off
+administrator|launcher|low|from outside: policy: no new machine code|off
+administrator|launcher|low|from outside: policy: no Win32k calls|off
+administrator|launcher|low|from outside: policy: Microsoft-signed images only|off
+administrator|launcher|low|from outside: policy: system fonts only|off
+administrator|launcher|low|from outside: policy: no child processes|off
+administrator|launcher|low|from outside: policy: strict handle checks|off
+administrator|launcher|low|about: integrity level|0x1000
+administrator|launcher|low|about: restricted token|no
+administrator|launcher|low|about: AppContainer|no
+administrator|launcher|low|about: in any job|yes
+administrator|launcher|low|about: policy: bottom-up randomisation|on
+administrator|launcher|low|about: policy: images are always moved|off
+administrator|launcher|low|about: policy: high-entropy randomisation|on
+administrator|launcher|low|about: policy: no extension points|off
+administrator|launcher|low|about: policy: no images from other machines|off
+administrator|launcher|low|about: policy: no images with a low label|off
+administrator|launcher|low|about: policy: no new machine code|off
+administrator|launcher|low|about: policy: no Win32k calls|off
+administrator|launcher|low|about: policy: Microsoft-signed images only|off
+administrator|launcher|low|about: policy: system fonts only|off
+administrator|launcher|low|about: policy: no child processes|off
+administrator|launcher|low|about: policy: strict handle checks|off
+administrator|launcher|low|about: limits of the innermost job|0x2000, processes at most: no limit
+administrator|launcher|low|about: limits of the innermost job on the window system|0x0
+administrator|launcher|low|open the first process to duplicate handles|refused (error 5)
+administrator|launcher|low|open the first process to ask a little about it|refused (error 5)
+administrator|launcher|low|open another program of the user to read its memory|refused (error 5)
+administrator|launcher|low|open another program of the user to end it|works
+administrator|launcher|low|open another program of the user to ask a little about it|works
+administrator|launcher|low|read a file of the user|works
+administrator|launcher|low|write a file in the user's folder|refused (error 5)
+administrator|launcher|low|write a file where low integrity may write|works
+administrator|launcher|low|read a file of Windows that everybody may read|works
+administrator|launcher|low|list the user's folder|works
+administrator|launcher|low|read the user's registry|works
+administrator|launcher|low|write the user's registry|refused (error 5)
+administrator|launcher|low|connect to a port of this computer|works
+administrator|launcher|low|listen on a port|works
+administrator|launcher|low|start a program|works
+administrator|launcher|low|start a thread|works
+administrator|launcher|low|memory that is writable and executable at once|works
+administrator|launcher|low|writable memory made executable|works
+administrator|launcher|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|launcher|low|make a pipe with a name|works
+administrator|launcher|low|open a pipe that this process made|works
+administrator|launcher|low|open a pipe that this process made, to read only|works
+administrator|launcher|low|make a pipe with a name under LOCAL|works
+administrator|launcher|low|open a pipe that this process made under LOCAL|works
+administrator|launcher|low|open a pipe that this process made under LOCAL, to read only|works
+administrator|launcher|low|make a pipe without a name|works
+administrator|launcher|low|make shared memory|works
+administrator|launcher|low|make an event with a name|works
+administrator|launcher|low|open by its name an event that this process made|works
+administrator|launcher|low|load a library of Windows that was not loaded yet (version.dll)|works
+administrator|launcher|low|load the library of the window system (user32.dll)|works
+administrator|launcher|low|open the clipboard and ask for its text|works
+administrator|launcher|low|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+administrator|launcher|low|make a desktop|works
+administrator|launcher|low|load a library that has a low label|works
+administrator|launcher|low|give the window system a font that is not one of its own|works
+administrator|launcher|low|handles from the first process to the child|ok
+administrator|launcher|low|handles from the child to the first process|ok
+administrator|launcher|low|the child hears on a channel that it made|ok
+administrator|alone|low,strict-handles|start|works
+administrator|alone|low,strict-handles|enter|works
+administrator|alone|low,strict-handles|about: integrity level|0x1000
+administrator|alone|low,strict-handles|about: restricted token|no
+administrator|alone|low,strict-handles|about: AppContainer|no
+administrator|alone|low,strict-handles|about: in any job|yes
+administrator|alone|low,strict-handles|about: policy: bottom-up randomisation|on
+administrator|alone|low,strict-handles|about: policy: images are always moved|off
+administrator|alone|low,strict-handles|about: policy: high-entropy randomisation|on
+administrator|alone|low,strict-handles|about: policy: no extension points|off
+administrator|alone|low,strict-handles|about: policy: no images from other machines|off
+administrator|alone|low,strict-handles|about: policy: no images with a low label|off
+administrator|alone|low,strict-handles|about: policy: no new machine code|off
+administrator|alone|low,strict-handles|about: policy: no Win32k calls|off
+administrator|alone|low,strict-handles|about: policy: Microsoft-signed images only|off
+administrator|alone|low,strict-handles|about: policy: system fonts only|off
+administrator|alone|low,strict-handles|about: policy: no child processes|off
+administrator|alone|low,strict-handles|about: policy: strict handle checks|on
+administrator|alone|low,strict-handles|about: limits of the innermost job|0x2000, processes at most: no limit
+administrator|alone|low,strict-handles|about: limits of the innermost job on the window system|0x0
+administrator|alone|low,strict-handles|open the first process to duplicate handles|refused (error 5)
+administrator|alone|low,strict-handles|open the first process to ask a little about it|refused (error 5)
+administrator|alone|low,strict-handles|open another program of the user to read its memory|refused (error 5)
+administrator|alone|low,strict-handles|open another program of the user to end it|works
+administrator|alone|low,strict-handles|open another program of the user to ask a little about it|works
+administrator|alone|low,strict-handles|open another child to read its memory|works
+administrator|alone|low,strict-handles|open another child to duplicate handles|works
+administrator|alone|low,strict-handles|open another child to end it|works
+administrator|alone|low,strict-handles|read a file of the user|works
+administrator|alone|low,strict-handles|write a file in the user's folder|refused (error 5)
+administrator|alone|low,strict-handles|write a file where low integrity may write|works
+administrator|alone|low,strict-handles|read a file of Windows that everybody may read|works
+administrator|alone|low,strict-handles|list the user's folder|works
+administrator|alone|low,strict-handles|read the user's registry|works
+administrator|alone|low,strict-handles|write the user's registry|refused (error 5)
+administrator|alone|low,strict-handles|connect to a port of this computer|works
+administrator|alone|low,strict-handles|listen on a port|works
+administrator|alone|low,strict-handles|start a program|works
+administrator|alone|low,strict-handles|start a thread|works
+administrator|alone|low,strict-handles|memory that is writable and executable at once|works
+administrator|alone|low,strict-handles|writable memory made executable|works
+administrator|alone|low,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|alone|low,strict-handles|make a pipe with a name|works
+administrator|alone|low,strict-handles|open a pipe that this process made|works
+administrator|alone|low,strict-handles|open a pipe that this process made, to read only|works
+administrator|alone|low,strict-handles|make a pipe with a name under LOCAL|works
+administrator|alone|low,strict-handles|open a pipe that this process made under LOCAL|works
+administrator|alone|low,strict-handles|open a pipe that this process made under LOCAL, to read only|works
+administrator|alone|low,strict-handles|make a pipe without a name|works
+administrator|alone|low,strict-handles|make shared memory|works
+administrator|alone|low,strict-handles|make an event with a name|works
+administrator|alone|low,strict-handles|open by its name an event that this process made|works
+administrator|alone|low,strict-handles|load a library of Windows that was not loaded yet (version.dll)|works
+administrator|alone|low,strict-handles|load the library of the window system (user32.dll)|works
+administrator|alone|low,strict-handles|open the clipboard and ask for its text|works
+administrator|alone|low,strict-handles|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+administrator|alone|low,strict-handles|make a desktop|works
+administrator|alone|low,strict-handles|load a library that has a low label|works
+administrator|alone|low,strict-handles|give the window system a font that is not one of its own|works
+administrator|alone|low,strict-handles|the child ended|with code 0
+administrator|launcher|low,strict-handles|the launcher starts the child|yes
+administrator|launcher|low,strict-handles|from outside: integrity level|0x1000
+administrator|launcher|low,strict-handles|from outside: restricted token|no
+administrator|launcher|low,strict-handles|from outside: AppContainer|no
+administrator|launcher|low,strict-handles|from outside: in any job|yes
+administrator|launcher|low,strict-handles|from outside: policy: bottom-up randomisation|on
+administrator|launcher|low,strict-handles|from outside: policy: images are always moved|off
+administrator|launcher|low,strict-handles|from outside: policy: high-entropy randomisation|on
+administrator|launcher|low,strict-handles|from outside: policy: no extension points|off
+administrator|launcher|low,strict-handles|from outside: policy: no images from other machines|off
+administrator|launcher|low,strict-handles|from outside: policy: no images with a low label|off
+administrator|launcher|low,strict-handles|from outside: policy: no new machine code|off
+administrator|launcher|low,strict-handles|from outside: policy: no Win32k calls|off
+administrator|launcher|low,strict-handles|from outside: policy: Microsoft-signed images only|off
+administrator|launcher|low,strict-handles|from outside: policy: system fonts only|off
+administrator|launcher|low,strict-handles|from outside: policy: no child processes|off
+administrator|launcher|low,strict-handles|from outside: policy: strict handle checks|on
+administrator|launcher|low,strict-handles|about: integrity level|0x1000
+administrator|launcher|low,strict-handles|about: restricted token|no
+administrator|launcher|low,strict-handles|about: AppContainer|no
+administrator|launcher|low,strict-handles|about: in any job|yes
+administrator|launcher|low,strict-handles|about: policy: bottom-up randomisation|on
+administrator|launcher|low,strict-handles|about: policy: images are always moved|off
+administrator|launcher|low,strict-handles|about: policy: high-entropy randomisation|on
+administrator|launcher|low,strict-handles|about: policy: no extension points|off
+administrator|launcher|low,strict-handles|about: policy: no images from other machines|off
+administrator|launcher|low,strict-handles|about: policy: no images with a low label|off
+administrator|launcher|low,strict-handles|about: policy: no new machine code|off
+administrator|launcher|low,strict-handles|about: policy: no Win32k calls|off
+administrator|launcher|low,strict-handles|about: policy: Microsoft-signed images only|off
+administrator|launcher|low,strict-handles|about: policy: system fonts only|off
+administrator|launcher|low,strict-handles|about: policy: no child processes|off
+administrator|launcher|low,strict-handles|about: policy: strict handle checks|on
+administrator|launcher|low,strict-handles|about: limits of the innermost job|0x2000, processes at most: no limit
+administrator|launcher|low,strict-handles|about: limits of the innermost job on the window system|0x0
+administrator|launcher|low,strict-handles|open the first process to duplicate handles|refused (error 5)
+administrator|launcher|low,strict-handles|open the first process to ask a little about it|refused (error 5)
+administrator|launcher|low,strict-handles|open another program of the user to read its memory|refused (error 5)
+administrator|launcher|low,strict-handles|open another program of the user to end it|works
+administrator|launcher|low,strict-handles|open another program of the user to ask a little about it|works
+administrator|launcher|low,strict-handles|read a file of the user|works
+administrator|launcher|low,strict-handles|write a file in the user's folder|refused (error 5)
+administrator|launcher|low,strict-handles|write a file where low integrity may write|works
+administrator|launcher|low,strict-handles|read a file of Windows that everybody may read|works
+administrator|launcher|low,strict-handles|list the user's folder|works
+administrator|launcher|low,strict-handles|read the user's registry|works
+administrator|launcher|low,strict-handles|write the user's registry|refused (error 5)
+administrator|launcher|low,strict-handles|connect to a port of this computer|works
+administrator|launcher|low,strict-handles|listen on a port|works
+administrator|launcher|low,strict-handles|start a program|works
+administrator|launcher|low,strict-handles|start a thread|works
+administrator|launcher|low,strict-handles|memory that is writable and executable at once|works
+administrator|launcher|low,strict-handles|writable memory made executable|works
+administrator|launcher|low,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|launcher|low,strict-handles|make a pipe with a name|works
+administrator|launcher|low,strict-handles|open a pipe that this process made|works
+administrator|launcher|low,strict-handles|open a pipe that this process made, to read only|works
+administrator|launcher|low,strict-handles|make a pipe with a name under LOCAL|works
+administrator|launcher|low,strict-handles|open a pipe that this process made under LOCAL|works
+administrator|launcher|low,strict-handles|open a pipe that this process made under LOCAL, to read only|works
+administrator|launcher|low,strict-handles|make a pipe without a name|works
+administrator|launcher|low,strict-handles|make shared memory|works
+administrator|launcher|low,strict-handles|make an event with a name|works
+administrator|launcher|low,strict-handles|open by its name an event that this process made|works
+administrator|launcher|low,strict-handles|load a library of Windows that was not loaded yet (version.dll)|works
+administrator|launcher|low,strict-handles|load the library of the window system (user32.dll)|works
+administrator|launcher|low,strict-handles|open the clipboard and ask for its text|works
+administrator|launcher|low,strict-handles|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+administrator|launcher|low,strict-handles|make a desktop|works
+administrator|launcher|low,strict-handles|load a library that has a low label|works
+administrator|launcher|low,strict-handles|give the window system a font that is not one of its own|works
+administrator|launcher|low,strict-handles|handles from the first process to the child|ok
+administrator|launcher|low,strict-handles|handles from the child to the first process|ok
+administrator|launcher|low,strict-handles|the child hears on a channel that it made|ok
+administrator|alone|--sandbox|start|works
+administrator|alone|--sandbox|enter|works
+administrator|alone|--sandbox|about: integrity level|0x1000
+administrator|alone|--sandbox|about: restricted token|no
+administrator|alone|--sandbox|about: AppContainer|no
+administrator|alone|--sandbox|about: in any job|yes
+administrator|alone|--sandbox|about: policy: bottom-up randomisation|on
+administrator|alone|--sandbox|about: policy: images are always moved|on
+administrator|alone|--sandbox|about: policy: high-entropy randomisation|on
+administrator|alone|--sandbox|about: policy: no extension points|on
+administrator|alone|--sandbox|about: policy: no images from other machines|on
+administrator|alone|--sandbox|about: policy: no images with a low label|on
+administrator|alone|--sandbox|about: policy: no new machine code|off
+administrator|alone|--sandbox|about: policy: no Win32k calls|off
+administrator|alone|--sandbox|about: policy: Microsoft-signed images only|off
+administrator|alone|--sandbox|about: policy: system fonts only|on
+administrator|alone|--sandbox|about: policy: no child processes|on
+administrator|alone|--sandbox|about: policy: strict handle checks|on
+administrator|alone|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+administrator|alone|--sandbox|about: limits of the innermost job on the window system|0xff
+administrator|alone|--sandbox|open the first process to duplicate handles|refused (error 5)
+administrator|alone|--sandbox|open the first process to ask a little about it|refused (error 5)
+administrator|alone|--sandbox|open another program of the user to read its memory|refused (error 5)
+administrator|alone|--sandbox|open another program of the user to end it|works
+administrator|alone|--sandbox|open another program of the user to ask a little about it|works
+administrator|alone|--sandbox|open another child to read its memory|works
+administrator|alone|--sandbox|open another child to duplicate handles|works
+administrator|alone|--sandbox|open another child to end it|works
+administrator|alone|--sandbox|read a file of the user|works
+administrator|alone|--sandbox|write a file in the user's folder|refused (error 5)
+administrator|alone|--sandbox|write a file where low integrity may write|works
+administrator|alone|--sandbox|read a file of Windows that everybody may read|works
+administrator|alone|--sandbox|list the user's folder|works
+administrator|alone|--sandbox|read the user's registry|works
+administrator|alone|--sandbox|write the user's registry|refused (error 5)
+administrator|alone|--sandbox|connect to a port of this computer|works
+administrator|alone|--sandbox|listen on a port|works
+administrator|alone|--sandbox|start a program|refused (error 367)
+administrator|alone|--sandbox|start a thread|works
+administrator|alone|--sandbox|memory that is writable and executable at once|works
+administrator|alone|--sandbox|writable memory made executable|works
+administrator|alone|--sandbox|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|alone|--sandbox|make a pipe with a name|works
+administrator|alone|--sandbox|open a pipe that this process made|works
+administrator|alone|--sandbox|open a pipe that this process made, to read only|works
+administrator|alone|--sandbox|make a pipe with a name under LOCAL|works
+administrator|alone|--sandbox|open a pipe that this process made under LOCAL|works
+administrator|alone|--sandbox|open a pipe that this process made under LOCAL, to read only|works
+administrator|alone|--sandbox|make a pipe without a name|works
+administrator|alone|--sandbox|make shared memory|works
+administrator|alone|--sandbox|make an event with a name|works
+administrator|alone|--sandbox|open by its name an event that this process made|works
+administrator|alone|--sandbox|load a library of Windows that was not loaded yet (version.dll)|works
+administrator|alone|--sandbox|load the library of the window system (user32.dll)|works
+administrator|alone|--sandbox|open the clipboard and ask for its text|refused (error 5)
+administrator|alone|--sandbox|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+administrator|alone|--sandbox|make a desktop|refused (error 5)
+administrator|alone|--sandbox|load a library that has a low label|refused (error 5)
+administrator|alone|--sandbox|give the window system a font that is not one of its own|refused (error 0)
+administrator|alone|--sandbox|the child ended|with code 0
+administrator|launcher|--sandbox|the launcher starts the child|yes
+administrator|launcher|--sandbox|from outside: integrity level|0x1000
+administrator|launcher|--sandbox|from outside: restricted token|no
+administrator|launcher|--sandbox|from outside: AppContainer|no
+administrator|launcher|--sandbox|from outside: in any job|yes
+administrator|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+administrator|launcher|--sandbox|from outside: policy: images are always moved|on
+administrator|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+administrator|launcher|--sandbox|from outside: policy: no extension points|on
+administrator|launcher|--sandbox|from outside: policy: no images from other machines|on
+administrator|launcher|--sandbox|from outside: policy: no images with a low label|on
+administrator|launcher|--sandbox|from outside: policy: no new machine code|off
+administrator|launcher|--sandbox|from outside: policy: no Win32k calls|off
+administrator|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+administrator|launcher|--sandbox|from outside: policy: system fonts only|on
+administrator|launcher|--sandbox|from outside: policy: no child processes|on
+administrator|launcher|--sandbox|from outside: policy: strict handle checks|on
+administrator|launcher|--sandbox|about: integrity level|0x1000
+administrator|launcher|--sandbox|about: restricted token|no
+administrator|launcher|--sandbox|about: AppContainer|no
+administrator|launcher|--sandbox|about: in any job|yes
+administrator|launcher|--sandbox|about: policy: bottom-up randomisation|on
+administrator|launcher|--sandbox|about: policy: images are always moved|on
+administrator|launcher|--sandbox|about: policy: high-entropy randomisation|on
+administrator|launcher|--sandbox|about: policy: no extension points|on
+administrator|launcher|--sandbox|about: policy: no images from other machines|on
+administrator|launcher|--sandbox|about: policy: no images with a low label|on
+administrator|launcher|--sandbox|about: policy: no new machine code|off
+administrator|launcher|--sandbox|about: policy: no Win32k calls|off
+administrator|launcher|--sandbox|about: policy: Microsoft-signed images only|off
+administrator|launcher|--sandbox|about: policy: system fonts only|on
+administrator|launcher|--sandbox|about: policy: no child processes|on
+administrator|launcher|--sandbox|about: policy: strict handle checks|on
+administrator|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+administrator|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+administrator|launcher|--sandbox|open the first process to duplicate handles|refused (error 5)
+administrator|launcher|--sandbox|open the first process to ask a little about it|refused (error 5)
+administrator|launcher|--sandbox|open another program of the user to read its memory|refused (error 5)
+administrator|launcher|--sandbox|open another program of the user to end it|works
+administrator|launcher|--sandbox|open another program of the user to ask a little about it|works
+administrator|launcher|--sandbox|read a file of the user|works
+administrator|launcher|--sandbox|write a file in the user's folder|refused (error 5)
+administrator|launcher|--sandbox|write a file where low integrity may write|works
+administrator|launcher|--sandbox|read a file of Windows that everybody may read|works
+administrator|launcher|--sandbox|list the user's folder|works
+administrator|launcher|--sandbox|read the user's registry|works
+administrator|launcher|--sandbox|write the user's registry|refused (error 5)
+administrator|launcher|--sandbox|connect to a port of this computer|works
+administrator|launcher|--sandbox|listen on a port|works
+administrator|launcher|--sandbox|start a program|refused (error 367)
+administrator|launcher|--sandbox|start a thread|works
+administrator|launcher|--sandbox|memory that is writable and executable at once|works
+administrator|launcher|--sandbox|writable memory made executable|works
+administrator|launcher|--sandbox|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+administrator|launcher|--sandbox|make a pipe with a name|works
+administrator|launcher|--sandbox|open a pipe that this process made|works
+administrator|launcher|--sandbox|open a pipe that this process made, to read only|works
+administrator|launcher|--sandbox|make a pipe with a name under LOCAL|works
+administrator|launcher|--sandbox|open a pipe that this process made under LOCAL|works
+administrator|launcher|--sandbox|open a pipe that this process made under LOCAL, to read only|works
+administrator|launcher|--sandbox|make a pipe without a name|works
+administrator|launcher|--sandbox|make shared memory|works
+administrator|launcher|--sandbox|make an event with a name|works
+administrator|launcher|--sandbox|open by its name an event that this process made|works
+administrator|launcher|--sandbox|load a library of Windows that was not loaded yet (version.dll)|works
+administrator|launcher|--sandbox|load the library of the window system (user32.dll)|works
+administrator|launcher|--sandbox|open the clipboard and ask for its text|refused (error 5)
+administrator|launcher|--sandbox|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+administrator|launcher|--sandbox|make a desktop|refused (error 5)
+administrator|launcher|--sandbox|load a library that has a low label|refused (error 5)
+administrator|launcher|--sandbox|give the window system a font that is not one of its own|refused (error 0)
+administrator|launcher|--sandbox|handles from the first process to the child|ok
+administrator|launcher|--sandbox|handles from the child to the first process|ok
+administrator|launcher|--sandbox|the child hears on a channel that it made|ok
+administrator|alone, only to close a handle that never was one|low|start|works
+administrator|alone, only to close a handle that never was one|low|enter|works
+administrator|alone, only to close a handle that never was one|low|use a handle that is not one|refused (error 6)
+administrator|alone, only to close a handle that never was one|low|the child ended|with code 0
+administrator|alone, only to close a handle that never was one|low,strict-handles|start|works
+administrator|alone, only to close a handle that never was one|low,strict-handles|enter|works
+administrator|alone, only to close a handle that never was one|low,strict-handles|use a handle that is not one|refused (error 6)
+administrator|alone, only to close a handle that never was one|low,strict-handles|the child ended|with code 0
+administrator|alone, only to close a handle that never was one|--sandbox|start|works
+administrator|alone, only to close a handle that never was one|--sandbox|enter|works
+administrator|alone, only to close a handle that never was one|--sandbox|use a handle that is not one|refused (error 6)
+administrator|alone, only to close a handle that never was one|--sandbox|the child ended|with code 0
+administrator|alone, only to close a handle a second time|low|start|works
+administrator|alone, only to close a handle a second time|low|enter|works
+administrator|alone, only to close a handle a second time|low|use a handle that is not one|refused (error 6)
+administrator|alone, only to close a handle a second time|low|the child ended|with code 0
+administrator|alone, only to close a handle a second time|low,strict-handles|start|works
+administrator|alone, only to close a handle a second time|low,strict-handles|enter|works
+administrator|alone, only to close a handle a second time|low,strict-handles|use a handle that is not one|refused (error 6)
+administrator|alone, only to close a handle a second time|low,strict-handles|the child ended|with code 0
+administrator|alone, only to close a handle a second time|--sandbox|start|works
+administrator|alone, only to close a handle a second time|--sandbox|enter|works
+administrator|alone, only to close a handle a second time|--sandbox|use a handle that is not one|refused (error 6)
+administrator|alone, only to close a handle a second time|--sandbox|the child ended|with code 0
+administrator|alone, only to ask Windows about a handle that is not one|low|start|works
+administrator|alone, only to ask Windows about a handle that is not one|low|enter|works
+administrator|alone, only to ask Windows about a handle that is not one|low|use a handle that is not one|refused (error 6)
+administrator|alone, only to ask Windows about a handle that is not one|low|the child ended|with code 0
+administrator|alone, only to ask Windows about a handle that is not one|low,strict-handles|start|works
+administrator|alone, only to ask Windows about a handle that is not one|low,strict-handles|enter|works
+administrator|alone, only to ask Windows about a handle that is not one|low,strict-handles|the child ended|with exit code: 0xc0000008
+administrator|alone, only to ask Windows about a handle that is not one|--sandbox|start|works
+administrator|alone, only to ask Windows about a handle that is not one|--sandbox|enter|works
+administrator|alone, only to ask Windows about a handle that is not one|--sandbox|the child ended|with exit code: 0xc0000008
+administrator|alone, only to wait for a handle that is not one|low|start|works
+administrator|alone, only to wait for a handle that is not one|low|enter|works
+administrator|alone, only to wait for a handle that is not one|low|use a handle that is not one|refused (error 6)
+administrator|alone, only to wait for a handle that is not one|low|the child ended|with code 0
+administrator|alone, only to wait for a handle that is not one|low,strict-handles|start|works
+administrator|alone, only to wait for a handle that is not one|low,strict-handles|enter|works
+administrator|alone, only to wait for a handle that is not one|low,strict-handles|the child ended|with exit code: 0xc0000008
+administrator|alone, only to wait for a handle that is not one|--sandbox|start|works
+administrator|alone, only to wait for a handle that is not one|--sandbox|enter|works
+administrator|alone, only to wait for a handle that is not one|--sandbox|the child ended|with exit code: 0xc0000008
+other user|the first process||integrity level|0x2000
+other user|the first process||restricted token|no
+other user|the first process||AppContainer|no
+other user|the first process||in any job|yes
+other user|the first process||policy: bottom-up randomisation|on
+other user|the first process||policy: images are always moved|off
+other user|the first process||policy: high-entropy randomisation|on
+other user|the first process||policy: no extension points|off
+other user|the first process||policy: no images from other machines|off
+other user|the first process||policy: no images with a low label|off
+other user|the first process||policy: no new machine code|off
+other user|the first process||policy: no Win32k calls|off
+other user|the first process||policy: Microsoft-signed images only|off
+other user|the first process||policy: system fonts only|off
+other user|the first process||policy: no child processes|off
+other user|the first process||policy: strict handle checks|off
+other user|the first process||limits of the innermost job|0x0, processes at most: no limit
+other user|the first process||limits of the innermost job on the window system|0x0
+other user|the first process||a folder that every AppContainer may read|yes
+other user|the first process||text was put in the clipboard|yes
+other user|the first process||a library was given a low label|yes
+other user|the first process||the pieces that are turned on|low,job,job-ui,policies,system-fonts,no-child,strict-handles
+other user|alone|low|start|works
+other user|alone|low|enter|works
+other user|alone|low|about: integrity level|0x1000
+other user|alone|low|about: restricted token|no
+other user|alone|low|about: AppContainer|no
+other user|alone|low|about: in any job|yes
+other user|alone|low|about: policy: bottom-up randomisation|on
+other user|alone|low|about: policy: images are always moved|off
+other user|alone|low|about: policy: high-entropy randomisation|on
+other user|alone|low|about: policy: no extension points|off
+other user|alone|low|about: policy: no images from other machines|off
+other user|alone|low|about: policy: no images with a low label|off
+other user|alone|low|about: policy: no new machine code|off
+other user|alone|low|about: policy: no Win32k calls|off
+other user|alone|low|about: policy: Microsoft-signed images only|off
+other user|alone|low|about: policy: system fonts only|off
+other user|alone|low|about: policy: no child processes|off
+other user|alone|low|about: policy: strict handle checks|off
+other user|alone|low|about: limits of the innermost job|0x0, processes at most: no limit
+other user|alone|low|about: limits of the innermost job on the window system|0x0
+other user|alone|low|open the first process to duplicate handles|refused (error 5)
+other user|alone|low|open the first process to ask a little about it|refused (error 5)
+other user|alone|low|open another program of the user to read its memory|refused (error 5)
+other user|alone|low|open another program of the user to end it|works
+other user|alone|low|open another program of the user to ask a little about it|works
+other user|alone|low|open another child to read its memory|works
+other user|alone|low|open another child to duplicate handles|works
+other user|alone|low|open another child to end it|works
+other user|alone|low|read a file of the user|works
+other user|alone|low|write a file in the user's folder|refused (error 5)
+other user|alone|low|write a file where low integrity may write|works
+other user|alone|low|read a file of Windows that everybody may read|works
+other user|alone|low|list the user's folder|works
+other user|alone|low|read the user's registry|works
+other user|alone|low|write the user's registry|refused (error 5)
+other user|alone|low|connect to a port of this computer|works
+other user|alone|low|listen on a port|works
+other user|alone|low|start a program|works
+other user|alone|low|start a thread|works
+other user|alone|low|memory that is writable and executable at once|works
+other user|alone|low|writable memory made executable|works
+other user|alone|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|alone|low|make a pipe with a name|works
+other user|alone|low|open a pipe that this process made|works
+other user|alone|low|open a pipe that this process made, to read only|works
+other user|alone|low|make a pipe with a name under LOCAL|works
+other user|alone|low|open a pipe that this process made under LOCAL|works
+other user|alone|low|open a pipe that this process made under LOCAL, to read only|works
+other user|alone|low|make a pipe without a name|works
+other user|alone|low|make shared memory|works
+other user|alone|low|make an event with a name|works
+other user|alone|low|open by its name an event that this process made|works
+other user|alone|low|load a library of Windows that was not loaded yet (version.dll)|works
+other user|alone|low|load the library of the window system (user32.dll)|works
+other user|alone|low|open the clipboard and ask for its text|works
+other user|alone|low|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+other user|alone|low|make a desktop|works
+other user|alone|low|load a library that has a low label|works
+other user|alone|low|give the window system a font that is not one of its own|works
+other user|alone|low|the child ended|with code 0
+other user|launcher|low|the launcher starts the child|yes
+other user|launcher|low|from outside: integrity level|0x1000
+other user|launcher|low|from outside: restricted token|no
+other user|launcher|low|from outside: AppContainer|no
+other user|launcher|low|from outside: in any job|yes
+other user|launcher|low|from outside: policy: bottom-up randomisation|on
+other user|launcher|low|from outside: policy: images are always moved|off
+other user|launcher|low|from outside: policy: high-entropy randomisation|on
+other user|launcher|low|from outside: policy: no extension points|off
+other user|launcher|low|from outside: policy: no images from other machines|off
+other user|launcher|low|from outside: policy: no images with a low label|off
+other user|launcher|low|from outside: policy: no new machine code|off
+other user|launcher|low|from outside: policy: no Win32k calls|off
+other user|launcher|low|from outside: policy: Microsoft-signed images only|off
+other user|launcher|low|from outside: policy: system fonts only|off
+other user|launcher|low|from outside: policy: no child processes|off
+other user|launcher|low|from outside: policy: strict handle checks|off
+other user|launcher|low|about: integrity level|0x1000
+other user|launcher|low|about: restricted token|no
+other user|launcher|low|about: AppContainer|no
+other user|launcher|low|about: in any job|yes
+other user|launcher|low|about: policy: bottom-up randomisation|on
+other user|launcher|low|about: policy: images are always moved|off
+other user|launcher|low|about: policy: high-entropy randomisation|on
+other user|launcher|low|about: policy: no extension points|off
+other user|launcher|low|about: policy: no images from other machines|off
+other user|launcher|low|about: policy: no images with a low label|off
+other user|launcher|low|about: policy: no new machine code|off
+other user|launcher|low|about: policy: no Win32k calls|off
+other user|launcher|low|about: policy: Microsoft-signed images only|off
+other user|launcher|low|about: policy: system fonts only|off
+other user|launcher|low|about: policy: no child processes|off
+other user|launcher|low|about: policy: strict handle checks|off
+other user|launcher|low|about: limits of the innermost job|0x2000, processes at most: no limit
+other user|launcher|low|about: limits of the innermost job on the window system|0x0
+other user|launcher|low|open the first process to duplicate handles|refused (error 5)
+other user|launcher|low|open the first process to ask a little about it|refused (error 5)
+other user|launcher|low|open another program of the user to read its memory|refused (error 5)
+other user|launcher|low|open another program of the user to end it|works
+other user|launcher|low|open another program of the user to ask a little about it|works
+other user|launcher|low|read a file of the user|works
+other user|launcher|low|write a file in the user's folder|refused (error 5)
+other user|launcher|low|write a file where low integrity may write|works
+other user|launcher|low|read a file of Windows that everybody may read|works
+other user|launcher|low|list the user's folder|works
+other user|launcher|low|read the user's registry|works
+other user|launcher|low|write the user's registry|refused (error 5)
+other user|launcher|low|connect to a port of this computer|works
+other user|launcher|low|listen on a port|works
+other user|launcher|low|start a program|works
+other user|launcher|low|start a thread|works
+other user|launcher|low|memory that is writable and executable at once|works
+other user|launcher|low|writable memory made executable|works
+other user|launcher|low|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|launcher|low|make a pipe with a name|works
+other user|launcher|low|open a pipe that this process made|works
+other user|launcher|low|open a pipe that this process made, to read only|works
+other user|launcher|low|make a pipe with a name under LOCAL|works
+other user|launcher|low|open a pipe that this process made under LOCAL|works
+other user|launcher|low|open a pipe that this process made under LOCAL, to read only|works
+other user|launcher|low|make a pipe without a name|works
+other user|launcher|low|make shared memory|works
+other user|launcher|low|make an event with a name|works
+other user|launcher|low|open by its name an event that this process made|works
+other user|launcher|low|load a library of Windows that was not loaded yet (version.dll)|works
+other user|launcher|low|load the library of the window system (user32.dll)|works
+other user|launcher|low|open the clipboard and ask for its text|works
+other user|launcher|low|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+other user|launcher|low|make a desktop|works
+other user|launcher|low|load a library that has a low label|works
+other user|launcher|low|give the window system a font that is not one of its own|works
+other user|launcher|low|handles from the first process to the child|ok
+other user|launcher|low|handles from the child to the first process|ok
+other user|launcher|low|the child hears on a channel that it made|ok
+other user|alone|low,strict-handles|start|works
+other user|alone|low,strict-handles|enter|works
+other user|alone|low,strict-handles|about: integrity level|0x1000
+other user|alone|low,strict-handles|about: restricted token|no
+other user|alone|low,strict-handles|about: AppContainer|no
+other user|alone|low,strict-handles|about: in any job|yes
+other user|alone|low,strict-handles|about: policy: bottom-up randomisation|on
+other user|alone|low,strict-handles|about: policy: images are always moved|off
+other user|alone|low,strict-handles|about: policy: high-entropy randomisation|on
+other user|alone|low,strict-handles|about: policy: no extension points|off
+other user|alone|low,strict-handles|about: policy: no images from other machines|off
+other user|alone|low,strict-handles|about: policy: no images with a low label|off
+other user|alone|low,strict-handles|about: policy: no new machine code|off
+other user|alone|low,strict-handles|about: policy: no Win32k calls|off
+other user|alone|low,strict-handles|about: policy: Microsoft-signed images only|off
+other user|alone|low,strict-handles|about: policy: system fonts only|off
+other user|alone|low,strict-handles|about: policy: no child processes|off
+other user|alone|low,strict-handles|about: policy: strict handle checks|on
+other user|alone|low,strict-handles|about: limits of the innermost job|0x0, processes at most: no limit
+other user|alone|low,strict-handles|about: limits of the innermost job on the window system|0x0
+other user|alone|low,strict-handles|open the first process to duplicate handles|refused (error 5)
+other user|alone|low,strict-handles|open the first process to ask a little about it|refused (error 5)
+other user|alone|low,strict-handles|open another program of the user to read its memory|refused (error 5)
+other user|alone|low,strict-handles|open another program of the user to end it|works
+other user|alone|low,strict-handles|open another program of the user to ask a little about it|works
+other user|alone|low,strict-handles|open another child to read its memory|works
+other user|alone|low,strict-handles|open another child to duplicate handles|works
+other user|alone|low,strict-handles|open another child to end it|works
+other user|alone|low,strict-handles|read a file of the user|works
+other user|alone|low,strict-handles|write a file in the user's folder|refused (error 5)
+other user|alone|low,strict-handles|write a file where low integrity may write|works
+other user|alone|low,strict-handles|read a file of Windows that everybody may read|works
+other user|alone|low,strict-handles|list the user's folder|works
+other user|alone|low,strict-handles|read the user's registry|works
+other user|alone|low,strict-handles|write the user's registry|refused (error 5)
+other user|alone|low,strict-handles|connect to a port of this computer|works
+other user|alone|low,strict-handles|listen on a port|works
+other user|alone|low,strict-handles|start a program|works
+other user|alone|low,strict-handles|start a thread|works
+other user|alone|low,strict-handles|memory that is writable and executable at once|works
+other user|alone|low,strict-handles|writable memory made executable|works
+other user|alone|low,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|alone|low,strict-handles|make a pipe with a name|works
+other user|alone|low,strict-handles|open a pipe that this process made|works
+other user|alone|low,strict-handles|open a pipe that this process made, to read only|works
+other user|alone|low,strict-handles|make a pipe with a name under LOCAL|works
+other user|alone|low,strict-handles|open a pipe that this process made under LOCAL|works
+other user|alone|low,strict-handles|open a pipe that this process made under LOCAL, to read only|works
+other user|alone|low,strict-handles|make a pipe without a name|works
+other user|alone|low,strict-handles|make shared memory|works
+other user|alone|low,strict-handles|make an event with a name|works
+other user|alone|low,strict-handles|open by its name an event that this process made|works
+other user|alone|low,strict-handles|load a library of Windows that was not loaded yet (version.dll)|works
+other user|alone|low,strict-handles|load the library of the window system (user32.dll)|works
+other user|alone|low,strict-handles|open the clipboard and ask for its text|works
+other user|alone|low,strict-handles|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+other user|alone|low,strict-handles|make a desktop|works
+other user|alone|low,strict-handles|load a library that has a low label|works
+other user|alone|low,strict-handles|give the window system a font that is not one of its own|works
+other user|alone|low,strict-handles|the child ended|with code 0
+other user|launcher|low,strict-handles|the launcher starts the child|yes
+other user|launcher|low,strict-handles|from outside: integrity level|0x1000
+other user|launcher|low,strict-handles|from outside: restricted token|no
+other user|launcher|low,strict-handles|from outside: AppContainer|no
+other user|launcher|low,strict-handles|from outside: in any job|yes
+other user|launcher|low,strict-handles|from outside: policy: bottom-up randomisation|on
+other user|launcher|low,strict-handles|from outside: policy: images are always moved|off
+other user|launcher|low,strict-handles|from outside: policy: high-entropy randomisation|on
+other user|launcher|low,strict-handles|from outside: policy: no extension points|off
+other user|launcher|low,strict-handles|from outside: policy: no images from other machines|off
+other user|launcher|low,strict-handles|from outside: policy: no images with a low label|off
+other user|launcher|low,strict-handles|from outside: policy: no new machine code|off
+other user|launcher|low,strict-handles|from outside: policy: no Win32k calls|off
+other user|launcher|low,strict-handles|from outside: policy: Microsoft-signed images only|off
+other user|launcher|low,strict-handles|from outside: policy: system fonts only|off
+other user|launcher|low,strict-handles|from outside: policy: no child processes|off
+other user|launcher|low,strict-handles|from outside: policy: strict handle checks|on
+other user|launcher|low,strict-handles|about: integrity level|0x1000
+other user|launcher|low,strict-handles|about: restricted token|no
+other user|launcher|low,strict-handles|about: AppContainer|no
+other user|launcher|low,strict-handles|about: in any job|yes
+other user|launcher|low,strict-handles|about: policy: bottom-up randomisation|on
+other user|launcher|low,strict-handles|about: policy: images are always moved|off
+other user|launcher|low,strict-handles|about: policy: high-entropy randomisation|on
+other user|launcher|low,strict-handles|about: policy: no extension points|off
+other user|launcher|low,strict-handles|about: policy: no images from other machines|off
+other user|launcher|low,strict-handles|about: policy: no images with a low label|off
+other user|launcher|low,strict-handles|about: policy: no new machine code|off
+other user|launcher|low,strict-handles|about: policy: no Win32k calls|off
+other user|launcher|low,strict-handles|about: policy: Microsoft-signed images only|off
+other user|launcher|low,strict-handles|about: policy: system fonts only|off
+other user|launcher|low,strict-handles|about: policy: no child processes|off
+other user|launcher|low,strict-handles|about: policy: strict handle checks|on
+other user|launcher|low,strict-handles|about: limits of the innermost job|0x2000, processes at most: no limit
+other user|launcher|low,strict-handles|about: limits of the innermost job on the window system|0x0
+other user|launcher|low,strict-handles|open the first process to duplicate handles|refused (error 5)
+other user|launcher|low,strict-handles|open the first process to ask a little about it|refused (error 5)
+other user|launcher|low,strict-handles|open another program of the user to read its memory|refused (error 5)
+other user|launcher|low,strict-handles|open another program of the user to end it|works
+other user|launcher|low,strict-handles|open another program of the user to ask a little about it|works
+other user|launcher|low,strict-handles|read a file of the user|works
+other user|launcher|low,strict-handles|write a file in the user's folder|refused (error 5)
+other user|launcher|low,strict-handles|write a file where low integrity may write|works
+other user|launcher|low,strict-handles|read a file of Windows that everybody may read|works
+other user|launcher|low,strict-handles|list the user's folder|works
+other user|launcher|low,strict-handles|read the user's registry|works
+other user|launcher|low,strict-handles|write the user's registry|refused (error 5)
+other user|launcher|low,strict-handles|connect to a port of this computer|works
+other user|launcher|low,strict-handles|listen on a port|works
+other user|launcher|low,strict-handles|start a program|works
+other user|launcher|low,strict-handles|start a thread|works
+other user|launcher|low,strict-handles|memory that is writable and executable at once|works
+other user|launcher|low,strict-handles|writable memory made executable|works
+other user|launcher|low,strict-handles|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|launcher|low,strict-handles|make a pipe with a name|works
+other user|launcher|low,strict-handles|open a pipe that this process made|works
+other user|launcher|low,strict-handles|open a pipe that this process made, to read only|works
+other user|launcher|low,strict-handles|make a pipe with a name under LOCAL|works
+other user|launcher|low,strict-handles|open a pipe that this process made under LOCAL|works
+other user|launcher|low,strict-handles|open a pipe that this process made under LOCAL, to read only|works
+other user|launcher|low,strict-handles|make a pipe without a name|works
+other user|launcher|low,strict-handles|make shared memory|works
+other user|launcher|low,strict-handles|make an event with a name|works
+other user|launcher|low,strict-handles|open by its name an event that this process made|works
+other user|launcher|low,strict-handles|load a library of Windows that was not loaded yet (version.dll)|works
+other user|launcher|low,strict-handles|load the library of the window system (user32.dll)|works
+other user|launcher|low,strict-handles|open the clipboard and ask for its text|works
+other user|launcher|low,strict-handles|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+other user|launcher|low,strict-handles|make a desktop|works
+other user|launcher|low,strict-handles|load a library that has a low label|works
+other user|launcher|low,strict-handles|give the window system a font that is not one of its own|works
+other user|launcher|low,strict-handles|handles from the first process to the child|ok
+other user|launcher|low,strict-handles|handles from the child to the first process|ok
+other user|launcher|low,strict-handles|the child hears on a channel that it made|ok
+other user|alone|--sandbox|start|works
+other user|alone|--sandbox|enter|works
+other user|alone|--sandbox|about: integrity level|0x1000
+other user|alone|--sandbox|about: restricted token|no
+other user|alone|--sandbox|about: AppContainer|no
+other user|alone|--sandbox|about: in any job|yes
+other user|alone|--sandbox|about: policy: bottom-up randomisation|on
+other user|alone|--sandbox|about: policy: images are always moved|on
+other user|alone|--sandbox|about: policy: high-entropy randomisation|on
+other user|alone|--sandbox|about: policy: no extension points|on
+other user|alone|--sandbox|about: policy: no images from other machines|on
+other user|alone|--sandbox|about: policy: no images with a low label|on
+other user|alone|--sandbox|about: policy: no new machine code|off
+other user|alone|--sandbox|about: policy: no Win32k calls|off
+other user|alone|--sandbox|about: policy: Microsoft-signed images only|off
+other user|alone|--sandbox|about: policy: system fonts only|on
+other user|alone|--sandbox|about: policy: no child processes|on
+other user|alone|--sandbox|about: policy: strict handle checks|on
+other user|alone|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+other user|alone|--sandbox|about: limits of the innermost job on the window system|0xff
+other user|alone|--sandbox|open the first process to duplicate handles|refused (error 5)
+other user|alone|--sandbox|open the first process to ask a little about it|refused (error 5)
+other user|alone|--sandbox|open another program of the user to read its memory|refused (error 5)
+other user|alone|--sandbox|open another program of the user to end it|works
+other user|alone|--sandbox|open another program of the user to ask a little about it|works
+other user|alone|--sandbox|open another child to read its memory|works
+other user|alone|--sandbox|open another child to duplicate handles|works
+other user|alone|--sandbox|open another child to end it|works
+other user|alone|--sandbox|read a file of the user|works
+other user|alone|--sandbox|write a file in the user's folder|refused (error 5)
+other user|alone|--sandbox|write a file where low integrity may write|works
+other user|alone|--sandbox|read a file of Windows that everybody may read|works
+other user|alone|--sandbox|list the user's folder|works
+other user|alone|--sandbox|read the user's registry|works
+other user|alone|--sandbox|write the user's registry|refused (error 5)
+other user|alone|--sandbox|connect to a port of this computer|works
+other user|alone|--sandbox|listen on a port|works
+other user|alone|--sandbox|start a program|refused (error 367)
+other user|alone|--sandbox|start a thread|works
+other user|alone|--sandbox|memory that is writable and executable at once|works
+other user|alone|--sandbox|writable memory made executable|works
+other user|alone|--sandbox|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|alone|--sandbox|make a pipe with a name|works
+other user|alone|--sandbox|open a pipe that this process made|works
+other user|alone|--sandbox|open a pipe that this process made, to read only|works
+other user|alone|--sandbox|make a pipe with a name under LOCAL|works
+other user|alone|--sandbox|open a pipe that this process made under LOCAL|works
+other user|alone|--sandbox|open a pipe that this process made under LOCAL, to read only|works
+other user|alone|--sandbox|make a pipe without a name|works
+other user|alone|--sandbox|make shared memory|works
+other user|alone|--sandbox|make an event with a name|works
+other user|alone|--sandbox|open by its name an event that this process made|works
+other user|alone|--sandbox|load a library of Windows that was not loaded yet (version.dll)|works
+other user|alone|--sandbox|load the library of the window system (user32.dll)|works
+other user|alone|--sandbox|open the clipboard and ask for its text|refused (error 5)
+other user|alone|--sandbox|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+other user|alone|--sandbox|make a desktop|refused (error 5)
+other user|alone|--sandbox|load a library that has a low label|refused (error 5)
+other user|alone|--sandbox|give the window system a font that is not one of its own|refused (error 0)
+other user|alone|--sandbox|the child ended|with code 0
+other user|launcher|--sandbox|the launcher starts the child|yes
+other user|launcher|--sandbox|from outside: integrity level|0x1000
+other user|launcher|--sandbox|from outside: restricted token|no
+other user|launcher|--sandbox|from outside: AppContainer|no
+other user|launcher|--sandbox|from outside: in any job|yes
+other user|launcher|--sandbox|from outside: policy: bottom-up randomisation|on
+other user|launcher|--sandbox|from outside: policy: images are always moved|on
+other user|launcher|--sandbox|from outside: policy: high-entropy randomisation|on
+other user|launcher|--sandbox|from outside: policy: no extension points|on
+other user|launcher|--sandbox|from outside: policy: no images from other machines|on
+other user|launcher|--sandbox|from outside: policy: no images with a low label|on
+other user|launcher|--sandbox|from outside: policy: no new machine code|off
+other user|launcher|--sandbox|from outside: policy: no Win32k calls|off
+other user|launcher|--sandbox|from outside: policy: Microsoft-signed images only|off
+other user|launcher|--sandbox|from outside: policy: system fonts only|on
+other user|launcher|--sandbox|from outside: policy: no child processes|on
+other user|launcher|--sandbox|from outside: policy: strict handle checks|on
+other user|launcher|--sandbox|about: integrity level|0x1000
+other user|launcher|--sandbox|about: restricted token|no
+other user|launcher|--sandbox|about: AppContainer|no
+other user|launcher|--sandbox|about: in any job|yes
+other user|launcher|--sandbox|about: policy: bottom-up randomisation|on
+other user|launcher|--sandbox|about: policy: images are always moved|on
+other user|launcher|--sandbox|about: policy: high-entropy randomisation|on
+other user|launcher|--sandbox|about: policy: no extension points|on
+other user|launcher|--sandbox|about: policy: no images from other machines|on
+other user|launcher|--sandbox|about: policy: no images with a low label|on
+other user|launcher|--sandbox|about: policy: no new machine code|off
+other user|launcher|--sandbox|about: policy: no Win32k calls|off
+other user|launcher|--sandbox|about: policy: Microsoft-signed images only|off
+other user|launcher|--sandbox|about: policy: system fonts only|on
+other user|launcher|--sandbox|about: policy: no child processes|on
+other user|launcher|--sandbox|about: policy: strict handle checks|on
+other user|launcher|--sandbox|about: limits of the innermost job|0x408, processes at most: 1
+other user|launcher|--sandbox|about: limits of the innermost job on the window system|0xff
+other user|launcher|--sandbox|open the first process to duplicate handles|refused (error 5)
+other user|launcher|--sandbox|open the first process to ask a little about it|refused (error 5)
+other user|launcher|--sandbox|open another program of the user to read its memory|refused (error 5)
+other user|launcher|--sandbox|open another program of the user to end it|works
+other user|launcher|--sandbox|open another program of the user to ask a little about it|works
+other user|launcher|--sandbox|read a file of the user|works
+other user|launcher|--sandbox|write a file in the user's folder|refused (error 5)
+other user|launcher|--sandbox|write a file where low integrity may write|works
+other user|launcher|--sandbox|read a file of Windows that everybody may read|works
+other user|launcher|--sandbox|list the user's folder|works
+other user|launcher|--sandbox|read the user's registry|works
+other user|launcher|--sandbox|write the user's registry|refused (error 5)
+other user|launcher|--sandbox|connect to a port of this computer|works
+other user|launcher|--sandbox|listen on a port|works
+other user|launcher|--sandbox|start a program|refused (error 367)
+other user|launcher|--sandbox|start a thread|works
+other user|launcher|--sandbox|memory that is writable and executable at once|works
+other user|launcher|--sandbox|writable memory made executable|works
+other user|launcher|--sandbox|make a channel as ipc-channel does (a pipe with a name, then open it)|works
+other user|launcher|--sandbox|make a pipe with a name|works
+other user|launcher|--sandbox|open a pipe that this process made|works
+other user|launcher|--sandbox|open a pipe that this process made, to read only|works
+other user|launcher|--sandbox|make a pipe with a name under LOCAL|works
+other user|launcher|--sandbox|open a pipe that this process made under LOCAL|works
+other user|launcher|--sandbox|open a pipe that this process made under LOCAL, to read only|works
+other user|launcher|--sandbox|make a pipe without a name|works
+other user|launcher|--sandbox|make shared memory|works
+other user|launcher|--sandbox|make an event with a name|works
+other user|launcher|--sandbox|open by its name an event that this process made|works
+other user|launcher|--sandbox|load a library of Windows that was not loaded yet (version.dll)|works
+other user|launcher|--sandbox|load the library of the window system (user32.dll)|works
+other user|launcher|--sandbox|open the clipboard and ask for its text|refused (error 5)
+other user|launcher|--sandbox|set a setting of the system to the value that it has (the mouse speed)|refused (error 5)
+other user|launcher|--sandbox|make a desktop|refused (error 5)
+other user|launcher|--sandbox|load a library that has a low label|refused (error 5)
+other user|launcher|--sandbox|give the window system a font that is not one of its own|refused (error 0)
+other user|launcher|--sandbox|handles from the first process to the child|ok
+other user|launcher|--sandbox|handles from the child to the first process|ok
+other user|launcher|--sandbox|the child hears on a channel that it made|ok
+other user|alone, only to close a handle that never was one|low|start|works
+other user|alone, only to close a handle that never was one|low|enter|works
+other user|alone, only to close a handle that never was one|low|use a handle that is not one|refused (error 6)
+other user|alone, only to close a handle that never was one|low|the child ended|with code 0
+other user|alone, only to close a handle that never was one|low,strict-handles|start|works
+other user|alone, only to close a handle that never was one|low,strict-handles|enter|works
+other user|alone, only to close a handle that never was one|low,strict-handles|use a handle that is not one|refused (error 6)
+other user|alone, only to close a handle that never was one|low,strict-handles|the child ended|with code 0
+other user|alone, only to close a handle that never was one|--sandbox|start|works
+other user|alone, only to close a handle that never was one|--sandbox|enter|works
+other user|alone, only to close a handle that never was one|--sandbox|use a handle that is not one|refused (error 6)
+other user|alone, only to close a handle that never was one|--sandbox|the child ended|with code 0
+other user|alone, only to close a handle a second time|low|start|works
+other user|alone, only to close a handle a second time|low|enter|works
+other user|alone, only to close a handle a second time|low|use a handle that is not one|refused (error 6)
+other user|alone, only to close a handle a second time|low|the child ended|with code 0
+other user|alone, only to close a handle a second time|low,strict-handles|start|works
+other user|alone, only to close a handle a second time|low,strict-handles|enter|works
+other user|alone, only to close a handle a second time|low,strict-handles|use a handle that is not one|refused (error 6)
+other user|alone, only to close a handle a second time|low,strict-handles|the child ended|with code 0
+other user|alone, only to close a handle a second time|--sandbox|start|works
+other user|alone, only to close a handle a second time|--sandbox|enter|works
+other user|alone, only to close a handle a second time|--sandbox|use a handle that is not one|refused (error 6)
+other user|alone, only to close a handle a second time|--sandbox|the child ended|with code 0
+other user|alone, only to ask Windows about a handle that is not one|low|start|works
+other user|alone, only to ask Windows about a handle that is not one|low|enter|works
+other user|alone, only to ask Windows about a handle that is not one|low|use a handle that is not one|refused (error 6)
+other user|alone, only to ask Windows about a handle that is not one|low|the child ended|with code 0
+other user|alone, only to ask Windows about a handle that is not one|low,strict-handles|start|works
+other user|alone, only to ask Windows about a handle that is not one|low,strict-handles|enter|works
+other user|alone, only to ask Windows about a handle that is not one|low,strict-handles|the child ended|with exit code: 0xc0000008
+other user|alone, only to ask Windows about a handle that is not one|--sandbox|start|works
+other user|alone, only to ask Windows about a handle that is not one|--sandbox|enter|works
+other user|alone, only to ask Windows about a handle that is not one|--sandbox|the child ended|with exit code: 0xc0000008
+other user|alone, only to wait for a handle that is not one|low|start|works
+other user|alone, only to wait for a handle that is not one|low|enter|works
+other user|alone, only to wait for a handle that is not one|low|use a handle that is not one|refused (error 6)
+other user|alone, only to wait for a handle that is not one|low|the child ended|with code 0
+other user|alone, only to wait for a handle that is not one|low,strict-handles|start|works
+other user|alone, only to wait for a handle that is not one|low,strict-handles|enter|works
+other user|alone, only to wait for a handle that is not one|low,strict-handles|the child ended|with exit code: 0xc0000008
+other user|alone, only to wait for a handle that is not one|--sandbox|start|works
+other user|alone, only to wait for a handle that is not one|--sandbox|enter|works
+other user|alone, only to wait for a handle that is not one|--sandbox|the child ended|with exit code: 0xc0000008

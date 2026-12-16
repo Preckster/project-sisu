@@ -1,0 +1,50 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use serde::{Deserialize, Serialize};
+
+/// What a child process is for. The lockdown of each kind can differ (a worker needs no window
+/// system, a media process will need a decoder), so the child is told its kind before it receives
+/// anything.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum ChildKind {
+    /// A script event loop: the page's DOM, its layout and its JavaScript engine.
+    Content,
+    /// A service worker manager or a shared worker manager, in a process of its own.
+    Worker,
+}
+
+impl ChildKind {
+    /// How error messages and logs name a child of this kind.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChildKind::Content => "content process",
+            ChildKind::Worker => "worker process",
+        }
+    }
+}
+
+/// Whether a child is to be locked down before it receives anything.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Confinement {
+    /// The child is started as it is. The lockdown's hooks do not run.
+    Open,
+    /// The lockdown's hooks run, and the child receives nothing until the last of them has
+    /// returned. If the build has no lockdown for this system, the child is not started.
+    LockedDown,
+}
+
+impl From<bool> for Confinement {
+    /// `true`, as Servo's `--sandbox` option, asks for a lockdown.
+    fn from(lock_down: bool) -> Self {
+        if lock_down {
+            Confinement::LockedDown
+        } else {
+            Confinement::Open
+        }
+    }
+}

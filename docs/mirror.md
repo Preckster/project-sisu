@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The Gitea mirror
 
 This repository is copied to Preck.Dev's own Gitea server as a backup. GitHub stays the place where work happens. Nobody pushes to the copy on Gitea.

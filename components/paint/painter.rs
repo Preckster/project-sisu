@@ -1022,6 +1022,15 @@ impl Painter {
         webview_renderer
             .ensure_pipeline_details(pipeline_id)
             .display_list_epoch = Some(Epoch(epoch.0));
+
+        // A screenshot request may already have the epoch that script reported as ready. Script
+        // tells the Constellation it is ready and the renderer about the new epoch over two
+        // different paths (in a content process: the Constellation's channel and the renderer's
+        // own), so the readiness reply can arrive first. Then the request waits for display lists
+        // that are already here, and nothing looks at it again until the next frame, which an idle
+        // page never has. Look at it now.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
     }
 
     #[servo_tracing::instrument(skip_all)]

@@ -1,0 +1,1352 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The engine, as the window uses it.
+//!
+//! This is the one place that talks to Servo's embedding API (`servo::Servo`, `WebView`). The
+//! rest of the program asks it to load, go back, go forward, reload, resize and pass on input, and
+//! asks it for the page's address, title and the next picture of the page.
+//!
+//! Servo draws with OpenGL, through its own rendering context. This program gives it a software
+//! rendering context that has no window of its own (`SoftwareRenderingContext`), and reads the
+//! finished picture back as RGBA pixels. Why that way, and what it costs, is in `docs/shell.md`.
+//!
+//! Everything here runs on the thread that made the [`Engine`]. The only thing that may be called
+//! from another thread is the wake-up function that is given to [`Engine::new`].
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use accesskit::{ActionRequest, TreeId, TreeUpdate};
+use dpi::PhysicalSize;
+use euclid::Scale;
+use preck_blocker::hook::Hook;
+use servo::{
+    ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
+    DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
+    EventLoopWaker, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus,
+    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
+    Notification, PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
+    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+};
+use url::Url;
+
+use crate::download::Head;
+use crate::download_transfer::{Incoming as FileEvent, Poll};
+use crate::notification::Incoming;
+use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::permission::world::named_host;
+use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::site_state::Seen;
+use crate::stats::FrameTiming;
+
+/// A mouse button on the page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageButton {
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+impl From<PageButton> for MouseButton {
+    fn from(button: PageButton) -> Self {
+        match button {
+            PageButton::Left => MouseButton::Primary,
+            PageButton::Middle => MouseButton::Auxiliary,
+            PageButton::Right => MouseButton::Secondary,
+            PageButton::Back => MouseButton::Back,
+            PageButton::Forward => MouseButton::Forward,
+        }
+    }
+}
+
+/// How far the wheel turned, and in what unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageWheel {
+    /// Whole lines, as a mouse wheel reports.
+    Lines { x: f32, y: f32 },
+    /// Pixels, as a touchpad reports.
+    Pixels { x: f32, y: f32 },
+}
+
+/// One picture of the page, ready to be shown.
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes, RGBA, top row first.
+    pub rgba: Vec<u8>,
+    pub timing: FrameTiming,
+}
+
+/// What the engine's delegate learns, shared with the [`Engine`].
+#[derive(Default)]
+struct Shared {
+    url: RefCell<Option<Url>>,
+    title: RefCell<Option<String>>,
+    status: Cell<Option<LoadStatus>>,
+    changes: Cell<u64>,
+    loads: Cell<u64>,
+    frame_ready: Cell<bool>,
+    crashed: RefCell<Option<String>>,
+    /// What the engine's own page for a load that failed says, while that page is on screen
+    /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
+    failure: RefCell<Option<LoadFailure>>,
+    /// The count of finished loads (`loads`) at the time the page was last read for a failure, so
+    /// that one page is read once.
+    failure_read_at: Cell<Option<u64>>,
+    /// Counts the documents that have started to load. A reading of the page that was asked for
+    /// in an earlier document is thrown away when it comes back.
+    document: Cell<u64>,
+    /// The addresses that a page sent the tab to and that the browser cannot open (NM8), which
+    /// the delegate refused, in order, until the window takes them.
+    refused: RefCell<Vec<String>>,
+    /// Every address the window asked the engine to load, the first one included.
+    requested: RefCell<Vec<String>>,
+    /// The trees of the page that the engine has sent and the window has not taken yet. The
+    /// engine sends none until [`Engine::start_page_tree`] has been called.
+    tree_updates: RefCell<Vec<TreeUpdate>>,
+    /// How many tree updates the engine has sent in all, taken or not.
+    tree_updates_sent: Cell<u64>,
+    /// What the window has to know for the site button, in the order it happened: a new document
+    /// starts, and the blocker answers a request (`site_state.rs`).
+    seen: RefCell<Vec<Seen>>,
+    /// The requests of the page for a permission that the window has not taken yet, in order
+    /// (`PermissionAsk`).
+    permissions: RefCell<Vec<PermissionAsk>>,
+    /// Where the person is typing in the page, if a field of the page has the keyboard (the
+    /// engine's request for an input method), so that the system's input method can be put
+    /// beside it.
+    input_method: RefCell<Option<(EmbedderControlId, InputArea)>>,
+    /// The notifications that pages were allowed to show and that the window has not taken yet,
+    /// in order (`Engine::take_notifications`).
+    notifications: RefCell<Vec<Incoming>>,
+    /// The files that the page's navigations led to and that the window has not taken yet, in
+    /// order (`Engine::take_downloads`).
+    downloads: RefCell<Vec<Download>>,
+}
+
+/// The field of the page that has the keyboard, as the engine says where it is, in physical
+/// pixels from the page's top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputArea {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// A field that takes a password: the input method must not remember what is typed in it.
+    pub secret: bool,
+}
+
+/// A page's request for something that needs the person's leave (issue #322). The page is not
+/// stopped while the window decides: the engine goes on with the page and hears the answer when
+/// it comes. It says which kind (`feature`), and which document asks: the origin that the
+/// document runs in, and whether it is a frame of the page or the page itself (rule PQ7 of
+/// `docs/design/ux/permission-prompts.md`). A request that is dropped without an answer is
+/// refused, and the page's document remembers that.
+pub struct PermissionAsk {
+    /// What the page asked for, or none for a read of the clipboard, which is not on the engine's
+    /// list.
+    feature: Option<Feature>,
+    origin: String,
+    is_frame: bool,
+    reply: Reply,
+}
+
+/// How a request is answered: a permission of the engine's list, or a page's read of the
+/// clipboard (issue #334), which the engine hands over with the document that reads.
+enum Reply {
+    Permission(PermissionRequest),
+    Clipboard(WebView, StringRequest),
+}
+
+impl PermissionAsk {
+    /// What the page asked for, as the component names it: none for the clipboard.
+    pub fn feature(&self) -> Option<Feature> {
+        self.feature
+    }
+
+    /// What the component does with it: a question for a kind, or an answer without one.
+    pub fn route(&self) -> Route {
+        self.feature
+            .map_or(Route::Ask(Kind::Clipboard), Feature::route)
+    }
+
+    /// The origin of the document that asks, as the web writes it (scheme, host and port, or
+    /// `null` for a document that has no origin of its own).
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// Whether a frame of the page asks, and not the page itself.
+    pub fn is_frame(&self) -> bool {
+        self.is_frame
+    }
+
+    /// The page is given what it asked for: for the clipboard, its text.
+    pub fn allow(self) {
+        match self.reply {
+            Reply::Permission(request) => request.allow(),
+            Reply::Clipboard(webview, request) => {
+                DefaultClipboardDelegate.get_text(webview, request);
+            },
+        }
+    }
+
+    /// The page is told that it was refused, and its document remembers it: a later request for
+    /// the kind is refused by the engine, without the window being asked, until the window
+    /// takes the answer back ([`Engine::reset_permission`]). A read of the clipboard is
+    /// refused each time, and the page's document remembers nothing.
+    pub fn deny(self) {
+        match self.reply {
+            Reply::Permission(request) => request.deny(),
+            Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+        }
+    }
+
+    /// The page is told that this request was refused, and nothing is remembered: the page may
+    /// ask again (rules PG3 and PA7).
+    pub fn not_now(self) {
+        match self.reply {
+            Reply::Permission(request) => request.not_now(),
+            Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+        }
+    }
+}
+
+/// What a page's read of the clipboard is told when it is refused: the page's promise is
+/// rejected with `NotAllowedError`, and is given no text.
+const CLIPBOARD_REFUSED: &str = "The window did not allow the page to read the clipboard.";
+
+/// The clipboard, for a window that decides for pages (issue #334). The person's own paste is
+/// answered at once, from the system's clipboard; a page's read is put in the queue that the
+/// window takes (`Engine::take_permission_asks`) with the document that reads, and is answered
+/// when the window has decided. Writing and clearing are the system's.
+struct ClipboardGate(Rc<Shared>);
+
+impl ClipboardDelegate for ClipboardGate {
+    fn clear(&self, webview: WebView) {
+        DefaultClipboardDelegate.clear(webview);
+    }
+
+    fn get_text(&self, webview: WebView, request: StringRequest) {
+        match request.reader().clone() {
+            ClipboardReader::Person => DefaultClipboardDelegate.get_text(webview, request),
+            ClipboardReader::Page(source) => {
+                self.0.permissions.borrow_mut().push(PermissionAsk {
+                    feature: None,
+                    origin: source.origin,
+                    is_frame: source.is_frame,
+                    reply: Reply::Clipboard(webview, request),
+                });
+                self.0.changed();
+            },
+        }
+    }
+
+    fn set_text(&self, webview: WebView, new_contents: String) {
+        DefaultClipboardDelegate.set_text(webview, new_contents);
+    }
+}
+
+/// The engine's name of a kind, as the component names it.
+fn feature_of(feature: PermissionFeature) -> Feature {
+    match feature {
+        PermissionFeature::Geolocation => Feature::Geolocation,
+        PermissionFeature::Notifications => Feature::Notifications,
+        PermissionFeature::Push => Feature::Push,
+        PermissionFeature::Midi => Feature::Midi,
+        PermissionFeature::Camera => Feature::Camera,
+        PermissionFeature::Microphone => Feature::Microphone,
+        PermissionFeature::Speaker => Feature::Speaker,
+        PermissionFeature::DeviceInfo => Feature::DeviceInfo,
+        PermissionFeature::BackgroundSync => Feature::BackgroundSync,
+        PermissionFeature::Bluetooth => Feature::Bluetooth,
+        PermissionFeature::PersistentStorage => Feature::PersistentStorage,
+        PermissionFeature::ScreenWakeLock(_) => Feature::ScreenWakeLock,
+        PermissionFeature::Gamepad => Feature::Gamepad,
+    }
+}
+
+/// The engine's name of a kind that the window asks the person about, if the engine has one: the
+/// clipboard is not on its list.
+fn engine_feature(kind: Kind) -> Option<PermissionFeature> {
+    match kind {
+        Kind::Location => Some(PermissionFeature::Geolocation),
+        Kind::Camera => Some(PermissionFeature::Camera),
+        Kind::Microphone => Some(PermissionFeature::Microphone),
+        Kind::Notifications => Some(PermissionFeature::Notifications),
+        Kind::Clipboard => None,
+    }
+}
+
+impl Shared {
+    fn changed(&self) {
+        self.changes.set(self.changes.get() + 1);
+    }
+}
+
+/// The engine's delegate: what it learns goes to `Shared`, and every request that a page causes
+/// goes to the blocker, if there is one (issue #248, BQ1).
+struct Delegate(Rc<Shared>, Option<Hook>);
+
+impl WebViewDelegate for Delegate {
+    fn notify_accessibility_tree_update(&self, _webview: WebView, update: TreeUpdate) {
+        self.0.tree_updates.borrow_mut().push(update);
+        self.0
+            .tree_updates_sent
+            .set(self.0.tree_updates_sent.get() + 1);
+    }
+
+    fn notify_url_changed(&self, _webview: WebView, url: Url) {
+        *self.0.url.borrow_mut() = Some(url);
+        self.0.changed();
+    }
+
+    fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        *self.0.title.borrow_mut() = title;
+        self.0.changed();
+        read_failure(&self.0, &webview);
+    }
+
+    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Started {
+            // The engine's page for a failure belongs to the document that it replaced.
+            self.0.document.set(self.0.document.get() + 1);
+            *self.0.failure.borrow_mut() = None;
+            // The field of the old document has gone with it.
+            *self.0.input_method.borrow_mut() = None;
+            // A new document replaces the one on screen (the site button's rule SN3).
+            self.0.seen.borrow_mut().push(Seen::NewDocument);
+        }
+        if status == LoadStatus::Complete {
+            self.0.loads.set(self.0.loads.get() + 1);
+        }
+        self.0.status.set(Some(status));
+        self.0.changed();
+        read_failure(&self.0, &webview);
+    }
+
+    /// A page of the tab sends it to an address. One that the browser cannot open (NM8: `mailto:`,
+    /// `ftp:` and the like) is refused, so that the tab stays where it is; every other is let go.
+    /// The window is told (`Engine::take_refused`) only if it was the tab's own page that asked: a
+    /// part of a page, a frame, that asks for such an address is the page's matter and shows
+    /// nothing (NM8).
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        let address = request.url.as_str().to_owned();
+        let top_level = request.is_top_level;
+        if crate::broken::line::cannot_open(&address).is_some() {
+            request.deny();
+            if top_level {
+                self.0.refused.borrow_mut().push(address);
+                self.0.changed();
+            }
+        } else {
+            request.allow();
+        }
+    }
+
+    /// A page asks for something that needs the person's leave. It is put in the queue that the
+    /// window takes (`Engine::take_permission_asks`); the page goes on while it waits.
+    fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
+        let feature = feature_of(request.feature());
+        let source = request.source().clone();
+        self.0.permissions.borrow_mut().push(PermissionAsk {
+            feature: Some(feature),
+            origin: source.origin,
+            is_frame: source.is_frame,
+            reply: Reply::Permission(request),
+        });
+        self.0.changed();
+    }
+
+    /// A page that was allowed to show notifications shows one (the engine does not send one
+    /// for a page that was refused). It goes in the queue that the window takes
+    /// (`Engine::take_notifications`); nothing is fetched or sent to show it, and the pictures
+    /// that the page named are not used (`docs/design/ux/permission-prompts.md`, section 15.1).
+    fn show_notification(&self, _webview: WebView, notification: Notification) {
+        self.0.notifications.borrow_mut().push(Incoming {
+            origin: notification.origin,
+            title: notification.title,
+            body: notification.body,
+            tag: notification.tag,
+        });
+        self.0.changed();
+    }
+
+    fn notify_history_changed(&self, _webview: WebView, _entries: Vec<Url>, _current: usize) {
+        self.0.changed();
+    }
+
+    /// The answer to a navigation was a file, not a page (`docs/design/ux/downloads.md`, rule
+    /// DL1). The page stays; the file goes in the queue that the window takes
+    /// (`Engine::take_downloads`). Nothing is read until the window does.
+    fn request_download(&self, _webview: WebView, download: Download) {
+        self.0.downloads.borrow_mut().push(download);
+        self.0.changed();
+    }
+
+    /// A field of the page took the keyboard and wants the system's input method beside it. The
+    /// other kinds of control (a list to choose from, a colour, a file, a dialog of the page, a
+    /// menu) are not drawn by the window yet and are left unanswered, which the engine takes as
+    /// no answer (`docs/shell.md`).
+    fn show_embedder_control(&self, _webview: WebView, control: EmbedderControl) {
+        if let EmbedderControl::InputMethod(method) = control {
+            let area = method.position();
+            let area = InputArea {
+                x: area.min.x as f32,
+                y: area.min.y as f32,
+                width: area.width() as f32,
+                height: area.height() as f32,
+                secret: method.input_method_type() == InputMethodType::Password,
+            };
+            *self.0.input_method.borrow_mut() = Some((method.id(), area));
+            self.0.changed();
+        }
+    }
+
+    fn hide_embedder_control(&self, _webview: WebView, control: EmbedderControlId) {
+        let mut shown = self.0.input_method.borrow_mut();
+        if shown.is_some_and(|(id, _)| id == control) {
+            *shown = None;
+            self.0.changed();
+        }
+    }
+
+    fn notify_traversal_complete(&self, _webview: WebView, _traversal_id: TraversalId) {
+        self.0.changed();
+    }
+
+    fn notify_new_frame_ready(&self, _webview: WebView) {
+        self.0.frame_ready.set(true);
+    }
+
+    fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
+        *self.0.crashed.borrow_mut() = Some(reason);
+        self.0.changed();
+    }
+
+    /// Called for every request a page of this view causes, before anything is sent. The
+    /// blocker either lets the engine go on (the load is dropped untouched) or cancels the load.
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        if let Some(hook) = &self.1 {
+            // The tab's address is the page of a request whose referrer a referrer policy left
+            // empty.
+            let tab = webview.url().map(|url| url.to_string());
+            if let Some(asked) = hook.intercept_asked(load, tab.as_deref()) {
+                self.0.seen.borrow_mut().push(Seen::Answered {
+                    cause: asked.cause,
+                    answer: asked.answer,
+                    kind: asked.question.kind,
+                    address: asked.question.address,
+                });
+            }
+        }
+    }
+}
+
+/// The title of the engine's page for a load that failed (`neterror.html`).
+const ERROR_TITLE: &str = "Error loading page";
+/// The title of the engine's page for a certificate that was not accepted (`badcert.html`).
+const CERTIFICATE_TITLE: &str = "Certificate error";
+
+/// Reads the engine's own page for a load that failed, as `preck-headless` does
+/// (`LOAD_ERROR_SCRIPT`), because the engine does not say that a load failed: it shows a page and
+/// reports that the load completed. Nothing is run unless the load is complete and the title is
+/// one of the two titles, and the page must also have the shape of the engine's page, so that an
+/// ordinary page is not taken for one. A page that is made to look exactly like one cannot be
+/// told apart from the inside.
+///
+/// The answer comes back on a later turn of the event loop. It is thrown away if a new document
+/// has started by then.
+fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
+    if shared.status.get() != Some(LoadStatus::Complete) {
+        return;
+    }
+    let titled = shared
+        .title
+        .borrow()
+        .as_deref()
+        .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE);
+    // One reading for each finished load, however many times the title changed.
+    let loads = Some(shared.loads.get());
+    if !titled || shared.failure_read_at.replace(loads) == loads {
+        return;
+    }
+    let document = shared.document.get();
+    let shared: Weak<Shared> = Rc::downgrade(shared);
+    webview.evaluate_javascript(FAILURE_SCRIPT, move |result| {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if shared.document.get() != document {
+            return;
+        }
+        if let Ok(JSValue::String(text)) = result &&
+            let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
+        {
+            *shared.failure.borrow_mut() = Some(failure);
+            shared.changed();
+        }
+    });
+}
+
+/// Answers `error`, `certificate` or nothing, then a line break, then the reason. The shape of
+/// `neterror.html` is one paragraph that starts with "Could not load the requested page: "; that
+/// of `badcert.html` is a paragraph, the buttons "Go back (recommended)" (`leave`) and "Allow
+/// certificate temporarily" (`allow`), the bytes of the certificate and a script.
+const FAILURE_SCRIPT: &str = r#"(function () {
+    var body = document.body;
+    if (!body) { return ''; }
+    var first = body.children[0];
+    if (!first || first.tagName !== 'P') { return ''; }
+    var text = (first.textContent || '').trim();
+    if (document.title === 'Error loading page') {
+        var prefix = 'Could not load the requested page: ';
+        if (body.children.length !== 1 || text.indexOf(prefix) !== 0) { return ''; }
+        return 'error\n' + (text.slice(prefix.length).trim() || '(no reason given)');
+    }
+    if (document.title === 'Certificate error') {
+        var tags = Array.prototype.map.call(body.children, function (c) { return c.tagName; });
+        var leave = document.getElementById('leave');
+        var allow = document.getElementById('allow');
+        if (tags.join(' ') !== 'P BUTTON BUTTON DIV SCRIPT' || !leave || !allow) { return ''; }
+        if (leave.textContent.trim() !== 'Go back (recommended)') { return ''; }
+        if (allow.textContent.trim() !== 'Allow certificate temporarily') { return ''; }
+        return 'certificate\n' + (text || '(no reason given)');
+    }
+    return '';
+})()"#;
+
+/// What [`FAILURE_SCRIPT`] answered, with the address that the engine reports for the tab.
+fn interpret_failure(answer: &str, address: Option<&Url>) -> Option<LoadFailure> {
+    let (kind, reason) = answer.split_once('\n')?;
+    let kind = match kind {
+        "error" => LoadFailureKind::Error,
+        "certificate" => LoadFailureKind::Certificate,
+        _ => return None,
+    };
+    Some(LoadFailure {
+        kind,
+        reason: reason.to_owned(),
+        address: address.map(Url::to_string).unwrap_or_default(),
+    })
+}
+
+/// Servo calls this from any thread when it wants the embedder to call `spin_event_loop`.
+#[derive(Clone)]
+struct Waker(Arc<dyn Fn() + Send + Sync>);
+
+impl EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {
+        (self.0)();
+    }
+}
+
+/// Why the engine could not be started.
+#[derive(Debug)]
+pub struct EngineError(pub String);
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the engine could not be started: {}", self.0)
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+/// Where the bytes of a file are read from, a little at a time (`download_transfer.rs`).
+pub type Source = Box<dyn FnMut(Duration) -> Poll + Send>;
+
+/// What the engine says of a file, as the engine's `Download` carries it, turned into the
+/// window's own words for it.
+fn head_of(head: &servo::DownloadHead) -> Head {
+    Head {
+        url: head.url.clone(),
+        requested_url: head.requested_url.clone(),
+        disposition: head.content_disposition.clone(),
+        length: head.length,
+        accepts_ranges: head.accepts_ranges,
+        validator: head.etag.clone().or_else(|| head.last_modified.clone()),
+        referrer: head.referrer.clone(),
+        repeatable: head.method.eq_ignore_ascii_case("GET"),
+    }
+}
+
+/// Reads what the engine sends of a file. The engine's failure is a debug text; the window says
+/// that the connection was cut (rule DL6) and leaves the words to `download_transfer.rs`.
+fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + Send + 'static {
+    move |wait| match events.recv_timeout(wait) {
+        Ok(DownloadEvent::Answer(head, status)) => Poll::Event(FileEvent::Answer {
+            status,
+            length: head.length,
+        }),
+        Ok(DownloadEvent::Chunk(bytes)) => Poll::Event(FileEvent::Data(bytes.to_vec())),
+        Ok(DownloadEvent::Done) => Poll::Event(FileEvent::Done),
+        Ok(DownloadEvent::Failed(_)) => Poll::Event(FileEvent::Failed(String::new())),
+        Err(RecvTimeoutError::Timeout) => Poll::Idle,
+        Err(RecvTimeoutError::Disconnected) => Poll::Closed,
+    }
+}
+
+/// A file that the answer to a navigation turned out to be (rule DL1). Nothing has been read.
+/// Dropping it stops the transfer.
+pub struct Offered {
+    pub head: Head,
+    /// The place of the tab whose navigation it was (the places of the views and of the tabs
+    /// are the same).
+    pub view: usize,
+    events: Receiver<DownloadEvent>,
+}
+
+impl Offered {
+    fn from_engine(view: usize, download: Download) -> Offered {
+        Offered {
+            head: head_of(&download.head),
+            view,
+            events: download.events,
+        }
+    }
+
+    /// The source to read the bytes from.
+    pub fn into_source(self) -> Source {
+        Box::new(source_of(self.events))
+    }
+}
+
+/// One page of the engine: its view and what its delegate has learnt of it.
+struct View {
+    webview: WebView,
+    shared: Rc<Shared>,
+}
+
+impl View {
+    /// What the engine knows about the page now.
+    fn page(&self) -> PageState {
+        PageState {
+            url: self.shared.url.borrow().as_ref().map(Url::to_string),
+            title: self.shared.title.borrow().clone(),
+            loaded: self.shared.status.get() == Some(LoadStatus::Complete),
+            can_go_back: self.webview.can_go_back(),
+            can_go_forward: self.webview.can_go_forward(),
+            changes: self.shared.changes.get(),
+            loads: self.shared.loads.get(),
+            crashed: self.shared.crashed.borrow().clone(),
+            failure: self.shared.failure.borrow().clone(),
+        }
+    }
+
+    /// Whether the page has loaded some content that is still being fetched or run.
+    fn is_loading(&self) -> bool {
+        matches!(
+            self.shared.status.get(),
+            Some(LoadStatus::Started | LoadStatus::HeadParsed)
+        )
+    }
+}
+
+/// Servo, with the pages of the window in it: one for each tab, all drawn into one rendering
+/// context, of which one is shown. Every call that does not name a tab is about the shown one.
+pub struct Engine {
+    // The pages go before the engine and the context, so that they are dropped first.
+    views: Vec<View>,
+    /// The number of the page that is shown.
+    active: usize,
+    servo: Servo,
+    context: Rc<SoftwareRenderingContext>,
+    blocker: Option<Hook>,
+    /// What every page is given when it is made: the scale, the zoom, and whether the page of the
+    /// window has the keyboard.
+    scale: Cell<f32>,
+    zoom: Cell<f32>,
+    keyboard: Cell<bool>,
+}
+
+impl Engine {
+    /// Starts the engine with one page, at `size` physical pixels, showing `url`.
+    ///
+    /// `wake` is called, on any thread, whenever the engine wants [`Engine::spin`] to be called.
+    /// It should be quick and must not call into the engine.
+    pub fn new(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+    ) -> Result<Self, EngineError> {
+        Engine::with_blocker(wake, size, scale, url, None)
+    }
+
+    /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
+    /// every request the engine makes for it, is put to `blocker` before anything is sent
+    /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
+    /// holds the requests of the first page until it can answer, so a page that the window
+    /// opens at its start is not a way round it.
+    pub fn with_blocker(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+    ) -> Result<Self, EngineError> {
+        // Servo does not choose a cryptography provider for the secure connections. An error
+        // here only says that one was installed already.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let context = SoftwareRenderingContext::new(size)
+            .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
+        let context = Rc::new(context);
+        context.make_current().map_err(|error| {
+            EngineError(format!("the rendering context is not usable: {error:?}"))
+        })?;
+
+        let servo = ServoBuilder::default()
+            .event_loop_waker(Box::new(Waker(Arc::new(wake))))
+            .build();
+        servo.setup_logging();
+        // The engine hands the window no request for a permission unless these are on (issue
+        // #322): the window takes each request (`PermissionAsk`) and asks the person.
+        for name in [
+            "dom_permissions_enabled",
+            "dom_notification_enabled",
+            "dom_geolocation_enabled",
+            // A page reads the clipboard only through the window (issue #334): `ClipboardGate`.
+            "dom_async_clipboard_enabled",
+        ] {
+            servo.set_preference(name, PrefValue::Bool(true));
+        }
+
+        let mut engine = Engine {
+            views: Vec::new(),
+            active: 0,
+            servo,
+            context,
+            blocker,
+            scale: Cell::new(scale),
+            zoom: Cell::new(1.0),
+            keyboard: Cell::new(true),
+        };
+        let first = engine.make_view(url);
+        // The first page is the one that is shown.
+        first.webview.show();
+        engine.views.push(first);
+        Ok(engine)
+    }
+
+    /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
+    fn make_view(&self, url: Url) -> View {
+        let shared = Rc::new(Shared::default());
+        shared.requested.borrow_mut().push(url.to_string());
+        let webview = WebViewBuilder::new(&self.servo, self.context.clone())
+            .url(url)
+            .hidpi_scale_factor(Scale::new(self.scale.get()))
+            .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
+            .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
+            .build();
+        if (self.zoom.get() - 1.0).abs() > f32::EPSILON {
+            webview.set_page_zoom(self.zoom.get());
+        }
+        // A page that is not shown is not in what the engine paints.
+        webview.hide();
+        View { webview, shared }
+    }
+
+    /// The page that is shown.
+    fn view(&self) -> &View {
+        &self.views[self.active]
+    }
+
+    // ---------- the tabs ----------
+
+    /// How many pages the engine has: one for each tab.
+    pub fn tab_count(&self) -> usize {
+        self.views.len()
+    }
+
+    /// Opens a page that loads `url`, after the last, and returns its number. It is not shown
+    /// (see [`Engine::select_tab`]). Every page is made by the same engine, so whatever the
+    /// engine does to keep sites apart (one process for each site, where it does so) is what it
+    /// does for a tab; nothing here chooses.
+    pub fn open_tab(&mut self, url: Url) -> usize {
+        let view = self.make_view(url);
+        self.views.push(view);
+        self.views.len() - 1
+    }
+
+    /// Closes the page with this number. The page that is shown stays shown; if it was this one,
+    /// the page that took its number is, or the last one. The last page cannot be closed (the
+    /// window closes instead): that answers `false`.
+    pub fn close_tab(&mut self, index: usize) -> bool {
+        if self.views.len() < 2 || index >= self.views.len() {
+            return false;
+        }
+        let was_shown = index == self.active;
+        // The page is dropped, which closes it: what it asked and nobody answered is refused.
+        drop(self.views.remove(index));
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.views.len() - 1);
+        if was_shown {
+            self.show_active();
+        }
+        true
+    }
+
+    /// Shows the page with this number, and hides the one that was shown. The page that is shown
+    /// has the keyboard if the page of the window has it, and is drawn again.
+    pub fn select_tab(&mut self, index: usize) {
+        if index >= self.views.len() || index == self.active {
+            return;
+        }
+        let left = self.view();
+        left.webview.set_focused(false);
+        left.webview.hide();
+        // What nobody reads is not built, and what it sent is not kept.
+        left.webview.set_accessibility_active(false);
+        left.shared.tree_updates.take();
+        self.active = index;
+        self.show_active();
+    }
+
+    fn show_active(&self) {
+        let view = self.view();
+        view.webview.show();
+        view.webview.set_focused(self.keyboard.get());
+        view.shared.frame_ready.set(true);
+        view.shared.changed();
+    }
+
+    /// Moves the page with this number to another place in the list. The one that is shown stays
+    /// shown.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.views.len() || to >= self.views.len() || from == to {
+            return;
+        }
+        let shown = self.active;
+        let view = self.views.remove(from);
+        self.views.insert(to, view);
+        self.active = if shown == from {
+            to
+        } else if from < shown && shown <= to {
+            shown - 1
+        } else if to <= shown && shown < from {
+            shown + 1
+        } else {
+            shown
+        };
+    }
+
+    /// What the engine knows about the page with this number.
+    pub fn page_of(&self, index: usize) -> Option<PageState> {
+        self.views.get(index).map(View::page)
+    }
+
+    /// Whether the page with this number is loading something.
+    pub fn is_loading_of(&self, index: usize) -> bool {
+        self.views.get(index).is_some_and(View::is_loading)
+    }
+
+    /// Like [`Engine::take_seen`], for the page with this number.
+    pub fn take_seen_of(&self, index: usize) -> Vec<Seen> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.seen.take())
+            .unwrap_or_default()
+    }
+
+    /// Like [`Engine::take_refused`], for the page with this number.
+    pub fn take_refused_of(&self, index: usize) -> Vec<String> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.refused.take())
+            .unwrap_or_default()
+    }
+
+    /// Like [`Engine::take_permission_asks`], for the page with this number.
+    pub fn take_permission_asks_of(&self, index: usize) -> Vec<PermissionAsk> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.permissions.take())
+            .unwrap_or_default()
+    }
+
+    /// The content blocker this engine puts every request to, if it has one.
+    pub fn blocker(&self) -> Option<&Hook> {
+        self.blocker.as_ref()
+    }
+
+    /// What happened since the last call that the site button counts, in order: new documents,
+    /// and the blocker's answers to the page's requests.
+    pub fn take_seen(&self) -> Vec<Seen> {
+        self.view().shared.seen.take()
+    }
+
+    /// The requests of the page for a permission since the last call, in order. Each has to be
+    /// answered (`PermissionAsk::allow`, `deny`, `not_now`): the page goes on meanwhile, and a
+    /// request that is dropped is refused.
+    pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
+        self.view().shared.permissions.take()
+    }
+
+    /// The files that the navigations of any tab led to since the last call, in order (rule DL1
+    /// of `docs/design/ux/downloads.md`). The tab stayed on its page. Dropping an [`Offered`]
+    /// stops its transfer.
+    pub fn take_downloads(&self) -> Vec<Offered> {
+        self.views
+            .iter()
+            .enumerate()
+            .flat_map(|(place, view)| {
+                view.shared
+                    .downloads
+                    .take()
+                    .into_iter()
+                    .map(move |download| Offered::from_engine(place, download))
+            })
+            .collect()
+    }
+
+    /// Asks for a file again, or for the rest of it (rules DL9 and DL3): with the cookies the
+    /// site has for the address, and from `from_byte` on if the first answer gave `validator`.
+    /// The answer is read from the returned source; dropping it stops the transfer.
+    pub fn fetch_download(
+        &self,
+        url: &str,
+        referrer: Option<&str>,
+        from_byte: Option<u64>,
+        validator: Option<&str>,
+    ) -> Result<Source, String> {
+        let url = Url::parse(url).map_err(|error| error.to_string())?;
+        let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
+        let events = self.servo.network_manager().fetch_download(DownloadFetch {
+            url,
+            referrer,
+            from_byte,
+            validator: validator.map(str::to_owned),
+        })?;
+        Ok(Box::new(source_of(events)))
+    }
+
+    /// The notifications that pages were allowed to show since the last call, in order (issue
+    /// #333). The window shows them (`notification.rs`). They are the window's and name their own
+    /// origin, so they are taken from every tab, the ones behind the shown one as well.
+    pub fn take_notifications(&self) -> Vec<Incoming> {
+        self.views
+            .iter()
+            .flat_map(|view| view.shared.notifications.take())
+            .collect()
+    }
+
+    /// Takes back what the open page and its frames were told about `kind` (rule PL3): the next
+    /// request for it in the same document reaches the window again, whatever it was answered
+    /// before. The page is not reloaded. The clipboard is not one of the engine's kinds, and
+    /// nothing is done for it.
+    pub fn reset_permission(&self, kind: Kind) {
+        if let Some(feature) = engine_feature(kind) {
+            self.view().webview.reset_permission(feature);
+        }
+    }
+
+    /// The addresses that a page sent the tab to and that were refused since the last call, in
+    /// order (`mailto:`, `ftp:` and every other kind that the browser cannot open, as
+    /// `broken::line::cannot_open` says). The tab stayed on its page; the window shows the line
+    /// of section 4 of `docs/design/ux/broken-site.md` for each.
+    pub fn take_refused(&self) -> Vec<String> {
+        self.view().shared.refused.take()
+    }
+
+    /// Lets the engine do the work that is waiting. Call it after every wake-up.
+    pub fn spin(&self) {
+        self.servo.spin_event_loop();
+    }
+
+    /// What the engine knows about the page now.
+    pub fn page(&self) -> PageState {
+        self.view().page()
+    }
+
+    /// Whether the page has loaded some content that is still being fetched or run.
+    pub fn is_loading(&self) -> bool {
+        self.view().is_loading()
+    }
+
+    /// Every address the window has asked the engine to load, in order, the first one included.
+    pub fn requested(&self) -> Vec<String> {
+        self.view().shared.requested.borrow().clone()
+    }
+
+    /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
+    /// until now (issue #119): this switches the engine's preference `accessibility_enabled` on,
+    /// and then the page's tree. Returns the id that the window's own tree must hang the page's
+    /// tree from, before it hands over anything the engine sends (`take_tree_updates`).
+    ///
+    /// The preference is read by the engine's threads as they need it, so switching it here
+    /// works because the page runs in this process. If the page ever runs in a process of its
+    /// own, the preference has to be passed to it.
+    pub fn start_page_tree(&self) -> Option<TreeId> {
+        self.servo
+            .set_preference("accessibility_enabled", PrefValue::Bool(true));
+        self.view().webview.set_accessibility_active(true)
+    }
+
+    /// Opens every page larger or smaller by this factor (the setting `accessibility.zoom`).
+    pub fn set_zoom(&self, zoom: f32) {
+        self.zoom.set(zoom);
+        for view in &self.views {
+            view.webview.set_page_zoom(zoom);
+        }
+    }
+
+    /// The id of the page's tree, if it is being built.
+    pub fn page_tree_id(&self) -> Option<TreeId> {
+        self.view().webview.accesskit_tree_id()
+    }
+
+    /// The trees the engine has sent since the last call, in the order it sent them.
+    pub fn take_tree_updates(&self) -> Vec<TreeUpdate> {
+        self.view().shared.tree_updates.take()
+    }
+
+    /// How many tree updates the engine has sent in all. It is 0 for as long as no assistive
+    /// tool has asked: the page's tree is not built for nobody.
+    pub fn tree_updates_sent(&self) -> u64 {
+        self.view().shared.tree_updates_sent.get()
+    }
+
+    /// Passes on to the page what an assistive tool asked of a node of its tree: press it, give
+    /// it the keyboard.
+    pub fn forward_page_action(&self, request: ActionRequest) {
+        self.servo.forward_accessibility_action(request);
+    }
+
+    /// Loads `url`. It becomes a new entry in the history. The reading of the engine's page for
+    /// a failure belongs to the document that is replaced, so it is forgotten now and not only
+    /// when the engine reports that the new load has started.
+    pub fn load(&self, url: Url) {
+        self.view()
+            .shared
+            .requested
+            .borrow_mut()
+            .push(url.to_string());
+        self.view()
+            .shared
+            .document
+            .set(self.view().shared.document.get() + 1);
+        *self.view().shared.failure.borrow_mut() = None;
+        self.view().webview.load(url);
+    }
+
+    pub fn go_back(&self) {
+        if self.view().webview.can_go_back() {
+            let _ = self.view().webview.go_back(1);
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if self.view().webview.can_go_forward() {
+            let _ = self.view().webview.go_forward(1);
+        }
+    }
+
+    pub fn reload(&self) {
+        self.view().webview.reload();
+    }
+
+    /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.
+    pub fn resize(&self, size: PhysicalSize<u32>, scale: f32) {
+        self.scale.set(scale);
+        for view in &self.views {
+            view.webview.set_hidpi_scale_factor(Scale::new(scale));
+        }
+        // The pages share one rendering context, so one resize is the size of all of them.
+        self.view()
+            .webview
+            .resize(PhysicalSize::new(size.width.max(1), size.height.max(1)));
+    }
+
+    /// The pointer moved to `x`, `y` (physical pixels from the page's top left corner).
+    pub fn mouse_moved(&self, x: f32, y: f32) {
+        let event = MouseMoveEvent::new(DevicePoint::new(x, y).into());
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::MouseMove(event));
+    }
+
+    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) {
+        let action = if pressed {
+            MouseButtonAction::Down
+        } else {
+            MouseButtonAction::Up
+        };
+        let event = MouseButtonEvent::new(action, button.into(), DevicePoint::new(x, y).into());
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::MouseButton(event));
+    }
+
+    /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
+        // The same size of a line as servoshell uses, in pixels.
+        const LINE: f32 = 76.0;
+        let (dx, dy) = match wheel {
+            PageWheel::Lines { x, y } => (x * LINE, y * LINE),
+            PageWheel::Pixels { x, y } => (x, y),
+        };
+        let delta = WheelDelta {
+            x: f64::from(dx),
+            y: f64::from(dy),
+            z: 0.0,
+            mode: WheelMode::DeltaPixel,
+        };
+        let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Wheel(event));
+    }
+
+    /// A key was pressed or released with the keyboard on the page (`keys.rs` decides which keys
+    /// come here). The page may use it, or not.
+    pub fn key(&self, event: KeyboardEvent) {
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Keyboard(event));
+    }
+
+    /// The system's input method composed or committed some text for the field of the page that
+    /// has the keyboard.
+    pub fn ime(&self, event: ImeEvent) {
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Ime(event));
+    }
+
+    /// Where the field of the page that has the keyboard is, if one does and it takes text.
+    pub fn input_area(&self) -> Option<InputArea> {
+        self.view()
+            .shared
+            .input_method
+            .borrow()
+            .map(|(_, area)| area)
+    }
+
+    /// Whether the page has the keyboard: it is told when the keyboard goes into the window's own
+    /// controls and when it comes back, so that a field of the page stops showing its caret while
+    /// the person types an address. The engine starts with the keyboard on.
+    pub fn set_has_keyboard(&self, has: bool) {
+        self.keyboard.set(has);
+        self.view().webview.set_focused(has);
+    }
+
+    /// The next picture of the page, if the engine has drawn something new since the last call.
+    pub fn take_frame(&self) -> Option<Frame> {
+        if !self.view().shared.frame_ready.replace(false) {
+            return None;
+        }
+
+        let started = Instant::now();
+        if let Err(error) = self.context.make_current() {
+            eprintln!("preck-shell: the rendering context is not usable: {error:?}");
+            return None;
+        }
+        self.view().webview.paint();
+        let painted = Instant::now();
+
+        let size = self.context.size();
+        let area =
+            DeviceIntRect::from_size(DeviceIntSize::new(size.width as i32, size.height as i32));
+        let image = self.context.read_to_image(area);
+        // Servo wants the buffers swapped after every frame it draws.
+        self.context.present();
+        let image = image?;
+        let read = Instant::now();
+
+        Some(Frame {
+            width: image.width(),
+            height: image.height(),
+            rgba: image.into_raw(),
+            timing: FrameTiming {
+                paint: painted - started,
+                read_back: read - painted,
+            },
+        })
+    }
+}
+
+/// What the engine asked of the window and the window has not yet answered. The page is not
+/// stopped meanwhile (rule PQ5). The window and its page test use the same code, so that what the
+/// test shows is what the window does.
+#[derive(Default)]
+pub struct Held {
+    asks: Vec<(Kind, PermissionAsk)>,
+}
+
+impl Held {
+    /// A page asked: the rules say what happens to it. A request that has a question, or waits
+    /// behind one, is held until the question is answered; every other is answered at once. One
+    /// that is refused quietly is not remembered by the page's document (`PermissionAsk::not_now`),
+    /// so that the page may ask again.
+    pub fn ask(&mut self, permissions: &mut Permissions, ask: PermissionAsk) -> Outcome {
+        // The question names the page on screen (rule PQ7), and an allowance is the page's.
+        // * A request of the page itself from a document that is not the one on screen, one that
+        //   a new page has replaced, is not the page's to ask: it must not be put to the person
+        //   under the name of the page that came after it.
+        // * A frame of the page's own origin asks in the page's name. A frame of another host may
+        //   ask only if the page passed the kind on to it, and the engine does not say whether it
+        //   did: it does not build the permissions policy, and lets every document use every
+        //   feature (`Document::allowed_to_use_feature`). Such a frame is refused, so that the
+        //   person is never asked in the page's name for what a stranger's frame wants.
+        if let Some(host) = permissions.page_host().filter(|host| !host.is_empty()) &&
+            named_host(ask.origin()) != host
+        {
+            return if ask.is_frame() {
+                ask.deny();
+                Outcome::FrameOfAnotherHost
+            } else {
+                ask.not_now();
+                Outcome::NotThePage
+            };
+        }
+        let route = ask.route();
+        let outcome = match (ask.feature(), route) {
+            (Some(feature), _) => permissions.request(feature),
+            (None, Route::Ask(kind)) => permissions.request_kind(kind),
+            (None, _) => Outcome::NotOffered,
+        };
+        let Route::Ask(kind) = route else {
+            if outcome.is_allowed() {
+                ask.allow();
+            } else {
+                ask.deny();
+            }
+            return outcome;
+        };
+        match outcome {
+            Outcome::Allowed => {
+                permissions.used(&[kind]);
+                ask.allow();
+            },
+            Outcome::Question(_) | Outcome::Joins | Outcome::Waits => {
+                self.asks.push((kind, ask));
+            },
+            // Refused for good, because of what the person or the setting said, or what the page
+            // is: the page's document remembers it.
+            Outcome::Blocked { .. } |
+            Outcome::NotOffered |
+            Outcome::SettingBlocks |
+            Outcome::NotSecure |
+            Outcome::NotASite => ask.deny(),
+            // Refused this once: nothing is remembered.
+            _ => ask.not_now(),
+        }
+        outcome
+    }
+
+    /// A question was answered or closed: what the page asked for it is given or refused. `answer`
+    /// is the button that was pressed, or none if the question closed without one (Escape, a
+    /// click elsewhere): that refuses the request and is not remembered, by the page either
+    /// (rule PA7).
+    pub fn answered(
+        &mut self,
+        permissions: &mut Permissions,
+        closed: &Closed,
+        answer: Option<Answer>,
+    ) {
+        for (kind, ask) in std::mem::take(&mut self.asks) {
+            if !closed.kinds.contains(&kind) {
+                self.asks.push((kind, ask));
+            } else {
+                match answer {
+                    Some(answer) if answer.allows() => ask.allow(),
+                    Some(_) => ask.deny(),
+                    None => ask.not_now(),
+                }
+            }
+        }
+        if answer.is_some_and(Answer::allows) {
+            permissions.used(&closed.kinds);
+        }
+    }
+
+    /// The document went: what it asked is refused, and nothing is remembered.
+    pub fn refuse_all(&mut self) {
+        for (_, ask) in std::mem::take(&mut self.asks) {
+            ask.not_now();
+        }
+    }
+
+    /// One round of the window's work for permissions, in the order the rules need: the page
+    /// that is on screen (`address` is `None` unless it is a page of the web that the engine
+    /// drew), whether a new document began, and then what pages asked.
+    pub fn step(
+        &mut self,
+        permissions: &mut Permissions,
+        address: Option<&str>,
+        new_document: bool,
+        asks: Vec<PermissionAsk>,
+    ) -> Step {
+        self.step_in(permissions, address, new_document, asks, address.is_some())
+    }
+
+    /// The same, saying whether the tab is in front of the window (rule PG4), which it is not
+    /// only while the window shows a page of its own in the place of the engine's page, or
+    /// another tab is in front.
+    pub fn step_in(
+        &mut self,
+        permissions: &mut Permissions,
+        address: Option<&str>,
+        new_document: bool,
+        asks: Vec<PermissionAsk>,
+        front: bool,
+    ) -> Step {
+        let mut replaced = permissions.show(address);
+        if new_document {
+            let closed = permissions.document_replaced();
+            replaced = Some(closed.or(replaced.flatten()));
+        }
+        permissions.set_front(front);
+        if replaced.is_some() {
+            self.refuse_all();
+        }
+        let outcomes = asks
+            .into_iter()
+            .map(|ask| self.ask(permissions, ask))
+            .collect();
+        Step {
+            replaced: replaced.map(|closed| closed.is_some()),
+            outcomes,
+        }
+    }
+
+    /// How many requests are held.
+    pub fn len(&self) -> usize {
+        self.asks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.asks.is_empty()
+    }
+}
+
+/// What one round of [`Held::step`] came to.
+pub struct Step {
+    /// The document was replaced: whether a question was open and went with it (rule PQ9).
+    pub replaced: Option<bool>,
+    /// What happened to each request of the round, in order.
+    pub outcomes: Vec<Outcome>,
+}

@@ -1,0 +1,134 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The tests of wpt-other-differences.tsv, run again with each build (./mach test-wpt --repeat N): how many of the N runs ended with each result.
+# "PASS" is a test and all its subtests passing; "OK+k bad subtests" is a test that ran with k subtests not passing; the rest is the status of the test.
+# Part 1: ten runs of each of the 21 tests (a test with variants, such as about-blank-popup-navigated-by-non-opener, has one entry for each).
+# Part 2: twenty runs, the after build first, of the six tests that opened windows or went fullscreen and crashed in some runs.
+# Part 3: forty runs of BarProp.window.html, which crashed in 5 of the 30 runs of the after build and in none of the before build.
+
+# Part 1
+/content-security-policy/worker-src/service-worker-src-child-fallback.https.sub.html
+   before {'PASS': 10}
+   after  {'PASS': 10}
+/content-security-policy/worker-src/service-worker-src-self-fallback.https.sub.html
+   before {'PASS': 10}
+   after  {'PASS': 10}
+/dom/nodes/NodeList-static-length-getter-tampered-1.html
+   before {'PASS': 8, 'TIMEOUT': 2}
+   after  {'TIMEOUT': 5, 'PASS': 5}
+/dom/nodes/NodeList-static-length-getter-tampered-2.html
+   before {'PASS': 9, 'TIMEOUT': 1}
+   after  {'TIMEOUT': 6, 'PASS': 4}
+/editing/other/trailing-linebreak-of-inline-editing-host.tentative.html?linebreak=br
+   before {'CRASH': 10}
+   after  {'CRASH': 10}
+/editing/other/trailing-linebreak-of-inline-editing-host.tentative.html?linebreak=linefeed
+   before {'OK+98 bad subtests': 10}
+   after  {'OK+98 bad subtests': 10}
+/fetch/api/redirect/redirect-keepalive.https.any.html
+   before {'PASS': 4, 'TIMEOUT+1 bad subtests': 6}
+   after  {'TIMEOUT+1 bad subtests': 7, 'PASS': 3}
+/fetch/stale-while-revalidate/stale-image.html
+   before {'PASS': 8, 'OK+1 bad subtests': 2}
+   after  {'PASS': 10}
+/fetch/stale-while-revalidate/stale-script.html
+   before {'PASS': 9, 'OK+1 bad subtests': 1}
+   after  {'OK+1 bad subtests': 4, 'PASS': 6}
+/html/anonymous-iframe/session-storage.tentative.https.window.html
+   before {'OK+1 bad subtests': 10}
+   after  {'OK+1 bad subtests': 10}
+/html/browsers/history/the-history-interface/001.html
+   before {'TIMEOUT': 5, 'TIMEOUT+1 bad subtests': 5}
+   after  {'TIMEOUT': 5, 'TIMEOUT+1 bad subtests': 5}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?cross-site&1-4
+   before {'OK+2 bad subtests': 10}
+   after  {'OK+2 bad subtests': 10}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?cross-site&5-last
+   before {'OK+1 bad subtests': 9, 'CRASH': 1}
+   after  {'OK+1 bad subtests': 10}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-origin&1-4
+   before {'OK+2 bad subtests': 10}
+   after  {'OK+2 bad subtests': 10}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-origin&5-last
+   before {'PASS': 10}
+   after  {'PASS': 10}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&1-4
+   before {'OK+2 bad subtests': 10}
+   after  {'OK+2 bad subtests': 9, 'CRASH': 1}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&5-last
+   before {'PASS': 10}
+   after  {'PASS': 10}
+/html/browsers/the-window-object/BarProp.window.html
+   before {'OK+2 bad subtests': 10}
+   after  {'CRASH': 2, 'OK+2 bad subtests': 8}
+/html/browsers/the-window-object/length-attribute.window.html
+   before {'PASS': 10}
+   after  {'PASS': 10}
+/html/browsers/windows/consume-user-activation/window-open-multi-global.html
+   before {'OK+1 bad subtests': 10}
+   after  {'OK+1 bad subtests': 10}
+/html/canvas/element/text/2d.text.draw.fill.maxWidth.fontface.html
+   before {'PASS': 10}
+   after  {'PASS': 10}
+/html/cross-origin-opener-policy/resource-popup.https.html
+   before {'OK+3 bad subtests': 3, 'OK+5 bad subtests': 3, 'OK+6 bad subtests': 3, 'OK+8 bad subtests': 1}
+   after  {'OK+4 bad subtests': 2, 'OK+5 bad subtests': 3, 'OK+3 bad subtests': 2, 'OK+6 bad subtests': 2, 'CRASH': 1}
+/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_nonescaping-3.html
+   before {'PASS': 10}
+   after  {'PASS': 10}
+/html/semantics/scripting-1/the-script-element/execution-timing/077.html
+   before {'PASS': 9, 'OK+1 bad subtests': 1}
+   after  {'CRASH': 2, 'PASS': 8}
+/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html
+   before {'OK+5 bad subtests': 10}
+   after  {'CRASH': 1, 'OK+5 bad subtests': 9}
+/html/user-activation/navigation-state-reset-sameorigin.html
+   before {'OK+1 bad subtests': 10}
+   after  {'OK+1 bad subtests': 10}
+/intersection-observer/v2/animated-opacity.html
+   before {'PASS': 1, 'ERROR': 9}
+   after  {'PASS': 7, 'ERROR': 3}
+
+# Part 2
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?cross-site&1-4
+   before {'OK+2 bad subtests': 20}
+   after  {'OK+2 bad subtests': 19, 'CRASH': 1}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?cross-site&5-last
+   before {'OK+1 bad subtests': 20}
+   after  {'OK+1 bad subtests': 20}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-origin&1-4
+   before {'OK+2 bad subtests': 20}
+   after  {'OK+2 bad subtests': 19, 'CRASH': 1}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-origin&5-last
+   before {'PASS': 20}
+   after  {'PASS': 20}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&1-4
+   before {'OK+2 bad subtests': 18, 'CRASH': 2}
+   after  {'OK+2 bad subtests': 20}
+/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?same-site&5-last
+   before {'PASS': 20}
+   after  {'PASS': 20}
+/html/browsers/the-window-object/BarProp.window.html
+   before {'OK+2 bad subtests': 20}
+   after  {'OK+2 bad subtests': 17, 'CRASH': 3}
+/html/cross-origin-opener-policy/resource-popup.https.html
+   before {'OK+5 bad subtests': 8, 'OK+6 bad subtests': 5, 'OK+3 bad subtests': 6, 'CRASH': 1}
+   after  {'OK+4 bad subtests': 4, 'OK+5 bad subtests': 9, 'OK+3 bad subtests': 5, 'OK+6 bad subtests': 2}
+/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_nonescaping-3.html
+   before {'PASS': 20}
+   after  {'PASS': 19, 'CRASH': 1}
+/html/semantics/scripting-1/the-script-element/execution-timing/077.html
+   before {'PASS': 16, 'OK+1 bad subtests': 4}
+   after  {'PASS': 16, 'OK+1 bad subtests': 4}
+/html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html
+   before {'OK+5 bad subtests': 20}
+   after  {'OK+5 bad subtests': 20}
+
+# Part 3
+/html/browsers/the-window-object/BarProp.window.html
+   before {'OK+2 bad subtests': 40}
+   after  {'OK+2 bad subtests': 40}

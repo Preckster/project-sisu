@@ -19,8 +19,13 @@ on:
 permissions:
   contents: read
 
+# A pull request has one group for all its runs, and a new push to it cancels
+# the run that it makes out of date. A push to dev or main has a group of its
+# own (the run id), so no run of a push is cancelled, and none waits behind
+# another: with one group for the branch, GitHub cancels a run that is waiting
+# when a newer one arrives, and a cancelled run turns the badges red.
 concurrency:
-  group: build-windows-${{ github.event.pull_request.number || github.ref }}
+  group: build-windows-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,6 +48,8 @@ jobs:
       # The runner's own LLVM (20.1), the version Servo's workflows install.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
+      # True only for a push to dev: then, and only then, the programs are offered for download.
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     defaults:
       run:
         shell: pwsh
@@ -66,7 +73,7 @@ jobs:
           New-Item -ItemType Directory -Force $bin, $tmp | Out-Null
 
           function Get-Checked($Url, $Sha256, $Path) {
-            Invoke-WebRequest -Uri $Url -OutFile $Path
+            Invoke-WebRequest -Uri $Url -OutFile $Path -MaximumRetryCount 4 -RetryIntervalSec 15
             $actual = (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLowerInvariant()
             if ($actual -ne $Sha256) { throw "Wrong SHA-256 for ${Url}: $actual" }
           }
@@ -86,7 +93,10 @@ jobs:
       # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
       # which the runner does not have and does not need: it has all three.
       # So the Rust toolchain and GStreamer are installed here, by the same
-      # commands that bootstrap runs for them.
+      # commands that bootstrap runs for them. GStreamer is for the unit tests
+      # only (`.\mach test-unit` builds and runs the engine's GStreamer back end).
+      # The programs are built without it, with `--media-stack dummy`, and so is
+      # the download (issues #191 and #269).
       - name: Show the tools that the runner provides
         run: |
           clang-cl --version
@@ -101,26 +111,80 @@ jobs:
           rustc --version
           cargo --version
 
+      # GitHub's release storage now and then answers a download with an
+      # error (502, in run 48581087451), and `.\mach bootstrap-gstreamer`
+      # downloads from it. So each command is tried up to four times, with
+      # a wait that grows (15, 30 and 45 seconds), before the step fails. A
+      # command that fails four times in a row still fails the job.
       - name: Fetch the crates and the Windows dependencies (.\mach fetch, bootstrap-gstreamer)
         run: |
           $ErrorActionPreference = 'Stop'
-          .\mach fetch
-          if ($LASTEXITCODE -ne 0) { throw 'mach fetch failed' }
-          .\mach bootstrap-gstreamer
-          if ($LASTEXITCODE -ne 0) { throw 'mach bootstrap-gstreamer failed' }
+
+          function Invoke-WithRetry([string]$Name, [scriptblock]$Command) {
+            $attempts = 4
+            for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+              $global:LASTEXITCODE = 0
+              & $Command
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -lt $attempts) {
+                $wait = 15 * $attempt
+                Write-Host "::warning::$Name failed with exit code $LASTEXITCODE (attempt $attempt of $attempts). Trying again in $wait seconds."
+                Start-Sleep -Seconds $wait
+              }
+            }
+            throw "$Name failed $attempts times"
+          }
+
+          Invoke-WithRetry 'mach fetch' { .\mach fetch }
+          Invoke-WithRetry 'mach bootstrap-gstreamer' { .\mach bootstrap-gstreamer }
 
       - name: Install crown, Servo's own lints for its Rust code
         run: |
           cargo install --path support/crown --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo install crown failed' }
 
-      - name: Build (.\mach build)
+      # The programs are built without GStreamer (`--media-stack dummy`, issue #269), the way a
+      # published build is: what the download offers is what was tested. `.\mach build` copies
+      # the GStreamer DLLs next to the programs unless it is given this flag, so every
+      # `.\mach build` of this job has it.
+      - name: Build (.\mach build --media-stack dummy)
         id: build
         env:
           RUSTFLAGS: -D warnings
         run: |
-          .\mach build --use-crown --locked
+          .\mach build --media-stack dummy --use-crown --locked
           if ($LASTEXITCODE -ne 0) { throw 'mach build failed' }
+
+      # A content process is servoshell.exe started with --content-process, and it is to run
+      # under a token that can open no other process (docs/decisions/0004-windows-transport.md,
+      # issue #91). So the program must not use OpenProcess, nor the system call under it, at
+      # all: neither may be in its import table. This reads the program as the linker made it,
+      # which also covers the C and C++ code built into it, where the source check of the
+      # Dependencies job reads Rust only. It does not cover the libraries that the program
+      # loads; what they import is printed, and nothing is required of it.
+      - name: Check that servoshell.exe does not import OpenProcess
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          $word = '\b(Nt|Zw)?OpenProcess\b'
+          $listing = @(llvm-objdump -p target\debug\servoshell.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'llvm-objdump could not read target\debug\servoshell.exe' }
+          $found = @($listing | Select-String -Pattern $word -CaseSensitive)
+          $libraries = @($listing | Select-String -Pattern 'DLL Name:')
+          # A function that every program imports, to show that the listing names functions.
+          $control = @($listing | Select-String -Pattern '\bCloseHandle\b' -CaseSensitive)
+          "servoshell.exe imports from $($libraries.Count) libraries; imports of OpenProcess: $($found.Count)"
+          'Libraries beside servoshell.exe that import OpenProcess (for information):'
+          Get-ChildItem target\debug\*.dll | ForEach-Object {
+            $hits = @(llvm-objdump -p $_.FullName | Select-String -Pattern $word -CaseSensitive)
+            if ($hits.Count -gt 0) { "  $($_.Name): $(($hits | ForEach-Object { $_.Line.Trim() }) -join ', ')" }
+          }
+          if ($libraries.Count -eq 0 -or $control.Count -eq 0) {
+            throw 'The import table of servoshell.exe could not be read (CloseHandle is not in it), so the check proves nothing'
+          }
+          if ($found.Count -gt 0) {
+            $found | ForEach-Object { $_.Line }
+            throw 'servoshell.exe imports OpenProcess. A content process must not be able to call it: see docs/checks.md'
+          }
 
       - name: Smoke test (.\mach smoketest)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
@@ -128,22 +192,661 @@ jobs:
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
 
-      - name: Build the headless test program (.\mach build -p preck-headless)
+      - name: Build the headless test program (.\mach build --media-stack dummy -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
-          .\mach build --use-crown --locked -p preck-headless
+          .\mach build --media-stack dummy --use-crown --locked -p preck-headless
           if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-headless failed' }
 
-      # The headless smoke test of issue #5 (docs/headless.md). Its own notes
-      # say that it has been run on Linux only.
+      # The headless smoke test of issue #5 (docs/headless.md). Page content
+      # runs in content processes by default (issue #85,
+      # docs/design/process-split.md), and the test also checks that a page
+      # really ran in a content process and that none is left behind. This run
+      # is the only place where the multi-process mode is tried on Windows.
       - name: Headless smoke test (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
         run: |
           target\debug\preck-headless.exe smoke
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke failed' }
+
+      # The same test with every page in the servoshell process.
+      - name: Headless smoke test, single process (preck-headless smoke --single-process)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          target\debug\preck-headless.exe smoke --single-process
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --single-process failed' }
+
+      # The same test with the content processes under the pieces of the Windows lockdown that
+      # are turned on (issue #270, docs/design/process-lockdown-windows.md): at low integrity,
+      # where a process cannot open servoshell, each in a job of its own, and under the
+      # mitigation policies that today's engine runs under. Every handle that a page needs
+      # then reaches its content process through servoshell, and the test asks Windows from
+      # outside for the integrity level and the policies of each content process. Until issue
+      # #270 this step ran under the test token of issue #91.
+      - name: Headless smoke test, pieces of the Windows lockdown (preck-headless smoke --sandbox)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          target\debug\preck-headless.exe smoke --sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox failed' }
+
+      # And once more as a user who is no administrator (issue #270). The runner's own user is
+      # the built-in administrator, whose programs run at high integrity, which a person's
+      # browser does not. A user is made for this step, in the group Users and in no other, on
+      # a machine that is thrown away afterwards; its password is random, stays in this step
+      # and is never printed. servoshell then runs at medium integrity and its content
+      # processes below it. A process that is started for another user inherits the
+      # environment of this one, with this user's folders in it, so the other user's own
+      # folders are put in their place by a script that the other user can read. The step
+      # fails if the test fails, cannot be started, or has not ended after ten minutes: there
+      # is no continue-on-error, and a red step here is a red job.
+      - name: Headless smoke test as a user who is no administrator (preck-headless smoke --sandbox)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $letters = (48..57) + (65..90) + (97..122)
+          $password = -join ($letters | Get-Random -Count 28 | ForEach-Object { [char]$_ })
+          $secure = ConvertTo-SecureString ($password + 'aA1!') -AsPlainText -Force
+          New-LocalUser -Name 'precksmoke' -Password $secure -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member 'precksmoke'
+          $credential = [System.Management.Automation.PSCredential]::new('precksmoke', $secure)
+
+          $folder = Join-Path $env:RUNNER_TEMP 'smoke-as-another-user'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $public = 'C:\Users\Public\preck-smoke'
+          New-Item -ItemType Directory -Path $public | Out-Null
+          $script = Join-Path $public 'run.ps1'
+          @'
+          param($Program)
+          $own = [Environment]::GetFolderPath('UserProfile')
+          $env:USERPROFILE = $own
+          $env:LOCALAPPDATA = Join-Path $own 'AppData\Local'
+          $env:APPDATA = Join-Path $own 'AppData\Roaming'
+          $env:TEMP = Join-Path $own 'AppData\Local\Temp'
+          $env:TMP = $env:TEMP
+          $env:USERNAME = [Environment]::UserName
+          "user: $env:USERNAME; profile: $env:USERPROFILE; temp: $env:TEMP (there: $(Test-Path $env:TEMP))"
+          whoami /groups
+          & $Program smoke --sandbox
+          exit $LASTEXITCODE
+          '@ | Set-Content -Path $script
+
+          # The lines are printed as they come, and the test is ended here after ten minutes,
+          # so that a test that waits for ever still leaves what it printed in the log.
+          $outFile = Join-Path $folder 'out.txt'
+          $errFile = Join-Path $folder 'err.txt'
+          $process = Start-Process -FilePath pwsh.exe `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, "$PWD\target\debug\preck-headless.exe" `
+            -Credential $credential -LoadUserProfile -WorkingDirectory 'C:\Users\Public' `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
+          $null = $process.Handle
+          $printed = 0
+          $deadline = (Get-Date).AddMinutes(10)
+          while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+            if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)]; $printed = $lines.Count }
+          }
+          if ($process.HasExited) {
+            $code = "$($process.ExitCode)"
+          } else {
+            & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+            $code = 'no exit code: this step ended it after ten minutes'
+          }
+          Start-Sleep -Seconds 2
+          $lines = @(Get-Content $outFile -ErrorAction SilentlyContinue)
+          if ($lines.Count -gt $printed) { $lines[$printed..($lines.Count - 1)] }
+          '--- standard error'
+          Get-Content $errFile -ErrorAction SilentlyContinue
+          "preck-headless smoke --sandbox as a user who is no administrator ended with $code"
+
+          $left = @(Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue)
+          if ($left.Count -gt 0) {
+            $left | Stop-Process -Force
+            throw "The step left $($left.Count) process(es) running; they have been ended."
+          }
+          # The test has to have run as that user, with content processes under the pieces: a
+          # step that passed without those lines would have tested something else.
+          $medium = @($lines | Where-Object { $_ -match 'Mandatory Label\\Medium Mandatory Level' })
+          $passed = @($lines | Where-Object { $_ -match '^smoke: \d+ passed, 0 failed' })
+          $lockdown = @($lines | Where-Object { $_ -match '^ok\s+lockdown: ' })
+          if ($code -ne '0') { throw "preck-headless smoke --sandbox failed as a user who is no administrator ($code)" }
+          if ($medium.Count -eq 0) { throw 'The user that the test ran as is not at medium integrity, so this was not the run of a user who is no administrator' }
+          if ($passed.Count -eq 0 -or $lockdown.Count -eq 0) { throw 'The lines that say that the smoke test and its check of the lockdown passed are not in the output' }
+
+      # Issue #269: the engine that was just built is the one without GStreamer. The page of
+      # docs/media-probe asks it what it can play, and the script compares the answers with the
+      # file next to the page: `canPlayType` gives "" for every type. The same script runs again
+      # on the collected copy of the download, below.
+      - name: Media probe (etc\ci\check-media-probe.ps1)
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        run: |
+          .\etc\ci\check-media-probe.ps1 -Headless target\debug\preck-headless.exe
+          if (-not $?) { throw 'The media probe failed' }
+
+      # The browser window of issue #55 (docs/shell.md). Its engine features differ from
+      # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
+      # fails on that second build, so it is built without crown. Without GStreamer: the window's
+      # `media-gstreamer` feature is off unless it is asked for (docs/building.md).
+      - name: Build the browser window (.\mach build --media-stack dummy -p preck-shell)
+        id: build-shell
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          .\mach build --media-stack dummy --locked -p preck-shell
+          if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell failed' }
+
+      - name: Self-check of the browser window (preck-shell --check)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
+
+      # The page of settings (issue #285), opened by its address with a profile folder of its own,
+      # and a picture of it: the window must start on it, draw it and end. The picture is kept
+      # with the others below.
+      - name: A picture of the page of settings (preck-shell about:settings)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --profile "$env:RUNNER_TEMP\settings-picture-profile" about:settings --screenshot "$env:RUNNER_TEMP\preck-shell-check-settings.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell about:settings failed' }
+
+      # The pictures the self-check took (one at each stop of the keyboard, and one with the site
+      # button's panel open), kept for 14 days so that what the window looked like on Windows can
+      # be seen, as the page `docs/checks.md` says. They are made by the step above, and by the
+      # step below that takes two more (the page for a failed load and the line under the
+      # toolbar, issue #291), and are not a check of their own.
+      - name: Pictures of a page for a failed load and of the line (preck-shell --screenshot)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          # Port 25 is one that browsers do not connect to: the engine refuses the address by
+          # itself, with no network involved, so the window's page "This address cannot be
+          # opened" appears whatever the runner's network is. An address of a kind that the
+          # browser cannot open gives the new tab page and the line.
+          target\debug\preck-shell.exe http://127.0.0.1:25/ --screenshot "$env:RUNNER_TEMP\preck-shell-check-failed.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell http://127.0.0.1:25/ --screenshot failed' }
+          target\debug\preck-shell.exe ftp://files.example/a.zip --screenshot "$env:RUNNER_TEMP\preck-shell-check-line.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell ftp://files.example/a.zip --screenshot failed' }
+          # The report page, a page of the window's own (issue #291).
+          target\debug\preck-shell.exe about:report --screenshot "$env:RUNNER_TEMP\preck-shell-check-report.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell about:report --screenshot failed' }
+
+      - name: Keep the pictures of the self-check (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-check-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check*.png
+          retention-days: 14
+          if-no-files-found: warn
+
+      # Issue #78: opening the window's own pages asks the engine for nothing (docs/shell.md).
+      - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check-start-pages --screenshot "$env:RUNNER_TEMP\preck-shell-start-pages.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-start-pages failed' }
+
+      # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): three
+      # tabs are opened on three pages with the keys that Firefox and Chrome share, switched,
+      # one is closed and opened again in its place, and one is moved; the program is then started
+      # again on the same profile folder, with "the tabs from last time" on, and must find all
+      # three, in the order they were left. The two pictures are kept with the others.
+      - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
+          target\debug\preck-shell.exe --check-tabs --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs failed' }
+          target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
+
+      # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
+      # server of the program's own on the loopback address sends a file slowly; the window takes
+      # it into the folder it was given, the button appears, Enter on the button opens the panel
+      # (a picture), Escape closes it, Ctrl+J opens the page (a picture), Tab reaches "Clear the
+      # list", and Back leaves the page. The file must have the bytes the server sent.
+      - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP 'preck-downloads-profile'
+          $files = Join-Path $env:RUNNER_TEMP 'preck-downloads-files'
+          target\debug\preck-shell.exe --check-downloads --profile $profile --downloads-folder $files --screenshot "$env:RUNNER_TEMP\preck-shell-check-downloads.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-downloads failed' }
+
+      - name: Keep the pictures of the page test of downloads (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-downloads-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check-downloads*.png
+          retention-days: 14
+          if-no-files-found: warn
+
+      # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
+      # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
+      # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
+      # of its controls with preck/shell/uia-expected-tree.txt, and fails, saying which control
+      # differs, if one lost its name or its type. Since issue #117 it also asks where the keyboard
+      # is: on the page when the window opens, and then, after UI Automation gives the keyboard to
+      # the Reload button, the address bar, the tab and the page in turn, on each of them
+      # (`expect-focused`), so that the tree's idea of the keyboard cannot drift from the window's.
+      # Since issue #118 it also works on the address field as a screen reader does: it sets a
+      # value from outside, selects text and puts the caret in it through UI Automation, and asks
+      # after each what the field says (`expect-value`, `expect-caret`, `expect-selection`).
+      # Since issue #119 the page's own tree hangs in the window's: an assistive tool that asks is
+      # what makes the engine build it. The program is run twice. On about:blank the window's
+      # controls are compared as before (the page's tree is left out of the comparison: it is
+      # Servo's), and the keyboard, given to the page, must be on an element of the page
+      # (`expect-focused-in`). On the census page of issue #121 the dump must find the page's
+      # headings, its link `Skip to the text` (`expect-heading`,
+      # `expect`); the keyboard, given to the link through UI Automation, must be on the link, and
+      # pressing it through UI Automation must reach the page, so that the address changes
+      # (`expect-value-ends`). `forbid` is the census rule of issue #72 (no password characters
+      # and no hidden text): the page has a password field holding `secret` and two paragraphs
+      # that it hides, and none of those words may be in the name, value or text of any element.
+      # The program and anything it started are ended whatever happens, so that the steps after
+      # this one find nothing running. There is no continue-on-error: a red step here is a red
+      # job. See docs/checks.md.
+      - name: Read the window through UI Automation (uia-dump)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        timeout-minutes: 10
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked -p preck-uia-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build -p preck-uia-check failed' }
+
+          # Starts the window on an address, runs uia-dump on it, and ends the window and everything
+          # it started, whatever happened. The exit code of uia-dump goes to $script:codes.
+          $script:codes = @{}
+          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands) {
+            $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
+            $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
+            $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
+              -ArgumentList $Address `
+              -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+            "preck-shell process ($Label): $($shell.Id)"
+            $script:codes[$Label] = 2
+            try {
+              & target\debug\uia-dump.exe --pid $shell.Id --wait 120 @Commands
+              $script:codes[$Label] = $LASTEXITCODE
+            } finally {
+              # /T ends the programs that preck-shell started as well.
+              & taskkill.exe /PID $shell.Id /T /F 2>&1 | Out-Null
+              $global:LASTEXITCODE = 0
+              Start-Sleep -Seconds 2
+            }
+            "--- what preck-shell printed ($Label)"
+            Get-Content $log -ErrorAction SilentlyContinue
+            "--- what preck-shell printed as errors ($Label)"
+            Get-Content $err -ErrorAction SilentlyContinue
+          }
+
+          # The window is given about:blank. With no address it opens on the new tab page (issue
+          # #78), titled "New tab - Preck", with Reload greyed, so neither the expected tree nor
+          # the press of Reload below would mean what they are meant to.
+          Read-Window 'blank' 'about:blank' @(
+            'dump',
+            'check-tree', 'preck\shell\uia-expected-tree.txt',
+            'forbid', 'secret', 'forbid', 'Words that are not visible', 'forbid', 'Words hidden from assistive tools',
+            'expect-focused-in', 'Page',
+            'focus', 'Reload', 'expect-focused', 'Button', 'Reload',
+            'focus', 'Address', 'expect-focused', 'Edit', 'Address',
+            'focus', 'New tab', 'expect-focused', 'TabItem', 'New tab',
+            'focus', 'Page', 'expect-focused-in', 'Page',
+            'invoke', 'Reload', 'sleep', '1500',
+            'check-tree', 'preck\shell\uia-expected-tree.txt',
+            'set-value', 'Address', 'https://example.org/set-from-outside',
+            'expect-value', 'Address', 'https://example.org/set-from-outside',
+            'expect-caret', 'Address', '36',
+            'select-text', 'Address', '8', '15',
+            'expect-selection', 'Address', '8', '15',
+            'expect-focused', 'Edit', 'Address',
+            'select-text', 'Address', '20', '20',
+            'expect-caret', 'Address', '20',
+            'select-text', 'Address', '0', '36',
+            'expect-selection', 'Address', '0', '36',
+            'set-value', 'Address', 'about:blank',
+            'expect-value', 'Address', 'about:blank',
+            'expect-caret', 'Address', '11',
+            'dump'
+          )
+
+          # The panel of the site button (docs/design/ux/site-button.md, issue #278), as UI
+          # Automation shows it. The button is in the tree above, named `Site information`; it
+          # is given the keyboard, and opened through UI Automation, which is what a screen
+          # reader's user does. The panel is then a window of the same name (the type `Dialog` of
+          # AccessKit is a UI Automation window), whose heading names the page (on about:blank:
+          # "Page of the browser") and which has a group `Connection`.
+          Read-Window 'panel' 'about:blank' @(
+            'expect', 'Button', 'Site information',
+            'focus', 'Site information', 'expect-focused', 'Button', 'Site information',
+            'expand', 'Site information', 'sleep', '1500',
+            'expect', 'Window', 'Site information',
+            'expect-heading', 'Page of the browser',
+            'expect', 'Group', 'Connection',
+            'dump'
+          )
+
+          # The page of settings (docs/design/ux/settings.md, issue #285): a window page that the
+          # program draws itself, opened by its address with a profile folder of its own. Its tree
+          # is below the group `Page` and is compared with the file, as the window's controls are
+          # (the file holds the first category, General); then the seven categories are read, and
+          # a category is chosen through UI Automation, as a screen reader's user does, to read
+          # the controls of three more: the two modes and the switches of Privacy and protection,
+          # the list of the text size, and the zoom.
+          $settingsProfile = Join-Path $env:RUNNER_TEMP 'uia-settings-profile'
+          Read-Window 'settings' @('--profile', $settingsProfile, 'about:settings') @(
+            'check-tree', 'preck\shell\uia-expected-settings-tree.txt',
+            'expect', 'Document', 'Settings',
+            'expect', 'Edit', 'Search settings',
+            'expect-focused', 'Edit', 'Search settings',
+            'expect', 'List', 'Categories',
+            'expect', 'ListItem', 'General',
+            'expect-place', 'ListItem', 'General', '1', '7',
+            'expect-place', 'ListItem', 'Privacy and protection', '2', '7',
+            'expect-place', 'ListItem', 'About', '7', '7',
+            'expect-bounds', 'Document', 'Settings',
+            'expect-bounds-inside', 'ListItem', 'Search',
+            'expect-bounds-inside', 'ComboBox', 'When the browser starts, open',
+            'expect', 'ListItem', 'Privacy and protection',
+            'expect', 'ListItem', 'Search',
+            'expect', 'ListItem', 'Appearance',
+            'expect', 'ListItem', 'Keyboard',
+            'expect', 'ListItem', 'Accessibility',
+            'expect', 'ListItem', 'About',
+            'expect', 'Button', 'Put all settings back',
+            'expect', 'ComboBox', 'When the browser starts, open',
+            'select', 'Privacy and protection',
+            'expect', 'RadioButton', 'User-friendly',
+            'expect', 'RadioButton', 'Privacy first',
+            'expect', 'Button', 'Block ads and trackers',
+            'expect', 'Button', 'Keep the blocking lists up to date',
+            'select', 'Appearance',
+            'expect', 'ComboBox', 'Text size of the browser''s own windows',
+            'select', 'Accessibility',
+            'expect', 'ComboBox', 'Zoom for web pages',
+            'select', 'About',
+            'expect', 'Button', 'Check for updates automatically',
+            'expect-bounds-inside', 'Button', 'Check for updates automatically',
+            'dump'
+          )
+
+          # The page of bookmarks (docs/design/ux/bookmarks.md, issue #345): a window page that the
+          # program draws itself, opened by its address with a profile folder of its own, so that
+          # nothing is kept yet. Its tree is compared with the file, the search field has the
+          # keyboard, and the star in the address field is read as a button.
+          $bookmarksProfile = Join-Path $env:RUNNER_TEMP 'uia-bookmarks-profile'
+          Read-Window 'bookmarks' @('--profile', $bookmarksProfile, 'about:bookmarks') @(
+            'check-tree', 'preck\shell\uia-expected-bookmarks-tree.txt',
+            'expect', 'Document', 'Bookmarks',
+            'expect', 'Edit', 'Search bookmarks',
+            'expect-focused', 'Edit', 'Search bookmarks',
+            'expect', 'Button', 'Bookmark this page',
+            'expect-bounds', 'Document', 'Bookmarks',
+            'dump'
+          )
+
+          # The window opened on an address on a port that browsers do not connect to (issue
+          # #291, docs/design/ux/broken-site.md section 5): the engine refuses it by itself, with
+          # no network involved, so the page "This address cannot be opened" appears whatever
+          # the runner's network is. The window shows a page of its own in the place of the
+          # engine's: a Document named by its heading (which is also the tab's name and the
+          # window's title), with its sentences as text, and one button, "Details", because the
+          # engine said something. The comparison with the expected tree names the Document and
+          # its place; the keyboard is on the button (rule NK2); and "Details", opened through UI
+          # Automation, as a screen reader's user opens it, holds the engine's own words as text.
+          Read-Window 'failed' 'http://127.0.0.1:25/' @(
+            'check-tree', 'preck\shell\uia-expected-tree-failed.txt',
+            'expect', 'Document', 'This address cannot be opened',
+            'expect', 'Button', 'Details',
+            'expect-focused', 'Button', 'Details',
+            'expand', 'Details', 'sleep', '1500',
+            'expect', 'Text', 'Request attempted on bad port',
+            'dump'
+          )
+
+          # The window opened on an address of a kind that the browser cannot open (rule NM8):
+          # it shows the new tab page, and the line under the toolbar says so, with the buttons
+          # "Copy the address" and "Close this message" (the name that says what it closes, rule
+          # NA1). The line does not take the keyboard (rule NK6): it stays in the address field,
+          # where the new tab page puts it. The button that copies, pressed through UI Automation,
+          # makes the line say "Copied.".
+          Read-Window 'line' 'ftp://files.example/a.zip' @(
+            'check-tree', 'preck\shell\uia-expected-tree-line.txt',
+            'expect', 'StatusBar', 'Message',
+            'expect', 'Text', 'This browser cannot open ftp addresses.',
+            'expect', 'Button', 'Copy the address',
+            'expect', 'Button', 'Close this message',
+            'expect-focused', 'Edit', 'Address',
+            'invoke', 'Copy the address', 'sleep', '1500',
+            'expect', 'Text', 'Copied.',
+            'dump'
+          )
+
+          # The window opened on the address of the report page (issue #291, section 9 of
+          # docs/design/ux/broken-site.md): a page of the window's own that asks the engine for
+          # nothing, a Document named by its heading, with the choices of "What goes wrong?" as
+          # radio buttons in a group, the description as a field, the report as a second field that
+          # is read and not written, and three buttons. The keyboard is on the first stop, the
+          # group (rule NK2). The choice is made, the description written and the report copied
+          # through UI Automation, as a screen reader's user does it; copying makes the page say
+          # "Copied. Nothing was sent.", and what the page sends is nothing (rule NR1).
+          Read-Window 'report' 'about:report' @(
+            'check-tree', 'preck\shell\uia-expected-tree-report.txt',
+            'expect', 'Document', 'Report a problem with this browser',
+            'expect', 'Group', 'What goes wrong?',
+            'expect', 'Edit', 'The report, in full',
+            'expect-focused', 'Group', 'What goes wrong?',
+            'select', 'Something else', 'sleep', '1000',
+            'set-value', 'Describe it, if you like', 'The outline in the settings is as thin as before.', 'sleep', '1000',
+            'expect-value-ends', 'Describe it, if you like', 'The outline in the settings is as thin as before.',
+            'expect-value-has', 'The report, in full', 'Problem: Something else',
+            'expect-value-has', 'The report, in full', 'Description: The outline in the settings is as thin as before.',
+            'invoke', 'Copy the report', 'sleep', '1500',
+            'expect', 'Text', 'Copied. Nothing was sent.',
+            'dump'
+          )
+
+          # The window started with "the tabs from last time" (issue #344, rule TB11 of
+          # docs/design/ux/tabs.md): the step above ran the page test of the tabs, which left a
+          # profile folder with three tabs. The row of tabs is a list, `Tab "Tabs"`, with a `TabItem`
+          # for each tab, named for its page, and after them the button that opens a tab; the tree
+          # is compared with the file. Each tab says its place in the list (1 of 3, 2 of 3, 3 of
+          # 3), the keyboard reaches a tab and the button (issue #117),
+          # and choosing another tab through UI Automation, as a screen reader's user does with
+          # the SelectionItem pattern, shows it: the window is then named for its page, which
+          # the second file compares. The addresses are files, so nothing is fetched.
+          $tabsProfile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
+          Read-Window 'tabs' @('--profile', $tabsProfile) @(
+            'expect', 'TabItem', 'Tab one',
+            'expect', 'TabItem', 'Tab three',
+            'expect', 'TabItem', 'Tab two',
+            'sleep', '3000',
+            'check-tree', 'preck\shell\uia-expected-tree-tabs.txt',
+            'expect-place', 'TabItem', 'Tab one', '1', '3',
+            'expect-place', 'TabItem', 'Tab three', '2', '3',
+            'expect-place', 'TabItem', 'Tab two', '3', '3',
+            'focus', 'Tab three', 'expect-focused', 'TabItem', 'Tab three',
+            'focus', 'Open a new tab', 'expect-focused', 'Button', 'Open a new tab',
+            'select', 'Tab two', 'sleep', '1500',
+            'check-tree', 'preck\shell\uia-expected-tree-tabs-chosen.txt',
+            'dump'
+          )
+
+          # The downloads button, its panel and the page of downloads (issue #348, rules DL5 to
+          # DL8 of docs/design/ux/downloads.md): the window is given the address of a small file
+          # (`tests/pages/download-sample.bin`) from a server on the loopback address, which it
+          # takes as a download into a folder of its own. The button `Downloads` is then after the
+          # address field; it is given the keyboard and opened through UI Automation, as a screen
+          # reader's user does, and its panel is a window of the same name with a list that has
+          # a row for the file and three buttons, each named for what it does and to which file.
+          # "Show all downloads" opens the page, which is compared with the file; "Clear the list"
+          # is pressed through UI Automation and the row is gone. After the window has ended, the
+          # file in the folder must carry the mark of the internet, the stream `Zone.Identifier`
+          # with `ZoneId=3` and the address of the file (rule DL12).
+          $downloadsFiles = Join-Path $env:RUNNER_TEMP 'uia-downloads-files'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsFiles
+          $downloadsProfile = Join-Path $env:RUNNER_TEMP 'uia-downloads-profile'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsProfile
+          $pages = Join-Path $PWD 'preck\shell\tests\pages'
+          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8732', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            Read-Window 'downloads' @('--profile', $downloadsProfile, '--downloads-folder', $downloadsFiles, 'http://127.0.0.1:8732/download-sample.bin') @(
+              'expect', 'Button', 'Downloads',
+              'sleep', '3000',
+              'focus', 'Downloads', 'expect-focused', 'Button', 'Downloads',
+              'expand', 'Downloads', 'sleep', '1500',
+              'expect', 'Window', 'Downloads',
+              'expect', 'List', 'Downloads',
+              'expect', 'ListItem', 'download-sample.bin',
+              'expect', 'Button', 'Open: download-sample.bin',
+              'expect', 'Button', 'Show in folder: download-sample.bin',
+              'expect', 'Button', 'Remove from the list: download-sample.bin',
+              'expect', 'Button', 'Show all downloads',
+              'expect', 'Button', 'Clear the list',
+              'invoke', 'Show all downloads', 'sleep', '1500',
+              'expect', 'Document', 'Downloads',
+              'check-tree', 'preck\shell\uia-expected-tree-downloads.txt',
+              'invoke', 'Clear the list', 'sleep', '1500',
+              'expect', 'Text', 'Nothing has been downloaded.',
+              'dump'
+            )
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+          $sample = Join-Path $downloadsFiles 'download-sample.bin'
+          if (-not (Test-Path -LiteralPath $sample)) { throw "the downloaded file is not in $downloadsFiles" }
+          if ((Get-Item -LiteralPath $sample).Length -ne 56) { throw 'the downloaded file is not the 56 bytes that the server sent' }
+          if (Test-Path -LiteralPath "$sample.part") { throw 'a .part file was left beside the downloaded file' }
+          $zone = Get-Content -LiteralPath $sample -Stream Zone.Identifier -Raw
+          "Zone.Identifier of the downloaded file:"
+          $zone
+          if ($zone -notmatch 'ZoneId=3') { throw 'the downloaded file has no ZoneId=3 in its Zone.Identifier stream' }
+          if ($zone -notmatch 'HostUrl=http://127\.0\.0\.1:8732/download-sample\.bin') { throw 'the Zone.Identifier stream does not name the address of the file' }
+
+          # The census page (docs/design/accessibility-page-content/census/page.html, issue #121):
+          # one of each kind of content, among them headings and links, a password field that
+          # holds `secret`, and two paragraphs that the page hides.
+          # The window is given its address as a file address, which is what the engine makes of
+          # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
+          $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
+          "the census page: $census"
+          Read-Window 'page' $census @(
+            'expect-heading', 'Census heading one',
+            'expect', 'Hyperlink', 'Skip to the text',
+            'expect-heading', 'Form fields',
+            'forbid', 'secret', 'forbid', 'Words that are not visible', 'forbid', 'Words hidden from assistive tools',
+            'dump',
+            'focus', 'Skip to the text',
+            'expect-focused', 'Hyperlink', 'Skip to the text',
+            'expect-focused-in', 'Page',
+            'invoke', 'Skip to the text',
+            'expect-value-ends', 'Address', '#text',
+            'forbid', 'secret', 'forbid', 'Words that are not visible', 'forbid', 'Words hidden from assistive tools',
+            'dump'
+          )
+
+          # The question that a site's request brings up (docs/design/ux/permission-prompts.md,
+          # issue #322): a page of a small server on the loopback address, and a profile whose file
+          # says that an allowance for notifications was taken back. The panel of the site button
+          # then has the row "taken back after 8 weeks without use" with the button "Show the
+          # question", which opens the question with no page asking and no click, as a screen
+          # reader's user opens it (rule PL4). The question is a window named by its label, with
+          # its alert, its sentence (which has the keyboard) and its three answers, compared with
+          # the file; "Block" is then pressed through UI Automation, and the status says what
+          # was done.
+          $questionProfile = Join-Path $env:RUNNER_TEMP 'uia-question-profile'
+          New-Item -ItemType Directory -Force -Path $questionProfile | Out-Null
+          Set-Content -Path (Join-Path $questionProfile 'settings.json') -Encoding utf8 -Value '{"form":1,"mode":"user-friendly","lists":{"taken back":[{"host":"127.0.0.1:8731","what":"Show notifications","day":"2026-12-01"}]}}'
+          $pages = Join-Path $PWD 'preck\shell\tests\pages'
+          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8731', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            Read-Window 'question' @('--profile', $questionProfile, 'http://127.0.0.1:8731/question.html') @(
+              'expect', 'Button', 'Site information',
+              'expect', 'Edit', 'Address',
+              'sleep', '3000',
+              'focus', 'Site information', 'expect-focused', 'Button', 'Site information',
+              'expand', 'Site information', 'sleep', '1500',
+              'expect', 'Button', 'Show the question: Show notifications',
+              'invoke', 'Show the question: Show notifications', 'sleep', '1500',
+              'expect', 'Window', 'Show notifications?',
+              'expect', 'Button', 'Block',
+              'expect', 'Button', 'Allow this time',
+              'expect', 'Button', 'Always allow',
+              'expect-focused', 'Group', '127.0.0.1:8731 wants to show you notifications.',
+              'check-tree', 'preck\shell\uia-expected-question-tree.txt',
+              'invoke', 'Block', 'sleep', '1500',
+              'expect', 'Text', 'Blocked for 127.0.0.1:8731: Show notifications.',
+              'dump'
+            )
+
+            # A notification that a page was allowed to show (issue #333, section 15.1 of
+            # docs/design/ux/permission-prompts.md): the profile's file says "Always allow" for
+            # notifications from the page's host, and the page, a second and a half after it
+            # loads, asks for notifications and shows one. The card is a window named by its first
+            # line, which names the host, with the alert, the title, the text and the button that
+            # closes it, compared with the file; the keyboard stays on the page; "Close" is then
+            # invoked, and the sentence of the alert must be gone from the tree.
+            $notificationProfile = Join-Path $env:RUNNER_TEMP 'uia-notification-profile'
+            New-Item -ItemType Directory -Force -Path $notificationProfile | Out-Null
+            $today = Get-Date -Format 'yyyy-MM-dd'
+            Set-Content -Path (Join-Path $notificationProfile 'settings.json') -Encoding utf8 -Value ('{"form":1,"mode":"user-friendly","lists":{"the answers":[{"host":"127.0.0.1:8731","what":"Show notifications","state":"always allowed","last_use":"' + $today + '"}]}}')
+            Read-Window 'notification' @('--profile', $notificationProfile, 'http://127.0.0.1:8731/notification.html') @(
+              'expect', 'Edit', 'Address',
+              'sleep', '4000',
+              'expect', 'Window', 'Notification from 127.0.0.1:8731',
+              'expect', 'Text', '127.0.0.1:8731 shows a notification: Notification shown',
+              'expect', 'Button', 'Close the notification from 127.0.0.1:8731',
+              'expect-focused-in', 'Page',
+              'check-tree', 'preck\shell\uia-expected-notification-tree.txt',
+              'invoke', 'Close the notification from 127.0.0.1:8731', 'sleep', '1500',
+              'forbid', 'shows a notification',
+              'dump'
+            )
+
+            # The same page, with a picture taken once the window shows the notification, which
+            # is kept for 14 days by the step after this one.
+            $picture = Join-Path $env:RUNNER_TEMP 'preck-shell-check-notification.png'
+            & target\debug\preck-shell.exe --profile $notificationProfile http://127.0.0.1:8731/notification.html --after-notification --screenshot $picture
+            if ($LASTEXITCODE -ne 0) { throw 'preck-shell --after-notification --screenshot failed' }
+            if (-not (Test-Path $picture)) { throw 'the picture of the notification was not made' }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+
+          $left = @(Get-Process -Name preck-shell, servoshell -ErrorAction SilentlyContinue)
+          if ($left.Count -gt 0) {
+            $left | Stop-Process -Force
+            throw "The step left $($left.Count) process(es) running ($(($left | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')); they have been ended."
+          }
+          foreach ($label in $script:codes.Keys) {
+            "uia-dump ($label) ended with $($script:codes[$label])"
+          }
+          if ($script:codes.Values -contains 1) {
+            throw 'uia-dump found a difference (see the lines above that start with "uia-dump:"). If a control of the window was changed on purpose, change preck/shell/uia-expected-tree.txt in the same pull request. A line that says expect-focused means that the tree and the window disagree about where the keyboard is, and one that says forbid means that a password or a hidden text has reached UI Automation: see docs/checks.md.'
+          }
+          if (@($script:codes.Values | Where-Object { $_ -ne 0 }).Count -gt 0) { throw "uia-dump ended with a code other than 0 or 1 (see above)" }
+
+      # The picture of a notification, which the step above takes (issue #333). It is a step of
+      # its own because the step above runs after the pictures of the self-check were kept.
+      - name: Keep the picture of the notification (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-notification-picture-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check-notification.png
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
@@ -153,6 +856,192 @@ jobs:
         run: |
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+
+      # One step for each `cargo test` command, in alphabetical order of the command (the
+      # arguments after `--locked`), so that a new one lands in a place of its own and does not
+      # touch its neighbours. docs/checks.md has one row for each, in the same order, and
+      # etc/ci/check_checks_doc.py (in the Style job) fails if the two disagree. `mach test-unit`
+      # does not cover the crates under preck/.
+
+      # The tests of our fork of ipc-channel (docs/decisions/0004-windows-transport.md), in a
+      # checkout of the commit that Cargo.toml pins. The fork's repository runs no checks of its
+      # own, and its Windows back end, which passes every handle between the engine's processes,
+      # can be tested on Windows only. The checkout is beside this one and not inside it, because
+      # Cargo takes a crate inside a workspace's directory for a member of the workspace.
+      - name: Tests of the ipc-channel fork (cargo test, in a checkout of the pinned commit)
+        if: ${{ !cancelled() }}
+        run: |
+          $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
+          if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
+          git init --quiet ../ipc-channel-fork
+          git -C ../ipc-channel-fork fetch --quiet --depth 1 $pin.Groups[1].Value $pin.Groups[2].Value
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned commit of the ipc-channel fork could not be fetched' }
+          git -C ../ipc-channel-fork checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned commit of the ipc-channel fork could not be checked out' }
+          "ipc-channel fork at $(git -C ../ipc-channel-fork rev-parse HEAD)"
+          cargo test --locked --manifest-path ../ipc-channel-fork/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test of the ipc-channel fork failed' }
+
+      # The content blocker (issue #248, docs/design/blocker-lists.md). The same tests as on
+      # Linux: the crate has nothing that is particular to a system.
+      - name: Unit tests of preck-blocker (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-blocker
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-blocker failed' }
+
+      # The crate through which every child process is started (issue #90,
+      # docs/design/process-launch.md). Its tests start a real child, so this is also a test of
+      # the transport that starts content processes on Windows. Among them are the tests of the
+      # test token (issue #91): a child that cannot open the process that started it; and the
+      # probe of the Windows lockdown (issues #96 and #270), which requires of a child that is
+      # started as `--sandbox` starts it an answer for each piece that only that piece gives.
+      - name: Unit tests of preck-process (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-process -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
+
+      # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
+      # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
+      - name: Shaping check of preck-shaping-check (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-shaping-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shaping-check failed' }
+
+      - name: Unit tests of preck-shell (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-shell --no-default-features
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
+
+      # The comparison of `uia-dump` (the step "Read the window through UI Automation" above) is
+      # ordinary code, and is tested as such: the file of expected controls is read, and a
+      # control that lost its name or its type is named. It needs no window.
+      - name: Unit tests of preck-uia-check (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-uia-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-uia-check failed' }
+
+      # The test build that a person can download (issue #122, docs/shell.md). It is made only
+      # for a push to dev, and only when every step above has passed, so that what is offered
+      # is what was tested. A pull request builds the same code and uploads nothing.
+      - name: Collect the programs and what they need to run
+        if: ${{ success() && env.PUBLISH == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          # The programs, the DLLs, the resources, the licence texts, SOURCE.txt and the licence check
+          # are the work of one script, which the release builds (release-build.yml) run as well:
+          # the two downloads keep the same rules. docs/checks.md, "The Windows download".
+          & .\etc\ci\collect-windows-build.ps1 -Stage $stage -TargetDir debug `
+            -Programs 'preck-shell.exe', 'servoshell.exe' `
+            -Commit $env:GITHUB_SHA `
+            -Origin "run $env:GITHUB_RUN_ID of the Windows build and test check"
+
+          @"
+          Test build of the browser's Windows programs (not for everyday use)
+
+          Built from commit $env:GITHUB_SHA of https://github.com/Preckster/project-sisu
+          by run $env:GITHUB_RUN_ID of the Windows build and test check.
+
+          These programs are unsigned. Windows may say "Windows protected your PC"
+          (SmartScreen): choose "More info", then "Run anyway". They are debug builds of
+          an unfinished browser and cannot yet run real web sites well.
+
+          preck-shell.exe    the browser window (address bar and the three buttons)
+          servoshell.exe     the engine's own test shell
+          LICENCES-preck-shell.html
+                             the licences of the parts of the browser window, and where its
+                             source is; the window shows the same page: preck-shell.exe --licences
+
+          Keep all the files together: the DLLs and the resources folder are needed.
+          To test with a screen reader: servoshell.exe --pref accessibility_enabled=true
+          How to run both, and what is known not to work: docs/shell.md in the repository.
+
+          These programs are built without GStreamer: they play no audio or video.
+
+          Licences: the programs are under the Mozilla Public Licence 2.0 (LICENSE). SOURCE.txt
+          says which commit they were built from and where its source is. The DLLs are other
+          people's libraries (ANGLE and Microsoft's Visual C++ runtime); the folder licences has
+          the licence text of each, and licences\index.txt says which DLLs it covers and where
+          the source of each library is.
+          "@ | Set-Content -Encoding utf8 "$stage\README.txt"
+
+      # The programs are run from the collected copy, in another directory and with a PATH that
+      # holds only Windows' own, so that a file that is missing from the copy fails here and not
+      # on a tester's machine.
+      - name: Run both programs from the collected copy
+        if: ${{ success() && env.PUBLISH == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
+          $work = Join-Path $env:RUNNER_TEMP 'run-from-here'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Copy-Item tests\manual\close-on-load.html $work
+          # A file:// address: servoshell reads `D:\...` as an address whose scheme is `d`.
+          $page = ([System.Uri]"$work\close-on-load.html").AbsoluteUri
+          $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+
+          $failed = @()
+          function Invoke-Collected([string]$Program, [string[]]$Arguments) {
+            $p = Start-Process -FilePath "$stage\$Program" -ArgumentList $Arguments -WorkingDirectory $work -PassThru
+            if (-not $p.WaitForExit(120000)) {
+              Write-Host "Window title: '$($p.MainWindowTitle)'; responding: $($p.Responding); DLLs loaded: $($p.Modules.Count)"
+              $p.Kill()
+              $script:failed += "$Program did not finish in 120 seconds"
+            } elseif ($p.ExitCode -ne 0) {
+              $script:failed += "$Program exited with code $($p.ExitCode)"
+            } else {
+              Write-Host "$Program finished with exit code 0"
+            }
+          }
+
+          # Both are run, so that one run shows both problems if there are two.
+          Invoke-Collected 'servoshell.exe' @('-f', $page)
+          Invoke-Collected 'preck-shell.exe' @('--check')
+          if ($failed.Count -gt 0) { throw ($failed -join '; ') }
+
+      # Issue #269: the same probe, with the engine of the collected copy and the same bare PATH.
+      - name: Media probe on the collected copy (etc\ci\check-media-probe.ps1)
+        if: ${{ success() && env.PUBLISH == 'true' }}
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
+          $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+          .\etc\ci\check-media-probe.ps1 -Headless (Join-Path $PWD 'target\debug\preck-headless.exe') -Servoshell "$stage\servoshell.exe"
+          if (-not $?) { throw 'The media probe failed' }
+
+      - name: Upload the programs (kept for 30 days)
+        id: upload
+        if: ${{ success() && env.PUBLISH == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-build-${{ github.sha }}
+          path: ${{ runner.temp }}\windows-test-build
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Say where the download is
+        if: ${{ success() && env.PUBLISH == 'true' }}
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          "Windows test build (unsigned, kept for 30 days): $env:ARTIFACT_URL" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          Write-Host "Download: $env:ARTIFACT_URL"
 
       - name: Report disk and memory use
         if: ${{ always() }}

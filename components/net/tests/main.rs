@@ -20,6 +20,7 @@ mod hsts;
 mod http_cache;
 mod http_loader;
 mod image_cache;
+mod request_details;
 mod resource_thread;
 mod subresource_integrity;
 use std::sync::Arc;

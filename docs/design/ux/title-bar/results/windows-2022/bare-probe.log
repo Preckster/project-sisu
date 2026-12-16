@@ -1,0 +1,12 @@
+title-bar-probe: started, process 2652, mode bare; Iced 0.14.0 as published
+title-bar-probe: attached a subclass to the window
+title-bar-probe: colours read (reading 1): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: the tab was pressed (1 so far)
+title-bar-probe: colours read (reading 20): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 22): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 25): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 27): high contrast on, window [0, 0, 0], window text [255, 255, 255], button face [0, 0, 0], highlight [26, 235, 255]
+title-bar-probe: colours read (reading 48): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: colours read (reading 49): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: colours read (reading 53): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]
+title-bar-probe: colours read (reading 55): high contrast off, window [255, 255, 255], window text [0, 0, 0], button face [240, 240, 240], highlight [0, 120, 215]

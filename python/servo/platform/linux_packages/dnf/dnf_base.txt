@@ -1,7 +1,6 @@
 libtool
 gcc-c++
 libXi-devel
-freetype-devel
 libunwind-devel
 mesa-libGL-devel
 mesa-libEGL-devel
@@ -19,7 +18,6 @@ libXcursor-devel
 libXmu-devel
 dbus-devel
 ncurses-devel
-harfbuzz-devel
 ccache
 clang
 clang-libs

@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Frames</title>
+<!-- One frame from this page's own site and one from another site. The page is opened as
+     http://127.0.0.1:PORT/, so http://localhost:PORT/ is the same server under another site.
+     Each frame reports to this page with postMessage. -->
+<p id="same">same-site frame: pending</p>
+<p id="cross">cross-site frame: pending</p>
+<script>
+  addEventListener("message", (event) => {
+    const which = event.data.which;
+    if (which === "same" || which === "cross") {
+      document.getElementById(which).textContent =
+        which + "-site frame: loaded from " + event.data.host + ", message origin " + event.origin;
+    }
+  });
+  const same = document.createElement("iframe");
+  same.src = "child.html?same";
+  const cross = document.createElement("iframe");
+  cross.src = "http://localhost:" + location.port + "/child.html?cross";
+  document.body.append(same, cross);
+</script>
