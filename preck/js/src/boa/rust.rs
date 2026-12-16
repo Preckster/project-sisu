@@ -257,6 +257,10 @@ pub fn evaluate_script(
         .state()
         .ctx
         .eval(boa_engine::Source::from_bytes(script));
+    // A Rust panic that a native function of the DOM caught (`js::panic::wrap_panic`) stopped the script as an
+    // error that script cannot catch: it goes on here, on the Rust side of the call, as it does after
+    // `mozjs`'s `evaluate_script`.
+    super::panic::maybe_resume_unwind();
     match result {
         Ok(value) => match super::value::to_jsval(&mut realm, &value) {
             Some(value) => {
@@ -268,6 +272,26 @@ pub fn evaluate_script(
         Err(error) => {
             super::value::set_pending(&mut realm, error);
             Err(())
+        },
+    }
+}
+
+/// `ToString` of ECMAScript (`mozjs::rust::ToString`): the string that `value` converts to, or null with the
+/// exception pending if the conversion throws (a symbol, an object whose `toString` throws).
+///
+/// The string is not rooted: the caller puts it in a rooting slot before anything else can allocate, as on
+/// SpiderMonkey.
+///
+/// # Safety
+/// `value` must hold a live value, as every handle does.
+pub unsafe fn ToString(cx: &mut JSContext, value: HandleValue) -> *mut jsapi::JSString {
+    // SAFETY: a handle holds a live value.
+    let value = unsafe { super::value::from_jsval(value.get()) };
+    match value.to_string(&mut cx.state().ctx) {
+        Ok(string) => super::object::string_to_raw(string),
+        Err(error) => {
+            super::value::set_pending(cx, error);
+            std::ptr::null_mut()
         },
     }
 }

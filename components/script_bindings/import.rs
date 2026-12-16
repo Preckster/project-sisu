@@ -178,7 +178,7 @@ pub(crate) mod base {
     };
     pub(crate) use crate::codegen::DomTypes::DomTypes;
     pub(crate) use crate::codegen::GenericUnionTypes;
-    pub(crate) use crate::conversions::StringificationBehavior;
+    pub(crate) use crate::conversions::{StringificationBehavior, root_from_handlevalue};
     pub(crate) use crate::error::Error::JSFailed;
     pub(crate) use crate::error::Fallible;
     pub(crate) use crate::interfaces::*;
@@ -214,4 +214,5 @@ pub(crate) mod module {
         malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,
     };
     pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
+    pub(crate) use crate::utils::{generic_getter, generic_method, generic_setter};
 }

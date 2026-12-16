@@ -122,7 +122,7 @@ class StubTests(unittest.TestCase):
     def test_the_list_of_missing_names_is_names(self) -> None:
         missing = load_missing_names()
         self.assertGreater(len(missing), 100)
-        for name in ("find_enum_value", "get_dictionary_property", "RawHandleValue", "wrap_panic", "HeapUint8Array"):
+        for name in ("find_enum_value", "get_dictionary_property", "RawHandleValue", "typedarray", "HeapUint8Array"):
             self.assertIn(name, missing)
         for name in ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString"):
             self.assertNotIn(name, missing, "a name that is on Boa")
@@ -160,8 +160,7 @@ class SmallSetTests(unittest.TestCase):
     def test_a_file_that_needs_glue_says_which(self) -> None:
         event = generate_small_set("boa")["Bindings/EventBinding.rs"]
         for note in (
-            "// boa: not yet written: entry points and member tables (issue 9)",
-            "// boa: not yet written: Wrap (issue 9)",
+            "// boa: not yet written: entry points and member tables of the members that need unforgeable members (issue 16)",
             "// boa: not yet written: constructors (issue 11)",
             "// boa: not yet written: unforgeable members (issue 16)",
         ):
@@ -169,7 +168,12 @@ class SmallSetTests(unittest.TestCase):
         # What both engines write is there: the trait, and the dictionary of the constructor.
         self.assertIn("pub trait EventMethods<D: DomTypes> {", event)
         self.assertIn("pub struct EventInit {", event)
-        self.assertNotIn("BindingTables", event)
+        # What step a writes (issue 9): the entry point of the one attribute that it can, the table of it, and `Wrap`.
+        self.assertIn("fn get_type<D: DomTypes>(", event)
+        self.assertIn("generic_getter::<D::Event>(this, args, context, |cx, this, rval| {", event)
+        self.assertIn("getter: get_type::<D>,", event)
+        self.assertIn("pub unsafe fn Wrap<D: DomTypes>(", event)
+        self.assertNotIn("// boa: not yet written: Wrap", event)
         self.assertNotIn("JSClass", event)
 
 
@@ -252,7 +256,6 @@ class RealSetTests(unittest.TestCase):
         for path in (
             "InheritTypes.rs",
             "Globals.rs",
-            "DomTypes.rs",
             "DomTypeHolder.rs",
             "InterfaceTypes.rs",
             "UnionTypes.rs",
@@ -261,6 +264,11 @@ class RealSetTests(unittest.TestCase):
         ):
             with self.subTest(file=path):
                 self.assertEqual(spidermonkey[path], boa[path])
+        # `DomTypes.rs` has, for each type of an interface that has an identity, the three traits of `js::dom` that
+        # the generated entry points need of it (issue 9), and is SpiderMonkey's text otherwise.
+        added = " + js::dom::DomObject + js::dom::HasPrototype + js::dom::PrototypeInitializer"
+        self.assertGreater(boa["DomTypes.rs"].count(added), 500)
+        self.assertEqual(spidermonkey["DomTypes.rs"], boa["DomTypes.rs"].replace(added, ""))
         # `PrototypeList.rs` is SpiderMonkey's, with the table of ancestors after it (issue 8).
         self.assertTrue(boa["PrototypeList.rs"].startswith(spidermonkey["PrototypeList.rs"]))
 
@@ -377,9 +385,12 @@ class IdentityTests(unittest.TestCase):
             self.assertEqual((index[name], last[index[name]]), (first, end), name)
 
     def test_the_stub_count_does_not_rise_for_the_identity(self) -> None:
-        # One note for the `type_id` accessors of the files of `ConcreteInheritTypes.rs`, which read a `DOMClass`.
-        self.assertEqual(1, self.inherit_types.count("// boa: not yet written: the type_id"))
+        # The `type_id` accessors of the top interfaces, which SpiderMonkey reads from a `DOMClass`, are written
+        # from the prototype id (issue 9): no note and no stub.
+        self.assertEqual(0, self.inherit_types.count("// boa: not yet written"))
         self.assertEqual(0, self.inherit_types.count("js::boa_stub!"))
+        self.assertGreater(self.inherit_types.count("pub(crate) fn type_id(&self) -> &'static"), 3)
+        self.assertNotIn("get_dom_class", self.inherit_types)
 
 
 def enclosing_item_is_left_out(lines: list[str], number: int) -> bool:

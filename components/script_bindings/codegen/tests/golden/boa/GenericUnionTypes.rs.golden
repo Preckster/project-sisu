@@ -119,8 +119,14 @@ impl<D: DomTypes> FromJSValConvertible for NodeOrString<D> {
 
 impl<D: DomTypes> NodeOrString<D> {
     unsafe fn TryConvertToNode(cx: &mut JSContext, value: HandleValue) -> Result<Option<DomRoot<D::Node>>, ()> {
-    js::boa_stub!("union NodeOrString: TryConvertToNode", "issue 15")
-}
+        Ok(Some(match root_from_handlevalue(cx, value) {
+            Ok(val) => val,
+            Err(()) => {
+                return Ok(None);
+            }
+        }
+        ))
+    }
 
     unsafe fn TryConvertToString(cx: &mut JSContext, value: HandleValue) -> Result<Option<DOMString>, ()> {
         Ok(Some(match FromJSValConvertible::from_jsval(cx, value, StringificationBehavior::Default) {
@@ -265,6 +271,12 @@ impl<D: DomTypes> StringOrNode<D> {
     }
 
     unsafe fn TryConvertToNode(cx: &mut JSContext, value: HandleValue) -> Result<Option<DomRoot<D::Node>>, ()> {
-    js::boa_stub!("union StringOrNode: TryConvertToNode", "issue 15")
-}
+        Ok(Some(match root_from_handlevalue(cx, value) {
+            Ok(val) => val,
+            Err(()) => {
+                return Ok(None);
+            }
+        }
+        ))
+    }
 }
