@@ -27,16 +27,12 @@
 //! `parentNode`, `ticks`, and two methods that queue promise jobs from Rust: `tick()` and
 //! `fail(message)`. `Element` has `tagName`, `getAttribute` and `setAttribute`.
 
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
-use boa_engine::context::HostHooks;
-use boa_engine::job::{Job, JobExecutor};
 use boa_engine::native_function::NativeFunction;
 use boa_engine::object::builtins::{JsFunction, JsPromise, JsProxy};
-use boa_engine::object::{FunctionObjectBuilder, JsObject, ObjectInitializer};
+use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::realm::Realm;
 use boa_engine::{
@@ -64,135 +60,10 @@ pub fn ticked() -> Vec<String> {
 
 // --- The job executor and the host hooks ---------------------------------------------------------
 
-/// A job executor of ours: a queue of the jobs that the engine enqueues, run by whoever calls
-/// `run_jobs` (the page's microtask checkpoint), in order, and nothing else. Boa's own default
-/// runs the same queue with more kinds of job; the trial only needs promise jobs and generic
-/// ones, and says so if it meets another.
-#[derive(Default)]
-pub struct Jobs {
-    queue: RefCell<VecDeque<Job>>,
-    enqueued: Cell<usize>,
-    ran: Cell<usize>,
-}
-
-impl Jobs {
-    /// The number of jobs waiting.
-    #[must_use]
-    pub fn pending(&self) -> usize {
-        self.queue.borrow().len()
-    }
-
-    /// The number of jobs that the engine has enqueued, in all.
-    #[must_use]
-    pub fn enqueued(&self) -> usize {
-        self.enqueued.get()
-    }
-
-    /// The number of jobs that have run, in all.
-    #[must_use]
-    pub fn ran(&self) -> usize {
-        self.ran.get()
-    }
-}
-
-impl JobExecutor for Jobs {
-    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
-        self.enqueued.set(self.enqueued.get() + 1);
-        self.queue.borrow_mut().push_back(job);
-    }
-
-    fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
-        loop {
-            // The borrow ends before the job runs: a job enqueues more jobs.
-            let job = self.queue.borrow_mut().pop_front();
-            let Some(job) = job else {
-                return Ok(());
-            };
-            match job {
-                Job::PromiseJob(job) => job.call(context)?,
-                Job::GenericJob(job) => job.call(context)?,
-                _ => panic!("the trial's job executor runs promise jobs and generic jobs only"),
-            };
-            self.ran.set(self.ran.get() + 1);
-        }
-    }
-}
-
-/// What the host's rejection hook was told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
-    /// A promise was rejected with no handler.
-    Reject,
-    /// A handler was added to a promise that was rejected.
-    Handle,
-}
-
-/// One call of the host's rejection hook: what happened, and the reason of the promise as text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rejection {
-    /// What happened.
-    pub operation: Operation,
-    /// The reason that the promise was rejected with (`Error: boom`).
-    pub reason: String,
-}
-
-/// Host hooks of ours: the one that the unhandled rejections reach, which writes down what it
-/// was told.
-#[derive(Default)]
-pub struct Hooks {
-    log: RefCell<Vec<Rejection>>,
-}
-
-impl Hooks {
-    /// Every call of the rejection hook, in order.
-    #[must_use]
-    pub fn log(&self) -> Vec<Rejection> {
-        self.log.borrow().clone()
-    }
-
-    /// The reasons of the promises that were rejected and had no handler by the time of the
-    /// last call (reasons are taken to be different from one another).
-    #[must_use]
-    pub fn unhandled(&self) -> Vec<String> {
-        let log = self.log.borrow();
-        log.iter()
-            .enumerate()
-            .filter(|(index, entry)| {
-                entry.operation == Operation::Reject &&
-                    !log[*index..].iter().any(|later| {
-                        later.operation == Operation::Handle && later.reason == entry.reason
-                    })
-            })
-            .map(|(_, entry)| entry.reason.clone())
-            .collect()
-    }
-}
-
-impl HostHooks for Hooks {
-    fn promise_rejection_tracker(
-        &self,
-        promise: &JsObject<Promise>,
-        operation: OperationType,
-        context: &mut Context,
-    ) {
-        let reason = JsPromise::from_object(promise.clone().upcast())
-            .ok()
-            .and_then(|promise| match promise.state() {
-                PromiseState::Rejected(reason) => Some(reason),
-                _ => None,
-            })
-            .and_then(|reason| reason.to_string(context).ok())
-            .map(|reason| reason.to_std_string_escaped())
-            .unwrap_or_default();
-        self.log.borrow_mut().push(Rejection {
-            operation: match operation {
-                OperationType::Reject => Operation::Reject,
-                OperationType::Handle => Operation::Handle,
-            },
-            reason,
-        });
-    }
-}
+// The job executor and the host's rejection hook were written here, and moved to `js::jobs` for the
+// runtime of the stand-in (issue 18 of `docs/design/boa-swap/milestone-3.md`), which builds every
+// context with them. The trial builds its own context with the same two.
+pub use js::jobs::{Hooks, Jobs, Operation, Rejection};
 
 // --- The natives -------------------------------------------------------------------------------
 

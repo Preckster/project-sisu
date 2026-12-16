@@ -4,11 +4,10 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::TestMaplike_Binding::{Wrap as TestMaplikeWrap, TestMaplikeMethods};
+pub use self::TestMaplike_Binding::{Wrap as TestMaplikeWrap, TestMaplikeMethods, GetProtoObject as TestMaplikeGetProtoObject, DefineDOMInterface as TestMaplikeDefineDOMInterface};
 pub mod TestMaplike_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: interface object and prototype object (issue 10)
 // boa: not yet written: iterable, maplike or setlike methods (issue 21)
 fn get_size<D: DomTypes>(
     this: &js::dom::interface::JsValue,
@@ -58,7 +57,44 @@ pub unsafe fn Wrap<D: DomTypes>(
 
 pub trait TestMaplikeMethods<D: DomTypes> {
     fn Size(&self, ) -> u32;
-}} // mod TestMaplike_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestMaplike), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestMaplike),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestMaplike",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestMaplike,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 0,
+            constructor: None,
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestMaplike_Binding
 
 
 pub use self::TestMaplikeMaplike_Binding::{TestMaplikeMaplikeMethods};
@@ -67,7 +103,7 @@ pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables (issue 21)
 // boa: not yet written: Wrap (issue 21)
-// boa: not yet written: interface object and prototype object (issue 10)
+// boa: not yet written: interface object and prototype object (issue 21)
 pub trait TestMaplikeMaplikeMethods<D: DomTypes> {
     fn Next(&self, r#cx: &mut JSContext, r#rval: MutableHandle<*mut JSObject>) -> Fallible<()>;
 }} // mod TestMaplikeMaplike_Binding

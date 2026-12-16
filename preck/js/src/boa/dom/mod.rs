@@ -165,8 +165,9 @@ pub use self::weak::{
     DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
 };
 pub use self::world::{
-    ContextAccess, install_world, set_world_document, set_world_prototype, world_document,
-    world_number, world_prototype,
+    ContextAccess, install_world, set_world_document, set_world_exposure,
+    set_world_interface_object, set_world_prototype, world_document, world_exposure,
+    world_interface_object, world_number, world_prototype,
 };
 pub use self::wrap::{
     MaybeUnreflectedDom, reflect_dom_object, unwrap_dom, unwrap_dom_value, wrap, wrap_object,

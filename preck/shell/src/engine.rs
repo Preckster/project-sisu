@@ -20,7 +20,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
 use dpi::PhysicalSize;
@@ -28,15 +29,17 @@ use euclid::Scale;
 use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
-    DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, ImeEvent, InputEvent,
-    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, PermissionFeature,
-    PermissionRequest, PrefValue, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WheelDelta, WheelEvent, WheelMode,
+    DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
+    EventLoopWaker, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus,
+    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
+    Notification, PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
+    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::download::Head;
+use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
 use crate::permission::world::named_host;
@@ -134,6 +137,9 @@ struct Shared {
     found: RefCell<Vec<(u64, Option<crate::find::Answer>)>>,
     /// What scripts that the page tests asked the page to run answered (`Engine::read`).
     read: RefCell<Vec<String>>,
+    /// The files that the page's navigations led to and that the window has not taken yet, in
+    /// order (`Engine::take_downloads`).
+    downloads: RefCell<Vec<Download>>,
 }
 
 /// The field of the page that has the keyboard, as the engine says where it is, in physical
@@ -388,6 +394,14 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
+    /// The answer to a navigation was a file, not a page (`docs/design/ux/downloads.md`, rule
+    /// DL1). The page stays; the file goes in the queue that the window takes
+    /// (`Engine::take_downloads`). Nothing is read until the window does.
+    fn request_download(&self, _webview: WebView, download: Download) {
+        self.0.downloads.borrow_mut().push(download);
+        self.0.changed();
+    }
+
     /// A field of the page took the keyboard and wants the system's input method beside it. The
     /// other kinds of control (a list to choose from, a colour, a file, a dialog of the page, a
     /// menu) are not drawn by the window yet and are left unanswered, which the engine takes as
@@ -560,6 +574,65 @@ impl std::fmt::Display for EngineError {
 }
 
 impl std::error::Error for EngineError {}
+
+/// Where the bytes of a file are read from, a little at a time (`download_transfer.rs`).
+pub type Source = Box<dyn FnMut(Duration) -> Poll + Send>;
+
+/// What the engine says of a file, as the engine's `Download` carries it, turned into the
+/// window's own words for it.
+fn head_of(head: &servo::DownloadHead) -> Head {
+    Head {
+        url: head.url.clone(),
+        requested_url: head.requested_url.clone(),
+        disposition: head.content_disposition.clone(),
+        length: head.length,
+        accepts_ranges: head.accepts_ranges,
+        validator: head.etag.clone().or_else(|| head.last_modified.clone()),
+        referrer: head.referrer.clone(),
+        repeatable: head.method.eq_ignore_ascii_case("GET"),
+    }
+}
+
+/// Reads what the engine sends of a file. The engine's failure is a debug text; the window says
+/// that the connection was cut (rule DL6) and leaves the words to `download_transfer.rs`.
+fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + Send + 'static {
+    move |wait| match events.recv_timeout(wait) {
+        Ok(DownloadEvent::Answer(head, status)) => Poll::Event(FileEvent::Answer {
+            status,
+            length: head.length,
+        }),
+        Ok(DownloadEvent::Chunk(bytes)) => Poll::Event(FileEvent::Data(bytes.to_vec())),
+        Ok(DownloadEvent::Done) => Poll::Event(FileEvent::Done),
+        Ok(DownloadEvent::Failed(_)) => Poll::Event(FileEvent::Failed(String::new())),
+        Err(RecvTimeoutError::Timeout) => Poll::Idle,
+        Err(RecvTimeoutError::Disconnected) => Poll::Closed,
+    }
+}
+
+/// A file that the answer to a navigation turned out to be (rule DL1). Nothing has been read.
+/// Dropping it stops the transfer.
+pub struct Offered {
+    pub head: Head,
+    /// The place of the tab whose navigation it was (the places of the views and of the tabs
+    /// are the same).
+    pub view: usize,
+    events: Receiver<DownloadEvent>,
+}
+
+impl Offered {
+    fn from_engine(view: usize, download: Download) -> Offered {
+        Offered {
+            head: head_of(&download.head),
+            view,
+            events: download.events,
+        }
+    }
+
+    /// The source to read the bytes from.
+    pub fn into_source(self) -> Source {
+        Box::new(source_of(self.events))
+    }
+}
 
 /// One page of the engine: its view and what its delegate has learnt of it.
 struct View {
@@ -833,6 +906,44 @@ impl Engine {
     /// request that is dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
         self.view().shared.permissions.take()
+    }
+
+    /// The files that the navigations of any tab led to since the last call, in order (rule DL1
+    /// of `docs/design/ux/downloads.md`). The tab stayed on its page. Dropping an [`Offered`]
+    /// stops its transfer.
+    pub fn take_downloads(&self) -> Vec<Offered> {
+        self.views
+            .iter()
+            .enumerate()
+            .flat_map(|(place, view)| {
+                view.shared
+                    .downloads
+                    .take()
+                    .into_iter()
+                    .map(move |download| Offered::from_engine(place, download))
+            })
+            .collect()
+    }
+
+    /// Asks for a file again, or for the rest of it (rules DL9 and DL3): with the cookies the
+    /// site has for the address, and from `from_byte` on if the first answer gave `validator`.
+    /// The answer is read from the returned source; dropping it stops the transfer.
+    pub fn fetch_download(
+        &self,
+        url: &str,
+        referrer: Option<&str>,
+        from_byte: Option<u64>,
+        validator: Option<&str>,
+    ) -> Result<Source, String> {
+        let url = Url::parse(url).map_err(|error| error.to_string())?;
+        let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
+        let events = self.servo.network_manager().fetch_download(DownloadFetch {
+            url,
+            referrer,
+            from_byte,
+            validator: validator.map(str::to_owned),
+        })?;
+        Ok(Box::new(source_of(events)))
     }
 
     /// The notifications that pages were allowed to show since the last call, in order (issue

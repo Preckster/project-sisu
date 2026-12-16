@@ -28,6 +28,10 @@ pub enum Content {
     /// The settings page (`about:settings`), drawn by the window like the pages above
     /// (`settings_view.rs`). The engine is not asked for anything.
     Settings,
+    /// The page of all downloads (`about:downloads`, rule DL7 of `docs/design/ux/downloads.md`),
+    /// drawn by the window (`download_view.rs`). The engine is asked for nothing, and the page
+    /// the tab was on stays behind it, as it does behind the report page.
+    Downloads,
     /// The bookmarks page (`about:bookmarks`, `docs/design/ux/bookmarks.md`, rule BK5), drawn by
     /// the window like the settings page (`bookmarks_view.rs`). The engine is not asked for
     /// anything.
@@ -87,8 +91,8 @@ impl Tab {
                 (!address.is_empty()).then_some(address)
             },
             Content::Settings => Some(crate::strings::settings::ADDRESS.to_string()),
+            Content::Start(_) | Content::Report | Content::Downloads => None,
             Content::Bookmarks => Some(crate::strings::bookmarks::ADDRESS.to_string()),
-            Content::Start(_) | Content::Report => None,
         }
     }
 
@@ -97,6 +101,7 @@ impl Tab {
         match self.content {
             Content::Start(page) => page.tab_label(empty),
             Content::Settings => crate::strings::settings::TITLE.to_string(),
+            Content::Downloads => crate::strings::downloads::TITLE.to_string(),
             Content::Bookmarks => crate::strings::bookmarks::TITLE.to_string(),
             // The heading of the page is the tab's title (NA5).
             Content::Report => match &self.report {
@@ -143,6 +148,24 @@ impl Tab {
         remembered
     }
 
+    /// What the tab shows after an address that was typed turned out to be a file (rule DL1 of
+    /// `docs/design/ux/downloads.md`): the tab is still on the page it was on, so the field says
+    /// that page's address again, unless the person has typed in it since. A tab that was on
+    /// the engine's blank page goes back to the window's new tab page.
+    pub fn after_download(&mut self) {
+        if self.address_edited || self.content != Content::Web {
+            return;
+        }
+        match self.page.url.as_deref() {
+            None | Some("about:blank") => {
+                self.content = Content::Start(StartPage::NewTab);
+                self.address.clear();
+                self.notice = None;
+            },
+            Some(_) => self.restore_address(),
+        }
+    }
+
     /// Puts the page's own address back in the field.
     pub fn restore_address(&mut self) {
         self.address = match self.content {
@@ -152,6 +175,7 @@ impl Tab {
             Content::Report => REPORT_ADDRESS.to_string(),
             // Rule EL9: the address field shows `about:settings` for every category.
             Content::Settings => crate::strings::settings::ADDRESS.to_string(),
+            Content::Downloads => crate::strings::downloads::ADDRESS.to_string(),
             Content::Bookmarks => crate::strings::bookmarks::ADDRESS.to_string(),
         };
         self.address_edited = false;
@@ -395,6 +419,44 @@ mod tests {
         assert_eq!(tab.address, "https://example.org/");
         assert!(!tab.address_edited);
         assert!(tab.notice.is_none());
+    }
+
+    #[test]
+    fn a_typed_address_that_was_a_file_leaves_the_tab_on_its_page() {
+        let mut tab = Tab {
+            content: Content::Web,
+            ..Tab::default()
+        };
+        tab.page.url = Some("https://example.org/".to_string());
+        // What `submit_address` leaves: the file's address, not edited since.
+        tab.address = "https://example.org/a.zip".to_string();
+        tab.after_download();
+        assert_eq!(tab.address, "https://example.org/");
+        assert_eq!(tab.content, Content::Web);
+        // The person typed again: what they typed stays.
+        tab.address = "exam".to_string();
+        tab.address_edited = true;
+        tab.after_download();
+        assert_eq!(tab.address, "exam");
+        // From the new tab page, the tab goes back to it.
+        let mut blank = Tab {
+            content: Content::Web,
+            address: "https://example.org/a.zip".to_string(),
+            ..Tab::default()
+        };
+        blank.page.url = Some("about:blank".to_string());
+        blank.after_download();
+        assert_eq!(blank.content, Content::Start(StartPage::NewTab));
+        assert!(blank.address.is_empty());
+        // A page of the window is left as it is.
+        let mut settings = Tab {
+            content: Content::Settings,
+            address: "about:settings".to_string(),
+            ..Tab::default()
+        };
+        settings.after_download();
+        assert_eq!(settings.content, Content::Settings);
+        assert_eq!(settings.address, "about:settings");
     }
 
     #[test]

@@ -84,6 +84,9 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Open the page of all downloads in this tab (`docs/design/ux/downloads.md`, rule DL7). The
+    /// downloads button and the panel's "Show all downloads" send it too.
+    OpenDownloads,
 }
 
 /// A key that is not a letter or a digit.
@@ -216,6 +219,9 @@ const FIND_PREVIOUS_KEYS: [Shortcut; 2] = [shift(Key::F3), ctrl_shift(Key::Char(
 const ZOOM_IN_KEYS: [Shortcut; 2] = [ctrl(Key::Char('+')), ctrl(Key::Char('='))];
 const ZOOM_OUT_KEYS: [Shortcut; 1] = [ctrl(Key::Char('-'))];
 const ZOOM_RESET_KEYS: [Shortcut; 1] = [ctrl(Key::Char('0'))];
+/// Downloads has Ctrl+J, the key that both Firefox (on Windows) and Chrome list for it
+/// (`docs/design/ux/commands.md`, note 16).
+const DOWNLOADS_KEYS: [Shortcut; 1] = [ctrl(Key::Char('j'))];
 
 /// How many tabs have a command of their own by number: the first eight (rule TB6). The last tab
 /// has one more.
@@ -223,7 +229,7 @@ pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 38] = [
+    pub const ALL: [Command; 39] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -262,6 +268,7 @@ impl Command {
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ZoomReset,
+        Command::OpenDownloads,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -307,6 +314,7 @@ impl Command {
             Command::ZoomIn => "zoom.in",
             Command::ZoomOut => "zoom.out",
             Command::ZoomReset => "zoom.reset",
+            Command::OpenDownloads => "downloads.open",
         }
     }
 
@@ -344,6 +352,7 @@ impl Command {
             Command::ZoomIn => strings::find::ZOOM_IN,
             Command::ZoomOut => strings::find::ZOOM_OUT,
             Command::ZoomReset => strings::find::ZOOM_RESET,
+            Command::OpenDownloads => strings::OPEN_DOWNLOADS,
         }
     }
 
@@ -388,6 +397,7 @@ impl Command {
             Command::ZoomIn => &ZOOM_IN_KEYS,
             Command::ZoomOut => &ZOOM_OUT_KEYS,
             Command::ZoomReset => &ZOOM_RESET_KEYS,
+            Command::OpenDownloads => &DOWNLOADS_KEYS,
         }
     }
 
@@ -436,6 +446,7 @@ impl Command {
             Command::ZoomIn |
             Command::ZoomOut |
             Command::ZoomReset => true,
+            Command::OpenDownloads => true,
         }
     }
 

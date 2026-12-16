@@ -157,7 +157,7 @@ class SmallSetTests(unittest.TestCase):
         stubs = sum(text.count("js::boa_stub!(") for text in boa.values())
         notes = sum(text.count("// boa: not yet written: ") for text in boa.values())
         self.assertGreater(stubs, 10)
-        self.assertGreater(notes, 50)
+        self.assertGreater(notes, 30)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
         self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)
@@ -252,6 +252,39 @@ class EntryPointTests(unittest.TestCase):
             with self.subTest(file=path):
                 self.assertNotIn('"issue 12")', text)
                 self.assertNotIn("(issue 12)", text)
+
+    def test_a_member_that_returns_a_promise_rejects_in_place_of_throwing(self) -> None:
+        text = self.small["Bindings/TestPromisesBinding.rs"]
+        self.assertNotIn("boa_stub", text)
+        self.assertNotIn("not yet written: entry points", text)
+        # Every operation and the getter that return a promise go through the accessors that turn an exception,
+        # and a wrong `this`, into a rejected promise; none through the ones that throw.
+        for used in (0, 1):
+            self.assertIn(
+                f"generic_promise_method::<D::TestPromises>(this, args, context, {used}, |cx, this, args, rval| {{",
+                text,
+            )
+        self.assertEqual(text.count("generic_promise_method::"), 3)
+        self.assertIn("generic_promise_getter::<D::TestPromises>(this, args, context, |cx, this, rval| {", text)
+        self.assertNotIn("generic_method::", text)
+        self.assertNotIn("generic_getter::", text)
+        # A `Promise<T>` argument is the embedder's promise, converted by its `StackRoot` (`Promise.resolve`).
+        self.assertIn(
+            "let arg0: <D::Promise as PromiseHelpers<D>>::StackRoot = "
+            "match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {",
+            text,
+        )
+        # An error of a `[Throws]` member is given to the embedder, which leaves it pending to be the reason.
+        self.assertIn("<D as DomHelpers<D>>::throw_dom_exception(cx, global, e);\n                return false;", text)
+        # A member that does not return a promise still throws.
+        other = self.small["Bindings/TestArgumentsBinding.rs"]
+        self.assertNotIn("generic_promise_", other)
+
+    def test_no_stub_or_note_of_the_real_set_waits_for_issue_18(self) -> None:
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 18")', text)
+                self.assertNotIn("(issue 18)", text)
 
     def test_the_class_of_a_call_is_put_back_after_an_overload_is_written(self) -> None:
         import codegen

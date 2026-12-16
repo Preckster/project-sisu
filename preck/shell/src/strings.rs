@@ -13,6 +13,7 @@
 pub mod bookmarks;
 pub mod broken;
 pub mod find;
+pub mod downloads;
 pub mod permission;
 pub mod settings;
 
@@ -40,6 +41,7 @@ pub const PRESS_FOCUSED: &str = "Press the button that has the keyboard";
 pub const SHOW_SITE_INFORMATION: &str = "Show site information";
 pub const TOGGLE_BLOCKING: &str = "Turn blocking off (or on) for this site";
 pub const OPEN_SETTINGS: &str = "Settings";
+pub const OPEN_DOWNLOADS: &str = "Downloads";
 // The commands of the tabs (`docs/design/ux/tabs.md`). The label of the first is also the name of
 // the button at the end of the row of tabs.
 pub const NEW_TAB_COMMAND: &str = "Open a new tab";

@@ -206,7 +206,13 @@ pub(crate) mod module {
     pub(crate) use crate::codegen::{PrototypeList, RegisterBindings};
     pub(crate) use crate::constant::{ConstantSpec, ConstantVal};
     pub(crate) use crate::error::{Error, ErrorResult};
+    pub(crate) use crate::guard::{Condition, Guard};
     pub(crate) use crate::inheritance::Castable;
+    pub(crate) use crate::interface::{
+        CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
+        create_callback_interface_objects, create_interface, create_namespace_interface_objects,
+        define_dom_interface, get_per_interface_object_handle, is_exposed_in,
+    };
     // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]
     pub(crate) use crate::iterable::IterableIterator;
@@ -216,5 +222,8 @@ pub(crate) mod module {
         malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,
     };
     pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
-    pub(crate) use crate::utils::{generic_getter, generic_method, generic_setter};
+    pub(crate) use crate::utils::{
+        generic_getter, generic_method, generic_promise_getter, generic_promise_method,
+        generic_setter,
+    };
 }

@@ -4,11 +4,11 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::TestLegacyAlias_Binding::{Wrap, TestLegacyAliasMethods};
+pub use self::TestLegacyAlias_Binding::{Wrap, TestLegacyAliasMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestLegacyAlias_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: interface object and prototype object (issue 10)
+// boa: not yet written: entry points and member tables of the members that need stringifiers, `toJSON`, static members or the small extended attributes (issue 13)
 fn get_name<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -57,6 +57,43 @@ pub unsafe fn Wrap<D: DomTypes>(
 
 pub trait TestLegacyAliasMethods<D: DomTypes> {
     fn Name(&self, ) -> DOMString;
-}} // mod TestLegacyAlias_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestLegacyAlias), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestLegacyAlias),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestLegacyAlias",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestLegacyAlias,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 0,
+            constructor: None,
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestLegacyAlias_Binding
 
 

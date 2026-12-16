@@ -21,8 +21,14 @@
 //! wrapped in both (an object that is moved from one window to another needs its wrappers
 //! made again; milestone 4 settles that).
 //!
+//! A world also has the interface objects of the realm (a table from a constructor id to the
+//! object that script finds by the interface's name) and the set of globals it is exposed as
+//! (an integer that the binding generator's `Globals` flags are made from), which is what
+//! `Exposed=` is checked against. Both are filled when the interfaces are defined in the
+//! realm (`js::dom::interface`, issue 10 of `docs/design/boa-swap/milestone-3.md`).
+//!
 //! Anything of Boa's that a world's host data holds is traced by the realm, so a world's
-//! prototypes and document live as long as its realm does.
+//! prototypes, interface objects and document live as long as its realm does.
 
 use std::ops::DerefMut;
 
@@ -83,6 +89,10 @@ pub(super) struct WorldData {
     #[unsafe_ignore_trace]
     pub(super) number: u32,
     prototypes: GcRefCell<Vec<Prototype>>,
+    /// The interface objects (and the objects of callback interfaces and namespaces), by constructor id.
+    interfaces: GcRefCell<Vec<Prototype>>,
+    #[unsafe_ignore_trace]
+    exposure: std::cell::Cell<u32>,
     document: GcRefCell<Option<Dom<ReflectorBase>>>,
 }
 
@@ -106,6 +116,8 @@ pub fn install_world(cx: &mut impl ContextAccess, number: u32) {
     let replaced = ctx.realm().host_defined_mut().insert(WorldData {
         number,
         prototypes: GcRefCell::new(Vec::new()),
+        interfaces: GcRefCell::new(Vec::new()),
+        exposure: std::cell::Cell::new(0),
         document: GcRefCell::new(None),
     });
     assert!(replaced.is_none(), "the current realm is a world already");
@@ -146,6 +158,72 @@ pub fn world_prototype(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsO
     let ctx = cx.boa_context();
     let host = ctx.realm().host_defined();
     host.get::<WorldData>()?.prototype(proto_id)
+}
+
+/// Sets the interface object (or the object of a callback interface or a namespace) with the constructor id
+/// `constructor_id` in the current world, in place of an earlier one. `GetConstructorObject` of the generated
+/// bindings reads it.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_interface_object(
+    cx: &mut impl ContextAccess,
+    constructor_id: u16,
+    object: &JsObject,
+) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    let mut rows = world.interfaces.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == constructor_id) {
+        Some(row) => row.object = object.clone(),
+        None => rows.push(Prototype {
+            id: constructor_id,
+            object: object.clone(),
+        }),
+    }
+}
+
+/// The interface object with the constructor id `constructor_id` in the current world, if it has been made.
+pub fn world_interface_object(
+    cx: &mut impl ContextAccess,
+    constructor_id: u16,
+) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host.get::<WorldData>()?;
+    world
+        .interfaces
+        .borrow()
+        .iter()
+        .find(|row| row.id == constructor_id)
+        .map(|row| row.object.clone())
+}
+
+/// Says which globals the current world is exposed as: the bits of the generator's `Globals` flags, as a number.
+/// `Exposed=` of an interface is checked against it (`Globals::contains`), as SpiderMonkey checks the `global` of
+/// the class of the global object. A world that has not been told has none, and exposes no interface.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_exposure(cx: &mut impl ContextAccess, globals: u32) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    world.exposure.set(globals);
+}
+
+/// The globals that the current world is exposed as (see [`set_world_exposure`]), or 0 if the realm is not a
+/// world.
+pub fn world_exposure(cx: &mut impl ContextAccess) -> u32 {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()
+        .map_or(0, |world| world.exposure.get())
 }
 
 /// Sets the document of the current world: the DOM object that its global's `document` is.

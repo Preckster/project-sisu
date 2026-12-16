@@ -86,6 +86,13 @@ pub enum Focus {
     /// does not take the keyboard when it appears; F6 goes to it from the page, and it stands
     /// after the line and before the page in the round of Tab.
     Notification,
+    /// The downloads button, after the address field (rule DL5 of `docs/design/ux/downloads.md`),
+    /// there from the first download of the window.
+    Downloads,
+    /// A button of the open downloads panel, by its place among the panel's stops
+    /// (`download_page::Screen::stops`). While the panel is open Tab goes round them and nothing
+    /// else, as it does in the site button's panel (rule DL6).
+    Download(usize),
 }
 
 impl Focus {
@@ -99,6 +106,10 @@ impl Focus {
             return std::iter::once(Focus::Heading)
                 .chain(panel.controls().into_iter().map(Focus::Panel))
                 .collect();
+        }
+        // While the downloads panel is open, Tab stays inside it (rule DL6).
+        if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {
+            return (0..screen.stops().len()).map(Focus::Download).collect();
         }
         (0..state.tabs.len())
             .map(Focus::Tab)
@@ -114,6 +125,7 @@ impl Focus {
             .chain([Focus::Address])
             .chain(state.zoom.map(|_| Focus::Button(Command::ZoomReset)))
             .chain(state.star.available.then_some(Focus::Star))
+            .chain(state.downloads.is_some().then_some(Focus::Downloads))
             .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
             // The find bar: its field, then its buttons that can be pressed (rule FP3).
             .chain(state.find.as_ref().map(|_| Focus::Find))
@@ -185,6 +197,19 @@ impl Focus {
             Focus::Line(_) => Focus::Page,
             // The card has gone (it was closed): the keyboard is in the page.
             Focus::Notification => Focus::Page,
+            // The downloads panel changed under the keyboard: it goes to the first button; if
+            // the panel is shut, the keyboard is on the downloads button, and if the button has
+            // gone (it is only there while the window has had a download), in the address field.
+            Focus::Download(_) | Focus::Downloads
+                if state
+                    .downloads
+                    .as_ref()
+                    .is_some_and(|bar| bar.panel.is_some()) =>
+            {
+                Focus::Download(0)
+            },
+            Focus::Download(_) | Focus::Downloads if state.downloads.is_some() => Focus::Downloads,
+            Focus::Download(_) | Focus::Downloads => Focus::Address,
             // The panel has changed under the keyboard: it goes back to the heading, and if the
             // panel has gone, to the site button (rule SK3).
             Focus::Heading | Focus::Panel(_) if state.panel.is_some() => Focus::Heading,
@@ -223,6 +248,21 @@ impl Focus {
             Focus::Page if state.page_stops > 0 => Focus::Address,
             here => here,
         };
+        // With the downloads panel open the round is its buttons: from anywhere else Tab goes to
+        // the first and Shift+Tab to the last.
+        if !order.is_empty() &&
+            !order.contains(&here) &&
+            state
+                .downloads
+                .as_ref()
+                .is_some_and(|bar| bar.panel.is_some())
+        {
+            return if by > 0 {
+                order[0]
+            } else {
+                order[order.len() - 1]
+            };
+        }
         if state.panel.is_some() {
             // The heading is where the keyboard starts, and is not in the round: Tab goes to the
             // first control, Shift+Tab to the last, and from the last Tab goes to the first.
@@ -322,6 +362,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::MoveTabLeft |
         Command::MoveTabRight |
         Command::GoToTab(_) |
+        Command::OpenDownloads |
         Command::GoToLastTab |
         Command::Find |
         Command::FindNext |

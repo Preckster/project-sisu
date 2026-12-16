@@ -79,13 +79,12 @@ pub mod TestDirectionValues {
     }
         } // mod TestDirectionValues
 
-pub use self::TestEnums_Binding::{Wrap, TestEnumsMethods};
+pub use self::TestEnums_Binding::{Wrap, TestEnumsMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestEnums_Binding {
 pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirection;
 pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirectionValues;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: interface object and prototype object (issue 10)
 fn resolve<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -196,6 +195,43 @@ pub trait TestEnumsMethods<D: DomTypes> {
     fn Direction(&self, ) -> TestDirection;
     fn SetDirection(&self, r#value: TestDirection);
     fn Resolve(&self, r#hint: TestDirection) -> TestDirection;
-}} // mod TestEnums_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestEnums), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestEnums),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestEnums",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestEnums,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 0,
+            constructor: None,
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestEnums_Binding
 
 
