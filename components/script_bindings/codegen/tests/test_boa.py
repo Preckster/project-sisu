@@ -157,7 +157,7 @@ class SmallSetTests(unittest.TestCase):
         stubs = sum(text.count("js::boa_stub!(") for text in boa.values())
         notes = sum(text.count("// boa: not yet written: ") for text in boa.values())
         self.assertGreater(stubs, 10)
-        self.assertGreater(notes, 50)
+        self.assertGreater(notes, 30)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
         self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)

@@ -34,7 +34,8 @@ bitflags! {
 }
 
 impl PropertyFlags {
-    // SpiderMonkey's: the `JSPROP_*` attributes of its property API. Boa's `JS_DefineProperty` (issue 10) makes a property descriptor.
+    // SpiderMonkey's: the `JSPROP_*` attributes of its property API. Boa's interfaces define their properties with
+    // `js::dom::interface::define_value`, which takes a property descriptor.
     #[cfg(feature = "spidermonkey")]
     /// Convert the flags to the underlying SpiderMonkey `JSPROP_*` attributes.
     pub fn as_jsprop_flags(&self) -> u32 {
@@ -52,7 +53,7 @@ impl PropertyFlags {
     }
 }
 
-// not yet ported: issue 10
+// SpiderMonkey's: it defines a property through `JS_DefineProperty`. Its callers are the SpiderMonkey paths of `constant.rs`, `interface.rs` and `utils.rs` and some files of `script`, which is milestone 4's; Boa's generated glue does not use it.
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_DefineProperty`].
 #[allow(non_snake_case)]
@@ -193,7 +194,8 @@ pub fn JS_NewObject(cx: &mut JSContext, clasp: Option<&'static JSClass>) -> *mut
     unsafe { js::rust::wrappers2::JS_NewObject(cx, clasp) }
 }
 
-// not yet ported: issue 10
+// SpiderMonkey's: the object of a class with a given prototype, which `wrap.rs` and the unscopables of `interface.rs`
+// make. Boa makes a wrapper with `js::dom::wrap` and the unscopables of an interface in issue 13.
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_NewObjectWithGivenProto`].
 /// Passing `None` for `clasp` creates a plain object.

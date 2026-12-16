@@ -15,8 +15,20 @@
 //! on an object of a realm and [`prototype_object`] makes the prototype object from them, with
 //! `FunctionObjectBuilder` for each function and a property descriptor for each member. Nothing here knows of
 //! `Globals`, of preferences or of the secure context: a member's condition is a function pointer that is given
-//! the context and says whether the member is defined in this realm, and the generator decides what it checks
-//! (issue 10).
+//! the context, the object that the member is defined on and the global, and says whether the member is defined
+//! in this realm. The generator writes the function, over `script_bindings`'s `Guard` (issue 10).
+//!
+//! # The objects of an interface (issue 10)
+//!
+//! [`create_interface`] makes, in the current realm, what WebIDL says an interface has: the prototype object
+//! (`constructor`, `Symbol.toStringTag`, the members and the constants), the interface object (`name`, `length`,
+//! `prototype`, the static members and the constants; a function that is a constructor and that throws
+//! `TypeError` until the interface has one), the chain of prototypes between interface objects and between
+//! prototype objects, and the two tables of the world (`set_world_prototype`, `set_world_interface_object`), so
+//! that `wrap` and `GetProtoObject` find them. [`create_callback_interface_object`] and
+//! [`create_namespace_object`] make the objects of the other two kinds of interface. Every one of them is
+//! defined on the global at the end. They are made eagerly, for every interface that a global exposes (decision
+//! D7): there is no resolve hook on a global to make them lazily.
 //!
 //! What a member is, by WebIDL: an operation is a method (writable, enumerable, configurable) whose `name` is
 //! the operation's and whose `length` is the number of its required arguments; an attribute is an accessor
@@ -37,17 +49,19 @@
 //! exception pending). The rest of the code that runs after a panic is the caller's: a thread that panicked in
 //! script is not in a state to run more script.
 
-use boa_engine::JsString;
 use boa_engine::error::PanicError;
 use boa_engine::native_function::{NativeFunction, NativeFunctionPointer};
-use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::object::FunctionObjectBuilder;
+pub use boa_engine::object::JsObject;
 use boa_engine::property::{PropertyDescriptor, PropertyKey};
 use boa_engine::realm::Realm;
 pub use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{JsNativeError, JsString, JsSymbol};
 
-use super::world::ContextAccess;
+use super::world::{ContextAccess, set_world_interface_object, set_world_prototype};
 use crate::boa::context::{JSContext, in_native_function};
-use crate::boa::gc::{Handle, HandleValue, Heap};
+use crate::boa::gc::{Handle, HandleObject, HandleValue, Heap};
+use crate::boa::interop::object_to_pointer;
 use crate::boa::jsval::{JSVal, UndefinedValue};
 use crate::boa::panic::{panic_is_pending, pending_panic_message, wrap_panic};
 use crate::boa::value::{from_jsval, to_jsval};
@@ -55,9 +69,10 @@ use crate::boa::value::{from_jsval, to_jsval};
 /// A native function of Boa: what the generator writes for each getter, setter and operation.
 pub type NativeFn = NativeFunctionPointer;
 
-/// A member's condition: a function pointer that is given the realm's context and says whether the member is
-/// defined there.
-pub type Condition = fn(&mut Context) -> bool;
+/// A condition: a function pointer that is given the context, the object that the member (or the interface) is
+/// defined on, and the global of the realm, and says whether it is defined there. `Condition::Func` of the
+/// generated glue takes the same two handles.
+pub type Condition = fn(&mut JSContext, HandleObject, HandleObject) -> bool;
 
 /// The attributes of the property that a member makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,20 +139,43 @@ fn function_object(realm: &Realm, name: JsString, length: usize, function: Nativ
         .into()
 }
 
-/// Defines `members` on `object`, in the order of the table, skipping each whose condition says no.
+/// Whether `condition` (if there is one) holds for `object`, in `global`'s realm. The two objects are rooted for
+/// the call: a condition runs the embedder's code, which can collect.
+fn condition_holds(
+    cx: &mut JSContext,
+    condition: Option<Condition>,
+    object: &JsObject,
+    global: &JsObject,
+) -> bool {
+    let Some(condition) = condition else {
+        return true;
+    };
+    let object = object_to_pointer(cx, object);
+    let global = object_to_pointer(cx, global);
+    // SAFETY: the pointer is only the key of the roots below, which are made and dropped here, in this order.
+    let raw_cx = unsafe { cx.raw_cx_no_gc() };
+    crate::rooted!(in(raw_cx) let object = object);
+    crate::rooted!(in(raw_cx) let global = global);
+    condition(cx, object.handle(), global.handle())
+}
+
+/// Defines `members` on `object`, in the order of the table, skipping each whose condition says no. `global` is
+/// the global object of the realm, which the conditions are given.
 ///
 /// # Panics
 /// If `object` is not an ordinary object that can have these properties defined (a frozen object, say).
-pub fn define_members(cx: &mut impl ContextAccess, object: &JsObject, members: &[Member]) {
-    let context = cx.boa_context();
-    let realm = context.realm().clone();
+pub fn define_members(
+    cx: &mut JSContext,
+    object: &JsObject,
+    global: &JsObject,
+    members: &[Member],
+) {
+    let realm = cx.boa_context().realm().clone();
     for member in members {
-        if member
-            .condition
-            .is_some_and(|condition| !condition(context))
-        {
+        if !condition_holds(cx, member.condition, object, global) {
             continue;
         }
+        let context = cx.boa_context();
         let key = PropertyKey::from(JsString::from(member.name));
         let attributes = member.attributes;
         let descriptor = match member.function {
@@ -184,7 +222,8 @@ pub fn define_members(cx: &mut impl ContextAccess, object: &JsObject, members: &
 /// The prototype object of an interface in the current realm: an ordinary object whose prototype is `parent`
 /// (`Object.prototype` if there is none) and which has `members`.
 pub fn prototype_object(
-    cx: &mut impl ContextAccess,
+    cx: &mut JSContext,
+    global: &JsObject,
     parent: Option<&JsObject>,
     members: &[Member],
 ) -> JsObject {
@@ -195,7 +234,345 @@ pub fn prototype_object(
             "a new object can have its prototype set"
         );
     }
-    define_members(cx, &object, members);
+    define_members(cx, &object, global, members);
+    object
+}
+
+// --- Constants, names and the other properties of the objects of an interface -----------------
+
+/// The value of a WebIDL constant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ConstantValue {
+    /// `long`, `short` and the like.
+    Int(i32),
+    /// `unsigned long`, `unsigned short` and the like.
+    Uint(u32),
+    /// `double` and `float`.
+    Double(f64),
+    /// `boolean`.
+    Bool(bool),
+    /// `null`.
+    Null,
+}
+
+impl ConstantValue {
+    fn to_value(self) -> JsValue {
+        match self {
+            ConstantValue::Int(value) => JsValue::from(value),
+            ConstantValue::Uint(value) => JsValue::from(value),
+            ConstantValue::Double(value) => JsValue::from(value),
+            ConstantValue::Bool(value) => JsValue::from(value),
+            ConstantValue::Null => JsValue::null(),
+        }
+    }
+}
+
+/// A WebIDL constant: a property that is enumerable, not writable and not configurable.
+#[derive(Clone, Copy, Debug)]
+pub struct Constant {
+    /// The name of the property.
+    pub name: &'static str,
+    /// Its value.
+    pub value: ConstantValue,
+}
+
+/// Constants that are defined together, under one condition (SpiderMonkey's `Guard<&[ConstantSpec]>`).
+#[derive(Clone, Copy)]
+pub struct ConstantGroup {
+    /// Whether the constants are defined in the realm: `None` for always.
+    pub condition: Option<Condition>,
+    /// The constants.
+    pub constants: &'static [Constant],
+}
+
+/// Defines the constants of `groups` on `object`, in order, skipping the group whose condition says no.
+///
+/// # Panics
+/// If `object` already has one of them and it cannot be redefined.
+pub fn define_constants(
+    cx: &mut JSContext,
+    object: &JsObject,
+    global: &JsObject,
+    groups: &[ConstantGroup],
+) {
+    for group in groups {
+        if !condition_holds(cx, group.condition, object, global) {
+            continue;
+        }
+        for constant in group.constants {
+            let descriptor = PropertyDescriptor::builder()
+                .value(constant.value.to_value())
+                .writable(false)
+                .enumerable(true)
+                .configurable(false)
+                .build();
+            object
+                .define_property_or_throw(
+                    PropertyKey::from(JsString::from(constant.name)),
+                    descriptor,
+                    cx.boa_context(),
+                )
+                .expect("a constant is defined on an ordinary object");
+        }
+    }
+}
+
+/// Defines the data property `name` of `object`, with `value` and `attributes`.
+///
+/// # Panics
+/// If `object` has the property already and it cannot be redefined.
+pub fn define_value(
+    cx: &mut impl ContextAccess,
+    object: &JsObject,
+    name: &str,
+    value: impl Into<JsValue>,
+    attributes: Attributes,
+) {
+    let descriptor = PropertyDescriptor::builder()
+        .value(value)
+        .writable(attributes.writable)
+        .enumerable(attributes.enumerable)
+        .configurable(attributes.configurable)
+        .build();
+    object
+        .define_property_or_throw(
+            PropertyKey::from(JsString::from(name)),
+            descriptor,
+            cx.boa_context(),
+        )
+        .expect("the property can be defined on an ordinary object");
+}
+
+/// A property that is neither writable, nor enumerable, nor configurable: `prototype` of an interface object.
+const FIXED: Attributes = Attributes {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+};
+
+/// A property that can be changed and deleted and is not enumerable: a name on the global, `constructor`.
+const HIDDEN: Attributes = Attributes {
+    enumerable: false,
+    configurable: true,
+    writable: true,
+};
+
+/// A property that is only configurable: `name`, `length` and `Symbol.toStringTag`.
+const CONFIGURABLE_ONLY: Attributes = Attributes {
+    enumerable: false,
+    configurable: true,
+    writable: false,
+};
+
+/// Defines `Symbol.toStringTag` of `object`: `name`, not writable, not enumerable, configurable.
+fn define_to_string_tag(cx: &mut JSContext, object: &JsObject, name: &str) {
+    let descriptor = PropertyDescriptor::builder()
+        .value(JsString::from(name))
+        .writable(CONFIGURABLE_ONLY.writable)
+        .enumerable(CONFIGURABLE_ONLY.enumerable)
+        .configurable(CONFIGURABLE_ONLY.configurable)
+        .build();
+    object
+        .define_property_or_throw(
+            PropertyKey::from(JsSymbol::to_string_tag()),
+            descriptor,
+            cx.boa_context(),
+        )
+        .expect("toStringTag can be defined on an ordinary object");
+}
+
+/// Defines `object` as the property `name` of the global: what script finds an interface by. Writable,
+/// configurable, not enumerable, as SpiderMonkey's `define_on_global_object` and WebIDL say.
+pub fn define_on_global(cx: &mut JSContext, global: &JsObject, name: &str, object: &JsObject) {
+    define_value(cx, global, name, object.clone(), HIDDEN);
+}
+
+/// The function that is the body of an interface object that has no constructor: it throws `TypeError`, called or
+/// constructed (`InterfaceConstructorBehavior::throw()` of SpiderMonkey's `interface.rs`).
+fn illegal_constructor(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Err(JsNativeError::typ()
+        .with_message("Illegal constructor.")
+        .into())
+}
+
+/// An interface object, which is not defined anywhere yet: a function that is a constructor, with `name` and
+/// `length`; its prototype is `parent` (the interface object of the parent interface) or `Function.prototype`.
+/// `constructor` is the function that `new` calls (`this` is `new.target`), or `None` for one that throws.
+pub fn interface_object(
+    cx: &mut JSContext,
+    name: &str,
+    length: u32,
+    parent: Option<&JsObject>,
+    constructor: Option<NativeFn>,
+) -> JsObject {
+    let realm = cx.boa_context().realm().clone();
+    let function = constructor.unwrap_or(illegal_constructor);
+    let object: JsObject =
+        FunctionObjectBuilder::new(&realm, NativeFunction::from_fn_ptr(function))
+            .name(JsString::from(name))
+            .length(length as usize)
+            .constructor(true)
+            .build()
+            .into();
+    if let Some(parent) = parent {
+        assert!(
+            object.set_prototype(Some(parent.clone())),
+            "a new function can have its prototype set"
+        );
+    }
+    object
+}
+
+/// `JS_LinkConstructorAndPrototype`: `interface.prototype` is `prototype` (not writable, not enumerable, not
+/// configurable) and `prototype.constructor` is `interface` (writable, configurable, not enumerable).
+pub fn link_constructor_and_prototype(
+    cx: &mut JSContext,
+    interface: &JsObject,
+    prototype: &JsObject,
+) {
+    define_value(cx, interface, "prototype", prototype.clone(), FIXED);
+    define_value(cx, prototype, "constructor", interface.clone(), HIDDEN);
+}
+
+// --- An interface -----------------------------------------------------------------------------
+
+/// What a prototype object that has no parent interface inherits from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrototypeBase {
+    /// `%Object.prototype%`: every interface that has no parent.
+    Object,
+    /// `%Error.prototype%`: an interface with `[ExceptionClass]` (`DOMException`).
+    Error,
+}
+
+/// What an interface needs to be made in a realm. The generator writes it from the descriptor (the member tables
+/// are `BindingTables::<D>::MEMBERS` and the other two); the prototypes of the parent are objects that were made
+/// before (`GetProtoObject` of the parent makes it if it was not).
+pub struct InterfaceSpec<'a> {
+    /// The interface's name: the `name` of its interface object and its `Symbol.toStringTag`.
+    pub name: &'static str,
+    /// Its prototype id, with which the world finds the prototype (`wrap`, `GetProtoObject`).
+    pub prototype_id: u16,
+    /// Its constructor id, with which the world finds the interface object (`GetConstructorObject`); `None` for
+    /// an interface whose interface object the world does not keep (one that nothing extends).
+    pub constructor_id: Option<u16>,
+    /// The prototype object of the parent interface; `base` decides when there is none.
+    pub parent_prototype: Option<&'a JsObject>,
+    /// What the prototype object inherits from when there is no parent interface.
+    pub base: PrototypeBase,
+    /// The interface object of the parent interface; `Function.prototype` if there is none.
+    pub parent_interface: Option<&'a JsObject>,
+    /// The operations and attributes of the prototype object.
+    pub members: &'a [Member],
+    /// The static operations and attributes of the interface object.
+    pub static_members: &'a [Member],
+    /// The constants, defined on the prototype object and on the interface object.
+    pub constants: &'a [ConstantGroup],
+    /// Whether the interface has an interface object (no `[LegacyNoInterfaceObject]`). If it has not, only the
+    /// prototype object is made, and nothing is defined on the global.
+    pub has_interface_object: bool,
+    /// The `length` of the interface object: the number of required arguments of the constructor.
+    pub length: u32,
+    /// The function `new` calls, or `None` for an interface object that throws `TypeError` (issue 11).
+    pub constructor: Option<NativeFn>,
+}
+
+/// The objects that [`create_interface`] made.
+pub struct InterfaceObjects {
+    /// The prototype object.
+    pub prototype: JsObject,
+    /// The interface object, if the interface has one.
+    pub interface: Option<JsObject>,
+}
+
+/// Makes the prototype object and the interface object of an interface in the current realm, as WebIDL says:
+///
+/// - the prototype object has the members, `constructor`, `Symbol.toStringTag` and the constants, and is
+///   registered as the world's prototype of the interface (so that `wrap` finds it);
+/// - the interface object is a function with `name`, `length`, `prototype`, the static members and the
+///   constants, whose prototype is the parent's interface object, and is the world's interface object;
+/// - the interface object is defined on `global`.
+///
+/// `cx` must be in the realm of `global`, and the realm must be a world (`install_world`).
+///
+/// # Panics
+/// If the realm is not a world.
+pub fn create_interface(
+    cx: &mut JSContext,
+    global: &JsObject,
+    spec: &InterfaceSpec<'_>,
+) -> InterfaceObjects {
+    let base = match spec.base {
+        PrototypeBase::Object => None,
+        PrototypeBase::Error => Some(
+            cx.boa_context()
+                .intrinsics()
+                .constructors()
+                .error()
+                .prototype(),
+        ),
+    };
+    let parent = spec.parent_prototype.cloned().or(base);
+    let prototype = prototype_object(cx, global, parent.as_ref(), spec.members);
+    define_to_string_tag(cx, &prototype, spec.name);
+    define_constants(cx, &prototype, global, spec.constants);
+    set_world_prototype(cx, spec.prototype_id, &prototype);
+
+    let interface = spec.has_interface_object.then(|| {
+        let interface = interface_object(
+            cx,
+            spec.name,
+            spec.length,
+            spec.parent_interface,
+            spec.constructor,
+        );
+        define_members(cx, &interface, global, spec.static_members);
+        define_constants(cx, &interface, global, spec.constants);
+        link_constructor_and_prototype(cx, &interface, &prototype);
+        if let Some(id) = spec.constructor_id {
+            set_world_interface_object(cx, id, &interface);
+        }
+        define_on_global(cx, global, spec.name, &interface);
+        interface
+    });
+    InterfaceObjects {
+        prototype,
+        interface,
+    }
+}
+
+/// The object of a callback interface that has constants (`NodeFilter`): an ordinary object with the constants
+/// and a `name`, defined on `global`, and the world's object for `constructor_id`.
+pub fn create_callback_interface_object(
+    cx: &mut JSContext,
+    global: &JsObject,
+    name: &'static str,
+    constructor_id: u16,
+    constants: &[ConstantGroup],
+) -> JsObject {
+    let object = JsObject::with_object_proto(cx.boa_context().intrinsics());
+    define_constants(cx, &object, global, constants);
+    define_value(cx, &object, "name", JsString::from(name), CONFIGURABLE_ONLY);
+    set_world_interface_object(cx, constructor_id, &object);
+    define_on_global(cx, global, name, &object);
+    object
+}
+
+/// The object of a namespace: an ordinary object with the static members, the constants and `Symbol.toStringTag`,
+/// defined on `global`, and the world's object for `constructor_id`.
+pub fn create_namespace_object(
+    cx: &mut JSContext,
+    global: &JsObject,
+    name: &'static str,
+    constructor_id: u16,
+    members: &[Member],
+    constants: &[ConstantGroup],
+) -> JsObject {
+    let object = prototype_object(cx, global, None, members);
+    define_to_string_tag(cx, &object, name);
+    define_constants(cx, &object, global, constants);
+    set_world_interface_object(cx, constructor_id, &object);
+    define_on_global(cx, global, name, &object);
     object
 }
 

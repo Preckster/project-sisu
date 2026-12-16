@@ -104,13 +104,12 @@ impl ToJSValConvertible for EventInit {
 }
 
 
-pub use self::Event_Binding::{Wrap, EventMethods};
+pub use self::Event_Binding::{Wrap, EventMethods, GetProtoObject, DefineDOMInterface};
 pub mod Event_Binding {
 pub(crate) use crate::codegen::GenericBindings::EventBinding::EventInit;
 pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables of the members that need unforgeable members (issue 16)
-// boa: not yet written: interface object and prototype object (issue 10)
 // boa: not yet written: constructors (issue 11)
 // boa: not yet written: unforgeable members (issue 16)
 fn get_type<D: DomTypes>(
@@ -163,6 +162,43 @@ pub trait EventMethods<D: DomTypes> {
     fn Type(&self, ) -> DOMString;
     fn IsTrusted(&self, ) -> bool;
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#type_: DOMString, r#eventInitDict: &crate::codegen::GenericBindings::EventBinding::EventInit) -> DomRoot<D::Event>;
-}} // mod Event_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::Event), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::Event),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "Event",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::Event,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 1,
+            constructor: None,
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod Event_Binding
 
 
