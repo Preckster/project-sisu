@@ -4,11 +4,10 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::TestArguments_Binding::{Wrap, TestArgumentsMethods};
+pub use self::TestArguments_Binding::{Wrap, TestArgumentsMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestArguments_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: interface object and prototype object (issue 10)
 fn fail<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -396,6 +395,44 @@ pub trait TestArgumentsMethods<D: DomTypes> {
     fn Scale(&self, r#value: i32, r#factor: i32, r#negate: bool) -> i32;
     fn Clamped(&self, r#value: u8) -> u8;
     fn Enforced(&self, r#value: i32) -> i32;
-}} // mod TestArguments_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestArguments), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestArguments),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestArguments",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestArguments,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 0,
+            constructor: None,
+            factory_functions: &[],
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestArguments_Binding
 
 

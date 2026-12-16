@@ -291,7 +291,7 @@ impl ToJSValConvertible for TestOptions {
 }
 
 
-pub use self::TestDictionaries_Binding::{Wrap, TestDictionariesMethods};
+pub use self::TestDictionaries_Binding::{Wrap, TestDictionariesMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestDictionaries_Binding {
 pub(crate) use crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions;
 pub(crate) use crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions;
@@ -299,8 +299,6 @@ pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirection;
 pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirectionValues;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: interface object and prototype object (issue 10)
-// boa: not yet written: constructors (issue 11)
 fn getOptions<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -346,6 +344,47 @@ fn setOptions<D: DomTypes>(
     })
 }
 
+fn _constructor<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_constructor(this, args, context, "TestDictionaries", 1, |cx, new_target, args, rval| {
+        let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+        call_default_constructor::<D::GlobalScope>(
+            cx,
+            new_target,
+            &global,
+            PrototypeList::ID::TestDictionaries,
+            CreateInterfaceObjects::<D>,
+            |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {
+            let argc = args.argc();
+            if argc < 1 {
+                throw_type_error(cx, c"Not enough arguments to \"TestDictionaries.constructor\".");
+                return false;
+            }
+            let arg0: RootedTraceableBox<crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions> = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+            ;
+            let result: DomRoot<D::TestDictionaries> = <D::TestDictionaries>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), &arg0);
+
+            (result).to_jsval(cx, rval);
+            return true;
+            },
+        )
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 impl<D: DomTypes> BindingTables<D> {
@@ -387,6 +426,44 @@ pub trait TestDictionariesMethods<D: DomTypes> {
     fn GetOptions(&self, ) -> RootedTraceableBox<TestOptions>;
     fn SetOptions(&self, r#options: &crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions);
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#options: &crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions) -> DomRoot<D::TestDictionaries>;
-}} // mod TestDictionaries_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestDictionaries), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestDictionaries),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestDictionaries",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestDictionaries,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 1,
+            constructor: Some(_constructor::<D>),
+            factory_functions: &[],
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestDictionaries_Binding
 
 

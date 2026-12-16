@@ -22,6 +22,7 @@ pub mod error;
 pub mod gc;
 pub mod glue;
 pub mod interop;
+pub mod jobs;
 pub mod jsapi;
 pub mod jsval;
 pub mod panic;
@@ -29,6 +30,7 @@ pub mod realm;
 pub mod rust;
 
 mod collections;
+mod custom;
 mod object;
 mod roots;
 mod value;

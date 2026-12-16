@@ -75,10 +75,15 @@ pub mod appearance;
 pub mod bookmarks;
 pub mod broken;
 pub mod check;
+pub mod check_downloads;
 pub mod check_tabs;
 pub mod cli;
 pub mod commands;
 pub mod counter;
+pub mod download;
+pub mod download_list;
+pub mod download_page;
+pub mod download_transfer;
 pub mod field;
 pub mod focus;
 pub mod licences;
@@ -109,6 +114,10 @@ pub mod app;
 pub mod bookmarks_view;
 #[cfg(feature = "window")]
 pub mod bridge;
+#[cfg(feature = "window")]
+pub mod download_manager;
+#[cfg(feature = "window")]
+pub mod download_view;
 #[cfg(feature = "window")]
 pub mod engine;
 #[cfg(feature = "window")]

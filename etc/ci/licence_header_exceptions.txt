@@ -48,3 +48,4 @@ preck/*/LICENCES.html | the licence page of a program: etc/ci/licence_pages.py w
 
 # Made-up inputs of tests.
 preck/blocker/tests/fixtures/model-*.txt | made-up filter lists that the tests parse; their own `! Title` and `! Licence` lines are part of what is tested, so a header would change the test
+preck/shell/tests/pages/download-sample.bin | a file for the page test of downloads to take (issue #348); the Windows run counts its 56 bytes and compares them with what the window says of it, so a header would change the test

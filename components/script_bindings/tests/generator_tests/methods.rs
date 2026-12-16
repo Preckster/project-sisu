@@ -13,7 +13,9 @@
 #![allow(non_snake_case)]
 
 use js::context::{JSContext, NoGC};
-use js::jsapi::JSObject;
+use js::gc::RootedVec;
+use js::jsapi::{Heap, JSObject, Value};
+use js::jsval::JSVal;
 use js::rust::{CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle};
 use js::typedarray;
 use js::typedarray::{HeapArrayBuffer, HeapFloat32Array, HeapUint8Array};
@@ -108,6 +110,15 @@ impl EventTargetMethods<DomTypeHolder> for EventTarget {
         _global: &Window,
         _proto: Option<HandleObject>,
     ) -> DomRoot<EventTarget> {
+        unused()
+    }
+    fn MakeEventTarget(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+        _label: DOMString,
+        _note: Option<DOMString>,
+    ) -> Fallible<DomRoot<EventTarget>> {
         unused()
     }
 }
@@ -344,13 +355,20 @@ impl TestOverloadsMethods<DomTypeHolder> for TestOverloads {
 }
 
 impl TestPromisesMethods<DomTypeHolder> for TestPromises {
-    fn Flush(&self) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+    fn Flush(&self, _cx: &mut JSContext) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
         unused()
     }
     fn Read(&self, _size: &Promise) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
         unused()
     }
-    fn Ready(&self) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+    fn Ready(&self, _cx: &mut JSContext) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+        unused()
+    }
+    fn Measure(
+        &self,
+        _cx: &mut JSContext,
+        _size: i32,
+    ) -> Fallible<<Promise as PromiseHelpers<DomTypeHolder>>::StackRoot> {
         unused()
     }
 }
@@ -366,6 +384,25 @@ impl TestSequencesMethods<DomTypeHolder> for TestSequences {
         unused()
     }
     fn Describe(&self, _value: HandleValue, _rval: MutableHandle<*mut JSObject>) {
+        unused()
+    }
+    fn Echo(
+        &self,
+        _values: CustomAutoRooterGuard<Vec<JSVal>>,
+        _rval: &mut RootedVec<Box<Heap<Value>>>,
+    ) {
+        unused()
+    }
+    fn Keep(&self, _things: CustomAutoRooterGuard<Vec<*mut JSObject>>) {
+        unused()
+    }
+    fn Continue(&self, _key: HandleValue, _rval: MutableHandle<Value>) {
+        unused()
+    }
+    fn Adopt(&self, _nodes: &[&Node]) -> u32 {
+        unused()
+    }
+    fn Gather(&self, _nodes: Vec<DomRoot<Node>>) -> u32 {
         unused()
     }
 }

@@ -27,7 +27,7 @@ use js::jsapi::{
     AtomToLinearString, CallArgs, GetLinearStringCharAt, GetLinearStringLength,
     GetNonCCWObjectGlobal, JSAtom, JSJitInfo, StringIsArrayIndex, jsid,
 };
-// not yet ported: issue 18
+// SpiderMonkey's: what its `exception_to_promise` uses (below); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{ExceptionStackBehavior, MutableHandleValue as RawMutableHandleValue};
 // SpiderMonkey's: the lazy hooks of a global (see `enumerate_global`).
@@ -50,19 +50,16 @@ use js::rust::HandleId;
 // SpiderMonkey's: it reads the class of the global (see `get_proto_or_iface_array`).
 #[cfg(feature = "spidermonkey")]
 use js::rust::get_object_class;
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
-use js::rust::wrappers2::JS_FreezeObject;
 // SpiderMonkey's: the lazy hooks of a global, and its `JSJitInfo` calls (see `generic_method`).
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     AppendToIdVector, CallJitGetterOp, CallJitMethodOp, CallJitSetterOp, JS_AtomizeStringN,
 };
-// not yet ported: issue 18
+// SpiderMonkey's: what its `exception_to_promise` uses (below); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{CallOriginalPromiseReject, JS_GetPendingException};
 use js::rust::wrappers2::{
-    JS_ClearPendingException, JS_HasOwnProperty, JS_HasProperty, JS_SetProperty,
+    JS_ClearPendingException, JS_FreezeObject, JS_HasOwnProperty, JS_HasProperty, JS_SetProperty,
 };
 // not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
@@ -80,13 +77,13 @@ use crate::conversions::PrototypeCheck;
 use crate::conversions::private_from_proto_check;
 use crate::error::throw_invalid_this;
 use crate::interfaces::DomHelpers;
-// not yet ported: issue 10
+// SpiderMonkey's: the import of `define_dictionary_property` below, whose only callers are in `dom/indexeddb/key.rs` in `script`, which is milestone 4's.
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_DefineProperty;
 // not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_GetPrototype;
-// not yet ported: issue 18
+// SpiderMonkey's: what its `exception_to_promise` uses (below); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_SetPendingException;
 use crate::js::{JS_GetProperty, JS_IsExceptionPending, PropertyFlags};
@@ -351,7 +348,7 @@ pub fn set_dictionary_property(
     Ok(())
 }
 
-// not yet ported: issue 10
+// SpiderMonkey's: it defines a property through `JS_DefineProperty`. Its only callers are in `dom/indexeddb/key.rs` in `script`, which is milestone 4's, and says what Boa does there.
 #[cfg(feature = "spidermonkey")]
 /// Define an own enumerable data property with name `property` on `object`.
 /// Returns `Err(())` on JSAPI failure, or null object,
@@ -762,7 +759,9 @@ pub(crate) unsafe extern "C" fn generic_setter<D: DomTypes, Policy: CallPolicy>(
     }
 }
 
-// not yet ported: issue 18
+// Static members are issue 13's: this reads the `JSJitInfo`, and Boa's static entry points will turn an exception
+// into a rejection with `exception_to_promise` of `boa/utils.rs`.
+// not yet ported: issue 13
 #[cfg(feature = "spidermonkey")]
 /// <https://searchfox.org/mozilla-central/rev/7279a1df13a819be254fd4649e07c4ff93e4bd45/dom/bindings/BindingUtils.cpp#3300>
 /// # Safety
@@ -793,7 +792,7 @@ pub(crate) unsafe extern "C" fn generic_static_promise_method(
     }
 }
 
-// not yet ported: issue 18
+// SpiderMonkey's, with a raw handle (what its generated `…_promise_wrapper` passes); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 /// Coverts exception to promise rejection
 ///
@@ -997,8 +996,6 @@ unsafe fn latin1_bytes_from_id(cx: *mut RawJSContext, id: jsid) -> Result<&'stat
     Ok(unsafe { slice::from_raw_parts(ptr, length) })
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 /// Returns a JSVal representing the frozen JavaScript array
 pub fn to_frozen_array<T: ToJSValConvertible>(
     cx: &mut JSContext,

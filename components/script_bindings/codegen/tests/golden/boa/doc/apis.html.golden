@@ -488,6 +488,10 @@
   <td>ready</td>
 </tr>
 
+<tr>
+  <td>measure()</td>
+</tr>
+
 </table>
 
 <table id="TestSequences">
@@ -508,6 +512,26 @@
 
 <tr>
   <td>describe()</td>
+</tr>
+
+<tr>
+  <td>echo()</td>
+</tr>
+
+<tr>
+  <td>keep()</td>
+</tr>
+
+<tr>
+  <td>continue()</td>
+</tr>
+
+<tr>
+  <td>adopt()</td>
+</tr>
+
+<tr>
+  <td>gather()</td>
 </tr>
 
 </table>

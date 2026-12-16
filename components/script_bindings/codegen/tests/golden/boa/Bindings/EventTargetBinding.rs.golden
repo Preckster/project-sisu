@@ -4,12 +4,10 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::EventTarget_Binding::{Wrap, EventTargetMethods};
+pub use self::EventTarget_Binding::{Wrap, EventTargetMethods, GetProtoObject, GetConstructorObject, DefineDOMInterface};
 pub mod EventTarget_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: interface object and prototype object (issue 10)
-// boa: not yet written: constructors (issue 11)
 fn dispatch<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -41,6 +39,96 @@ fn dispatch<D: DomTypes>(
     })
 }
 
+fn _constructor<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_constructor(this, args, context, "EventTarget", 0, |cx, new_target, args, rval| {
+        let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+        call_default_constructor::<D::GlobalScope>(
+            cx,
+            new_target,
+            &global,
+            PrototypeList::ID::EventTarget,
+            CreateInterfaceObjects::<D>,
+            |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {
+            let argc = args.argc();
+            let result: DomRoot<D::EventTarget> = <D::EventTarget>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto));
+
+            (result).to_jsval(cx, rval);
+            return true;
+            },
+        )
+    })
+}
+
+fn _constructor_MakeEventTarget<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_constructor(this, args, context, "MakeEventTarget", 2, |cx, new_target, args, rval| {
+        let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+        call_default_constructor::<D::GlobalScope>(
+            cx,
+            new_target,
+            &global,
+            PrototypeList::ID::EventTarget,
+            CreateInterfaceObjects::<D>,
+            |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {
+            let argc = args.argc();
+            if argc < 1 {
+                throw_type_error(cx, c"Not enough arguments to \"EventTarget.MakeEventTarget\".");
+                return false;
+            }
+            let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+            ;
+            let arg1: Option<DOMString> = if args.get(1).is_undefined() {
+                None
+            } else {
+                Some(match FromJSValConvertible::from_jsval(cx, args.get(1), StringificationBehavior::Default) {
+                    Ok(ConversionResult::Success(value)) => value,
+                    Ok(ConversionResult::Failure(error)) => {
+                        throw_type_error(cx, error.as_ref());
+                return false;
+
+                    }
+                    _ => {
+                        return false;
+
+                    },
+                }
+                )
+            };
+            let result: Result<DomRoot<D::EventTarget>, Error> = <D::EventTarget>::MakeEventTarget(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), arg0, arg1);
+            let result = match result {
+                Ok(result) => result,
+                Err(e) => {
+                    let global = global.upcast::<D::GlobalScope>();
+                    <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                    return false;
+                },
+            };
+
+            (result).to_jsval(cx, rval);
+            return true;
+            },
+        )
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 impl<D: DomTypes> BindingTables<D> {
@@ -53,6 +141,15 @@ impl<D: DomTypes> BindingTables<D> {
             function: js::dom::interface::Function::Method(dispatch::<D>),
             attributes: js::dom::interface::Attributes::OPERATION,
             condition: None,
+        },
+    ];
+
+    /// The `[LegacyFactoryFunction]`s, which are defined on the global by their own names.
+    pub const FACTORY_FUNCTIONS: &'static [js::dom::interface::FactoryFunction] = &[
+        js::dom::interface::FactoryFunction {
+            name: "MakeEventTarget",
+            length: 1,
+            function: _constructor_MakeEventTarget::<D>,
         },
     ];
 }
@@ -74,6 +171,51 @@ pub unsafe fn Wrap<D: DomTypes>(
 pub trait EventTargetMethods<D: DomTypes> {
     fn Dispatch(&self, r#type_: DOMString) -> bool;
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>) -> DomRoot<D::EventTarget>;
-}} // mod EventTarget_Binding
+    fn MakeEventTarget(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#label: DOMString, r#note: Option<DOMString>) -> Fallible<DomRoot<D::EventTarget>>;
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::EventTarget), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn GetConstructorObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface object for this class.  This will create the object as
+       needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::Constructor(PrototypeList::Constructor::EventTarget), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::EventTarget),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "EventTarget",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::EventTarget,
+            constructor_id: Some(PrototypeList::Constructor::EventTarget),
+            has_interface_object: true,
+            length: 0,
+            constructor: Some(_constructor::<D>),
+            factory_functions: BindingTables::<D>::FACTORY_FUNCTIONS,
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod EventTarget_Binding
 
 

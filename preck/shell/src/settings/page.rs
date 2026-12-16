@@ -1492,7 +1492,7 @@ mod tests {
             fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
         let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
         // The first General setting that is a switch of this build's tree is the new tab page's:
-        // five stops after "Put all settings back" and "Undo" (default browser and downloads too).
+        // six stops after "Put all settings back" and "Undo" (default browser and downloads too).
         keys(
             &mut p,
             &[
@@ -1504,7 +1504,9 @@ mod tests {
                 "Tab",
                 "Tab",
                 "Tab",
+                "Tab",
                 "Space",
+                "Shift+Tab",
                 "Shift+Tab",
                 "Shift+Tab",
                 "Shift+Tab",
@@ -1530,6 +1532,7 @@ mod tests {
                 Stop::Thing("startup.open"),
                 Stop::Thing("default browser"),
                 Stop::Thing("downloads.folder"),
+                Stop::Thing("downloads.ask"),
                 Stop::Thing("new_tab.blocked_count"),
             ]
         );

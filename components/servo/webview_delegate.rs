@@ -1099,6 +1099,12 @@ pub trait WebViewDelegate {
     /// Request to display a notification.
     fn show_notification(&self, _webview: WebView, _notification: Notification) {}
 
+    /// The answer to a navigation of this [`WebView`] is a file, not a page: an attachment, or
+    /// a type that the engine cannot show. The page stays as it was. The file is read from
+    /// `download`, chunk by chunk, on any thread; dropping it stops the transfer. The default is
+    /// to drop it, so a client that does not handle downloads gets none.
+    fn request_download(&self, _webview: WebView, _download: net::download::Download) {}
+
     /// A console message was logged by content in this [`WebView`].
     /// <https://developer.mozilla.org/en-US/docs/Web/API/Console_API>
     fn show_console_message(&self, _webview: WebView, _level: ConsoleLogLevel, _message: String) {}

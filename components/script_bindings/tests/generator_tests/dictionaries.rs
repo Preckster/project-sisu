@@ -168,8 +168,9 @@ const MEMBERS: &[Member] = &[
 /// The page with an object of the interface as `dicts`.
 fn with_the_interface(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
     with_page(|page| {
+        let global = page.global_object();
         let (object, pointer) = page.in_the_realm(|realm| {
-            let prototype = prototype_object(realm, None, MEMBERS);
+            let prototype = prototype_object(realm, &global, None, MEMBERS);
             set_world_prototype(realm, ID::TestDictionaries as u16, &prototype);
             let object = MaybeUnreflectedDom::from_box(Box::new(TestDictionaries {
                 reflector_: Reflector::new(),
@@ -344,10 +345,11 @@ fn a_member_of_type_any_is_kept_alive_by_the_dictionary_and_traced_with_it() {
 #[test]
 fn a_dictionary_kept_by_a_dom_object_that_is_freed_frees_what_it_holds() {
     with_page(|page| {
+        let global = page.global_object();
         // A second object of the interface, kept only by script, holds a dictionary whose `any` member holds the
         // first object: when script lets go of the second, both go (the thread's end counts them).
         let (objects, pointers) = page.in_the_realm(|realm| {
-            let prototype = prototype_object(realm, None, MEMBERS);
+            let prototype = prototype_object(realm, &global, None, MEMBERS);
             set_world_prototype(realm, ID::TestDictionaries as u16, &prototype);
             let objects = [
                 MaybeUnreflectedDom::from_box(Box::new(TestDictionaries {

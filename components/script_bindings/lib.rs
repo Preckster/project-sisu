@@ -40,7 +40,10 @@ pub mod cell;
 #[path = "boa/cell.rs"]
 pub mod cell;
 mod constant;
-// not yet ported: issue 11
+// What a generated constructor does around the call of the interface's `Constructor` (milestone 3, issue 11).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/constructor.rs"]
+pub mod constructor;
 #[cfg(feature = "spidermonkey")]
 mod constructor;
 pub mod conversions;
@@ -57,14 +60,17 @@ mod finalize;
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "boa/finalize.rs"]
 mod finalize;
-mod guard;
+pub mod guard;
 mod import;
 pub mod inheritance;
 // not yet ported: issue 22
 #[cfg(feature = "spidermonkey")]
 mod init;
-// not yet ported: issue 10
 #[cfg(feature = "spidermonkey")]
+pub mod interface;
+// The interface objects and prototype objects of a realm, made eagerly (milestone 3, issue 10).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/interface.rs"]
 pub mod interface;
 pub mod interfaces;
 pub mod iterable;

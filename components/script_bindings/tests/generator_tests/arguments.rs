@@ -60,7 +60,7 @@ use js::conversions::{
 use js::dom::interface::{
     Attributes, Context, Function, JsResult, JsValue, Member, NativeFn, prototype_object,
 };
-use js::dom::{set_world_prototype, wrap_object};
+use js::dom::{ContextAccess, set_world_prototype, wrap_object};
 use js::error::throw_type_error;
 use js::interop::object_to_pointer;
 use js::jsapi::ExceptionStackBehavior;
@@ -84,8 +84,8 @@ use crate::{ID, Reflector, with_page};
 
 /// The test build's `DomHelpers::throw_dom_exception`: `script_bindings::error::throw_error` with a
 /// `DOMException` of its own (an object with the `name` and the `message` of the error), as `script` gives it its
-/// `DOMException`. The global is not needed for that object, so it is not asked for.
-fn throw_dom_exception(cx: &mut JSContext, error: Error) {
+/// `DOMException`. The global is not needed for that object, so it is not asked for. `promises.rs` uses it too.
+pub(crate) fn throw_dom_exception(cx: &mut JSContext, error: Error) {
     throw_error(cx, error, test_dom_exception);
 }
 
@@ -96,7 +96,8 @@ fn test_dom_exception(cx: &mut JSContext, error: Error, mut rval: MutableHandleV
         Error::Syntax(message) => ("SyntaxError", message),
         error => unreachable!("the test makes no {error:?}"),
     };
-    let made = prototype_object(cx, None, &[]);
+    let global = cx.boa_context().global_object();
+    let made = prototype_object(cx, &global, None, &[]);
     rooted!(&in(cx) let object = object_to_pointer(cx, &made));
     for (key, value) in [
         (c"name", name.to_owned()),
@@ -713,6 +714,7 @@ const ENUMS: &[Member] = &[
 /// `enumsProto`).
 fn with_the_interfaces(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
     with_page(|page| {
+        let global = page.global_object();
         let (roots, objects) = page.in_the_realm(|realm| {
             let mut prototypes = vec![];
             for (id, members) in [
@@ -722,7 +724,7 @@ fn with_the_interfaces(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
                 (ID::Node, &[][..]),
                 (ID::Element, &[][..]),
             ] {
-                let prototype = prototype_object(realm, None, members);
+                let prototype = prototype_object(realm, &global, None, members);
                 set_world_prototype(realm, id as u16, &prototype);
                 prototypes.push(prototype);
             }

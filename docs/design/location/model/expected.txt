@@ -1,0 +1,213 @@
+
+== Section 4.4: the kinds of source, side by side ==
+| Source | Who finds the position | What leaves the computer to find it | What the person has to do | What the makers would need | In this recommendation |
+| --- | --- | --- | --- | --- | --- |
+| A place the person chose | Nobody. The browser reads the place from its own settings | Nothing | Chooses a place once, in Settings: a town from a list in the build, or coordinates typed in | Nothing | The usual value (LO2) |
+| The system's location service | The system: on Windows its location service, on Linux GeoClue | On Windows: Microsoft says that the computer sends location information, nearby Wi-Fi networks and routers, mobile masts and the internet address to Microsoft; Microsoft says that the last known location is saved to the cloud, for the Microsoft account that the person is signed in with. On Linux: GeoClue may ask one or more services on the internet, which the computer's set-up names | Turns it on in Settings; the system's own settings must allow it as well | Nothing | A choice, off until the person turns it on (LS1) |
+| A network location service that the browser asks itself | A provider that the makers chose | The browser sends what identifies the Wi-Fi networks and mobile masts nearby, and its internet address, to the provider | Nothing | An agreement with the provider, or its leave, and a fourth request of the browser's own | Not offered. **[owner]** (LN1) |
+| A lookup of the internet address alone, by the browser itself | A provider that the makers chose | The browser asks the provider, which sees its internet address | Nothing | The provider's terms, and a fourth request of the browser's own | Not offered. **[owner]** (LN1) |
+
+== Section 5.3: what a site is told ==
+| # | The setting | The system | A site that is allowed is told | What left the computer to find it |
+| --- | --- | --- | --- | --- |
+| 1 | A place: Tampere, Finland | Any | latitude 61.4978, longitude 23.761, accurate to 10000 m; no height, direction or speed | Nothing |
+| 2 | A place: 61.498, 23.761 | Any | latitude 61.498, longitude 23.761, accurate to 100 m; no height, direction or speed | Nothing |
+| 3 | A place: -33.9, 18.42 | Any | latitude -33.9, longitude 18.42, accurate to 7872 m; no height, direction or speed | Nothing |
+| 4 | A place: 61, 24 | Any | latitude 61, longitude 24, accurate to 78716 m; no height, direction or speed | Nothing |
+| 5 | A place: none chosen | Any | that no position is available (no place has been chosen) | Nothing |
+| 6 | The system's service | Windows, its location service on, no Microsoft account | what the system answers | Microsoft says that the computer sends location information, nearby Wi-Fi networks and routers, mobile masts and the internet address to Microsoft |
+| 7 | The system's service | Windows, its location service on, signed in with a Microsoft account | what the system answers | Microsoft says that the computer sends location information, nearby Wi-Fi networks and routers, mobile masts and the internet address to Microsoft; Microsoft says that the last known location is saved to the cloud, for the Microsoft account that the person is signed in with |
+| 8 | The system's service; a place is also set (Tampere, Finland) | Windows, which does not let this program use the location | that no position is available (Windows does not let this program use the location) | Nothing |
+| 9 | The system's service | Linux, GeoClue running | what the system answers | GeoClue may ask one or more services on the internet, which the computer's set-up names |
+
+== Section 5.4: what may be typed ==
+| Typed | Kept, and shown, as | Accurate to |
+| --- | --- | --- |
+| `61.4978, 23.7610` | `61.498, 23.761` | 100 m |
+| `61.4978 23.7610` | `61.498, 23.761` | 100 m |
+| `  61.497,  23.761  ` | `61.497, 23.761` | 100 m |
+| `61.50, 23.76` | `61.50, 23.76` | 788 m |
+| `61.5, 23.76` | `61.5, 23.76` | 7872 m |
+| `61.4978, 24` | `61.498, 24` | 78716 m |
+| `61 24` | `61, 24` | 78716 m |
+| `-33.9249, 18.4241` | `-33.925, 18.424` | 100 m |
+| `-12.05, -77.04` | `-12.05, -77.04` | 788 m |
+| `64.1, -21.9` | `64.1, -21.9` | 7872 m |
+| `061.5, 023.8` | `61.5, 23.8` | 7872 m |
+| `-0.0004, -0` | `0.000, 0` | 78716 m |
+| `5, -0.0004` | `5, 0.000` | 78716 m |
+| `0.0005, -0.0005` | `0.001, -0.001` | 100 m |
+| `61.4975, 23.7605` | `61.498, 23.761` | 100 m |
+| `90, 180` | `90, 180` | 78716 m |
+| `-90.000, -180.0` | `-90.000, -180.0` | 7872 m |
+| `89.9995, 179.9995` | `90.000, 180.000` | 100 m |
+| `90.1, 0` | Refused: the latitude is beyond 90 |  |
+| `90.0004, 0` | Refused: the latitude is beyond 90 |  |
+| `0, 180.5` | Refused: the longitude is beyond 180 |  |
+| `0, -180.0004` | Refused: the longitude is beyond 180 |  |
+| `-91 10` | Refused: the latitude is beyond 90 |  |
+| `10 -181` | Refused: the longitude is beyond 180 |  |
+| `91, 181` | Refused: the latitude is beyond 90 |  |
+| `61,5` | Refused: not two numbers in the form shown |  |
+| `61,4978 23,7610` | Refused: not two numbers in the form shown |  |
+| `61,5, 23,8` | Refused: not two numbers in the form shown |  |
+| `-33,9 18,4` | Refused: not two numbers in the form shown |  |
+| `61.4978,23.7610` | Refused: not two numbers in the form shown |  |
+| `61.4978 , 23.7610` | Refused: not two numbers in the form shown |  |
+| `61.4978; 23.7610` | Refused: not two numbers in the form shown |  |
+| `61.4978(tab)23.7610` | Refused: not two numbers in the form shown |  |
+| `61.4978,(new line)23.7610` | Refused: not two numbers in the form shown |  |
+| `61.4978,(no-break space)23.7610` | Refused: not two numbers in the form shown |  |
+| `(minus sign, U+2212)61.4978, 23.7610` | Refused: not two numbers in the form shown |  |
+| `61.4978, 23.7610.` | Refused: not two numbers in the form shown |  |
+| `61.4978` | Refused: not two numbers in the form shown |  |
+| `61.4978, 23.7610, 100` | Refused: not two numbers in the form shown |  |
+| `61.4978 N, 23.7610 E` | Refused: not two numbers in the form shown |  |
+| `61°29'52" 23°45'40"` | Refused: not two numbers in the form shown |  |
+| `Tampere` | Refused: not two numbers in the form shown |  |
+| ` ` | Refused: not two numbers in the form shown |  |
+
+== Section 5.5: a page that watches, and an answer given under another source ==
+| # | What happens | The page is told |
+| --- | --- | --- |
+| 1 | A page starts to watch. The place is Tampere, Finland | latitude 61.4978, longitude 23.761, accurate to 10000 m; no height, direction or speed |
+| 2 | Its tab goes behind and comes to the front again | Nothing |
+| 3 | The person changes the place to Lima, Peru, in another window, while the tab is behind | Nothing |
+| 4 | The tab comes to the front | latitude -12.0464, longitude -77.0428, accurate to 10000 m; no height, direction or speed |
+| 5 | It comes to the front once more | Nothing |
+| 6 | The person removes the place while the page is on screen | that no position is available (no place has been chosen) |
+| 7 | Nothing changes, and the tab comes to the front once more | Nothing |
+| 8 | The person chooses Tampere, Finland again, and the page is on screen | latitude 61.4978, longitude 23.761, accurate to 10000 m; no height, direction or speed |
+| 9 | The person changes where the location comes from to the system's service | Nothing |
+| 10 | The person changes it back | Nothing |
+
+| The answer that is remembered | Given under | The setting now | Is it carried out? |
+| --- | --- | --- | --- |
+| Always allow | a place | a place | Yes |
+| Always allow | a place | the system's service | No: the site is asked again |
+| Always allow | the system's service | a place | No: the site is asked again |
+| Always allow | the system's service | the system's service | Yes |
+| Allow this time | a place | a place | Yes |
+| Allow this time | a place | the system's service | No: the site is asked again |
+| Allow this time | the system's service | a place | No: the site is asked again |
+| Allow this time | the system's service | the system's service | Yes |
+| Block | a place | a place | Yes |
+| Block | a place | the system's service | Yes |
+| Block | the system's service | a place | Yes |
+| Block | the system's service | the system's service | Yes |
+
+== Section 6.1, first drawing: a place is set ==
+ (S) Use your location?   example.org/guide/start
+  +----------------------------------------------------------+
+  | example.org wants to know your location.                 |
+  | It will be told the place you chose: Tampere, Finland.   |
+  | You can change the place in Settings.                    |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Section 6.1, second drawing: no place is set ==
+ (S) Use your location?   example.org/guide/start
+  +----------------------------------------------------------+
+  | example.org wants to know your location.                 |
+  | You have not chosen a place yet. If you allow this, it   |
+  | will be told that your location is not known, until you  |
+  | choose a place in Settings.                              |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Section 6.3, drawing: the system's service on Windows ==
+ (S) Use your location?   example.org/guide/start
+  +----------------------------------------------------------+
+  | example.org wants to know your location.                 |
+  | Windows will be asked where this computer is. Microsoft  |
+  | says that while its location service is on, this         |
+  | computer sends location information, nearby Wi-Fi        |
+  | networks and your internet address to Microsoft.         |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Not in the document: the system's service on Linux ==
+ (S) Use your location?   maps.example.org/guide/start
+  +----------------------------------------------------------+
+  | maps.example.org wants to know your location.            |
+  | This computer's location service will be asked where it  |
+  | is. It may ask services on the internet to do that;      |
+  | which ones is set on this computer.                      |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Not in the document: typed coordinates ==
+ (S) Use your location?   example.org/guide/start
+  +----------------------------------------------------------+
+  | example.org wants to know your location.                 |
+  | It will be told the place you chose: latitude -33.925,   |
+  | longitude 18.424. You can change the place in Settings.  |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Not in the document: a long host and a long name ==
+ (S) Use your location?   an-uncommonly-long-name-of-a-host-that-fills-more-than-one-row.example.org/guide/start
+  +----------------------------------------------------------+
+  | an-uncommonly-long-name-of-a-host-that-fills-more-than-o |
+  | ne-row.example.org wants to know your location.          |
+  | It will be told the place you chose:                     |
+  | Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogo |
+  | ch, United Kingdom. You can change the place in          |
+  | Settings.                                                |
+  |                                                          |
+  | [ Block ]      [ Allow this time ]      [ Always allow ] |
+  |                                                          |
+  | You can change your answer later, in Site information.   |
+  +----------------------------------------------------------+
+
+== Section 6.1, third drawing: the label ==
+ (S) No place chosen   example.org/guide/start
+
+== Section 6.2: every word ==
+| Name | Text | Where |
+| --- | --- | --- |
+| `q_label_location` | Use your location? | Unchanged: the label of the question |
+| `q_sentence_location` | {host} wants to know your location. | Unchanged: the question, first line |
+| `q_more_location_place` | It will be told the place you chose: {place}. You can change the place in Settings. | The question, second line, when a place is set (LQ1) |
+| `q_more_location_none` | You have not chosen a place yet. If you allow this, it will be told that your location is not known, until you choose a place in Settings. | The question, second line, when no place is set (LQ2) |
+| `no_place_label` | No place chosen | The label beside the site button, and the state in the row of the panel (LQ3); in Settings, where the place's name would stand |
+| `no_place_button` | Choose a place | The button of that row; it opens Settings at the place (LQ3) |
+| `set_source_name` | Where your location comes from | Settings, the name of the setting |
+| `set_source_place` | A place you choose | Settings, the usual value |
+| `set_source_system` | This computer's location service | Settings, the other value |
+| `set_place_name` | Your place | Settings, the name of the place |
+| `set_place_says` | What sites that you allow are told when they ask for your location. Nothing is sent to find it. | Settings, under the name of the place |
+| `place_field` | Town, or coordinates | Settings, the name of the field |
+| `place_none_found` | No town of that name is in the list. You can type coordinates instead. For example: 61.498, 23.761 | Under the field, when nothing in the list fits |
+| `place_bad` | This cannot be read as coordinates. Type the latitude, a comma and a space, then the longitude, with dots for the decimals. For example: 61.498, 23.761 | Under the field, when numbers were typed that cannot be read (LP2) |
+| `place_beyond` | The latitude comes first and lies between -90 and 90. The longitude lies between -180 and 180. | Under the field, when a number is beyond those (LP2) |
+| `set_leaves_place` | Nothing is sent to find your location. A site you allow is told where the place is, and nothing else. | Settings, what leaves the computer with the usual value |
+| `q_more_location_windows` | Windows will be asked where this computer is. Microsoft says that while its location service is on, this computer sends location information, nearby Wi-Fi networks and your internet address to Microsoft. | The question, second line, with the system's service on Windows (LS2) |
+| `q_more_location_linux` | This computer's location service will be asked where it is. It may ask services on the internet to do that; which ones is set on this computer. | The same on Linux (LS2) |
+| `set_leaves_windows` | The browser sends nothing itself. Windows finds the position. Microsoft says that while its location service is on, this computer sends location information, nearby Wi-Fi networks and routers, mobile masts and your internet address to Microsoft, after removing what identifies you or the computer, and that this may be shared with the providers of location services that Microsoft works with. Microsoft also says that when a program uses the location and you are signed in with a Microsoft account, your last known location is saved to the cloud. | Settings, what leaves the computer with the system's service on Windows (LS2) |
+| `set_leaves_linux` | The browser sends nothing itself. This computer's location service finds the position. It may ask one or more services on the internet to do that; which ones is set on this computer, not in the browser. | The same on Linux (LS2) |
+| `sys_refused` | {system} does not let this program use the location. | The panel, when the system refuses (LS4) |
+| `sys_open_settings` | Open Windows settings | The button beside it, on Windows (LS4) |
+
+== Check ==
+kinds of source: 4; offered: 2; the usual one: place; for the owner, and not offered: 2
+places swept: 54087 (none, 6 towns, 54080 typed), each in 8 states of a system: 432696 cases; with a chosen place, something left the computer in: 0
+entries that are refused: 288; ways of placing spaces that are read: 36; rows of the table: 43, of which refused: 25
+runs of a page that watches: 8, with 360 steps on 8 states of a system; answers under a source tried: 256
+strings: 22, of which for the system's service: 6; the label and the first line: the same as in the window's text module
+all checks passed

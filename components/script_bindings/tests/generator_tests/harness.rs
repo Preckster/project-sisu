@@ -33,6 +33,8 @@ use js::rust::{
     CompileOptionsWrapper, HandleObject, JSEngine, JSEngineHandle, Runtime, evaluate_script,
 };
 #[cfg(not(feature = "spidermonkey"))]
+use script_bindings::codegen::Globals::Globals;
+#[cfg(not(feature = "spidermonkey"))]
 use script_bindings::js::JS_NewSimpleGlobal;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::reflector::DomObject;
@@ -168,7 +170,11 @@ fn define_the_interfaces(cx: &mut JSContext, global: HandleObject) {
 /// - **a world:** on Boa the global's realm is `PAGE_WORLD` (`js::dom::install_world`), as every wrapper of a DOM
 ///   object needs, and a test asks it with [`Page::world_number`]. SpiderMonkey has no worlds.
 /// - **the interface objects:** the generated interface objects of the set are defined on the global, so script
-///   finds `EventTarget`, `Node` and the others. On Boa that waits for issue 10 (`DefineDOMInterface`).
+///   finds `EventTarget`, `Node` and the others. On Boa the generated `DefineDOMInterface` needs a `DomTypes`
+///   (issue 21), so a test defines the interfaces that it needs (`interface_objects.rs`); the library's part of it
+///   is what those tests run.
+/// - **the globals it is exposed as:** on Boa the realm's world is a window (`js::dom::set_world_exposure`), which
+///   is what `Exposed=Window` is checked against.
 #[track_caller]
 pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
     on_a_thread_of_its_own(move || {
@@ -195,7 +201,13 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
                 let mut realm = AutoRealm::new_from_handle(cx, global.handle());
                 #[cfg(not(feature = "spidermonkey"))]
                 js::dom::install_world(&mut realm, js::dom::PAGE_WORLD);
-                // not yet ported: issue 10
+                // The page is a window, as far as `Exposed=` goes.
+                #[cfg(not(feature = "spidermonkey"))]
+                js::dom::set_world_exposure(&mut realm, u32::from(Globals::WINDOW.bits()));
+                // On Boa the generated `DefineDOMInterface` of each interface needs a `DomTypes`, which the test
+                // build has on Boa when `dom.rs` does (issue 21): until then a test defines the interfaces that
+                // it needs itself, with the library's own functions (`interface_objects.rs`).
+                // not yet ported: issue 21
                 #[cfg(feature = "spidermonkey")]
                 define_the_interfaces(&mut realm, global.handle());
             }
@@ -209,7 +221,7 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
     });
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
     /// The number of the world that the page's realm is, which is `PAGE_WORLD` for a page made by `with_page`.
     #[cfg(not(feature = "spidermonkey"))]
     pub fn world_number(&mut self) -> Option<u32> {
@@ -220,6 +232,56 @@ impl Page<'_> {
     /// The context, for what the helper has no method for.
     pub fn cx(&mut self) -> &mut JSContext {
         self.cx
+    }
+
+    /// The global object that the page's script runs in, as the engine's own object.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    pub fn global_object(&self) -> js::dom::interface::JsObject {
+        let pointer = std::ptr::NonNull::new(self.global.get()).expect("the page has a global");
+        // SAFETY: the page's global is rooted for as long as the page is.
+        unsafe { js::interop::pointer_to_object(pointer) }
+    }
+
+    /// Makes another global, in a realm of its own that is a world with the number `number` and is exposed as the
+    /// globals `exposure` (`js::dom::set_world_exposure`), and runs `test` with a page for it: its script runs in
+    /// that realm. The page's own realm is the current one again afterwards.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn in_another_world(
+        &mut self,
+        number: u32,
+        exposure: u32,
+        test: impl FnOnce(&mut Page<'_>),
+    ) {
+        let cx = &mut *self.cx;
+        let global_object = JS_NewSimpleGlobal(cx);
+        rooted!(&in(cx) let global = global_object);
+        assert!(!global.get().is_null(), "the runtime has no second global");
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            js::dom::install_world(&mut realm, number);
+            js::dom::set_world_exposure(&mut realm, exposure);
+        }
+        let mut page = Page {
+            cx,
+            global: global.handle(),
+        };
+        test(&mut page);
+    }
+
+    /// Evaluates `code` in the page's global, which must give an object, and returns it as a pointer. Nothing keeps
+    /// the object alive: the caller asks for one that something else holds (an interface object, which the world's
+    /// table holds) and keeps it until it is a property of another global (`define_object`).
+    ///
+    /// # Panics
+    /// If the script throws or does not give an object.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[track_caller]
+    pub fn eval_object(&mut self, code: &str) -> *mut js::jsapi::JSObject {
+        self.evaluate(code, |value| {
+            assert!(value.is_object(), "not an object:\n{code}");
+            value.to_object()
+        })
     }
 
     /// Runs `f` with the page's realm entered, which is what the functions of `js::dom` that read the
@@ -235,12 +297,90 @@ impl Page<'_> {
         self.global
     }
 
+    /// The same handle, for as long as the page's own lifetime and not as long as this borrow of the page: a test
+    /// that enters the page's realm (`in_the_realm`) needs it while it borrows the page again.
+    pub fn global_handle(&self) -> HandleObject<'a> {
+        self.global
+    }
+
+    /// Runs the jobs that are queued, as the page's microtask checkpoint does: the reactions of promises that
+    /// have settled, and the jobs that they queue, in order, through the job executor of the runtime
+    /// (`js::jobs`, the trial's).
+    ///
+    /// # Panics
+    /// If a job throws.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[track_caller]
+    pub fn run_jobs(&mut self) {
+        assert!(js::jobs::run_jobs(self.cx), "a job threw");
+    }
+
+    /// The number of jobs that are queued.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn pending_jobs(&mut self) -> usize {
+        js::jobs::pending_jobs(self.cx)
+    }
+
+    /// What the runtime's rejection hook was told since the last call, in order: a promise rejected with no
+    /// handler (`Operation::Reject`), and a handler added to a promise that was rejected (`Operation::Handle`).
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn take_rejections(&mut self) -> Vec<js::jobs::Rejection> {
+        js::jobs::take_rejections(self.cx)
+    }
+
     /// Makes `object` the property `name` of the page's global, as script sees it. The caller keeps the object
     /// alive until this returns (a root, or a table that holds it).
     #[cfg(not(feature = "spidermonkey"))]
     pub fn define_object(&mut self, name: &str, object: *mut js::jsapi::JSObject) {
         let cx = &mut *self.cx;
         rooted!(&in(cx) let value = js::jsval::ObjectValue(object));
+        let name = CString::new(name).expect("no nul");
+        assert!(script_bindings::js::JS_SetProperty(
+            cx,
+            self.global,
+            &name,
+            value.handle()
+        ));
+    }
+
+    /// Evaluates `code` in the page's global and gives what it returns to `f`, in a rooted slot and with the
+    /// page's realm entered: for a test that converts a value with a generated type and reads the result in Rust.
+    ///
+    /// # Panics
+    /// If the script throws.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[track_caller]
+    pub fn with_value<R>(
+        &mut self,
+        code: &str,
+        f: impl FnOnce(&mut JSContext, js::rust::HandleValue) -> R,
+    ) -> R {
+        let cx = &mut *self.cx;
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        let options =
+            CompileOptionsWrapper::new(cx, CString::new("generator-test").expect("no nul"), 1);
+        assert!(
+            evaluate_script(cx, self.global, code, rval.handle_mut(), options).is_ok(),
+            "script failed:\n{code}"
+        );
+        let mut realm = AutoRealm::new_from_handle(cx, self.global);
+        f(&mut realm, rval.handle())
+    }
+
+    /// Makes the value that `make` writes, with the page's realm entered, the property `name` of the page's
+    /// global: for a test that converts a Rust value with a generated type and reads the result in script.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn define_value(
+        &mut self,
+        name: &str,
+        make: impl FnOnce(&mut JSContext, js::rust::MutableHandleValue),
+    ) {
+        let cx = &mut *self.cx;
+        rooted!(&in(cx) let mut value = UndefinedValue());
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, self.global);
+            make(&mut realm, value.handle_mut());
+        }
         let name = CString::new(name).expect("no nul");
         assert!(script_bindings::js::JS_SetProperty(
             cx,

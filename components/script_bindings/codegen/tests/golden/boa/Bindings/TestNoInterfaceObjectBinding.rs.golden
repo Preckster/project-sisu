@@ -4,11 +4,10 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::TestNoInterfaceObject_Binding::{Wrap, TestNoInterfaceObjectMethods};
+pub use self::TestNoInterfaceObject_Binding::{Wrap, TestNoInterfaceObjectMethods, GetProtoObject};
 pub mod TestNoInterfaceObject_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: interface object and prototype object (issue 10)
 fn get_name<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -57,6 +56,34 @@ pub unsafe fn Wrap<D: DomTypes>(
 
 pub trait TestNoInterfaceObjectMethods<D: DomTypes> {
     fn Name(&self, ) -> DOMString;
-}} // mod TestNoInterfaceObject_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestNoInterfaceObject), CreateInterfaceObjects::<D>, rval)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestNoInterfaceObject",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestNoInterfaceObject,
+            constructor_id: None,
+            has_interface_object: false,
+            length: 0,
+            constructor: None,
+            factory_functions: &[],
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestNoInterfaceObject_Binding
 
 

@@ -9,20 +9,20 @@
 
 use std::cell::Cell;
 use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut};
+use std::ops::{ControlFlow, Deref, DerefMut};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use boa_engine::Context;
-
 use super::context::{JSContext, RawJSContext};
 pub use super::gc::{
-    Handle, HandleObject, HandleString, HandleValue, MutableHandle, MutableHandleObject,
-    MutableHandleString, MutableHandleValue, Trace,
+    CustomAutoRooterGuard, CustomTrace, GCMethods, Handle, HandleId, HandleObject, HandleString,
+    HandleValue, MutableHandle, MutableHandleId, MutableHandleObject, MutableHandleString,
+    MutableHandleValue, Trace,
 };
+use super::gc::{Keep, RootKind};
 use super::jsapi;
-use super::jsapi::{JSClass, JSClassOps};
+use super::jsapi::{JSClass, JSClassOps, MutableHandleIdVector, jsid};
 
 thread_local! {
     /// The context of this thread's runtime, while there is one ([`Runtime::get`]).
@@ -151,7 +151,8 @@ impl Runtime {
             RUNTIME_CONTEXT.get().is_none(),
             "this thread has a runtime already"
         );
-        let mut state = Box::new(RawJSContext::new(Context::default()));
+        // The context has the job executor and the rejection hook of `js::jobs`.
+        let mut state = Box::new(RawJSContext::new(super::jobs::RuntimeJobs::context()));
         // The realm that the context starts in, so that `AutoRealm::new` on its global enters it
         // from another realm.
         let global = state.ctx.global_object();
@@ -296,6 +297,190 @@ pub unsafe fn ToString(cx: &mut JSContext, value: HandleValue) -> *mut jsapi::JS
     }
 }
 
+/// What an [`IdVector`] holds: the keys, and for each the counted handle that keeps its string or its symbol
+/// alive (an integer key has none).
+pub(crate) struct IdVectorData {
+    ids: Vec<jsid>,
+    keep: Vec<Keep>,
+}
+
+impl IdVectorData {
+    /// Adds `id` at the end, and roots it.
+    ///
+    /// # Safety
+    /// A string or a symbol in `id` must be alive.
+    pub(crate) unsafe fn push(&mut self, id: jsid) {
+        self.keep.push(<jsid as RootKind>::keep(&id));
+        self.ids.push(id);
+    }
+}
+
+/// A rooted list of the keys of properties (`mozjs`'s `IdVector`): what `GetPropertyKeys` fills through
+/// [`IdVector::handle_mut`]. It derefs to the keys, which stay alive for as long as the vector does.
+pub struct IdVector(Box<IdVectorData>);
+
+impl IdVector {
+    /// An empty list.
+    pub fn new(_cx: &mut JSContext) -> IdVector {
+        IdVector(Box::new(IdVectorData {
+            ids: Vec::new(),
+            keep: Vec::new(),
+        }))
+    }
+
+    /// The handle through which the list is filled. The vector must outlive every use of it, as on
+    /// SpiderMonkey.
+    pub fn handle_mut(&mut self) -> MutableHandleIdVector {
+        MutableHandleIdVector {
+            ptr: &raw mut *self.0,
+        }
+    }
+}
+
+impl Deref for IdVector {
+    type Target = [jsid];
+
+    fn deref(&self) -> &[jsid] {
+        &self.0.ids
+    }
+}
+
+/// Why [`for_of`] stopped before the end.
+#[derive(Clone, Copy, Debug)]
+pub enum ForOfIterationFailure<OtherError> {
+    /// The value has no `Symbol.iterator` method. No exception is pending.
+    ValueIsNotIterable,
+    /// There is a pending exception.
+    JSFailed,
+    /// What the callback gave.
+    Other(OtherError),
+}
+
+impl<OtherError> From<OtherError> for ForOfIterationFailure<OtherError> {
+    fn from(value: OtherError) -> Self {
+        Self::Other(value)
+    }
+}
+
+fn for_of_type_error<OtherError>(
+    cx: &mut JSContext,
+    message: &str,
+) -> ForOfIterationFailure<OtherError> {
+    super::value::set_pending_type_error(cx, message);
+    ForOfIterationFailure::JSFailed
+}
+
+fn for_of_failed<OtherError>(
+    cx: &mut JSContext,
+    error: boa_engine::JsError,
+) -> ForOfIterationFailure<OtherError> {
+    super::value::set_pending(cx, error);
+    ForOfIterationFailure::JSFailed
+}
+
+/// Runs `callback` on each value that `iterable` gives, as `for (const value of iterable)` does
+/// (`mozjs::rust::for_of`): the iterator is the result of the value's `Symbol.iterator` method, and each step
+/// calls the `next` that the iterator had when it was made and reads `done` and `value` of what it returns
+/// (ECMAScript's `GetIterator` and `IteratorStep`). This is how a `sequence<T>` is read.
+///
+/// The callback gives `ControlFlow::Break(())` to stop early. As in `mozjs`, the iterator's `return` is not
+/// called when the loop stops early or the callback fails.
+///
+/// Two differences from `mozjs`. A `Symbol.iterator` that is `null` counts as none
+/// (`ValueIsNotIterable`), as the standard's `GetMethod` has it; SpiderMonkey throws a `TypeError`. And the
+/// context is a `&mut JSContext`, not any type that can give one.
+///
+/// A value that is a symbol or a big integer ends the loop with a `TypeError`: the stand-in has no `JSVal`
+/// for one.
+pub fn for_of<Callback, OtherError>(
+    cx: &mut JSContext,
+    iterable: HandleValue<'_>,
+    mut callback: Callback,
+) -> Result<(), ForOfIterationFailure<OtherError>>
+where
+    Callback: FnMut(
+        &mut JSContext,
+        HandleValue<'_>,
+    ) -> Result<ControlFlow<()>, ForOfIterationFailure<OtherError>>,
+{
+    use boa_engine::{JsSymbol, JsValue, js_string};
+
+    // SAFETY: a handle holds a live value.
+    let iterable = unsafe { super::value::from_jsval(iterable.get()) };
+    // The counted handles below (`iterable`, `iterator`, `next`) are outside Boa's heap, so they are roots.
+    let object = match iterable.to_object(&mut cx.state().ctx) {
+        Ok(object) => object,
+        Err(error) => return Err(for_of_failed(cx, error)),
+    };
+    let method = match object.get(JsSymbol::iterator(), &mut cx.state().ctx) {
+        Ok(method) => method,
+        Err(error) => return Err(for_of_failed(cx, error)),
+    };
+    if method.is_null_or_undefined() {
+        return Err(ForOfIterationFailure::ValueIsNotIterable);
+    }
+    let Some(method) = method.as_callable() else {
+        return Err(for_of_type_error(cx, "the value is not iterable"));
+    };
+    let iterator = match method.call(&iterable, &[], &mut cx.state().ctx) {
+        Ok(iterator) => iterator,
+        Err(error) => return Err(for_of_failed(cx, error)),
+    };
+    let Some(iterator) = iterator.as_object() else {
+        return Err(for_of_type_error(
+            cx,
+            "the result of the Symbol.iterator method is not an object",
+        ));
+    };
+    let next = match iterator.get(js_string!("next"), &mut cx.state().ctx) {
+        Ok(next) => next,
+        Err(error) => return Err(for_of_failed(cx, error)),
+    };
+    let iterator = JsValue::from(iterator);
+
+    // SAFETY: the slot does not use the raw context.
+    crate::rooted!(in(unsafe { cx.raw_cx_no_gc() }) let mut value = super::jsval::UndefinedValue());
+    loop {
+        let Some(next) = next.as_callable() else {
+            return Err(for_of_type_error(
+                cx,
+                "the iterator's next is not a function",
+            ));
+        };
+        let result = match next.call(&iterator, &[], &mut cx.state().ctx) {
+            Ok(result) => result,
+            Err(error) => return Err(for_of_failed(cx, error)),
+        };
+        let Some(result) = result.as_object() else {
+            return Err(for_of_type_error(
+                cx,
+                "the iterator's result is not an object",
+            ));
+        };
+        let done = match result.get(js_string!("done"), &mut cx.state().ctx) {
+            Ok(done) => done.to_boolean(),
+            Err(error) => return Err(for_of_failed(cx, error)),
+        };
+        if done {
+            break;
+        }
+        let item = match result.get(js_string!("value"), &mut cx.state().ctx) {
+            Ok(item) => item,
+            Err(error) => return Err(for_of_failed(cx, error)),
+        };
+        match super::value::to_jsval(cx, &item) {
+            // `item` holds the value until the slot does.
+            Some(item) => value.set(item),
+            None => return Err(ForOfIterationFailure::JSFailed),
+        }
+        if callback(cx, value.handle())?.is_break() {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
 static SIMPLE_GLOBAL_CLASS_OPS: JSClassOps = JSClassOps {
     addProperty: None,
     delProperty: None,
@@ -324,18 +509,26 @@ pub static SIMPLE_GLOBAL_CLASS: JSClass = JSClass {
 pub mod wrappers2 {
     use std::ffi::{CStr, c_char};
 
-    use boa_engine::object::JsObject;
-    use boa_engine::{JsError, JsString};
+    use boa_engine::builtins::object::OrdinaryObject;
+    use boa_engine::object::builtins::{JsArray, JsPromise, JsWeakMap};
+    use boa_engine::object::{IntegrityLevel, JsObject};
+    use boa_engine::property::{PropertyDescriptor as BoaPropertyDescriptor, PropertyKey};
+    use boa_engine::{Context, JsError, JsString, JsValue, js_string};
 
     use super::super::context::JSContext;
-    use super::super::gc::{HandleObject, HandleValue, MutableHandleValue};
-    use super::super::jsapi::{
-        ExceptionStackBehavior, GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption,
-        RealmOptions, Value,
+    use super::super::gc::{
+        HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleValue,
     };
-    use super::super::object::{ClassData, object_to_raw, register_realm};
+    use super::super::jsapi::{
+        ExceptionStackBehavior, GCReason, JSClass, JSITER_HIDDEN, JSITER_OWNONLY, JSITER_SYMBOLS,
+        JSObject, JSPROP_ENUMERATE, JSPROP_PERMANENT, JSPROP_READONLY, JSPrincipals,
+        MutableHandleIdVector, OnNewGlobalHookOption, PromiseState, PropertyDescriptor,
+        RealmOptions, Value, jsid,
+    };
+    use super::super::jsval::{Int32Value, StringValue, UndefinedValue};
+    use super::super::object::{ClassData, id_to_key, key_to_id, object_to_raw, register_realm};
     use super::super::roots;
-    use super::super::value::{from_jsval, set_pending, to_jsval};
+    use super::super::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
 
     fn property_key(name: *const c_char) -> JsString {
         // SAFETY: the caller of the public functions promises a valid C string.
@@ -507,6 +700,335 @@ pub mod wrappers2 {
         }
     }
 
+    /// The key of Boa's for `id`, or a `TypeError` and `None` for the key that is nothing.
+    ///
+    /// # Safety
+    /// A string or a symbol in `id` must be alive.
+    unsafe fn key_of(cx: &mut JSContext, id: jsid) -> Option<PropertyKey> {
+        // SAFETY: as for the caller.
+        let key = unsafe { id_to_key(id) };
+        if key.is_none() {
+            set_pending_type_error(cx, "the key of a property is void");
+        }
+        key
+    }
+
+    /// What `[[GetOwnProperty]]` of `object` gives for `key`, as the object that
+    /// `Object.getOwnPropertyDescriptor` returns (Boa's own function, called from Rust and not looked up on
+    /// the global, which script can change): `None` if the object has no such property, and `Err(())`, with
+    /// the exception pending, if asking throws (a proxy's trap). The descriptor object is a new, ordinary one
+    /// with data properties only, so reading it runs no script.
+    fn own_property(
+        cx: &mut JSContext,
+        object: &JsObject,
+        key: &PropertyKey,
+    ) -> Result<Option<JsObject>, ()> {
+        let arguments = [JsValue::from(object.clone()), JsValue::from(key)];
+        let found = OrdinaryObject::get_own_property_descriptor(
+            &JsValue::undefined(),
+            &arguments,
+            &mut cx.state().ctx,
+        );
+        match found {
+            Ok(found) => Ok(found.as_object()),
+            Err(error) => {
+                set_pending(cx, error);
+                Err(())
+            },
+        }
+    }
+
+    /// The field `name` of a descriptor object that [`own_property`] made, if it has one.
+    fn descriptor_field(
+        cx: &mut JSContext,
+        descriptor: &JsObject,
+        name: JsString,
+    ) -> Result<Option<JsValue>, ()> {
+        let ctx = &mut cx.state().ctx;
+        let found = descriptor
+            .has_own_property(name.clone(), ctx)
+            .and_then(|has| {
+                if has {
+                    descriptor.get(name, ctx).map(Some)
+                } else {
+                    Ok(None)
+                }
+            });
+        found.map_err(|error| set_pending(cx, error))
+    }
+
+    /// The own keys of `obj`, added to `props` in the order of the standard (`[[OwnPropertyKeys]]`: the
+    /// array indices in ascending order, then the strings and then the symbols, each in the order in which
+    /// they were made). `flags` must have `JSITER_OWNONLY`: the stand-in does not walk the prototype chain.
+    /// Without `JSITER_SYMBOLS` the symbols are left out, and without `JSITER_HIDDEN` the keys of properties
+    /// that are not enumerable. Returns false, with an exception pending, if asking fails (a proxy's trap).
+    ///
+    /// # Safety
+    /// `obj` must hold a live object, and `props` must be the handle of a live `IdVector`.
+    pub unsafe fn GetPropertyKeys(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        flags: u32,
+        props: MutableHandleIdVector,
+    ) -> bool {
+        assert!(
+            flags & JSITER_OWNONLY != 0,
+            "GetPropertyKeys of the stand-in lists own keys only"
+        );
+        // SAFETY: the handle holds a live object.
+        let object = unsafe { object_of(obj) };
+        // The keys are counted handles outside Boa's heap, so what they point at is alive until the end.
+        let keys = match object.own_property_keys(&mut cx.state().ctx) {
+            Ok(keys) => keys,
+            Err(error) => {
+                set_pending(cx, error);
+                return false;
+            },
+        };
+        let mut wanted = Vec::with_capacity(keys.len());
+        for key in &keys {
+            if flags & JSITER_SYMBOLS == 0 && matches!(key, PropertyKey::Symbol(_)) {
+                continue;
+            }
+            if flags & JSITER_HIDDEN == 0 {
+                let Ok(found) = own_property(cx, &object, key) else {
+                    return false;
+                };
+                let Some(found) = found else {
+                    continue;
+                };
+                match descriptor_field(cx, &found, js_string!("enumerable")) {
+                    Ok(Some(enumerable)) if enumerable.to_boolean() => {},
+                    Ok(_) => continue,
+                    Err(()) => return false,
+                }
+            }
+            wanted.push(key);
+        }
+        // SAFETY: the caller promises that `props` is the handle of a live `IdVector`.
+        let props = unsafe { &mut *props.ptr };
+        for key in wanted {
+            // SAFETY: `keys` keeps the string or the symbol of the key alive.
+            unsafe { props.push(key_to_id(key)) };
+        }
+        true
+    }
+
+    /// The own property `id` of `obj`, in `desc`; `*isNone` says whether there is none (`desc` is then the
+    /// empty descriptor). Returns false, with an exception pending, if asking fails (a proxy's trap), or if
+    /// the value of the property is a symbol or a big integer, which the stand-in has no `JSVal` for.
+    ///
+    /// # Safety
+    /// `obj` and `id` must hold a live object and a live key, `desc` must be the handle of a rooted slot, and
+    /// `isNone` must be writable.
+    pub unsafe fn JS_GetOwnPropertyDescriptorById(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        id: HandleId,
+        mut desc: MutableHandle<PropertyDescriptor>,
+        isNone: *mut bool,
+    ) -> bool {
+        // SAFETY: the handles hold a live object and a live key.
+        let (object, key) = unsafe { (object_of(obj), key_of(cx, id.get())) };
+        let Some(key) = key else {
+            return false;
+        };
+        let Ok(found) = own_property(cx, &object, &key) else {
+            return false;
+        };
+        let Some(found) = found else {
+            desc.set(PropertyDescriptor::default());
+            // SAFETY: the caller promises a writable `isNone`.
+            unsafe { *isNone = true };
+            return true;
+        };
+        // The values that are read here are held by `found`, the descriptor object, until `desc` holds them.
+        let Ok(fields) = descriptor_fields(cx, &found) else {
+            return false;
+        };
+        desc.set(fields);
+        // SAFETY: the caller promises a writable `isNone`.
+        unsafe { *isNone = false };
+        true
+    }
+
+    /// The `PropertyDescriptor` for a descriptor object that [`own_property`] made. Nothing roots the value,
+    /// the getter and the setter in it: the caller holds the descriptor object until a slot holds the result.
+    fn descriptor_fields(cx: &mut JSContext, found: &JsObject) -> Result<PropertyDescriptor, ()> {
+        let mut result = PropertyDescriptor::default();
+        for (name, has, flag) in [
+            (
+                js_string!("configurable"),
+                &mut result.has_configurable,
+                &mut result.configurable,
+            ),
+            (
+                js_string!("enumerable"),
+                &mut result.has_enumerable,
+                &mut result.enumerable,
+            ),
+            (
+                js_string!("writable"),
+                &mut result.has_writable,
+                &mut result.writable,
+            ),
+        ] {
+            if let Some(value) = descriptor_field(cx, found, name)? {
+                *has = true;
+                *flag = value.to_boolean();
+            }
+        }
+        if let Some(value) = descriptor_field(cx, found, js_string!("value"))? {
+            result.value_ = to_jsval(cx, &value).ok_or(())?;
+            result.has_value = true;
+        }
+        for (name, has, function) in [
+            (
+                js_string!("get"),
+                &mut result.has_getter,
+                &mut result.getter_,
+            ),
+            (
+                js_string!("set"),
+                &mut result.has_setter,
+                &mut result.setter_,
+            ),
+        ] {
+            if let Some(value) = descriptor_field(cx, found, name)? {
+                *has = true;
+                // A getter or a setter that is `undefined` is null.
+                if let Some(object) = value.as_object() {
+                    *function = object_to_raw(&object);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Reads the property `id`. Returns false, with an exception pending, if reading fails.
+    ///
+    /// # Safety
+    /// `obj` and `id` must hold a live object and a live key.
+    pub unsafe fn JS_GetPropertyById(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        id: HandleId,
+        mut vp: MutableHandleValue,
+    ) -> bool {
+        // SAFETY: the handles hold a live object and a live key.
+        let (object, key) = unsafe { (object_of(obj), key_of(cx, id.get())) };
+        let Some(key) = key else {
+            return false;
+        };
+        match object.get(key, &mut cx.state().ctx) {
+            Ok(value) => match to_jsval(cx, &value) {
+                Some(value) => {
+                    vp.set(value);
+                    true
+                },
+                None => false,
+            },
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
+    /// The value for a key: the integer, the string, or `undefined` for the key that is nothing. A key that
+    /// is a symbol gives false with a `TypeError` pending, where SpiderMonkey gives the symbol: the stand-in
+    /// has no `JSVal` for one.
+    ///
+    /// # Safety
+    /// A string or a symbol in `id` must be alive, and `vp` must be the handle of a rooted slot.
+    pub unsafe fn JS_IdToValue(cx: &mut JSContext, id: jsid, mut vp: MutableHandleValue) -> bool {
+        if id.is_int() {
+            vp.set(Int32Value(id.to_int()));
+        } else if id.is_string() {
+            // SAFETY: the caller promises that the string is alive, and `set` takes a counted handle.
+            vp.set(StringValue(unsafe { &*id.to_string() }));
+        } else if id.is_symbol() {
+            set_pending_type_error(
+                cx,
+                "this slice of the stand-in has no value for symbols and big integers",
+            );
+            return false;
+        } else {
+            vp.set(UndefinedValue());
+        }
+        true
+    }
+
+    /// Defines the data property whose name is the `namelen` UTF-16 code units at `name`, with `value` and
+    /// the attributes `attrs` (`JSPROP_ENUMERATE`, `JSPROP_READONLY`, `JSPROP_PERMANENT`), on `obj` itself:
+    /// no setter of the prototype chain runs. Returns false, with an exception pending, if the object refuses.
+    ///
+    /// # Safety
+    /// `name` must point at `namelen` code units, and `obj` and `value` must hold a live object and value.
+    pub unsafe fn JS_DefineUCProperty2(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        name: *const u16,
+        namelen: usize,
+        value: HandleValue,
+        attrs: u32,
+    ) -> bool {
+        // SAFETY: the caller promises `namelen` code units at `name`.
+        let name = unsafe { std::slice::from_raw_parts(name, namelen) };
+        let key = PropertyKey::from(JsString::from(name));
+        // SAFETY: the handles hold live values.
+        let (object, value) = unsafe { (object_of(obj), from_jsval(value.get())) };
+        let descriptor = BoaPropertyDescriptor::builder()
+            .value(value)
+            .writable(attrs & u32::from(JSPROP_READONLY) == 0)
+            .enumerable(attrs & u32::from(JSPROP_ENUMERATE) != 0)
+            .configurable(attrs & u32::from(JSPROP_PERMANENT) == 0);
+        match object.define_property_or_throw(key, descriptor, &mut cx.state().ctx) {
+            Ok(_) => true,
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
+    /// Whether `value` is an array, in `*isArray`. Returns true: on Boa asking cannot fail.
+    ///
+    /// A proxy whose target is an array is not one here, where SpiderMonkey (and `Array.isArray`) says that it
+    /// is: Boa does not offer the standard's `IsArray` to an embedder.
+    ///
+    /// # Safety
+    /// `value` must hold a live value and `isArray` must be writable.
+    pub unsafe fn IsArrayObject(
+        _cx: &mut JSContext,
+        value: HandleValue,
+        isArray: *mut bool,
+    ) -> bool {
+        // SAFETY: the handle holds a live value.
+        let value = unsafe { from_jsval(value.get()) };
+        let is_array = value.as_object().is_some_and(|object| object.is_array());
+        // SAFETY: the caller promises a writable `isArray`.
+        unsafe { *isArray = is_array };
+        true
+    }
+
+    /// Freezes `obj`, as `Object.freeze` does. Returns false, with an exception pending, if the object
+    /// refuses (a proxy's trap).
+    ///
+    /// # Safety
+    /// `obj` must hold a live object.
+    pub unsafe fn JS_FreezeObject(cx: &mut JSContext, obj: HandleObject) -> bool {
+        // SAFETY: the handle holds a live object.
+        let object = unsafe { object_of(obj) };
+        match object.set_integrity_level(IntegrityLevel::Frozen, &mut cx.state().ctx) {
+            Ok(frozen) => frozen,
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
     /// Runs a full collection.
     ///
     /// # Safety
@@ -576,6 +1098,222 @@ pub mod wrappers2 {
             // A symbol or a big integer that was thrown: the stand-in has no value for it, and the
             // conversion has replaced the pending exception by its `TypeError`.
             None => false,
+        }
+    }
+
+    /// The resolving functions of the promises that [`NewPromiseObject`] made, by promise: a `WeakMap` of
+    /// the context's, in its host data, from the promise to `[resolve, reject]`. Boa resolves a promise
+    /// only through the functions that were made with it, so they are kept for [`ResolvePromise`] and
+    /// [`RejectPromise`]; the map holds an entry only as long as its promise is alive (an ephemeron), so
+    /// a promise that nothing else holds is freed with its functions, as on SpiderMonkey.
+    struct PromiseResolvers(JsWeakMap);
+
+    fn promise_resolvers(ctx: &mut Context) -> JsWeakMap {
+        if let Some(resolvers) = ctx.get_data::<PromiseResolvers>() {
+            return resolvers.0.clone();
+        }
+        let resolvers = JsWeakMap::new(ctx);
+        ctx.insert_data(PromiseResolvers(resolvers.clone()));
+        resolvers
+    }
+
+    /// Makes a pending promise in the current realm. With an `executor` (an object that is not null), calls
+    /// it with the promise's resolving functions, as `new Promise(executor)` does: a function that throws
+    /// rejects the promise with what it threw. Returns null, with an exception pending, if the executor
+    /// cannot be called.
+    ///
+    /// # Safety
+    /// `executor` must hold null or a live object. As on SpiderMonkey, the result must be rooted before
+    /// anything else can allocate.
+    pub unsafe fn NewPromiseObject(cx: &mut JSContext, executor: HandleObject) -> *mut JSObject {
+        let executor = std::ptr::NonNull::new(executor.get())
+            // SAFETY: the handle holds a live object.
+            .map(|pointer| unsafe { super::super::object::object_from_raw(pointer) });
+        if executor
+            .as_ref()
+            .is_some_and(|executor| !executor.is_callable())
+        {
+            set_pending_type_error(cx, "the executor of a promise is not a function");
+            return std::ptr::null_mut();
+        }
+        let ctx = &mut cx.state().ctx;
+        let (promise, functions) = JsPromise::new_pending(ctx);
+        let promise = JsObject::from(promise);
+        let pair = JsArray::from_iter(
+            [
+                functions.resolve.clone().into(),
+                functions.reject.clone().into(),
+            ],
+            ctx,
+        );
+        let made = promise_resolvers(ctx)
+            .set(&promise, pair.into(), ctx)
+            .map(|_| ());
+        // An executor that throws rejects the promise with what it threw, as `new Promise` does.
+        let called = made.and_then(|()| match executor {
+            Some(executor) => {
+                let arguments = [
+                    functions.resolve.clone().into(),
+                    functions.reject.clone().into(),
+                ];
+                match executor.call(&JsValue::undefined(), &arguments, ctx) {
+                    Ok(_) => Ok(()),
+                    Err(error) => error.into_opaque(ctx).and_then(|reason| {
+                        functions
+                            .reject
+                            .call(&JsValue::undefined(), &[reason], ctx)
+                            .map(|_| ())
+                    }),
+                }
+            },
+            None => Ok(()),
+        });
+        match called {
+            Ok(()) => object_to_raw(&promise),
+            Err(error) => {
+                set_pending(cx, error);
+                std::ptr::null_mut()
+            },
+        }
+    }
+
+    /// Calls the resolving function at `index` (0 resolves, 1 rejects) of a promise that
+    /// [`NewPromiseObject`] made, with `value`.
+    ///
+    /// # Safety
+    /// The handles must hold a live object and a live value.
+    unsafe fn settle_promise(
+        cx: &mut JSContext,
+        promise: HandleObject,
+        index: u32,
+        value: HandleValue,
+    ) -> bool {
+        // SAFETY: the handles hold a live object and a live value.
+        let (promise, value) = unsafe { (object_of(promise), from_jsval(value.get())) };
+        let ctx = &mut cx.state().ctx;
+        let pair = match promise_resolvers(ctx).get(&promise, ctx) {
+            Ok(pair) => pair,
+            Err(error) => {
+                set_pending(cx, error);
+                return false;
+            },
+        };
+        let Some(pair) = pair.as_object() else {
+            set_pending_type_error(
+                cx,
+                "the stand-in resolves and rejects only the promises that NewPromiseObject made",
+            );
+            return false;
+        };
+        let called = pair.get(index, ctx).and_then(|function| {
+            let function = function
+                .as_callable()
+                .expect("NewPromiseObject keeps the resolving functions")
+                .clone();
+            function.call(&JsValue::undefined(), &[value], ctx)
+        });
+        match called {
+            Ok(_) => true,
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
+    /// Resolves a promise that [`NewPromiseObject`] made with `resolutionValue`, as its resolving function
+    /// `resolve` does: a promise or a thenable is followed, and a promise that is settled already, or
+    /// resolved with another, stays as it is. Returns false, with a `TypeError` pending, for a promise that
+    /// `NewPromiseObject` did not make (a stand-in's limit: SpiderMonkey resolves any promise).
+    ///
+    /// # Safety
+    /// `promiseObj` must hold a live promise and `resolutionValue` a live value.
+    pub unsafe fn ResolvePromise(
+        cx: &mut JSContext,
+        promiseObj: HandleObject,
+        resolutionValue: HandleValue,
+    ) -> bool {
+        // SAFETY: as for this function.
+        unsafe { settle_promise(cx, promiseObj, 0, resolutionValue) }
+    }
+
+    /// Rejects a promise that [`NewPromiseObject`] made with `rejectionValue`, as its resolving function
+    /// `reject` does. Returns false, with a `TypeError` pending, for a promise that `NewPromiseObject` did
+    /// not make.
+    ///
+    /// # Safety
+    /// `promiseObj` must hold a live promise and `rejectionValue` a live value.
+    pub unsafe fn RejectPromise(
+        cx: &mut JSContext,
+        promiseObj: HandleObject,
+        rejectionValue: HandleValue,
+    ) -> bool {
+        // SAFETY: as for this function.
+        unsafe { settle_promise(cx, promiseObj, 1, rejectionValue) }
+    }
+
+    /// `Promise.resolve(resolutionValue)` with the realm's original `Promise`: the value itself if it is a
+    /// promise of that constructor, else a new promise that is resolved with it (and so follows a
+    /// thenable). Returns null, with the exception pending, if that throws (a `then` getter that throws
+    /// rejects the promise instead, as the language says).
+    ///
+    /// # Safety
+    /// `resolutionValue` must hold a live value. As on SpiderMonkey, the result must be rooted before
+    /// anything else can allocate.
+    pub unsafe fn CallOriginalPromiseResolve(
+        cx: &mut JSContext,
+        resolutionValue: HandleValue,
+    ) -> *mut JSObject {
+        // SAFETY: the handle holds a live value.
+        let value = unsafe { from_jsval(resolutionValue.get()) };
+        match JsPromise::resolve(value, &mut cx.state().ctx) {
+            Ok(promise) => object_to_raw(&JsObject::from(promise)),
+            Err(error) => {
+                set_pending(cx, error);
+                std::ptr::null_mut()
+            },
+        }
+    }
+
+    /// `Promise.reject(rejectionValue)` with the realm's original `Promise`: a new promise that is
+    /// rejected with the value. The engine's rejection hook is told, as for any promise rejected with no
+    /// handler.
+    ///
+    /// # Safety
+    /// `rejectionValue` must hold a live value. As on SpiderMonkey, the result must be rooted before
+    /// anything else can allocate.
+    pub unsafe fn CallOriginalPromiseReject(
+        cx: &mut JSContext,
+        rejectionValue: HandleValue,
+    ) -> *mut JSObject {
+        // SAFETY: the handle holds a live value.
+        let reason = unsafe { from_jsval(rejectionValue.get()) };
+        match JsPromise::reject(JsError::from_opaque(reason), &mut cx.state().ctx) {
+            Ok(promise) => object_to_raw(&JsObject::from(promise)),
+            Err(error) => {
+                set_pending(cx, error);
+                std::ptr::null_mut()
+            },
+        }
+    }
+
+    /// The state of a promise.
+    ///
+    /// # Safety
+    /// `promise` must hold a live object.
+    ///
+    /// # Panics
+    /// If the object is not a promise (SpiderMonkey asserts that it is one).
+    pub unsafe fn GetPromiseState(promise: HandleObject) -> PromiseState {
+        // SAFETY: the handle holds a live object.
+        let promise = unsafe { object_of(promise) };
+        match JsPromise::from_object(promise)
+            .expect("GetPromiseState is given a promise")
+            .state()
+        {
+            boa_engine::builtins::promise::PromiseState::Pending => PromiseState::Pending,
+            boa_engine::builtins::promise::PromiseState::Fulfilled(_) => PromiseState::Fulfilled,
+            boa_engine::builtins::promise::PromiseState::Rejected(_) => PromiseState::Rejected,
         }
     }
 

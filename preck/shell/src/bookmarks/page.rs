@@ -22,6 +22,14 @@ use crate::strings::bookmarks as words;
 pub enum Stop {
     Search,
     NewFolder,
+    /// The buttons that open the form of import and of export (rule BK13).
+    Import,
+    Export,
+    /// The fields and buttons of that form: where the file is, the button that does it, and the
+    /// one that leaves the form.
+    File,
+    Go,
+    Leave,
     /// The button that takes back the last deletion.
     Undo,
     /// The name of a kept page: pressing it opens the page.
@@ -55,6 +63,9 @@ pub enum OpenAt {
     Top,
     /// From the star of a page that is kept (rule BK3): with the edit form of that bookmark open.
     Edit(Path),
+    /// From the welcome page, which asked to bring bookmarks in from a file: with the form of
+    /// import open.
+    Import,
 }
 
 /// What happened when a page was kept.
@@ -80,6 +91,29 @@ pub struct Editing {
     pub error: Option<String>,
 }
 
+/// Which way a file goes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Import,
+    Export,
+}
+
+/// The form of import or of export (rule BK13): where the file is, or is to be, and why the
+/// last try failed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Transfer {
+    pub mode: Mode,
+    pub file: String,
+    pub error: Option<String>,
+}
+
+/// What the page asks the window to do with a file: the place is as it was typed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Request {
+    Import(String),
+    Export(String),
+}
+
 /// A row of the list: where the item is, how far in it is drawn, and, for a result of a search,
 /// the folders it is in.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -95,6 +129,8 @@ pub struct Page {
     pub search: String,
     pub focus: Stop,
     pub editing: Option<Editing>,
+    /// The form of import or of export, when it is open (rule BK13).
+    pub transfer: Option<Transfer>,
     /// The last deletion, which Undo takes back (rule BK7).
     pub removed: Option<Removed>,
     /// The line under the heading: what was just done.
@@ -103,6 +139,7 @@ pub struct Page {
     pub unreadable: Option<String>,
     changed: bool,
     open: Option<String>,
+    request: Option<Request>,
 }
 
 impl Page {
@@ -112,11 +149,13 @@ impl Page {
             search: String::new(),
             focus: Stop::Search,
             editing: None,
+            transfer: None,
             removed: None,
             line: None,
             unreadable,
             changed: false,
             open: None,
+            request: None,
         }
     }
 
@@ -129,17 +168,25 @@ impl Page {
     pub fn open(&mut self, at: OpenAt) {
         self.search.clear();
         self.editing = None;
+        self.transfer = None;
         self.removed = None;
         self.line = None;
         self.focus = Stop::Search;
-        if let OpenAt::Edit(path) = at {
-            self.start_edit(&path);
+        match at {
+            OpenAt::Top => {},
+            OpenAt::Edit(path) => self.start_edit(&path),
+            OpenAt::Import => self.start_transfer(Mode::Import),
         }
     }
 
     /// The address of the page that was pressed, once.
     pub fn take_open(&mut self) -> Option<String> {
         self.open.take()
+    }
+
+    /// What the page asked of the window to do with a file, once ([`super::transfer::run`]).
+    pub fn take_request(&mut self) -> Option<Request> {
+        self.request.take()
     }
 
     /// Whether the bookmarks changed since this was last asked, so that they are written.
@@ -197,7 +244,10 @@ impl Page {
 
     /// Every stop of the keyboard, in the order of Tab.
     pub fn stops(&self) -> Vec<Stop> {
-        let mut stops = vec![Stop::Search, Stop::NewFolder];
+        let mut stops = vec![Stop::Search, Stop::NewFolder, Stop::Import, Stop::Export];
+        if self.transfer.is_some() {
+            stops.extend([Stop::File, Stop::Go, Stop::Leave]);
+        }
         if self.removed.is_some() {
             stops.push(Stop::Undo);
         }
@@ -255,6 +305,9 @@ impl Page {
                 if let Some(editing) = self.editing.take() {
                     self.go_to(Stop::Edit(editing.path));
                     true
+                } else if self.transfer.is_some() {
+                    self.leave_transfer();
+                    true
                 } else if self.focus == Stop::Search && !self.search.is_empty() {
                     self.search.clear();
                     true
@@ -268,13 +321,17 @@ impl Page {
                     self.save();
                     true
                 },
+                Stop::File => {
+                    self.submit_transfer();
+                    true
+                },
                 stop => {
                     self.activate(stop);
                     true
                 },
             },
             Key::Space => match self.focus.clone() {
-                Stop::Search | Stop::Name | Stop::Address => {
+                Stop::Search | Stop::Name | Stop::Address | Stop::File => {
                     self.text(" ");
                     true
                 },
@@ -333,6 +390,12 @@ impl Page {
                     editing.error = None;
                 }
             },
+            Stop::File => {
+                if let Some(transfer) = &mut self.transfer {
+                    transfer.file.push_str(&typed);
+                    transfer.error = None;
+                }
+            },
             _ => {},
         }
     }
@@ -343,6 +406,7 @@ impl Page {
             Stop::Search => Some(&mut self.search),
             Stop::Name => self.editing.as_mut().map(|editing| &mut editing.name),
             Stop::Address => self.editing.as_mut().map(|editing| &mut editing.address),
+            Stop::File => self.transfer.as_mut().map(|transfer| &mut transfer.file),
             _ => None,
         };
         if let Some(field) = field &&
@@ -365,8 +429,12 @@ impl Page {
     /// Presses the stop: nothing for a field.
     fn activate(&mut self, stop: Stop) {
         match stop {
-            Stop::Search | Stop::Name | Stop::Address => {},
+            Stop::Search | Stop::Name | Stop::Address | Stop::File => {},
             Stop::NewFolder => self.new_folder(),
+            Stop::Import => self.start_transfer(Mode::Import),
+            Stop::Export => self.start_transfer(Mode::Export),
+            Stop::Go => self.submit_transfer(),
+            Stop::Leave => self.leave_transfer(),
             Stop::Undo => self.undo(),
             Stop::Open(path) => {
                 if let Some(Item::Link(link)) = self.bookmarks.get(&path) {
@@ -394,6 +462,7 @@ impl Page {
             Item::Link(link) => (link.title.clone(), link.url.clone()),
             Item::Folder(folder) => (folder.name.clone(), String::new()),
         };
+        self.transfer = None;
         self.editing = Some(Editing {
             path: path.to_vec(),
             name,
@@ -403,6 +472,87 @@ impl Page {
         });
         // A result of a search is shown flat, so the form is where the row is.
         self.go_to(Stop::Name);
+    }
+
+    /// Opens the form of import or of export (rule BK13). Import is refused while the file of
+    /// bookmarks cannot be read, because nothing would be kept; export is refused when there is
+    /// nothing to export.
+    fn start_transfer(&mut self, mode: Mode) {
+        if self.transfer.as_ref().is_some_and(|open| open.mode == mode) {
+            self.focus = Stop::File;
+            return;
+        }
+        let refused = match mode {
+            Mode::Import if !self.can_write() => Some(words::CANNOT_IMPORT),
+            Mode::Export if self.bookmarks.is_empty() => Some(words::NOTHING_TO_EXPORT),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            self.transfer = None;
+            self.line = Some(why.to_owned());
+            return;
+        }
+        let file = match mode {
+            Mode::Import => String::new(),
+            Mode::Export => super::transfer::default_export_path().display().to_string(),
+        };
+        self.editing = None;
+        self.line = None;
+        self.transfer = Some(Transfer {
+            mode,
+            file,
+            error: None,
+        });
+        self.focus = Stop::File;
+    }
+
+    /// Leaves the form of import or of export, with the keyboard on the button that opened it.
+    fn leave_transfer(&mut self) {
+        if let Some(transfer) = self.transfer.take() {
+            self.go_to(match transfer.mode {
+                Mode::Import => Stop::Import,
+                Mode::Export => Stop::Export,
+            });
+        }
+    }
+
+    /// Asks for the file to be read or written; [`super::transfer::run`] does it.
+    fn submit_transfer(&mut self) {
+        let Some(transfer) = &self.transfer else {
+            return;
+        };
+        self.request = Some(match transfer.mode {
+            Mode::Import => Request::Import(transfer.file.clone()),
+            Mode::Export => Request::Export(transfer.file.clone()),
+        });
+    }
+
+    /// The file could not be used: the form stays, with the reason (rule BK13).
+    pub fn transfer_failed(&mut self, why: &str) {
+        if let Some(transfer) = &mut self.transfer {
+            transfer.error = Some(why.to_owned());
+        }
+    }
+
+    /// A file was read: what is in it is put at the end of the top level in a folder of its
+    /// own, which is never merged into what is kept, so that Delete and Undo take it back.
+    pub fn imported(&mut self, folder: Item, links: usize, skipped: usize) {
+        let name = folder.name().to_owned();
+        self.bookmarks.items.push(folder);
+        let path = vec![self.bookmarks.items.len() - 1];
+        self.transfer = None;
+        self.search.clear();
+        self.removed = None;
+        self.changed = true;
+        self.line = Some(words::imported(links, &name, skipped));
+        self.go_to(Stop::Edit(path));
+    }
+
+    /// The bookmarks were written to a file.
+    pub fn exported(&mut self, place: &str) {
+        self.transfer = None;
+        self.line = Some(words::exported(self.bookmarks.count(), place));
+        self.go_to(Stop::Export);
     }
 
     fn new_folder(&mut self) {

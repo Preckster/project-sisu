@@ -5,21 +5,13 @@
 pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding;
 pub(crate) use crate::import::base::*;
 
-pub use self::TestAttributeExtras_Binding::{Wrap, TestAttributeExtrasMethods};
+pub use self::TestAttributeExtras_Binding::{Wrap, TestAttributeExtrasMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestAttributeExtras_Binding {
 pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding;
 pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables of the members that need stringifiers, `toJSON`, static members or the small extended attributes (issue 13)
-// boa: not yet written: interface object and prototype object (issue 10)
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
-
-impl<D: DomTypes> BindingTables<D> {
-    /// The members of the interface's prototype object that step a writes, in the order of
-    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
-    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
-    ];
-}
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
 ///
@@ -41,6 +33,44 @@ pub trait TestAttributeExtrasMethods<D: DomTypes> {
     fn Lenient(&self, ) -> DOMString;
     fn Lax(&self, ) -> DOMString;
     fn SetLax(&self, r#value: DOMString);
-}} // mod TestAttributeExtras_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestAttributeExtras), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestAttributeExtras),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestAttributeExtras",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestAttributeExtras,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 0,
+            constructor: None,
+            factory_functions: &[],
+            members: &[],
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestAttributeExtras_Binding
 
 
