@@ -28,8 +28,8 @@ impl IDLInterface for TestUnions {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestUnions;
 
-    const PROTO_FIRST: u16 = 23;
-    const PROTO_LAST: u16 = 23;
+    const PROTO_FIRST: u16 = 24;
+    const PROTO_LAST: u16 = 24;
 }
 
 

@@ -151,6 +151,17 @@ pub enum OnNewGlobalHookOption {
     DontFireOnNewGlobalHook,
 }
 
+/// Whether `JS_SetPendingException` records the stack of the script that is running with the exception
+/// (`JS::ExceptionStackBehavior`). Boa keeps no stack beside a pending exception, so both do the same here.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExceptionStackBehavior {
+    /// Do not record the stack.
+    DoNotCapture = 0,
+    /// Record the stack.
+    Capture = 1,
+}
+
 /// Class flag: the finalizer must run on the thread that owns the object. Boa's finalizers
 /// always do, so the flag has no effect.
 pub const JSCLASS_FOREGROUND_FINALIZE: u32 = 1 << 20;
