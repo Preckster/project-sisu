@@ -118,10 +118,15 @@ def drop_missing_imports(text: str, missing: frozenset[str]) -> str:
     return SINGLE_USE.sub(lambda match: "" if match.group(1) in missing else match.group(0), text)
 
 
-def stub_conversions(text: str, kind: str, name: str, missing: frozenset[str]) -> str:
+def stub_conversions(
+    text: str, kind: str, name: str, missing: frozenset[str], forced: dict[str, str] | None = None
+) -> str:
     """`text` with the body of each conversion function that names something from `missing`, or that converts a
-    sequence or a record (which the stand-in cannot yet: issue 15), replaced by a stub."""
+    sequence or a record (which the stand-in cannot yet: issue 15), replaced by a stub. `forced` names functions
+    that are stubbed whatever they name, with the issue that writes them (the conversions of a dictionary that
+    has a member of a type that a later issue writes)."""
     issue = CONVERSION_ISSUES[kind]
+    forced = forced or {}
     names = re.compile(CONVERSION_FUNCTIONS[kind])
     # A union that has a sequence among its members converts it in `to_jsval` as well, by a method that its
     # `match` calls on each member.
@@ -131,26 +136,36 @@ def stub_conversions(text: str, kind: str, name: str, missing: frozenset[str]) -
         signature = text[text.rfind("fn ", 0, start) : start]
         names_missing = identifiers(text[start : end + 1]) & missing
         converts_sequence = SEQUENCE.search(signature) or (has_sequence and function == "to_jsval")
-        if not names_missing and not converts_sequence and function not in ALWAYS_STUBBED.get(kind, ()):
+        if function in forced:
+            stub_issue = forced[function]
+        elif names_missing or converts_sequence or function in ALWAYS_STUBBED.get(kind, ()):
+            stub_issue = issue
+        else:
             continue
         what = f"{kind} {name}: {function}"
-        text = text[: start + 1] + f'\n    js::boa_stub!("{what}", "{issue}")\n' + text[end:]
+        text = text[: start + 1] + f'\n    js::boa_stub!("{what}", "{stub_issue}")\n' + text[end:]
     return text
 
 
 class BoaConversions(CGThing):
-    """A type that both engines write, with its conversions stubbed where they name what is not on Boa."""
+    """A type that both engines write, with its conversions stubbed where they name what is not on Boa, or where
+    a dictionary has a member of a type that a later issue converts."""
 
-    def __init__(self, kind: str, name: str, thing: CGThing, missing: frozenset[str]) -> None:
+    def __init__(self, kind: str, name: str, thing: CGThing, backend: BoaBackend) -> None:
         CGThing.__init__(self)
         self.kind = kind
         self.name = name
         self.thing = thing
-        self.missing = missing
+        self.backend = backend
 
     def define(self) -> str:
-        text = stub_conversions(self.thing.define(), self.kind, self.name, self.missing)
-        return drop_missing_imports(text, self.missing)
+        forced = {}
+        if self.kind == "dictionary":
+            waits = dictionary_issue(getattr(self.thing, "dictionary"))
+            if waits is not None:
+                forced = {"new": issue_name(waits), "to_jsobject": issue_name(waits)}
+        text = stub_conversions(self.thing.define(), self.kind, self.name, self.backend.missing, forced)
+        return drop_missing_imports(text, self.backend.missing)
 
 
 class WithoutMissingImports(CGThing):
@@ -417,7 +432,6 @@ LATER_THAN_ALL = 99
 ISSUE_FEATURES = {
     10: "conditions",
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
-    14: "dictionaries",
     15: "sequences, `any`, `object` or unions",
     16: "unforgeable members",
     17: "callbacks",
@@ -434,7 +448,7 @@ def issue_name(issue: int) -> str:
     return "6e" if issue == LATER_THAN_ALL else f"issue {issue}"
 
 
-def type_issue(type: Any, provider: DescriptorProvider, allow_undefined: bool = False) -> int | None:
+def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: bool = False) -> int | None:
     """The issue that writes the conversion of `type` in an entry point, or `None` if step a does: a boolean, a
     number, a string, an interface of the DOM, or one of them nullable (and `undefined` for a result)."""
     if allow_undefined and type.isUndefined():
@@ -448,7 +462,7 @@ def type_issue(type: Any, provider: DescriptorProvider, allow_undefined: bool = 
     if type.isCallback():
         return 17
     if type.isDictionary():
-        return 14
+        return dictionary_issue(type.unroll().inner, provider)
     if type.isSpiderMonkeyInterface() or type.isBufferSource():
         return 19
     if type.isEnum() or (type.isPrimitive() and not type.isUndefined()):
@@ -457,15 +471,33 @@ def type_issue(type: Any, provider: DescriptorProvider, allow_undefined: bool = 
     if type.isDOMString() or type.isUSVString() or type.isByteString():
         return None
     if type.isGeckoInterface():
-        interface = provider.getDescriptor(type.unroll().inner.identifier.name)
-        if interface.interface.isCallback():
+        inner = type.unroll().inner
+        if inner.isCallback():
             return 17
-        if interface.interface.identifier.name == "WindowProxy":
+        if inner.identifier.name == "WindowProxy":
             return 22
+        if provider is None:
+            # A member of a dictionary: the interface itself says whether it is an iterator interface.
+            return 21 if inner.isIteratorInterface() else None
+        interface = provider.getDescriptor(inner.identifier.name)
         # An interface with no struct of its own that has a prototype id (the iterator interfaces) cannot be
         # unwrapped by id.
         return None if has_identity(interface) else 21
     return 15
+
+
+def dictionary_issue(dictionary: Any, provider: DescriptorProvider | None = None) -> int | None:
+    """The issue that writes the conversions of a dictionary, or `None` if issue 14 has: the latest issue that a
+    member of it or of an ancestor waits for. A member of type `any` is converted (a `Heap<JSVal>` that the
+    dictionary traces), unlike an argument of that type (issue 15)."""
+    issues: list[int | None] = []
+    while dictionary is not None:
+        for member in dictionary.members:
+            if not member.type.isAny():
+                issues.append(type_issue(member.type, provider))
+        dictionary = dictionary.parent
+    found = [issue for issue in issues if issue is not None]
+    return max(found) if found else None
 
 
 def member_trivial_condition(descriptor: Descriptor, member: IDLInterfaceMember) -> bool:
@@ -1025,7 +1057,7 @@ class BoaBackend(Backend):
         return root
 
     def shared(self, kind: str, name: str, thing: CGThing) -> CGThing:
-        return BoaConversions(kind, name, thing, self.missing)
+        return BoaConversions(kind, name, thing, self)
 
     def registration_things(self, config: Configuration) -> list[CGThing]:
         # Boa has no static tables and no proxy handlers to register before an interface is defined. Issue 10

@@ -2,6 +2,8 @@
 
 #![allow(non_camel_case_types,non_upper_case_globals,unsafe_op_in_unsafe_fn,unused_imports,unused_variables,unused_assignments,unused_mut,clippy::approx_constant,clippy::enum_variant_names,clippy::let_unit_value,clippy::needless_return,clippy::too_many_arguments,clippy::unnecessary_cast,clippy::upper_case_acronyms)]
 
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirection;
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirectionValues;
 pub(crate) use crate::import::base::*;
 
 #[derive(JSTraceable)]
@@ -118,6 +120,7 @@ impl ToJSValConvertible for TestBaseOptions {
 pub struct TestOptions {
     pub parent: crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions,
     pub count: i32,
+    pub direction: TestDirection,
     pub extra: Box<Heap<JSVal>>,
     pub nested: Option<crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions>,
     pub ratio: Finite<f64>,
@@ -164,6 +167,26 @@ impl TestOptions {
                     } else {
                             throw_type_error(cx, c"Missing required member \"count\".");
                             return Err(());
+                    };
+                    value
+                },
+                direction: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: TestDirection = if get_dictionary_property(cx, object.handle(), c"direction", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref()); return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            TestDirection::Rtl
                     };
                     value
                 },
@@ -239,6 +262,10 @@ impl TestOptions {
         rooted!(&in(cx) let mut count_js = UndefinedValue());
         count.to_jsval(cx, count_js.handle_mut());
         set_dictionary_property(cx, obj.handle(), c"count", count_js.handle()).unwrap();
+        let direction = &self.direction;
+        rooted!(&in(cx) let mut direction_js = UndefinedValue());
+        direction.to_jsval(cx, direction_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"direction", direction_js.handle()).unwrap();
         let extra = &self.extra;
         rooted!(&in(cx) let mut extra_js = UndefinedValue());
         extra.to_jsval(cx, extra_js.handle_mut());
@@ -268,6 +295,8 @@ pub use self::TestDictionaries_Binding::{Wrap, TestDictionariesMethods, GetProto
 pub mod TestDictionaries_Binding {
 pub(crate) use crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions;
 pub(crate) use crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions;
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirection;
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirectionValues;
 pub(crate) use crate::import::module::*;
 
 #[allow(dead_code)]
