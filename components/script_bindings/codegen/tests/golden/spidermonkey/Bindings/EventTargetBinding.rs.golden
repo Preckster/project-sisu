@@ -139,6 +139,7 @@ DOMClass {
 pub trait EventTargetMethods<D: DomTypes> {
     fn Dispatch(&self, r#type_: DOMString) -> bool;
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>) -> DomRoot<D::EventTarget>;
+    fn MakeEventTarget(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#label: DOMString, r#note: Option<DOMString>) -> Fallible<DomRoot<D::EventTarget>>;
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -228,6 +229,77 @@ unsafe extern "C" fn _constructor<D: DomTypes>
     result
 }
 
+unsafe extern "C" fn _constructor_MakeEventTarget<D: DomTypes>
+(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let args = CallArgs::from_vp(vp, argc);
+        let global = D::GlobalScope::from_object(JS_CALLEE(cx.raw_cx(), vp).to_object());
+
+                    call_default_constructor::<D>(
+                        cx,
+                        &args,
+                        &global,
+                        PrototypeList::ID::EventTarget,
+                        "MakeEventTarget",
+                        CreateInterfaceObjects::<D>,
+                        |cx: &mut JSContext, args: &CallArgs, global: &D::GlobalScope, desired_proto: HandleObject| {
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"EventTarget.MakeEventTarget\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let arg1: Option<DOMString> = if args.get(1).is_undefined() {
+            None
+        } else {
+            Some(match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(1)), StringificationBehavior::Default) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+            )
+        };
+        let result: Result<DomRoot<D::EventTarget>, Error> = <D::EventTarget>::MakeEventTarget(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), arg0, arg1);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = global.upcast::<D::GlobalScope>();
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+                        }
+                    )
+
+    });
+    result
+}
+
 
 static INTERFACE_OBJECT_CLASS: ThreadUnsafeOnceLock<NonCallbackInterfaceObjectClass> = ThreadUnsafeOnceLock::new();
 
@@ -299,6 +371,10 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
                                   ptr::null_mut(),
                                   interface.get());
 
+    let named_constructors: [(ConstructorClassHook, &std::ffi::CStr, u32); 1] = [
+        (_constructor_MakeEventTarget::<D> as ConstructorClassHook, c"MakeEventTarget", 1)
+    ];
+    create_named_constructors(cx, global, &named_constructors, prototype.handle());
 }
 
 

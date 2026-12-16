@@ -40,7 +40,10 @@ pub mod cell;
 #[path = "boa/cell.rs"]
 pub mod cell;
 mod constant;
-// not yet ported: issue 11
+// What a generated constructor does around the call of the interface's `Constructor` (milestone 3, issue 11).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/constructor.rs"]
+pub mod constructor;
 #[cfg(feature = "spidermonkey")]
 mod constructor;
 pub mod conversions;

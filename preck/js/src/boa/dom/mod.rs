@@ -170,6 +170,7 @@ pub use self::world::{
     world_interface_object, world_number, world_prototype,
 };
 pub use self::wrap::{
-    MaybeUnreflectedDom, reflect_dom_object, unwrap_dom, unwrap_dom_value, wrap, wrap_object,
-    wrapper_realm, wrapper_world,
+    MaybeUnreflectedDom, reflect_dom_object, reflect_dom_object_with_proto, unwrap_dom,
+    unwrap_dom_value, wrap, wrap_object, wrap_object_with_proto, wrap_with_proto, wrapper_realm,
+    wrapper_world,
 };

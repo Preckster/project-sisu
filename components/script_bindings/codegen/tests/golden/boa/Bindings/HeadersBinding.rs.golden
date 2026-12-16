@@ -8,8 +8,31 @@ pub use self::Headers_Binding::{Wrap as HeadersWrap, HeadersMethods, GetProtoObj
 pub mod Headers_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: constructors (issue 11)
 // boa: not yet written: iterable, maplike or setlike methods (issue 21)
+fn _constructor<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_constructor(this, args, context, "Headers", 0, |cx, new_target, args, rval| {
+        let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+        call_default_constructor::<D::GlobalScope>(
+            cx,
+            new_target,
+            &global,
+            PrototypeList::ID::Headers,
+            CreateInterfaceObjects::<D>,
+            |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {
+            let argc = args.argc();
+            let result: DomRoot<D::Headers> = <D::Headers>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto));
+
+            (result).to_jsval(cx, rval);
+            return true;
+            },
+        )
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
@@ -58,7 +81,8 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             constructor_id: None,
             has_interface_object: true,
             length: 0,
-            constructor: None,
+            constructor: Some(_constructor::<D>),
+            factory_functions: &[],
             members: &[],
             static_members: &[],
             constants: &[],
