@@ -428,6 +428,18 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): the
+      # engine runs with no window, a server of its own on the loopback address serves pages that
+      # ask for the position, and the engine is given a place. The program fails unless each page
+      # is told what the place says and nothing else, and unless the engine's own source (its test
+      # position is switched on to show it) is never reached. It is also the run that shows that
+      # the engine starts with no window on this system.
+      - name: The location is told to a page (preck-shell --check-location)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check-location
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-location failed' }
+
       # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
@@ -466,7 +478,7 @@ jobs:
           # Starts the window on an address, runs uia-dump on it, and ends the window and everything
           # it started, whatever happened. The exit code of uia-dump goes to $script:codes.
           $script:codes = @{}
-          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands) {
+          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @()) {
             $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
             $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
             $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
@@ -477,6 +489,17 @@ jobs:
             try {
               & target\debug\uia-dump.exe --pid $shell.Id --wait 120 @Commands
               $script:codes[$Label] = $LASTEXITCODE
+              # Keys, as a person presses them (SendKeys notation), and then a second reading of
+              # the same window. The first run has put the window in front.
+              if ($Keys.Count -gt 0) {
+                Add-Type -AssemblyName System.Windows.Forms
+                foreach ($key in $Keys) {
+                  [System.Windows.Forms.SendKeys]::SendWait($key)
+                  Start-Sleep -Milliseconds 1200
+                }
+                & target\debug\uia-dump.exe --pid $shell.Id --wait 120 @Then
+                if ($LASTEXITCODE -ne 0) { $script:codes[$Label] = $LASTEXITCODE }
+              }
             } finally {
               # /T ends the programs that preck-shell started as well.
               & taskkill.exe /PID $shell.Id /T /F 2>&1 | Out-Null
@@ -607,6 +630,45 @@ jobs:
             'expect-bounds', 'Document', 'History',
             'dump'
           )
+
+          # The find bar and the zoom indicator (docs/design/ux/find-and-zoom.md, issue #365): a
+          # page of a small server on the loopback address with a word in it three times, and a
+          # profile whose zoom.json has that host at 150%. The indicator "Zoom 150%" must be
+          # there once the page is loaded. Then the keys of a person (Ctrl+F, the word, Enter)
+          # open the bar, search the page and go to the second match, and a second reading finds
+          # the field with the keyboard, the count "2 of 3" in its status and the buttons, and
+          # compares the whole tree with the file.
+          $findProfile = Join-Path $env:RUNNER_TEMP 'uia-find-profile'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $findProfile
+          New-Item -ItemType Directory -Force -Path $findProfile | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $findProfile 'zoom.json'), '{"form":1,"sites":{"127.0.0.1":150}}')
+          $pages = Join-Path $PWD 'preck\shell\tests\pages'
+          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8733', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            Read-Window 'find' @('--profile', $findProfile, 'http://127.0.0.1:8733/find.html') @(
+              'expect', 'Edit', 'Address',
+              'sleep', '3000',
+              'expect', 'Button', 'Zoom 150%',
+              'forbid', 'Find in page',
+              'focus', 'Address', 'expect-focused', 'Edit', 'Address'
+            ) @('^f', 'needle', '{ENTER}') @(
+              'sleep', '1500',
+              'expect', 'Group', 'Find in page',
+              'expect', 'Edit', 'Find in page',
+              'expect-focused', 'Edit', 'Find in page',
+              'expect', 'StatusBar', 'Matches',
+              'expect', 'Text', '2 of 3',
+              'expect', 'Button', 'Previous match',
+              'expect', 'Button', 'Next match',
+              'expect', 'Button', 'Close find bar',
+              'expect', 'Button', 'Zoom 150%',
+              'check-tree', 'preck\shell\uia-expected-find-tree.txt',
+              'dump'
+            )
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
 
           # The window opened on an address on a port that browsers do not connect to (issue
           # #291, docs/design/ux/broken-site.md section 5): the engine refuses it by itself, with

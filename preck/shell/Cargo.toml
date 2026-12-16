@@ -176,9 +176,23 @@ required-features = ["window"]
 name = "tabs_page"
 required-features = ["window"]
 
+# The page test of find in the page and zoom (issue #365): a word that appears three times is found
+# in the engine and stepped through, and the zoom of a site is kept in the profile folder across a
+# restart and reset.
+[[test]]
+name = "find_page"
+required-features = ["window"]
+
 # The page test of downloads (issue #348): a server of its own sends files slowly; a download
 # starts and shows progress, one is cancelled, one is paused and resumed, one that failed in the
 # middle is started again, and each file ends with the bytes the server sent.
 [[test]]
 name = "downloads_page"
+required-features = ["window"]
+
+# The page test of the location (issue #372): the engine is given a place, and pages of a server
+# on the loopback address that ask for the position are told it. The same run as
+# `preck-shell --check-location`, which the automated checks run on Linux and on Windows.
+[[test]]
+name = "location_page"
 required-features = ["window"]

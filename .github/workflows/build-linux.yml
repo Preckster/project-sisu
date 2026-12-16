@@ -276,6 +276,32 @@ jobs:
             exit 1
           fi
 
+      # The page test of the location (issue #372, test LT2 of docs/design/location.md,
+      # docs/checks.md): the engine runs with no window, a server of its own on the loopback
+      # address serves pages that ask for the position, and the engine is given a place. The
+      # program fails unless each page is told what the place says and nothing else, and unless
+      # the engine's own source (its test position is switched on to show it) is never reached.
+      # `strace` then shows what the program did on the network: it reached the loopback server,
+      # no internet address other than the loopback address was used, and no unix socket of D-Bus,
+      # where the engine's own source asks GeoClue, was connected to.
+      - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          trace="$RUNNER_TEMP/preck-shell-location.strace"
+          strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-location
+          echo "location: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the pages themselves were fetched from the loopback server.
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::answering a position made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
+            exit 1
+          fi
+
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: ./mach test-scripts
@@ -420,6 +446,26 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test failure_pages
+
+      # The page test of find in the page and zoom (issue #365, docs/checks.md): a word that
+      # appears three times is found in the engine and stepped through, the bar is closed, a site
+      # is zoomed to 150%, the zoom is read again from the profile folder as at a start, the word
+      # is found at 150%, and the zoom is reset. It needs no display.
+      - name: Find in the page and zoom (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test find_page
+
+      # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
+      # page that asks for the position once and a page that watches are told, by the engine
+      # with no window, the place that it is given and nothing else; a page that watches is told
+      # only while it is on screen; the engine's own source is never reached. It needs no display.
+      - name: The location on pages that ask for it and watch it (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_page
 
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")

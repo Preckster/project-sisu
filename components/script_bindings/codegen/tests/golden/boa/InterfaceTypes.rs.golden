@@ -22,6 +22,8 @@ pub(crate) use crate::dom::testoverloads::TestOverloads;
 pub(crate) use crate::dom::testpromises::TestPromises;
 pub(crate) use crate::dom::testsequences::TestSequences;
 pub(crate) use crate::dom::testsetofnames::TestSetOfNames;
+pub(crate) use crate::dom::testunforgeable::TestUnforgeable;
 pub(crate) use crate::dom::testunions::TestUnions;
+pub(crate) use crate::dom::uievent::UIEvent;
 pub(crate) use crate::dom::url::URL;
 pub(crate) use crate::dom::window::Window;

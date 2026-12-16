@@ -1,0 +1,48 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for a page
+# of the web with the find bar open and the page zoomed to 150% (docs/design/ux/find-and-zoom.md,
+# issue #365): the find bar is a group named "Find in page" between the toolbar and the page,
+# holding its field (with the text typed in it), the count as a status that holds its words
+# ("2 of 3"), and the buttons "Previous match", "Next match" and "Close find bar"; the zoom
+# indicator is a button named "Zoom 150%" inside the address field, before the star.
+#
+# The step of the Windows job (`Read-Window 'find'` in .github/workflows/build-windows.yml)
+# compares this file with the running preck-shell.exe, as for the other trees (see
+# uia-expected-tree.txt for the form of a line and docs/checks.md, "The window's tree on
+# Windows"): the page is preck/shell/tests/pages/find.html, served on the loopback address (port
+# 8733), the profile's zoom.json has the host at 150%, and the bar was opened with Ctrl+F, the
+# word `needle` typed and Enter pressed once, so that the count says "2 of 3". The page's own
+# tree is left out of the comparison: it is Servo's.
+#
+# The unit test `the_find_bar_and_the_zoom_indicator_are_in_the_tree` of `access.rs` compares
+# this file with the tree that the window builds for that state, so that it cannot drift before
+# the Windows run. The page's address and title are those of the Windows step.
+#
+# Change this file in the same pull request as a change to the words of the bar
+# (preck/shell/src/strings/find.rs) or to how the window describes it (preck/shell/src/access.rs).
+Window "Find page - Preck"
+  Tab "Tabs"
+    TabItem "Find page"
+    Button "Open a new tab"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="http://127.0.0.1:8733/find.html"
+    Button "Zoom 150%"
+    Button "Bookmark this page"
+  Group "Find in page"
+    Edit "Find in page" value="needle"
+    StatusBar "Matches"
+      Text "2 of 3"
+    Button "Previous match"
+    Button "Next match"
+    Button "Close find bar"
+  Group "Page"
+  StatusBar "Status"
