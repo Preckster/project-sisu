@@ -35,6 +35,7 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::HeadersBinding::HeadersIterator_Binding::init_statics::<D>();
         GenericBindings::NodeBinding::Node_Binding::init_statics::<D>();
         GenericBindings::StorageBinding::Storage_Binding::init_statics::<D>();
+        GenericBindings::TestArgumentsBinding::TestArguments_Binding::init_statics::<D>();
         GenericBindings::TestAttributeExtrasBinding::TestAttributeExtras_Binding::init_statics::<D>();
         GenericBindings::TestBuffersBinding::TestBuffers_Binding::init_statics::<D>();
         GenericBindings::TestCallbacksBinding::TestCallbacks_Binding::init_statics::<D>();

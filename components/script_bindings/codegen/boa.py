@@ -47,6 +47,7 @@ from codegen import (
     CGIndenter,
     CGInterfaceTrait,
     CGList,
+    CGMethodCall,
     CGNamespace,
     CGPerSignatureCall,
     CGSpecializedGetter,
@@ -427,7 +428,6 @@ LATER_THAN_ALL = 99
 
 # What each issue is about, for the note of an interface that still has members waiting for it.
 ISSUE_FEATURES = {
-    12: "errors, optional arguments, overloads or enums",
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
     14: "dictionaries",
     15: "sequences, `any`, `object` or unions",
@@ -461,13 +461,11 @@ def type_issue(type: Any, provider: DescriptorProvider, allow_undefined: bool = 
         return 17
     if type.isDictionary():
         return 14
-    if type.isEnum():
-        return 12
     if type.isSpiderMonkeyInterface() or type.isBufferSource():
         return 19
-    if type.isPrimitive() and not type.isUndefined():
-        # `[Clamp]` and `[EnforceRange]` are the conversions of issue 12.
-        return 12 if type.hasClamp() or type.hasEnforceRange() else None
+    if type.isEnum() or (type.isPrimitive() and not type.isUndefined()):
+        # An enum, and an integer with `[Clamp]` or `[EnforceRange]` too, since issue 12.
+        return None
     if type.isDOMString() or type.isUSVString() or type.isByteString():
         return None
     if type.isGeckoInterface():
@@ -495,10 +493,6 @@ def member_trivial_condition(descriptor: Descriptor, member: IDLInterfaceMember)
     return exposed is None or exposed == descriptor.interface.exposureSet
 
 
-def fallible(descriptor: Descriptor, member: IDLInterfaceMember, method_type: MethodType) -> bool:
-    return "infallible" not in descriptor.getExtendedAttributes(member, method_type)
-
-
 def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     """The issue that writes the getter and the setter of an attribute, or `None` if step a does."""
     provider = descriptor.config.getDescriptorProvider()
@@ -513,10 +507,6 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
         issues.append(16)
     if attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable"):
         issues.append(LATER_THAN_ALL)
-    if fallible(descriptor, attr, MethodType.Getter) or (
-        not attr.readonly and fallible(descriptor, attr, MethodType.Setter)
-    ):
-        issues.append(12)
     found = [issue for issue in issues if issue is not None]
     return max(found) if found else None
 
@@ -535,16 +525,10 @@ def method_issue(descriptor: Descriptor, method: IDLMethod) -> int | None:
         issues.append(16)
     if method.getExtendedAttribute("CrossOriginCallable"):
         issues.append(LATER_THAN_ALL)
-    if fallible(descriptor, method, MethodType.Normal):
-        issues.append(12)
-    signatures = method.signatures()
-    if len(signatures) != 1:
-        issues.append(12)
-    for result, arguments in signatures:
+    # `[Throws]`, optional, default and variadic arguments, and overloads are written since issue 12.
+    for result, arguments in method.signatures():
         issues.append(type_issue(result, provider, allow_undefined=True))
         for argument in arguments:
-            if argument.optional or argument.variadic or argument.defaultValue:
-                issues.append(12)
             issues.append(type_issue(argument.type, provider))
     found = [issue for issue in issues if issue is not None]
     return max(found) if found else None
@@ -562,20 +546,16 @@ def constructors_of(descriptor: Descriptor) -> list[IDLConstructor]:
 
 def constructor_issue(descriptor: Descriptor, ctor: IDLConstructor) -> int | None:
     """The issue that writes the entry point of a constructor or a factory function, or `None` if issue 11 does:
-    one signature whose arguments are all required and are of the types that step a converts. An error that the
-    constructor returns (`Fallible`) is handled here: `DomHelpers::throw_dom_exception` makes the exception, as it
-    does for SpiderMonkey. An `[HTMLConstructor]` has no arguments and nothing to convert."""
+    since issue 12 that is every constructor whose arguments are of the types that step a converts, with
+    optional, default and variadic arguments and overloads written as for an operation (`BoaMethodCall`). An error
+    that the constructor returns (`Fallible`) is handled here: `DomHelpers::throw_dom_exception` makes the exception,
+    as it does for SpiderMonkey. An `[HTMLConstructor]` has no arguments and nothing to convert."""
     if ctor.isHTMLConstructor():
         return None
     provider = descriptor.config.getDescriptorProvider()
     issues: list[int | None] = []
-    signatures = ctor.signatures()
-    if len(signatures) != 1:
-        issues.append(12)
-    for _result, arguments in signatures:
+    for _result, arguments in ctor.signatures():
         for argument in arguments:
-            if argument.optional or argument.variadic or argument.defaultValue:
-                issues.append(12)
             issues.append(type_issue(argument.type, provider))
     found = [issue for issue in issues if issue is not None]
     return max(found) if found else None
@@ -618,7 +598,7 @@ class CGBoaConstructor(CGThing):
         proto_id = f"PrototypeList::ID::{MakeNativeName(descriptor.name)}"
         global_root = "let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));"
         if ctor.isHTMLConstructor():
-            used = 0
+            used = "0"
             body = (
                 f"{global_root}\n"
                 f"<D as DomHelpers<D>>::call_html_constructor::<D::{descriptor.name}>(\n"
@@ -631,23 +611,14 @@ class CGBoaConstructor(CGThing):
                 f")"
             )
         else:
-            (result, arguments) = ctor.signatures()[0]
-            used = len(arguments)
+            used = arguments_used(ctor)
             exposure = list(descriptor.interface.exposureSet)
             global_argument = f"global.downcast::<D::{exposure[0]}>().unwrap()" if len(exposure) == 1 else "global"
             native = MakeNativeName(descriptor.binaryNameFor(ctor.identifier.name, True))
-            call = BoaPerSignatureCall(
-                result, [global_argument, "Some(desired_proto)"], arguments, native, True, descriptor, ctor
-            ).define()
-            check = ""
-            if used > 0:
-                check = (
-                    f"if argc < {used} {{\n"
-                    f'    throw_type_error(cx, c"Not enough arguments to \\"{descriptor.interface.identifier.name}.{ctor.identifier.name}\\".");\n'
-                    f"    return false;\n"
-                    f"}}\n"
-                )
-            inner = CGIndenter(CGGeneric(f"let argc = args.argc();\n{check}{call}"), 4).define()
+            call = BoaMethodCall(
+                native, descriptor, ctor, args_pre=[global_argument, "Some(desired_proto)"], static=True
+            ).define().lstrip("\n")
+            inner = CGIndenter(CGGeneric(f"let argc = args.argc();\n{call}"), 4).define()
             body = (
                 f"{global_root}\n"
                 f"call_default_constructor::<D::GlobalScope>(\n"
@@ -839,9 +810,50 @@ class CGBoaSetter(CGThing):
         )
 
 
+class BoaMethodCall(CGMethodCall):
+    """`CGMethodCall` with the Boa call of each signature (`BoaPerSignatureCall`): the check of the number of
+    arguments, and for an overloaded operation the choice of the signature by the number of arguments and then by
+    the type of the distinguishing argument, are `CGMethodCall`'s own text (issue 12).
+
+    `CGMethodCall` makes the call of each signature with the class of `codegen.py` named `CGPerSignatureCall`.
+    Only issue 1 edits `codegen.py` (decision D2), so that name is pointed at the Boa class while `CGMethodCall`
+    is made, and put back after it; the generator runs on one thread."""
+
+    def __init__(
+        self,
+        native: str,
+        descriptor: Descriptor,
+        method: IDLMethod,
+        args_pre: list[str] | None = None,
+        static: bool = False,
+    ) -> None:
+        import codegen
+
+        original = codegen.CGPerSignatureCall
+        codegen.CGPerSignatureCall = BoaPerSignatureCall  # ty: ignore[invalid-assignment]
+        try:
+            CGMethodCall.__init__(self, args_pre or [], native, static, descriptor, method)
+        finally:
+            codegen.CGPerSignatureCall = original
+
+    def define(self) -> str:
+        # The distinguishing argument of an overload is read in `CGMethodCall`'s own text, not in a call.
+        return BoaPerSignatureCall.ARGUMENT.sub(r"\1", super().define())
+
+
+def arguments_used(method: IDLMethod) -> str:
+    """How many arguments the entry point of an operation reads, as Rust: the most that a signature has, or all
+    of the call's if a signature ends in a variadic argument."""
+    signatures = method.signatures()
+    if any(arguments and arguments[-1].variadic for _, arguments in signatures):
+        return "args.len()"
+    return str(max(len(arguments) for _, arguments in signatures))
+
+
 class CGBoaMethod(CGThing):
-    """The entry point of an operation with one signature and only required arguments: checks how many
-    arguments there are (as `CGMethodCall` does), converts them, calls the method and converts the result."""
+    """The entry point of an operation: checks how many arguments there are, chooses the signature of an
+    overloaded operation, converts the arguments, calls the method and converts the result, as `CGMethodCall`
+    writes it for SpiderMonkey."""
 
     def __init__(self, descriptor: Descriptor, method: IDLMethod) -> None:
         CGThing.__init__(self)
@@ -852,21 +864,12 @@ class CGBoaMethod(CGThing):
         descriptor, method = self.descriptor, self.method
         name = method.identifier.name
         native = CGSpecializedMethod.makeNativeName(descriptor, method)
-        (result, arguments) = method.signatures()[0]
-        call = BoaPerSignatureCall(result, [], arguments, native, False, descriptor, method).define()
-        count = len(arguments)
-        check = ""
-        if count > 0:
-            check = (
-                f"if argc < {count} {{\n"
-                f'    throw_type_error(cx, c"Not enough arguments to \\"{descriptor.interface.identifier.name}.{name}\\".");\n'
-                f"    return false;\n"
-                f"}}\n"
-            )
-        body = f"let argc = args.argc();\n{check}{call}"
+        call = BoaMethodCall(native, descriptor, method).define().lstrip("\n")
+        body = f"let argc = args.argc();\n{call}"
+        used = arguments_used(method)
         return (
             f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
-            f"    generic_method::<{descriptor.concreteType}>(this, args, context, {count}, |cx, this, args, rval| {{\n"
+            f"    generic_method::<{descriptor.concreteType}>(this, args, context, {used}, |cx, this, args, rval| {{\n"
             f"{CGIndenter(CGGeneric(body), 8).define()}\n"
             f"    }})\n"
             f"}}\n"

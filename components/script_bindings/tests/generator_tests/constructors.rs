@@ -8,7 +8,8 @@
 //! `[LegacyFactoryFunction]` and `[HTMLConstructor]`.
 //!
 //! The chain is `EventTarget` (which has `constructor()` and the legacy factory function
-//! `MakeEventTarget(DOMString label)`, as `codegen/tests/webidls/EventTarget.webidl` says), `Node` and `Element`,
+//! `MakeEventTarget(DOMString label, optional DOMString note)`, as `codegen/tests/webidls/EventTarget.webidl`
+//! says), `Node` and `Element`,
 //! which stands in for an interface with `[HTMLConstructor]`. As in `interface_objects.rs`, the generated glue is
 //! written by hand **in the text that the generator writes** (`CGBoaConstructor`, which the goldens under
 //! `codegen/tests/golden/boa/` record and the build of the 589 files compiles), less the `<D>`: the entry points
@@ -176,15 +177,22 @@ mod event_target {
         make(cx, EventTarget::for_a_test(), proto)
     }
 
-    /// `EventTargetMethods::MakeEventTarget`: a fallible constructor, which refuses the label `"refused"`.
+    /// `EventTargetMethods::MakeEventTarget`: a fallible constructor with an optional argument, which refuses the
+    /// label `"refused"` and the note `"refuse"`.
     fn MakeEventTarget(
         cx: &mut JSContext,
         proto: Option<HandleObject>,
         label: DOMString,
+        note: Option<DOMString>,
     ) -> Fallible<DomRoot<EventTarget>> {
         if label.str() == "refused" {
             return Err(Error::Type(
                 CString::new("the label was refused").expect("no nul"),
+            ));
+        }
+        if note.is_some_and(|note| note.str() == "refuse") {
+            return Err(Error::Type(
+                CString::new("the note was refused").expect("no nul"),
             ));
         }
         Ok(make(cx, EventTarget::for_a_test(), proto))
@@ -225,7 +233,7 @@ mod event_target {
             args,
             context,
             "MakeEventTarget",
-            1,
+            2,
             |cx, new_target, args, rval| {
                 call_default_constructor::<()>(
                     cx,
@@ -255,7 +263,25 @@ mod event_target {
                                 },
                                 _ => return false,
                             };
-                        let result = MakeEventTarget(cx, Some(desired_proto), arg0);
+                        let arg1: Option<DOMString> = if args.get(1).is_undefined() {
+                            None
+                        } else {
+                            Some(
+                                match js::conversions::FromJSValConvertible::from_jsval(
+                                    cx,
+                                    args.get(1),
+                                    script_bindings::conversions::StringificationBehavior::Default,
+                                ) {
+                                    Ok(js::conversions::ConversionResult::Success(value)) => value,
+                                    Ok(js::conversions::ConversionResult::Failure(error)) => {
+                                        throw_type_error(cx, error.as_ref());
+                                        return false;
+                                    },
+                                    _ => return false,
+                                },
+                            )
+                        };
+                        let result = MakeEventTarget(cx, Some(desired_proto), arg0, arg1);
                         let result = match result {
                             Ok(result) => result,
                             Err(e) => {
@@ -619,6 +645,16 @@ fn a_legacy_factory_function_is_a_constructor_on_the_global_for_the_interface() 
         );
         // Too few arguments.
         assert!(page.throws("TypeError", "new MakeEventTarget();"));
+        // The optional argument: left out, `undefined` and given reach the constructor in the same way, and an
+        // error that the constructor makes from it is thrown. (An extra argument is ignored.)
+        page.check(
+            "return new MakeEventTarget('x') instanceof EventTarget &&
+                new MakeEventTarget('x', undefined) instanceof EventTarget &&
+                new MakeEventTarget('x', 'note') instanceof EventTarget &&
+                new MakeEventTarget('x', 'note', 3) instanceof EventTarget;",
+        );
+        assert!(page.throws("TypeError", "new MakeEventTarget('x', 'refuse');"));
+        assert!(page.throws("TypeError", "new MakeEventTarget('refused');"));
     });
 }
 

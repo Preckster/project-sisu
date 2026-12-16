@@ -68,7 +68,7 @@ fn _constructor_MakeEventTarget<D: DomTypes>(
     args: &[js::dom::interface::JsValue],
     context: &mut js::dom::interface::Context,
 ) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
-    generic_constructor(this, args, context, "MakeEventTarget", 1, |cx, new_target, args, rval| {
+    generic_constructor(this, args, context, "MakeEventTarget", 2, |cx, new_target, args, rval| {
         let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
         call_default_constructor::<D::GlobalScope>(
             cx,
@@ -95,7 +95,24 @@ fn _constructor_MakeEventTarget<D: DomTypes>(
                 },
             }
             ;
-            let result: Result<DomRoot<D::EventTarget>, Error> = <D::EventTarget>::MakeEventTarget(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), arg0);
+            let arg1: Option<DOMString> = if args.get(1).is_undefined() {
+                None
+            } else {
+                Some(match FromJSValConvertible::from_jsval(cx, args.get(1), StringificationBehavior::Default) {
+                    Ok(ConversionResult::Success(value)) => value,
+                    Ok(ConversionResult::Failure(error)) => {
+                        throw_type_error(cx, error.as_ref());
+                return false;
+
+                    }
+                    _ => {
+                        return false;
+
+                    },
+                }
+                )
+            };
+            let result: Result<DomRoot<D::EventTarget>, Error> = <D::EventTarget>::MakeEventTarget(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), arg0, arg1);
             let result = match result {
                 Ok(result) => result,
                 Err(e) => {
@@ -154,7 +171,7 @@ pub unsafe fn Wrap<D: DomTypes>(
 pub trait EventTargetMethods<D: DomTypes> {
     fn Dispatch(&self, r#type_: DOMString) -> bool;
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>) -> DomRoot<D::EventTarget>;
-    fn MakeEventTarget(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#label: DOMString) -> Fallible<DomRoot<D::EventTarget>>;
+    fn MakeEventTarget(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#label: DOMString, r#note: Option<DOMString>) -> Fallible<DomRoot<D::EventTarget>>;
 }
 pub fn GetProtoObject<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){

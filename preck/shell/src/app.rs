@@ -41,6 +41,13 @@ use url::Url;
 
 use crate::access::{self, Layout, Part};
 use crate::address::{AddressError, parse_address};
+use crate::bookmarks::describe::{self as bookmarks_describe, Item as BookmarkItem};
+use crate::bookmarks::page::{
+    Kept as BookmarkKept, Key as BookmarkKey, OpenAt as BookmarkOpenAt, Page as BookmarkPage,
+    Stop as BookmarkStop,
+};
+use crate::bookmarks::store::Store as BookmarkStore;
+use crate::bookmarks::suggest::{self as bookmark_suggest, Row as Suggested};
 use crate::bridge::{self, FromPlatform};
 use crate::broken::line;
 use crate::broken::report::{self as report_rules, Problem, Tick};
@@ -81,8 +88,9 @@ use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Drag, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, check_tabs, licences, look, notice_view, notification_view, question_view,
-    report_view, settings_view, site_view, start_view, strings, tab_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, licences, look, notice_view,
+    notification_view, question_view, report_view, settings_view, site_view, start_view, strings,
+    tab_view,
 };
 
 mod tabs;
@@ -186,7 +194,11 @@ impl Survey {
         for (wanted, part) in &self.wanted {
             if wanted == id {
                 let moved = match part {
-                    Part::Settings(index) if self.scrolled.contains(index) => self.scroll,
+                    Part::Settings(index) | Part::Bookmarks(index)
+                        if self.scrolled.contains(index) =>
+                    {
+                        self.scroll
+                    },
                     _ => 0.0,
                 };
                 let moved_x = match part {
@@ -225,7 +237,9 @@ impl Operation<Surveyed> for Survey {
         translation: iced::Vector,
         _state: &mut dyn Scrollable,
     ) {
-        if id == Some(&widget::Id::new(settings_view::MAIN_ID)) {
+        if id == Some(&widget::Id::new(settings_view::MAIN_ID)) ||
+            id == Some(&widget::Id::new(bookmarks_view::MAIN_ID))
+        {
             self.scroll = translation.y;
         }
         if id == Some(&tab_view::scroll_id()) {
@@ -592,6 +606,12 @@ enum Message {
     /// (`Ctrl+,`): for the keys that a person gave a command, and for the row of the settings
     /// page that waits for new keys.
     Chord(String),
+    /// The star in the address field was pressed with the pointer.
+    StarPressed,
+    /// A stop of the bookmarks page was pressed or clicked.
+    BookmarksAct(BookmarkStop),
+    /// A row of the address field's suggestions was clicked, by its number.
+    SuggestionPressed(usize),
     /// The pointer moved over the row of tabs, this far from its left edge.
     TabsMoved(Point),
     /// The left button was pressed on a tab: it is shown, and a drag may begin.
@@ -729,6 +749,19 @@ struct App {
     page_keys: PageKeys,
     /// Whether the engine was last told that the page has the keyboard.
     page_told: bool,
+    /// The bookmarks, and the page that shows them (`bookmarks/`). Held from the start whether
+    /// or not a tab shows the page: the star, the commands and the suggestions ask it.
+    bookmarks: BookmarkPage,
+    /// The list of what the bookmarks page shows, made again after every key and click, while a
+    /// tab shows it: the window draws it and the accessibility tree is made from it.
+    bookmarks_items: Vec<BookmarkItem>,
+    /// The profile folder's file of bookmarks, if there is a profile folder.
+    bookmarks_store: Option<BookmarkStore>,
+    /// The bookmarks that the address field suggests for what is typed, and the row that is
+    /// highlighted, while they are shown.
+    suggestions: Option<(Vec<Suggested>, Option<usize>)>,
+    /// The picture of the star, kept while what it is made from stays the same.
+    star_picture: Option<(bookmarks_view::StarKey, Handle)>,
     /// What the tabs that are not shown keep, by their numbers.
     parked: HashMap<TabId, Parked>,
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
@@ -818,7 +851,14 @@ impl App {
             site.off_sites(),
         );
         let text_scale = settings_window::text_scale(&loaded.profile, &context);
+        let bookmarks_store = options.profile.as_deref().map(BookmarkStore::new);
+        let bookmarks = bookmarks::open(bookmarks_store.as_ref());
         let mut app = App {
+            bookmarks,
+            bookmarks_items: Vec::new(),
+            bookmarks_store,
+            suggestions: None,
+            star_picture: None,
             engine: None,
             problem: None,
             tabs: Tabs::default(),
@@ -909,6 +949,7 @@ impl App {
         let focus = match app.tabs.active().content {
             Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
             Content::Settings => app.set_focus(Focus::Page),
+            Content::Bookmarks => app.set_focus(Focus::Page),
             // The report page has the keyboard on its first stop (rule NK2).
             Content::Report => app.set_focus(Focus::Stop(0)),
             _ => Task::none(),
@@ -969,6 +1010,17 @@ impl App {
             if let Some(path) = self.options.screenshot.clone() &&
                 self.script.is_none()
             {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        if self.options.address.as_deref().is_some_and(|typed| {
+            typed
+                .trim()
+                .eq_ignore_ascii_case(strings::bookmarks::ADDRESS)
+        }) {
+            self.show_bookmarks(BookmarkOpenAt::Top);
+            if let Some(path) = self.options.screenshot.clone() {
                 self.script = Some(Script::screenshot_only(path));
             }
             return blank;
@@ -1070,6 +1122,7 @@ impl App {
         match tab.content {
             Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
             Content::Settings => strings::window_title(Some(strings::settings::TITLE)),
+            Content::Bookmarks => strings::window_title(Some(strings::bookmarks::TITLE)),
             // The heading of the report page is the tab's title (NA5).
             Content::Report => strings::window_title(Some(&tab.label(strings::NO_TITLE))),
             // A page of ours gives the tab its heading as its title (NA5).
@@ -1097,7 +1150,9 @@ impl App {
     fn line_host(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Settings | Content::Report => String::new(),
+            Content::Start(_) | Content::Settings | Content::Bookmarks | Content::Report => {
+                String::new()
+            },
             Content::Web => tab
                 .page
                 .url
@@ -1113,7 +1168,9 @@ impl App {
     fn page_address(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Settings | Content::Report => tab.address.clone(),
+            Content::Start(_) | Content::Settings | Content::Bookmarks | Content::Report => {
+                tab.address.clone()
+            },
             Content::Web => tab
                 .page
                 .url
@@ -1168,6 +1225,14 @@ impl App {
             panel: self.site_panel(),
             status: self.status_text(),
             settings: self.settings_for_tree(),
+            bookmarks: self.bookmarks_for_tree(),
+            star: self.star_state(),
+            suggestions: self.suggestions.as_ref().map(|(rows, highlighted)| {
+                access::SuggestionList {
+                    rows: rows.iter().map(Suggested::name).collect(),
+                    highlighted: *highlighted,
+                }
+            }),
             question: if self.shows_a_site() {
                 self.permissions.question()
             } else {
@@ -1210,6 +1275,10 @@ impl App {
             self.question_from = self.access_state().focus;
         }
         self.focus = focus;
+        // The suggestions close when the keyboard leaves the address field (rule G3).
+        if focus != Focus::Address {
+            self.suggestions = None;
+        }
         let moved = self
             .report_focus_task(focus)
             .unwrap_or_else(|| focus_task(focus));
@@ -1272,6 +1341,36 @@ impl App {
                 return self.settings_key(key);
             }
         }
+        // On the bookmarks page, with the keyboard on it, the keys that move about it and press
+        // are the page's (rule BK5); Escape that the page does not use is the window's.
+        if self.bookmarks_has_the_keyboard() {
+            let key = match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Tab) => Some(BookmarkKey::Tab),
+                (false, false, true, Key::Tab) => Some(BookmarkKey::ShiftTab),
+                (false, false, false, Key::Space) => Some(BookmarkKey::Space),
+                (false, false, false, Key::Enter) => Some(BookmarkKey::Enter),
+                (false, false, false, Key::Escape) => Some(BookmarkKey::Escape),
+                _ => None,
+            };
+            if let Some(key) = key &&
+                let Some(task) = self.bookmarks_key(key)
+            {
+                return task;
+            }
+        }
+        // The suggestions under the address field: Down and Up move the highlight, and Escape
+        // closes them (section 7.1 of the address field's specification).
+        if self.suggestions.is_some() && self.access_state().focus == Focus::Address {
+            match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Down) => return self.move_suggestion(true),
+                (false, false, false, Key::Up) => return self.move_suggestion(false),
+                (false, false, false, Key::Escape) => {
+                    self.suggestions = None;
+                    return Task::none();
+                },
+                _ => {},
+            }
+        }
         // Arrow keys on the group of choices of the report page choose, as in any group.
         if let Some(task) = self.report_arrow(shortcut) {
             return task;
@@ -1290,6 +1389,7 @@ impl App {
                 Focus::Stop(index) => self.activate(index),
                 Focus::Line(index) => self.line_press(index),
                 Focus::Site => self.toggle_site_panel(),
+                Focus::Star => self.bookmark_this_page(),
                 Focus::Panel(control) => self.panel_press(control),
                 Focus::Blocked => self.blocked_press(),
                 Focus::Notification => self.close_notification(),
@@ -1328,6 +1428,16 @@ impl App {
         wanted.extend(question_view::wanted(&self.surveyable_state()));
         wanted.extend(notification_view::wanted(&self.surveyable_state()));
         wanted.extend(report_view::wanted(&self.surveyable_state()));
+        wanted.extend(bookmarks_view::wanted(
+            &self.surveyable_state(),
+            self.bookmarks_items.len(),
+        ));
+        // The items of the bookmarks page that stand in the part that scrolls: those from the
+        // list on.
+        let list_at = self
+            .bookmarks_items
+            .iter()
+            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
         widget::operate(Survey {
             wanted,
             found: Surveyed {
@@ -1340,6 +1450,7 @@ impl App {
                 .enumerate()
                 .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
                 .map(|(index, _)| index)
+                .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
                 .collect(),
             scroll: 0.0,
             tab_scroll: 0.0,
@@ -1534,7 +1645,23 @@ impl App {
         {
             return self.settings_node_action(&request);
         }
+        if matches!(request.action, AccessAction::Click | AccessAction::Focus) &&
+            self.tabs.active().content == Content::Bookmarks &&
+            access::bookmarks_item_of(request.target_node).is_some()
+        {
+            return self.bookmarks_node_action(&request);
+        }
         match request.action {
+            AccessAction::Click if request.target_node == access::STAR => {
+                eprintln!("preck-shell: an assistive tool pressed the star");
+                self.bookmark_this_page()
+            },
+            AccessAction::Click if access::suggestion_of(request.target_node).is_some() => {
+                match access::suggestion_of(request.target_node) {
+                    Some(index) => self.open_suggestion(index),
+                    None => Task::none(),
+                }
+            },
             // The three answers and the label after a blocked request, as an assistive tool
             // presses them (section 12 of the specification).
             AccessAction::Click if access::answer_of(request.target_node).is_some() => {
@@ -1845,6 +1972,8 @@ impl App {
         // The connection of a page of ours is the one of a page that could not be loaded.
         self.site.set_failed(self.ours().is_some());
         self.refresh_shape();
+        self.refresh_star();
+        self.refresh_bookmarks();
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -1880,6 +2009,10 @@ impl App {
                 self.pump()
             },
             Message::AddressEdited(typed) => {
+                // The suggestions follow the text typed or pasted (rule G3): nothing when it is
+                // empty, and no empty box when nothing matches.
+                let rows = bookmark_suggest::suggest(&self.bookmarks.bookmarks, &typed);
+                self.suggestions = (!rows.is_empty()).then_some((rows, None));
                 let tab = self.tabs.active_mut();
                 tab.address = typed;
                 tab.address_edited = true;
@@ -1887,6 +2020,13 @@ impl App {
                 Task::none()
             },
             Message::Command(command) => self.run(command),
+            Message::StarPressed => {
+                self.site.close_panel();
+                let moved = self.set_focus(Focus::Star);
+                Task::batch([moved, self.bookmark_this_page()])
+            },
+            Message::BookmarksAct(stop) => self.bookmarks_act(stop),
+            Message::SuggestionPressed(index) => self.open_suggestion(index),
             Message::SettingsAct(act) => self.settings_act(act),
             Message::SettingsInput(input) => self.settings_input(input),
             Message::Chord(chord) => self.chord(chord),
@@ -1970,6 +2110,7 @@ impl App {
                     self.focus = Focus::Address;
                 } else if self.focus == Focus::Address {
                     self.focus = Focus::Page;
+                    self.suggestions = None;
                 }
                 Task::none()
             },
@@ -2261,21 +2402,43 @@ impl App {
                 Element::from(group)
             },
             watch(
-                ring(
-                    paint,
-                    watched(
-                        ADDRESS_ID,
-                        &tab.address,
-                        text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
-                            .on_input(Message::AddressEdited)
-                            .on_submit(Message::Command(Command::GoToAddress))
-                            .size(look::TEXT)
-                            .padding(look::GAP)
-                            .style(paint.field()),
-                    ),
-                    focus == Focus::Address
-                )
-                .width(Fill),
+                {
+                    let state_star = state.star;
+                    let field = ring(
+                        paint,
+                        watched(
+                            ADDRESS_ID,
+                            &tab.address,
+                            text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                                .on_input(Message::AddressEdited)
+                                .on_submit(Message::Command(Command::GoToAddress))
+                                .size(look::TEXT)
+                                .padding(iced::Padding {
+                                    right: look::GAP + bookmarks_view::STAR_ROOM,
+                                    ..iced::Padding::new(look::GAP)
+                                })
+                                .style(paint.field()),
+                        ),
+                        focus == Focus::Address,
+                    )
+                    .width(Fill);
+                    // The star lies over the right end of the field (rule BK1).
+                    let star_key = bookmarks_view::star_key(paint, state_star.kept, self.scale);
+                    let picture = match &self.star_picture {
+                        Some((cached, handle)) if *cached == star_key => handle.clone(),
+                        _ => bookmarks_view::star_handle(star_key),
+                    };
+                    Stack::new()
+                        .push(field)
+                        .push(bookmarks_view::star(
+                            paint,
+                            picture,
+                            state_star.available,
+                            focus == Focus::Star,
+                            Message::StarPressed,
+                        ))
+                        .width(Fill)
+                },
                 outside.clone()
             ),
         ]
@@ -2333,6 +2496,12 @@ impl App {
                 },
                 None => Space::new().into(),
             },
+            Content::Bookmarks => bookmarks_view::page(
+                paint,
+                &self.bookmarks,
+                &self.bookmarks_items,
+                Message::BookmarksAct,
+            ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
                 Some(screen) => report_view::page(
@@ -2352,6 +2521,19 @@ impl App {
             },
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
+        if let Some((rows, highlighted)) = &self.suggestions {
+            // The suggestions hang under the address field and do not stop the page (rules G3
+            // and BK11); a click on a row opens it.
+            page = page.push(
+                container(bookmarks_view::suggestions(
+                    paint,
+                    *highlighted,
+                    rows,
+                    Message::SuggestionPressed,
+                ))
+                .align_top(Fill),
+            );
+        }
         if let Some(open) = &state.panel {
             // A click outside the panel closes it and is passed on to nothing (section 9.3); the
             // panel hangs below the toolbar, and the button that opened it stays in view.
@@ -2415,7 +2597,9 @@ impl App {
                 .id(widget::Id::new(PAGE_ID))
                 .width(Fill)
                 .height(Fill),
-            focus == Focus::Page && state.page_stops == 0 && tab.content != Content::Settings,
+            focus == Focus::Page &&
+                state.page_stops == 0 &&
+                !matches!(tab.content, Content::Settings | Content::Bookmarks),
         )
         .width(Fill)
         .height(Fill);
@@ -2503,7 +2687,7 @@ impl App {
                 requested: &engine.requested(),
                 shown: match self.tabs.active().content {
                     Content::Start(own) => Some(own),
-                    Content::Web | Content::Settings | Content::Report => None,
+                    Content::Web | Content::Settings | Content::Bookmarks | Content::Report => None,
                 },
                 tree_updates: engine.tree_updates_sent(),
                 tree_asked: self.access.page_tree.is_some(),
@@ -2784,6 +2968,7 @@ impl App {
                 Focus::Stop(index) => return self.activate(index),
                 Focus::Line(index) => return self.line_press(index),
                 Focus::Site => return self.toggle_site_panel(),
+                Focus::Star => return self.bookmark_this_page(),
                 Focus::Panel(control) => return self.panel_press(control),
                 Focus::Blocked => return self.blocked_press(),
                 Focus::Notification => return self.close_notification(),
@@ -2794,6 +2979,8 @@ impl App {
             },
             Command::ShowSiteInformation => return self.toggle_site_panel(),
             Command::OpenSettings => return self.open_settings(OpenAt::Menu),
+            Command::BookmarkPage => return self.bookmark_this_page(),
+            Command::ShowBookmarks => return self.open_bookmarks(BookmarkOpenAt::Top),
             Command::NewTab |
             Command::CloseTab |
             Command::NextTab |
@@ -2811,6 +2998,10 @@ impl App {
                 }
             },
             Command::Cancel => {
+                // Escape closes the suggestions first, and keeps what was typed (rule G3).
+                if self.suggestions.take().is_some() {
+                    return Task::none();
+                }
                 // Escape while a tab is dragged puts it back where it was picked up (rule TB7).
                 if let Some(back) = self.cancel_drag() {
                     return back;
@@ -3015,6 +3206,9 @@ impl App {
     }
 
     fn settings_input(&mut self, input: SettingsInput) -> Task<Message> {
+        if self.bookmarks_has_the_keyboard() {
+            return self.bookmarks_input(input);
+        }
         if !self.settings_has_the_keyboard() {
             return Task::none();
         }
@@ -3242,6 +3436,29 @@ impl App {
     }
 
     fn submit_address(&mut self) -> Task<Message> {
+        // The row of the suggestions that is highlighted is what Enter goes to (section 7.1 of
+        // the address field's specification). Any other Enter closes the list.
+        if let Some((rows, Some(index))) = self.suggestions.take() &&
+            let Some(row) = rows.get(index)
+        {
+            self.tabs.active_mut().address = row.url.clone();
+        }
+        // The address of the bookmarks page opens it, as the address of settings opens that.
+        if self
+            .tabs
+            .active()
+            .address
+            .trim()
+            .eq_ignore_ascii_case(strings::bookmarks::ADDRESS)
+        {
+            // The tab that was typed in shows what it showed before, if another tab has the page.
+            if let Some(place) = self.bookmarks_tab() &&
+                place != self.tabs.active_index()
+            {
+                self.tabs.active_mut().restore_address();
+            }
+            return self.open_bookmarks(BookmarkOpenAt::Top);
+        }
         // The address of the report page opens a report about the browser (rule NR1): nothing is
         // loaded, and there is no tab behind it to report on.
         if self
@@ -3298,7 +3515,7 @@ impl App {
     fn page_stops(&self) -> Vec<Stop> {
         match self.tabs.active().content {
             Content::Start(page) => start_page::stops(page, self.pinned.len()),
-            Content::Web | Content::Settings | Content::Report => Vec::new(),
+            Content::Web | Content::Settings | Content::Bookmarks | Content::Report => Vec::new(),
         }
     }
 
@@ -4021,6 +4238,253 @@ fn ring<'a>(
         .style(paint.ring(focused))
 }
 
+impl App {
+    // ---------- bookmarks (`bookmarks.md`, issue #345) ----------
+
+    /// Whether a tab shows the bookmarks page and the keyboard is on the page.
+    fn bookmarks_has_the_keyboard(&self) -> bool {
+        self.tabs.active().content == Content::Bookmarks && self.focus == Focus::Page
+    }
+
+    /// Shows the bookmarks page in this tab (rule BK5).
+    fn show_bookmarks(&mut self, at: BookmarkOpenAt) {
+        self.bookmarks.open(at);
+        let tab = self.tabs.active_mut();
+        tab.content = Content::Bookmarks;
+        tab.address = strings::bookmarks::ADDRESS.to_string();
+        tab.address_edited = false;
+        tab.notice = None;
+        self.suggestions = None;
+        self.refresh_bookmarks();
+    }
+
+    /// The command "Bookmarks": the page is shown, with the keyboard on it.
+    fn open_bookmarks(&mut self, at: BookmarkOpenAt) -> Task<Message> {
+        self.site.close_panel();
+        // There is one bookmarks page in a window, as there is one page of settings: a tab that
+        // shows it is brought forward.
+        if let Some(place) = self.bookmarks_tab() &&
+            place != self.tabs.active_index()
+        {
+            self.bookmarks.open(at);
+            self.suggestions = None;
+            return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
+        }
+        self.show_bookmarks(at);
+        self.set_focus(Focus::Page)
+    }
+
+    /// The place of the tab that shows the bookmarks page, if one does.
+    fn bookmarks_tab(&self) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.content == Content::Bookmarks)
+    }
+
+    /// Makes the list of what the page shows again, or lets go of it when no tab shows the page.
+    fn refresh_bookmarks(&mut self) {
+        self.bookmarks_items = if self.tabs.active().content == Content::Bookmarks {
+            bookmarks_describe::describe(&self.bookmarks)
+        } else {
+            Vec::new()
+        };
+    }
+
+    fn bookmarks_for_tree(&self) -> Option<access::BookmarksTree> {
+        if self.tabs.active().content != Content::Bookmarks {
+            return None;
+        }
+        Some(access::BookmarksTree {
+            items: self.bookmarks_items.clone(),
+            keyboard: bookmarks_describe::keyboard_index(&self.bookmarks, &self.bookmarks_items),
+        })
+    }
+
+    /// What the star of the address field can do now, and says (rule BK1): it can be pressed
+    /// for a page of the web that the engine shows, if bookmarks can be written.
+    fn star_state(&self) -> access::Star {
+        let tab = self.tabs.active();
+        if tab.content != Content::Web || !self.bookmarks.can_write() || self.ours().is_some() {
+            return access::Star::default();
+        }
+        match tab.page.url.as_deref() {
+            Some(url) if bookmarks::model::can_keep(url) => access::Star {
+                available: true,
+                kept: self.bookmarks.kept_at(url).is_some(),
+            },
+            _ => access::Star::default(),
+        }
+    }
+
+    /// Makes the picture of the star again if what it is made from has changed.
+    fn refresh_star(&mut self) {
+        let key = bookmarks_view::star_key(self.paint, self.star_state().kept, self.scale);
+        if self.star_picture.as_ref().map(|(cached, _)| cached) != Some(&key) {
+            self.star_picture = Some((key, bookmarks_view::star_handle(key)));
+        }
+    }
+
+    /// Writes the bookmarks if they changed, and says so if they could not be written.
+    fn save_bookmarks(&mut self) {
+        if let Err(error) =
+            bookmarks::write_changes(&mut self.bookmarks, self.bookmarks_store.as_ref())
+        {
+            eprintln!("preck-shell: the bookmarks could not be written: {error}");
+            self.tabs.active_mut().notice = Some(strings::bookmarks::NOT_KEPT.to_owned());
+        }
+    }
+
+    /// The star, or Ctrl+D: keeps the page on screen (rule BK2), or, if it is kept, opens the
+    /// page of bookmarks with that bookmark to edit (rule BK3).
+    fn bookmark_this_page(&mut self) -> Task<Message> {
+        let tab = self.tabs.active();
+        if tab.content != Content::Web || self.ours().is_some() {
+            return Task::none();
+        }
+        let (Some(url), title) = (tab.page.url.clone(), tab.page.title.clone()) else {
+            return Task::none();
+        };
+        if !self.bookmarks.can_write() {
+            self.tabs.active_mut().notice = Some(strings::bookmarks::UNREADABLE.to_owned());
+            return Task::none();
+        }
+        match self
+            .bookmarks
+            .keep(title.as_deref(), &url, bookmarks::now())
+        {
+            BookmarkKept::New(_) => {
+                self.save_bookmarks();
+                if self.tabs.active().notice.is_none() {
+                    self.tabs.active_mut().notice = self.bookmarks.line.clone();
+                }
+                Task::none()
+            },
+            BookmarkKept::Already(path) => self.open_bookmarks(BookmarkOpenAt::Edit(path)),
+            BookmarkKept::Refused => Task::none(),
+        }
+    }
+
+    /// A key that the bookmarks page used, or `None` for one that it did not (Escape with nothing
+    /// to do is the window's).
+    fn bookmarks_key(&mut self, key: BookmarkKey) -> Option<Task<Message>> {
+        self.bookmarks.press(key).then(|| self.bookmarks_changed())
+    }
+
+    /// Up, Down, typing and Backspace, for the bookmarks page.
+    fn bookmarks_input(&mut self, input: SettingsInput) -> Task<Message> {
+        match input {
+            SettingsInput::Key(SettingsKey::Up) => {
+                self.bookmarks.press(BookmarkKey::Up);
+            },
+            SettingsInput::Key(SettingsKey::Down) => {
+                self.bookmarks.press(BookmarkKey::Down);
+            },
+            SettingsInput::Key(_) => return Task::none(),
+            SettingsInput::Text(typed) => self.bookmarks.text(&typed),
+            SettingsInput::Backspace => self.bookmarks.backspace(),
+        }
+        self.bookmarks_changed()
+    }
+
+    /// A stop of the page was pressed with the pointer or an assistive tool.
+    fn bookmarks_act(&mut self, stop: BookmarkStop) -> Task<Message> {
+        self.site.close_panel();
+        let moved = self.set_focus(Focus::Page);
+        self.bookmarks.click(stop);
+        Task::batch([moved, self.bookmarks_changed()])
+    }
+
+    /// What the page changed: the bookmarks are written when they changed, a page that was
+    /// pressed is opened, and the list shows the stop that has the keyboard.
+    fn bookmarks_changed(&mut self) -> Task<Message> {
+        self.save_bookmarks();
+        if let Some(address) = self.bookmarks.take_open() {
+            self.tabs.active_mut().address = address;
+            let opened = self.submit_address();
+            return Task::batch([opened, self.set_focus(Focus::Page)]);
+        }
+        self.refresh_bookmarks();
+        let items = &self.bookmarks_items;
+        let Some(start) = items
+            .iter()
+            .position(|item| item.kind == crate::bookmarks::describe::Kind::List)
+        else {
+            return Task::none();
+        };
+        let stops: Vec<&BookmarkItem> = items[start..]
+            .iter()
+            .filter(|item| item.stop.is_some())
+            .collect();
+        let at = stops
+            .iter()
+            .position(|item| bookmarks_describe::has_keyboard(&self.bookmarks, item));
+        match at {
+            Some(at) if stops.len() > 1 => operation::snap_to(
+                bookmarks_view::MAIN_ID,
+                iced::widget::scrollable::RelativeOffset {
+                    x: 0.0,
+                    y: at as f32 / (stops.len() - 1) as f32,
+                },
+            ),
+            _ => Task::none(),
+        }
+    }
+
+    /// Something an assistive tool asked of an item of the bookmarks page.
+    fn bookmarks_node_action(&mut self, request: &ActionRequest) -> Task<Message> {
+        let Some(stop) = access::bookmarks_item_of(request.target_node)
+            .and_then(|index| self.bookmarks_items.get(index))
+            .and_then(|item| item.stop.clone())
+        else {
+            return Task::none();
+        };
+        eprintln!(
+            "preck-shell: an assistive tool asked {:?} of {stop:?} on the bookmarks page",
+            request.action
+        );
+        match request.action {
+            AccessAction::Click => self.bookmarks_act(stop),
+            _ => {
+                if self.bookmarks.stops().contains(&stop) {
+                    self.bookmarks.focus = stop;
+                }
+                let moved = self.set_focus(Focus::Page);
+                Task::batch([moved, self.bookmarks_changed()])
+            },
+        }
+    }
+
+    /// Down and Up in the address field while the suggestions are open (section 7.1 of the
+    /// address field's specification): the highlight moves, the text does not change.
+    fn move_suggestion(&mut self, down: bool) -> Task<Message> {
+        let Some((rows, highlighted)) = self.suggestions.as_mut() else {
+            return Task::none();
+        };
+        let count = rows.len();
+        *highlighted = match (*highlighted, down) {
+            (None, true) => Some(0),
+            (Some(row), true) if row + 1 < count => Some(row + 1),
+            (Some(0) | None, false) | (Some(_), true) => None,
+            (Some(row), false) => Some(row - 1),
+        };
+        Task::none()
+    }
+
+    /// A row of the suggestions was chosen with the pointer or an assistive tool: its page is
+    /// opened in this tab, and the keyboard is in the page (section 7.2).
+    fn open_suggestion(&mut self, index: usize) -> Task<Message> {
+        let Some((rows, _)) = self.suggestions.take() else {
+            return Task::none();
+        };
+        let Some(row) = rows.get(index) else {
+            return Task::none();
+        };
+        self.tabs.active_mut().address = row.url.clone();
+        let opened = self.submit_address();
+        Task::batch([opened, self.set_focus(Focus::Page)])
+    }
+}
+
 /// What Iced has to do when the keyboard goes to a control: the address field is Iced's own and
 /// is given the keyboard (with all its text selected, as in a browser), and from any other control
 /// the keyboard is taken from it, so that typing goes nowhere it should not.
@@ -4033,6 +4497,7 @@ fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Tab(_) |
         Focus::Button(_) |
         Focus::Site |
+        Focus::Star |
         Focus::Heading |
         Focus::Panel(_) |
         Focus::Stop(_) |

@@ -14,6 +14,7 @@ pub enum TestDirection {
 }
 pub mod TestDirectionValues {
 
+    use crate::utils::find_enum_value;
     use crate::cformat;
     use js::conversions::ConversionResult;
     use js::conversions::FromJSValConvertible;
@@ -65,8 +66,16 @@ pub mod TestDirectionValues {
 
         fn from_jsval(cx: &mut JSContext, value: HandleValue, _option: ())
                              -> Result<ConversionResult<super::TestDirection>, ()> {
-    js::boa_stub!("enum TestDirection: from_jsval", "issue 12")
-}
+            match find_enum_value(cx, value, pairs) {
+                Err(_) => Err(()),
+                Ok((None, search)) => {
+                    Ok(ConversionResult::Failure(
+                        cformat!("'{}' is not a valid enum value for enumeration 'TestDirection'.", search).into()
+                    ))
+                }
+                Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
+            }
+        }
     }
         } // mod TestDirectionValues
 
@@ -76,8 +85,97 @@ pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirection;
 pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirectionValues;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables of the members that need errors, optional arguments, overloads or enums (issue 12)
+fn resolve<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestEnums>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        let arg0: TestDirection = if args.get(0).is_undefined() {
+            TestDirection::Auto
+        } else {
+            match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref()); return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+
+        };
+        let result: TestDirection = this.Resolve(arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn get_direction<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::TestEnums>(this, args, context, |cx, this, rval| {
+        let result: TestDirection = this.Direction();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn set_direction<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_setter::<D::TestEnums>(this, args, context, |cx, this, args| {
+        let arg0: TestDirection = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                return true;
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.SetDirection(arg0);
+
+        true
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "resolve",
+            length: 0,
+            function: js::dom::interface::Function::Method(resolve::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "direction",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_direction::<D>,
+                setter: Some(set_direction::<D>),
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+    ];
+}
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
 ///
@@ -129,7 +227,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             length: 0,
             constructor: None,
             factory_functions: &[],
-            members: &[],
+            members: BindingTables::<D>::MEMBERS,
             static_members: &[],
             constants: &[],
         },

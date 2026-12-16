@@ -197,12 +197,13 @@ jobs:
       # The page test of the tabs (issue #344) is run twice, the second time as the start after it,
       # with its pages as files: three tabs opened, switched, closed, opened again and restored
       # must not need the network either.
+      # The page of bookmarks (issue #345) is opened in the same way, with a new profile folder.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue report licences settings tabs tabs-again; do
+          for run in new-tab welcome continue report licences settings bookmarks tabs tabs-again; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -210,6 +211,7 @@ jobs:
               report) args="about:report --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               settings) args="--profile $RUNNER_TEMP/preck-settings-profile about:settings --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              bookmarks) args="--profile $RUNNER_TEMP/preck-bookmarks-profile about:bookmarks --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
             esac

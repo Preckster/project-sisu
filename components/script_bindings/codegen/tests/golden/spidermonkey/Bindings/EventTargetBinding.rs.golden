@@ -139,7 +139,7 @@ DOMClass {
 pub trait EventTargetMethods<D: DomTypes> {
     fn Dispatch(&self, r#type_: DOMString) -> bool;
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>) -> DomRoot<D::EventTarget>;
-    fn MakeEventTarget(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#label: DOMString) -> Fallible<DomRoot<D::EventTarget>>;
+    fn MakeEventTarget(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#label: DOMString, r#note: Option<DOMString>) -> Fallible<DomRoot<D::EventTarget>>;
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -264,7 +264,24 @@ unsafe extern "C" fn _constructor_MakeEventTarget<D: DomTypes>
             },
         }
         ;
-        let result: Result<DomRoot<D::EventTarget>, Error> = <D::EventTarget>::MakeEventTarget(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), arg0);
+        let arg1: Option<DOMString> = if args.get(1).is_undefined() {
+            None
+        } else {
+            Some(match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(1)), StringificationBehavior::Default) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+            )
+        };
+        let result: Result<DomRoot<D::EventTarget>, Error> = <D::EventTarget>::MakeEventTarget(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), arg0, arg1);
         let result = match result {
             Ok(result) => result,
             Err(e) => {

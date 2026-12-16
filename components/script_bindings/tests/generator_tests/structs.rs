@@ -28,6 +28,7 @@ pub(crate) mod types {
     pub(crate) use super::nodelist::NodeList;
     pub(crate) use super::promise::Promise;
     pub(crate) use super::storage::Storage;
+    pub(crate) use super::testarguments::TestArguments;
     pub(crate) use super::testattributeextras::TestAttributeExtras;
     pub(crate) use super::testbuffers::TestBuffers;
     pub(crate) use super::testcallbacks::TestCallbacks;
@@ -121,6 +122,7 @@ interfaces! {
     nodelist::NodeList,
     promise::Promise,
     storage::Storage,
+    testarguments::TestArguments,
     testattributeextras::TestAttributeExtras,
     testbuffers::TestBuffers,
     testcallbacks::TestCallbacks,
