@@ -39,7 +39,7 @@ The test build has no `DomTypes` on Boa before issue 21, so the glue of the test
 - `throw_dom_exception`, which knows `Error::Type` only; the real one, which makes a `DOMException` through the interface that `D` names, is issue 12's `error.rs` and `script`;
 - the custom element registry: a list of the constructors that a test has defined, which `call_html_constructor` asks for `new.target`.
 
-The test double of `call_html_constructor` does as much of <https://html.spec.whatwg.org/multipage/custom-elements.html#html-element-constructors> as the generated glue needs to be tested: a `new.target` that is not defined is a `TypeError`, one that is gives a new element with `new.target.prototype`. **What is left for milestone 4:** the real registry (`CustomElementRegistry`, the definition's local name and namespace, the element's state and custom element reactions), the check that the interface's local name is the definition's, upgrading an element that already exists, and `is_value`. None of those is in script_bindings, and none changes the glue.
+The test double of `call_html_constructor` does as much of <https://html.spec.whatwg.org/multipage/#html-element-constructors> as the generated glue needs to be tested: a `new.target` that is not defined is a `TypeError`, one that is gives a new element with `new.target.prototype`. **What is left for milestone 4:** the real registry (`CustomElementRegistry`, the definition's local name and namespace, the element's state and custom element reactions), the check that the interface's local name is the definition's, upgrading an element that already exists, and `is_value`. None of those is in script_bindings, and none changes the glue.
 
 ## The tests
 

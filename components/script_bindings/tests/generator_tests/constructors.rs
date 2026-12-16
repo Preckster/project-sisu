@@ -98,7 +98,7 @@ impl Drop for Registry {
     }
 }
 
-/// `DomHelpers::call_html_constructor` (<https://html.spec.whatwg.org/multipage/custom-elements.html#html-element-constructors>), as far as the
+/// `DomHelpers::call_html_constructor` (<https://html.spec.whatwg.org/multipage/#html-element-constructors>), as far as the
 /// test double goes: a `new.target` that is not in the registry (the interface's own constructor is never in it)
 /// is a `TypeError`; one that is gives a new element whose prototype is `new.target.prototype`.
 fn call_html_constructor(
