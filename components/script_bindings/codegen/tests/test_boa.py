@@ -100,6 +100,8 @@ class StubTests(unittest.TestCase):
         for kind, issue in (
             ("enum", "issue 12"),
             ("dictionary", "issue 14"),
+            # A union is the shared text since issue 15. The label of its kind is left for a name that
+            # `UNION_NAME_ISSUES` does not know, and `test_no_stub_note_or_marker_waits_for_issue_15` fails on it.
             ("union", "issue 15"),
             ("callback function", "issue 17"),
             ("callback interface", "issue 17"),
@@ -111,10 +113,10 @@ class StubTests(unittest.TestCase):
         text = (
             "pub fn new(cx: &mut JSContext) { done(); }\npub fn to_jsobject(&self) { done(); }\nfn other() { done(); }"
         )
-        forced = {"new": "issue 15", "to_jsobject": "issue 15"}
+        forced = {"new": "issue 19", "to_jsobject": "issue 19"}
         stubbed = stub_conversions(text, "dictionary", "Options", frozenset(), forced)
-        self.assertIn('"dictionary Options: new", "issue 15")', stubbed)
-        self.assertIn('"dictionary Options: to_jsobject", "issue 15")', stubbed)
+        self.assertIn('"dictionary Options: new", "issue 19")', stubbed)
+        self.assertIn('"dictionary Options: to_jsobject", "issue 19")', stubbed)
         self.assertEqual(1, stubbed.count("done()"))
 
     def test_a_function_with_generics_is_found(self) -> None:
@@ -143,6 +145,9 @@ class StubTests(unittest.TestCase):
         # `find_enum_value` is on Boa since issue 12, the properties of dictionaries since issue 14.
         on_boa = ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString", "find_enum_value")
         for name in on_boa + ("get_dictionary_property", "set_dictionary_property", "JS_NewObject"):
+            self.assertNotIn(name, missing, "a name that is on Boa")
+        # Since issue 15: what sequences, records and rows of DOM objects use.
+        for name in ("CustomAutoRooterGuard", "jsid", "PropertyDescriptor", "is_array_like", "native_from_handlevalue"):
             self.assertNotIn(name, missing, "a name that is on Boa")
         for name in missing:
             self.assertTrue(name.isidentifier(), name)
@@ -287,6 +292,146 @@ class EntryPointTests(unittest.TestCase):
             with self.subTest(file=path):
                 self.assertNotIn('"issue 18")', text)
                 self.assertNotIn("(issue 18)", text)
+
+    def test_sequences_records_any_and_object_are_the_shared_text(self) -> None:
+        text = self.small["Bindings/TestSequencesBinding.rs"]
+        self.assertNotIn("boa_stub", text)
+        self.assertNotIn("(issue 15)", text)
+        # A sequence and a record are converted by the library's types, in and out.
+        self.assertIn(
+            "let arg0: Vec<DOMString> = match FromJSValConvertible::from_jsval(cx, args.get(0), "
+            "StringificationBehavior::Default) {",
+            text,
+        )
+        self.assertIn("let result: Vec<i32> = this.Sizes(arg0);", text)
+        self.assertIn("let arg0: Record<DOMString, DOMString> = match FromJSValConvertible::from_jsval(", text)
+        # `any` is the handle of the argument, and an `object` result is a rooted slot that the method fills:
+        # the slot is what is converted, and not the `()` that the method returns.
+        describe = text[text.index("fn describe<D: DomTypes>(") : text.index("fn echo<D: DomTypes>(")]
+        self.assertIn("let arg0: HandleValue = args.get(0);", describe)
+        self.assertIn("rooted!(&in(cx) let mut retval: *mut JSObject);", describe)
+        self.assertIn("let result: () = this.Describe(arg0, retval.handle_mut());", describe)
+        self.assertIn("(retval).to_jsval(cx, rval);", describe)
+        self.assertNotIn("(result).to_jsval", describe)
+        # A sequence of `any` or of `object` is bare pointers, rooted for the call; a sequence of `any` that is
+        # returned is a rooted vector that the method fills.
+        self.assertEqual(text.count("auto_root!(&in(cx) let arg0 = arg0);"), 2)
+        self.assertIn("let arg0: Vec<JSVal> = match", text)
+        self.assertIn("let arg0: Vec<*mut JSObject> = match", text)
+        self.assertIn(
+            "rooted_vec!(let mut retval);\n        let result: () = this.Echo(arg0, &mut retval);\n\n"
+            "        (retval).to_jsval(cx, rval);",
+            text,
+        )
+        # The attribute that is kept in a slot (`[Cached]`) waits for the slot, and is the one member not written.
+        self.assertNotIn("fn get_names", text)
+        self.assertIn("the small extended attributes (issue 13)", text)
+        for name in ("sizes", "counts", "describe", "echo", "keep", "continue", "adopt", "gather"):
+            self.assertIn(f'name: "{name}",', text)
+
+    def test_an_operation_named_with_a_keyword_of_rust_has_an_entry_point_that_is_not(self) -> None:
+        text = self.small["Bindings/TestSequencesBinding.rs"]
+        # The function is named as SpiderMonkey's is; the property keeps the name of the operation.
+        self.assertIn("fn continue_<D: DomTypes>(", text)
+        self.assertNotIn("fn continue<", text)
+        self.assertIn(
+            'name: "continue",\n            length: 0,\n'
+            "            function: js::dom::interface::Function::Method(continue_::<D>),",
+            text,
+        )
+        spidermonkey = generate_small_set("spidermonkey")["Bindings/TestSequencesBinding.rs"]
+        self.assertIn('unsafe extern "C" fn continue_<D: DomTypes>', spidermonkey)
+        # An optional `any` is the handle of the argument, and an `any` result a rooted slot.
+        self.assertIn("rooted!(&in(cx) let mut retval: JSVal);", text)
+        # `IDBCursor.continue` is the one of the 589 files; no entry point of them has a keyword for its name.
+        import codegen
+
+        entry = re.compile(r"^fn (\w+)<D: DomTypes>\(", re.MULTILINE)
+        names = set()
+        for path, real in generate_real_set("boa").items():
+            if path.startswith("Bindings/"):
+                names.update(entry.findall(real))
+        self.assertGreater(len(names), 1000)
+        self.assertIn("continue_", names)
+        self.assertEqual(set(), names & codegen.RUST_KEYWORDS)
+
+    def test_a_row_of_dom_objects_is_read_as_boa_holds_it(self) -> None:
+        text = self.small["Bindings/TestSequencesBinding.rs"]
+        adopt = text[text.index("fn adopt<D: DomTypes>(") : text.index("fn gather<D: DomTypes>(")]
+        # A variadic argument of an interface type: a rooted vector of handles. The pointer that the conversion
+        # gives is read in a marked block (the entry point is not an `unsafe fn` on Boa), and the row of
+        # references is borrowed from what `as_ref_slice` returns.
+        self.assertIn("rooted_vec!(let mut arg0);", adopt)
+        self.assertIn("match native_from_handlevalue(cx, args.get(variadicArg)) {", adopt)
+        self.assertIn("arg0.push(Dom::from_ref(unsafe { &*slot }));", adopt)
+        self.assertIn("let result: u32 = this.Adopt(&arg0.as_ref_slice());", adopt)
+        spidermonkey = generate_small_set("spidermonkey")["Bindings/TestSequencesBinding.rs"]
+        self.assertIn("arg0.push(Dom::from_ref(&*slot));", spidermonkey)
+        self.assertIn("this.Adopt(arg0.as_ref_slice());", spidermonkey)
+        # A sequence of an interface type is a vector of roots, which the method takes as it is.
+        self.assertIn("let arg0: Vec<DomRoot<D::Node>> = match FromJSValConvertible::from_jsval(", text)
+        self.assertIn("let result: u32 = this.Gather(arg0);", text)
+
+    def test_the_conversions_of_a_union_are_the_shared_text(self) -> None:
+        boa = self.small["GenericUnionTypes.rs"]
+        spidermonkey = generate_small_set("spidermonkey")["GenericUnionTypes.rs"]
+        self.assertNotIn("boa_stub", boa)
+        # One union for each rule of the conversion (`TestUnionRules.webidl`), and the two with an interface.
+        for name in (
+            "LongSequenceOrString",
+            "StringSequenceOrStringStringRecord",
+            "TestUnionOptionsOrLong",
+            "StringLongRecordOrString",
+            "ObjectOrString",
+            "BooleanOrStringOrDouble",
+            "LongOrBoolean",
+            "LongSequenceOrBoolean",
+            "StringStringOrLongRecordOrBoolean",
+            "NodeOrString<D: DomTypes>",
+            "StringOrNode<D: DomTypes>",
+        ):
+            self.assertIn(f"pub enum {name} {{", boa)
+        # Every conversion is SpiderMonkey's text: what differs between the files is not in them.
+        pattern = re.compile(r"^impl(?:<D: DomTypes>)? (?:\w+ for )?\w+(?:<D>)? \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
+        conversions = pattern.findall(boa)
+        self.assertEqual(len(conversions), 3 * 13)
+        self.assertEqual(conversions, pattern.findall(spidermonkey))
+        # The order of the standard: the members that take an object, inside one test of the value.
+        both = boa[boa.index("impl FromJSValConvertible for StringSequenceOrStringStringRecord {") :]
+        both = both[: both.index("impl StringSequenceOrStringStringRecord {")]
+        self.assertEqual(both.count("if value.get().is_object() {"), 1)
+        self.assertLess(both.index("TryConvertToStringSequence"), both.index("TryConvertToStringStringRecord"))
+        # An interface is asked first, by its prototype id, and a value that is not one falls to the string.
+        node = boa[boa.index("impl<D: DomTypes> StringOrNode<D> {") :]
+        self.assertIn("Ok(Some(match root_from_handlevalue(cx, value) {", node[: node.index("\n}\n")])
+
+    def test_a_union_stub_names_the_issue_that_brings_what_it_waits_for(self) -> None:
+        text = (
+            "fn to_jsval(&self) { done(); }\n"
+            "unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext) { typedarray::HeapArrayBuffer::from(1); }\n"
+            "unsafe fn TryConvertToFunction(cx: &mut JSContext) { if IsCallable(1) { done(); } }\n"
+            "unsafe fn TryConvertToWindowProxy(cx: &mut JSContext) { windowproxy_from_handlevalue(1); }\n"
+            "unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }\n"
+        )
+        missing = frozenset({"typedarray", "HeapArrayBuffer", "IsCallable", "windowproxy_from_handlevalue"})
+        stubbed = stub_conversions(text, "union", "X", missing)
+        self.assertIn('"union X: TryConvertToArrayBuffer", "issue 19")', stubbed)
+        self.assertIn('"union X: TryConvertToFunction", "issue 17")', stubbed)
+        self.assertIn('"union X: TryConvertToWindowProxy", "issue 22")', stubbed)
+        # A union with a buffer source converts it in `to_jsval` too, by a method that nothing has yet.
+        self.assertIn('"union X: to_jsval", "issue 19")', stubbed)
+        self.assertIn("unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }", stubbed)
+        # Without a buffer source, `to_jsval` is the shared text.
+        other = stub_conversions(text.replace("typedarray::", ""), "union", "X", missing - {"typedarray"})
+        self.assertIn("fn to_jsval(&self) { done(); }", other)
+
+    def test_no_stub_note_or_marker_waits_for_issue_15(self) -> None:
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 15")', text)
+                self.assertNotIn("(issue 15)", text)
+        printed = run_stub_count({}, SCRIPT_BINDINGS)
+        self.assertNotIn("issue 15", printed)
 
     def test_the_class_of_a_call_is_put_back_after_an_overload_is_written(self) -> None:
         import codegen

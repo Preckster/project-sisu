@@ -8,17 +8,15 @@ use std::ptr;
 
 use bitflags::bitflags;
 use js::context::JSContext;
-use js::jsapi::{ExceptionStackBehavior, JSClass, JSObject};
+use js::jsapi::{
+    ExceptionStackBehavior, JSClass, JSObject, MutableHandleIdVector, PropertyDescriptor, jsid,
+};
 // SpiderMonkey's: the attributes of its property API, which `as_jsprop_flags` writes.
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{JSPROP_ENUMERATE, JSPROP_PERMANENT, JSPROP_READONLY};
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
-use js::jsapi::{MutableHandleIdVector, PropertyDescriptor, jsid};
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
-use js::rust::HandleId;
-use js::rust::{HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue};
+use js::rust::{
+    HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue,
+};
 
 bitflags! {
     /// Flags for property definitions in JavaScript.
@@ -162,8 +160,6 @@ pub fn GetPromiseState(promise: HandleObject) -> js::jsapi::PromiseState {
     unsafe { js::rust::wrappers2::GetPromiseState(promise) }
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_IdToValue`].
 #[allow(non_snake_case)]
 #[inline]
@@ -171,8 +167,6 @@ pub fn JS_IdToValue(cx: &mut JSContext, id: jsid, vp: MutableHandleValue) -> boo
     unsafe { js::rust::wrappers2::JS_IdToValue(cx, id, vp) }
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetPropertyById`].
 #[allow(non_snake_case)]
 #[inline]
@@ -239,8 +233,6 @@ pub fn JS_GetPrototype(cx: &mut JSContext, obj: HandleObject, result: MutableHan
     unsafe { js::rust::wrappers2::JS_GetPrototype(cx, obj, result) }
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::GetPropertyKeys`].
 #[allow(non_snake_case)]
 #[inline]
@@ -253,8 +245,6 @@ pub fn GetPropertyKeys(
     unsafe { js::rust::wrappers2::GetPropertyKeys(cx, obj, flags, props) }
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetOwnPropertyDescriptorById`].
 #[allow(non_snake_case)]
 #[inline]

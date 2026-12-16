@@ -343,6 +343,53 @@ impl<'a> Page<'a> {
         ));
     }
 
+    /// Evaluates `code` in the page's global and gives what it returns to `f`, in a rooted slot and with the
+    /// page's realm entered: for a test that converts a value with a generated type and reads the result in Rust.
+    ///
+    /// # Panics
+    /// If the script throws.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[track_caller]
+    pub fn with_value<R>(
+        &mut self,
+        code: &str,
+        f: impl FnOnce(&mut JSContext, js::rust::HandleValue) -> R,
+    ) -> R {
+        let cx = &mut *self.cx;
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        let options =
+            CompileOptionsWrapper::new(cx, CString::new("generator-test").expect("no nul"), 1);
+        assert!(
+            evaluate_script(cx, self.global, code, rval.handle_mut(), options).is_ok(),
+            "script failed:\n{code}"
+        );
+        let mut realm = AutoRealm::new_from_handle(cx, self.global);
+        f(&mut realm, rval.handle())
+    }
+
+    /// Makes the value that `make` writes, with the page's realm entered, the property `name` of the page's
+    /// global: for a test that converts a Rust value with a generated type and reads the result in script.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn define_value(
+        &mut self,
+        name: &str,
+        make: impl FnOnce(&mut JSContext, js::rust::MutableHandleValue),
+    ) {
+        let cx = &mut *self.cx;
+        rooted!(&in(cx) let mut value = UndefinedValue());
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, self.global);
+            make(&mut realm, value.handle_mut());
+        }
+        let name = CString::new(name).expect("no nul");
+        assert!(script_bindings::js::JS_SetProperty(
+            cx,
+            self.global,
+            &name,
+            value.handle()
+        ));
+    }
+
     /// Evaluates `code` in the page's global and gives what it returns to `read`, while it is rooted.
     #[track_caller]
     fn evaluate<R>(&mut self, code: &str, read: impl FnOnce(JSVal) -> R) -> R {

@@ -10,15 +10,11 @@
 //! The `...Methods` traits that the generator writes take `CustomAutoRooterGuard<typedarray::Uint8Array>` and
 //! return `RootedTraceableBox<HeapArrayBuffer>` where an interface has a buffer source in its signature, and
 //! both engines write them the same way. SpiderMonkey's names are `js::typedarray` and
-//! `js::rust::CustomAutoRooterGuard`; the stand-in has neither. These types are the names, so that the traits
+//! `js::rust::CustomAutoRooterGuard`; the stand-in has the second (since issue 15, for the sequences of `any`
+//! and of `object`) and not the first. These types are the names, so that the traits
 //! compile and the crate builds: they hold no data, and no conversion of them is written (the conversions
-//! that name them are stubs). Issue 19 replaces this file with `buffer_source.rs` over a `js::typedarray` of
-//! the stand-in.
-
-use std::marker::PhantomData;
-
-/// A buffer source, rooted for the length of a call: `rust::CustomAutoRooterGuard` of `mozjs`.
-pub struct CustomAutoRooterGuard<'a, T>(PhantomData<&'a T>);
+//! that name them are stubs), so nothing makes a guard of one. Issue 19 replaces this file with
+//! `buffer_source.rs` over a `js::typedarray` of the stand-in.
 
 macro_rules! names {
     ($($name:ident),+ $(,)?) => {
