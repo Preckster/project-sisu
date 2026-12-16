@@ -647,9 +647,11 @@ class CGBoaConstructor(CGThing):
             exposure = list(descriptor.interface.exposureSet)
             global_argument = f"global.downcast::<D::{exposure[0]}>().unwrap()" if len(exposure) == 1 else "global"
             native = MakeNativeName(descriptor.binaryNameFor(ctor.identifier.name, True))
-            call = BoaMethodCall(
-                native, descriptor, ctor, args_pre=[global_argument, "Some(desired_proto)"], static=True
-            ).define().lstrip("\n")
+            call = (
+                BoaMethodCall(native, descriptor, ctor, args_pre=[global_argument, "Some(desired_proto)"], static=True)
+                .define()
+                .lstrip("\n")
+            )
             inner = CGIndenter(CGGeneric(f"let argc = args.argc();\n{call}"), 4).define()
             body = (
                 f"{global_root}\n"
