@@ -122,8 +122,20 @@ fn is_attachment(disposition: &str) -> bool {
 }
 
 /// Whether the answer to a navigation is a file to download, and not a page.
+///
+/// Only the navigations of a tab itself are taken. A navigation of a frame inside the page (its
+/// own script, or a link in it) keeps its old way: HTML's sandboxed downloads flag stops a frame
+/// that is sandboxed without `allow-downloads`, and the net crate does not know which frames
+/// are, so none is trusted. Files from frames are a follow-up (DL1).
 pub fn is_download(request: &Request, response: &Response) -> bool {
     if request.destination != Destination::Document || request.target_webview_id.is_none() {
+        return false;
+    }
+    if request
+        .client
+        .as_ref()
+        .is_none_or(|client| client.is_nested_browsing_context)
+    {
         return false;
     }
     if response.is_network_error() || !response.status.in_range(200..300) {

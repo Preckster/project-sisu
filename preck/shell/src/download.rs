@@ -440,25 +440,81 @@ pub fn file_name(disposition: Option<&str>, url: &str) -> String {
     clean_name(&from_address)
 }
 
-/// A path in `folder` for `name` that nothing is at, nor at its `.part` (rule DL2): `name`, then
-/// `stem (1).ext`, `stem (2).ext`.
-pub fn unique_path(folder: &Path, name: &str) -> PathBuf {
-    let taken = |candidate: &Path| candidate.exists() || part_path(candidate).exists();
+/// A path in `folder` for `name` that nothing is at, nor at its `.part`, and that no row of the
+/// list holds (`held`, the names of the rows that have not ended with a file or with nothing)
+/// (rule DL2): `name`, then `stem (1).ext`, `stem (2).ext`. A row that has not written its first
+/// byte has no `.part` yet, so the disk alone cannot say that its name is taken.
+pub fn unique_path(folder: &Path, name: &str, held: &[String]) -> PathBuf {
+    let taken = |candidate: &Path| {
+        candidate.exists() ||
+            part_path(candidate).exists() ||
+            candidate.file_name().is_some_and(|file| {
+                held.iter()
+                    .any(|held| held.eq_ignore_ascii_case(&file.to_string_lossy()))
+            })
+    };
     let first = folder.join(name);
     if !taken(&first) {
         return first;
     }
-    let (stem, extension) = match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
-        _ => (name, ""),
-    };
     for number in 1.. {
-        let candidate = folder.join(format!("{stem} ({number}){extension}"));
+        let candidate = folder.join(numbered(name, number));
         if !taken(&candidate) {
             return candidate;
         }
     }
     unreachable!("a counter that does not end")
+}
+
+/// `stem (number).ext`.
+fn numbered(name: &str, number: u32) -> String {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    };
+    format!("{stem} ({number}){extension}")
+}
+
+/// Gives the finished `part` the name `path`, and does not replace a file that is there (rule
+/// DL2): when `path` is taken, the file takes the next free `stem (1).ext` of its folder. Answers
+/// the path the file has now.
+pub fn move_into_place(part: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut candidate = path.to_path_buf();
+    for number in 1..1000 {
+        match rename_new(part, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                candidate = folder.join(numbered(&name, number));
+            },
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free name",
+    ))
+}
+
+/// Renames `from` to `to`, and fails with `AlreadyExists` if something is at `to`. A hard link
+/// is made and the old name taken off where the system has them, because that is one step that
+/// cannot replace; elsewhere the check and the rename are two steps.
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    match std::fs::hard_link(from, to) {
+        Ok(()) => return std::fs::remove_file(from),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error),
+        // A file system with no hard links: the two steps.
+        Err(_) => {},
+    }
+    if to.exists() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
 }
 
 /// `name` and `name.part`.
@@ -658,21 +714,54 @@ mod tests {
     #[test]
     fn a_name_that_is_taken_gets_a_number_and_a_part_file_counts() {
         let folder = tempfile::tempdir().expect("a temporary folder");
-        let first = unique_path(folder.path(), "a.zip");
+        let first = unique_path(folder.path(), "a.zip", &[]);
         assert_eq!(first, folder.path().join("a.zip"));
         std::fs::write(&first, b"x").expect("a file");
-        let second = unique_path(folder.path(), "a.zip");
+        let second = unique_path(folder.path(), "a.zip", &[]);
         assert_eq!(second, folder.path().join("a (1).zip"));
         std::fs::write(part_path(&second), b"x").expect("a part file");
         assert_eq!(
-            unique_path(folder.path(), "a.zip"),
+            unique_path(folder.path(), "a.zip", &[]),
             folder.path().join("a (2).zip")
         );
         std::fs::write(folder.path().join("noext"), b"x").expect("a file");
         assert_eq!(
-            unique_path(folder.path(), "noext"),
+            unique_path(folder.path(), "noext", &[]),
             folder.path().join("noext (1)")
         );
+    }
+
+    #[test]
+    fn a_name_that_a_row_holds_is_taken_before_its_part_file_is_made() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let held = vec!["a.zip".to_string(), "A (1).ZIP".to_string()];
+        assert_eq!(
+            unique_path(folder.path(), "a.zip", &held),
+            folder.path().join("a (2).zip"),
+            "nothing is on the disk, and both numbers are held (case aside)"
+        );
+        assert_eq!(
+            unique_path(folder.path(), "b.zip", &held),
+            folder.path().join("b.zip")
+        );
+    }
+
+    #[test]
+    fn a_finished_file_never_replaces_one_that_is_there() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let part = folder.path().join("a.zip.part");
+        let path = folder.path().join("a.zip");
+        std::fs::write(&part, b"new").expect("a part file");
+        assert_eq!(move_into_place(&part, &path).expect("moved"), path);
+        assert_eq!(std::fs::read(&path).expect("the file"), b"new");
+        assert!(!part.exists());
+        // The name is taken now: the next file takes the next free one, and the first stays.
+        std::fs::write(&part, b"newer").expect("a part file");
+        let second = move_into_place(&part, &path).expect("moved");
+        assert_eq!(second, folder.path().join("a (1).zip"));
+        assert_eq!(std::fs::read(&second).expect("the file"), b"newer");
+        assert_eq!(std::fs::read(&path).expect("the file"), b"new");
+        assert!(!part.exists());
     }
 
     #[test]

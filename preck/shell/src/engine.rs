@@ -605,13 +605,17 @@ fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + 
 /// Dropping it stops the transfer.
 pub struct Offered {
     pub head: Head,
+    /// The place of the tab whose navigation it was (the places of the views and of the tabs
+    /// are the same).
+    pub view: usize,
     events: Receiver<DownloadEvent>,
 }
 
 impl Offered {
-    fn from_engine(download: Download) -> Offered {
+    fn from_engine(view: usize, download: Download) -> Offered {
         Offered {
             head: head_of(&download.head),
+            view,
             events: download.events,
         }
     }
@@ -902,8 +906,14 @@ impl Engine {
     pub fn take_downloads(&self) -> Vec<Offered> {
         self.views
             .iter()
-            .flat_map(|view| view.shared.downloads.take())
-            .map(Offered::from_engine)
+            .enumerate()
+            .flat_map(|(place, view)| {
+                view.shared
+                    .downloads
+                    .take()
+                    .into_iter()
+                    .map(move |download| Offered::from_engine(place, download))
+            })
             .collect()
     }
 

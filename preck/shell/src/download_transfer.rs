@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::download::mark_from_internet;
+use crate::download::{mark_from_internet, move_into_place};
 use crate::strings::downloads as words;
 
 /// What comes from the source, in order.
@@ -62,6 +62,8 @@ pub enum Outcome {
 pub struct Progress {
     pub received: u64,
     pub outcome: Option<Outcome>,
+    /// The path the file took at the end, when its name was taken meanwhile (rule DL2).
+    pub moved_to: Option<PathBuf>,
 }
 
 /// What a transfer needs to know.
@@ -98,7 +100,7 @@ impl Transfer {
     ) -> Transfer {
         let shared = Arc::new(Mutex::new(Progress {
             received: job.start_at,
-            outcome: None,
+            ..Progress::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_shared = shared.clone();
@@ -233,10 +235,18 @@ fn run(
                 {
                     return failed_file(error);
                 }
-                if let Err(error) = std::fs::rename(&job.part, &job.path) {
-                    return failed_file(error);
+                // A name that was taken meanwhile is not replaced: the file takes the next free
+                // one, and the window is told (rule DL2).
+                match move_into_place(&job.part, &job.path) {
+                    Ok(placed) => {
+                        let mut progress = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        progress.received = received;
+                        if placed != job.path {
+                            progress.moved_to = Some(placed);
+                        }
+                    },
+                    Err(error) => return failed_file(error),
                 }
-                shared.lock().unwrap_or_else(|e| e.into_inner()).received = received;
                 return Outcome::Finished;
             },
         }
@@ -333,6 +343,43 @@ mod tests {
         assert_eq!(
             std::fs::read(folder.path().join("a.bin")).expect("the file"),
             b"hello world"
+        );
+        assert!(!folder.path().join("a.bin.part").exists());
+    }
+
+    #[test]
+    fn a_name_that_was_taken_meanwhile_is_not_replaced() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (sender, events) = channel();
+        let transfer = Transfer::spawn(job(folder.path(), 0, false), source(events), || {});
+        sender
+            .send(Incoming::Answer {
+                status: 200,
+                length: None,
+            })
+            .expect("sent");
+        sender
+            .send(Incoming::Data(b"new".to_vec()))
+            .expect("sent");
+        for _ in 0..100 {
+            if transfer.progress().received == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Somebody made a file of the name while the transfer was running.
+        std::fs::write(folder.path().join("a.bin"), b"theirs").expect("a file");
+        sender.send(Incoming::Done).expect("sent");
+        let progress = wait_for(&transfer);
+        assert_eq!(progress.outcome, Some(Outcome::Finished));
+        assert_eq!(progress.moved_to, Some(folder.path().join("a (1).bin")));
+        assert_eq!(
+            std::fs::read(folder.path().join("a.bin")).expect("their file"),
+            b"theirs"
+        );
+        assert_eq!(
+            std::fs::read(folder.path().join("a (1).bin")).expect("the new file"),
+            b"new"
         );
         assert!(!folder.path().join("a.bin.part").exists());
     }

@@ -31,7 +31,13 @@ impl App {
     pub(super) fn pump_downloads(&mut self) {
         if let Some(engine) = &self.engine {
             for offered in engine.take_downloads() {
+                let view = offered.view;
                 self.downloads.accept(offered);
+                // The tab stays on its page (rule DL1): what an address that turned out to be a
+                // file left in the field goes.
+                if let Some(tab) = self.tabs.get_mut(view) {
+                    tab.after_download();
+                }
             }
         }
         self.downloads.tick();
@@ -215,6 +221,10 @@ impl App {
                 .collect(),
             button_name: bar.map(|bar| bar.name),
             focus: Some(self.access_state().focus),
+            field_is_page: {
+                let tab = self.tabs.active();
+                !tab.address_edited && tab.page.url.as_deref() == Some(tab.address.as_str())
+            },
         }
     }
 }

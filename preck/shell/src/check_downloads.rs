@@ -137,6 +137,9 @@ pub struct Facts {
     /// The words the page's tree gives the button.
     pub button_name: Option<String>,
     pub focus: Option<Focus>,
+    /// The address field says the address of the page that the tab is on, and the person has
+    /// not typed in it since (rule DL1).
+    pub field_is_page: bool,
 }
 
 /// What a step must find.
@@ -145,7 +148,7 @@ pub enum Expect {
     /// The page of the server is shown, and there is no button yet (rule DL5).
     PageNoButton,
     /// The file was taken: the button is there, a row is named for the file, and the tab is still
-    /// on its page (rules DL1 and DL5).
+    /// on its page, with the page's address in the field (rules DL1 and DL5).
     Taken,
     /// The file is finished, in the folder, with the bytes the server sent and no `.part` beside
     /// it (rules DL2 and DL4).
@@ -289,7 +292,9 @@ pub fn holds(step: &Step, facts: &Facts, folder: &Path) -> bool {
     let on_its_page = facts.title.as_deref() == Some(PAGE_TITLE);
     match step.expect {
         Expect::PageNoButton => on_its_page && !facts.button && facts.rows.is_empty(),
-        Expect::Taken => facts.button && one_row && on_its_page && !facts.on_page,
+        Expect::Taken => {
+            facts.button && one_row && on_its_page && !facts.on_page && facts.field_is_page
+        },
         Expect::Finished => {
             one_row &&
                 facts.rows[0].finished &&
@@ -325,7 +330,7 @@ pub fn holds(step: &Step, facts: &Facts, folder: &Path) -> bool {
 /// What the window said, for the message of a step that never came true.
 pub fn found(facts: &Facts) -> String {
     format!(
-        "title {:?}, button {}, panel {} with {} rows, page {} with {} rows, list {:?}, keyboard {:?}",
+        "title {:?}, button {}, panel {} with {} rows, page {} with {} rows, list {:?}, keyboard {:?}, field is the page's address {}",
         facts.title,
         facts.button,
         facts.panel_open,
@@ -338,6 +343,7 @@ pub fn found(facts: &Facts) -> String {
             .map(|row| (row.name.as_str(), row.finished, row.received))
             .collect::<Vec<_>>(),
         facts.focus,
+        facts.field_is_page,
     )
 }
 
@@ -383,6 +389,7 @@ mod tests {
             title: Some(PAGE_TITLE.to_string()),
             button: true,
             rows: vec![row(false, 10)],
+            field_is_page: true,
             ..Facts::default()
         };
         assert!(holds(taken, &facts, folder));
@@ -391,6 +398,12 @@ mod tests {
         facts.button = true;
         facts.title = None;
         assert!(!holds(taken, &facts, folder), "the page must stay");
+        facts.title = Some(PAGE_TITLE.to_string());
+        facts.field_is_page = false;
+        assert!(
+            !holds(taken, &facts, folder),
+            "the field must say the page's address, not the file's"
+        );
     }
 
     #[test]

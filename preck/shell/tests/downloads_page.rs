@@ -33,6 +33,8 @@ use url::Url;
 /// The size of the file that the server sends, and of each piece.
 const SIZE: usize = 1_000_000;
 const PIECE: usize = 20_000;
+/// The size of the file that comes after a pause.
+const SAME_SIZE: usize = 50_000;
 
 /// The byte at a place of the file: the same for every request, so that a file that was put
 /// together from two requests can be told from one that was not.
@@ -49,6 +51,8 @@ fn file_bytes(from: usize, to: usize) -> Vec<u8> {
 struct Seen {
     ranges: Mutex<Vec<String>>,
     flaky_requests: AtomicUsize,
+    /// How often the file that a sandboxed frame goes to was asked for.
+    frame_file_requests: AtomicUsize,
 }
 
 fn serve(listener: TcpListener, seen: Arc<Seen>) {
@@ -158,6 +162,44 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
                 at = end;
                 thread::sleep(Duration::from_millis(5));
             }
+        },
+        // A page with a frame that is sandboxed (no `allow-downloads`), whose script goes to a
+        // file: nothing is offered (rule DL1).
+        "/framed" => {
+            let body = "<!doctype html><title>the framed page</title><p>a page</p>\
+                <iframe sandbox=\"allow-scripts\" src=\"/frame\"></iframe>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        },
+        "/frame" => {
+            let body = "<!doctype html><script>location.href = '/from-frame.bin';</script>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        },
+        "/from-frame.bin" => {
+            seen.frame_file_requests.fetch_add(1, Ordering::SeqCst);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(&file_bytes(0, 1000));
+        },
+        // A file whose body comes only after a pause, so that two downloads of it are both
+        // started before the first byte of either is written (rule DL2).
+        "/same.bin" => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {SAME_SIZE}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.flush();
+            thread::sleep(Duration::from_millis(2500));
+            let _ = stream.write_all(&file_bytes(0, SAME_SIZE));
         },
         _ => {
             let _ = write!(
@@ -413,4 +455,50 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(engine.take_downloads().is_empty());
+
+    // 6. A frame that is sandboxed without `allow-downloads` goes to a file by its script: the
+    // server is asked for the file, and nothing is offered (rule DL1).
+    engine.load(address("framed"));
+    pump(&engine, &mut manager, "the frame asks for its file", |_| {
+        seen.frame_file_requests.load(Ordering::SeqCst) > 0
+    });
+    let waited = Instant::now();
+    pump(&engine, &mut manager, "a moment more", |_| {
+        waited.elapsed() > Duration::from_secs(2)
+    });
+    assert!(
+        manager.list.is_empty(),
+        "no download from a sandboxed frame: {:?}",
+        manager.list.all().map(|row| row.name.clone()).collect::<Vec<_>>()
+    );
+    assert!(!manager.list.button_shown());
+    assert_eq!(title(&engine).as_deref(), Some("the framed page"));
+
+    // 7. Two downloads of one name, both started before the first byte of either, are two
+    // rows and two files: one does not write the other's `.part` or take its name (rule DL2).
+    engine.load(address("same.bin"));
+    pump(&engine, &mut manager, "the first of two starts", |manager| {
+        manager.list.all().count() == 1
+    });
+    engine.load(address("same.bin"));
+    pump(&engine, &mut manager, "the second of two starts", |manager| {
+        manager.list.all().count() == 2
+    });
+    let mut names: Vec<_> = manager.list.all().map(|row| row.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["same (1).bin", "same.bin"]);
+    pump(&engine, &mut manager, "both end", |manager| {
+        manager
+            .list
+            .all()
+            .all(|row| row.state == State::Finished)
+    });
+    for name in ["same.bin", "same (1).bin"] {
+        assert_eq!(
+            std::fs::read(folder.path().join(name)).expect("the file"),
+            file_bytes(0, SAME_SIZE),
+            "{name}"
+        );
+    }
+    assert!(!folder.path().join("same.bin.part").exists());
 }

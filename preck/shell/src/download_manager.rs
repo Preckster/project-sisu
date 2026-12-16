@@ -96,12 +96,28 @@ impl Manager {
         id
     }
 
+    /// The names that the rows of `folder` hold, apart from the row `except`: a row that has not
+    /// ended with a file (finished) or with nothing (cancelled) has its name, with or without a
+    /// `.part` on the disk yet (rule DL2).
+    fn held_names(&self, folder: &str, except: Option<u64>) -> Vec<String> {
+        self.list
+            .all()
+            .filter(|row| {
+                Some(row.id) != except &&
+                    row.folder == folder &&
+                    !matches!(row.state, State::Finished | State::Cancelled)
+            })
+            .map(|row| row.name.clone())
+            .collect()
+    }
+
     fn add_row(&mut self, head: &Head, state: State) -> u64 {
         let name = file_name(head.disposition.as_deref(), &head.url);
         let mut entry = Entry::new(head, &self.folder, name, state);
         match std::fs::create_dir_all(&self.folder) {
             Ok(()) => {
-                let path = unique_path(&self.folder, &entry.name);
+                let held = self.held_names(&entry.folder, None);
+                let path = unique_path(&self.folder, &entry.name, &held);
                 if let Some(unique) = path.file_name() {
                     entry.name = unique.to_string_lossy().into_owned();
                 }
@@ -157,8 +173,7 @@ impl Manager {
         match action {
             Action::Save => {
                 // The name may be taken by now.
-                let path = unique_path(Path::new(&entry.folder), &entry.name);
-                self.rename(id, &path);
+                self.take_a_free_name(id, &entry);
                 self.fetch(engine, id, 0);
             },
             Action::Resume => {
@@ -175,6 +190,8 @@ impl Manager {
                 if let Some(row) = self.list.get_mut(id) {
                     row.received = 0;
                 }
+                // A cancelled row does not hold its name: another file may have it by now.
+                self.take_a_free_name(id, &entry);
                 self.fetch(engine, id, 0);
             },
             Action::Pause => {
@@ -213,6 +230,14 @@ impl Manager {
         self.list.clear();
         self.changed = true;
         self.list.save();
+    }
+
+    /// Gives the row a name that nothing and no other row has (rule DL2), when its own is taken:
+    /// before a file is asked for from the start, so that no two rows write one `.part`.
+    fn take_a_free_name(&mut self, id: u64, entry: &Entry) {
+        let held = self.held_names(&entry.folder, Some(id));
+        let path = unique_path(Path::new(&entry.folder), &entry.name, &held);
+        self.rename(id, &path);
     }
 
     fn rename(&mut self, id: u64, path: &Path) {
@@ -274,15 +299,19 @@ impl Manager {
                 changed = true;
             }
             if let Some(outcome) = progress.outcome {
-                ended.push((*id, outcome, progress.received));
+                ended.push((*id, outcome, progress.received, progress.moved_to));
             }
         }
-        for (id, outcome, received) in ended {
+        for (id, outcome, received, moved_to) in ended {
             self.transfers.remove(&id);
             let Some(entry) = self.list.get_mut(id) else {
                 continue;
             };
             entry.received = received;
+            // The name was taken while the file arrived: it took another (rule DL2).
+            if let Some(name) = moved_to.as_deref().and_then(Path::file_name) {
+                entry.name = name.to_string_lossy().into_owned();
+            }
             let name = entry.name.clone();
             match (outcome, entry.state.clone()) {
                 (Outcome::Finished, _) => {
