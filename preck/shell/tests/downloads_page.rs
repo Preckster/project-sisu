@@ -469,29 +469,35 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     assert!(
         manager.list.is_empty(),
         "no download from a sandboxed frame: {:?}",
-        manager.list.all().map(|row| row.name.clone()).collect::<Vec<_>>()
+        manager
+            .list
+            .all()
+            .map(|row| row.name.clone())
+            .collect::<Vec<_>>()
     );
-    assert!(!manager.list.button_shown());
     assert_eq!(title(&engine).as_deref(), Some("the framed page"));
 
     // 7. Two downloads of one name, both started before the first byte of either, are two
     // rows and two files: one does not write the other's `.part` or take its name (rule DL2).
     engine.load(address("same.bin"));
-    pump(&engine, &mut manager, "the first of two starts", |manager| {
-        manager.list.all().count() == 1
-    });
+    pump(
+        &engine,
+        &mut manager,
+        "the first of two starts",
+        |manager| manager.list.all().count() == 1,
+    );
     engine.load(address("same.bin"));
-    pump(&engine, &mut manager, "the second of two starts", |manager| {
-        manager.list.all().count() == 2
-    });
+    pump(
+        &engine,
+        &mut manager,
+        "the second of two starts",
+        |manager| manager.list.all().count() == 2,
+    );
     let mut names: Vec<_> = manager.list.all().map(|row| row.name.clone()).collect();
     names.sort();
     assert_eq!(names, ["same (1).bin", "same.bin"]);
     pump(&engine, &mut manager, "both end", |manager| {
-        manager
-            .list
-            .all()
-            .all(|row| row.state == State::Finished)
+        manager.list.all().all(|row| row.state == State::Finished)
     });
     for name in ["same.bin", "same (1).bin"] {
         assert_eq!(

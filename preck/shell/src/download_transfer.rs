@@ -358,9 +358,7 @@ mod tests {
                 length: None,
             })
             .expect("sent");
-        sender
-            .send(Incoming::Data(b"new".to_vec()))
-            .expect("sent");
+        sender.send(Incoming::Data(b"new".to_vec())).expect("sent");
         for _ in 0..100 {
             if transfer.progress().received == 3 {
                 break;
