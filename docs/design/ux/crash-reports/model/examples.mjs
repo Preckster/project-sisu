@@ -15,7 +15,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import {
   ACTS,
@@ -34,6 +34,7 @@ import {
   PLATFORM,
   PRIVATE_FORM_ADDRESS,
   SPOKEN,
+  STEPS,
   STEP_LIMIT,
   STRINGS,
   SYSTEM_TRIED,
@@ -107,6 +108,7 @@ const frozen = (value) => {
   return value;
 };
 let PATHS_MADE = 0;
+let OWED_RUNS = 0;
 
 const FORM = { line: true, publicForm: true };
 const NOWHERE = { line: true, publicForm: false };
@@ -717,15 +719,22 @@ const RUNS = [
   ["The browser itself stops; it is started, the line is left unanswered, and it is closed and started again", [["crash", browserStops], ["start"], ["closeBrowser"], ["start"]], [], 0, "no"],
   ["The browser itself stops; at the next start step 1 of the first-run screen is shown again", [["crash", browserStops], ["start", "step-one-again"]], [], 0, "yes"],
   ["The same, and the step is finished", [["crash", browserStops], ["start", "step-one-again"], ["finishStep"]], ["a"], 1, "no"],
-  ["The same as row 16, and the browser is closed at that step and started again", [["crash", browserStops], ["start", "step-one-again"], ["closeBrowser"], ["start"]], ["a"], 1, "no"],
+  ["The same as row 16, and the browser is closed at that step and started again: the step is shown again", [["crash", browserStops], ["start", "step-one-again"], ["closeBrowser"], ["start"]], [], 0, "yes"],
   ["The browser itself stops; the next start is the window's self-check", [["crash", browserStops], ["start", "self-check"]], [], 0, "yes"],
   ["The browser itself stops, is started, and stops again before the line is answered", [["crash", browserStops], ["start"], ["crash", browserStops]], [], 0, "yes"],
   ["The part that shows tab a stops; then the browser itself is ended by the system, and is started again", [pageStops, ["crash", browserEnded], ["start"]], [], 0, "no"],
   ["The browser itself stops and is started again; then the part that shows tab a stops", [["crash", browserStops], ["start"], pageStops], ["a"], 1, "no"],
+  ["The same as row 18, and the step is then finished", [["crash", browserStops], ["start", "step-one-again"], ["closeBrowser"], ["start"], ["finishStep"]], ["a"], 1, "no"],
 ];
 table(["#", "What happens, in order", "Tabs that show a crash line afterwards", "Crash records in memory", "A crash record in the profile", "Sent"], RUNS.map(([words, events, shown, held, file], index) => [index + 1, words, shown.join(", ") || "none", held, file, "nothing"]));
 for (const [index, [words, events, shown, held, file]] of RUNS.entries()) {
-  const end = events.reduce(apply, newBrowser(FORM, TABS));
+  let end = null;
+  try {
+    end = events.reduce(apply, newBrowser(FORM, TABS));
+  } catch (error) {
+    check(false, `run ${index + 1} (${words}): the model stopped (${error.message})`);
+    continue;
+  }
   check(same(lines(end), shown) && Object.keys(end.memory).length === held && (end.profile !== null) === (file === "yes") && end.sent.length === 0, `run ${index + 1} (${words}): ends with lines in ${lines(end).join(", ") || "no tab"}, ${Object.keys(end.memory).length} records in memory, ${end.profile ? "a" : "no"} file, ${end.sent.length} requests`);
 }
 {
@@ -764,6 +773,65 @@ for (const [index, [words, events, shown, held, file]] of RUNS.entries()) {
     check(throws(() => finishStep(later)) === (during === "self-check" || during === "headless"), `a start that is ${during} can be turned into use by a person, or one with a step of the first-run screen cannot (CR10)`);
   }
   check(throws(() => start(newBrowser(FORM))) && throws(() => start(older, { during: "holiday" })) && throws(() => finishStep(newBrowser(FORM))) && throws(() => finishStep(older)), "a browser that runs is started, or a start of an unknown kind is made");
+  // Rules FR5, FN10 and FR11 of the first-run screen, with CR10: a profile that owes a step of the first-run screen shows it at every start that would be use by a person, until the step is finished.
+  // The runs are put together from their pieces, and what has to hold is worked out here from the pieces and not read from the model.
+  check(same(STEPS, ["first-run", "step-one-again"]), "the steps of the first-run screen are not the two written in the examples");
+  for (const build of [FORM, ...NO_BUILDS]) for (const tabs of [undefined, {}, TABS]) check(newBrowser(build, tabs).owed === null && closeBrowser(newBrowser(build, tabs)).owed === null && start(closeBrowser(newBrowser(build, tabs))).owed === null && start(closeBrowser(newBrowser(build, tabs))).mode === "use", `a browser of a build ${show(build)}, of which nothing else is said, owes a step of the first-run screen`);
+  const LEAVES = [
+    ["closed", (state) => closeBrowser(state)],
+    ["stopped at a fault", (state) => crash(state, browserStops)],
+    ["stopped at a fault of another thread", (state) => crash(state, known({ part: "browser", tabs: [], windows: [], thread: "ResourceManager" }))],
+    ["ended by the system", (state) => crash(state, browserEnded)],
+    ["stopped with no step in its trace", (state) => crash(state, known({ part: "browser", tabs: [], windows: [], frames: [] }))],
+  ];
+  const BETWEEN = [null, "self-check", "headless"];
+  const SAID = [undefined, null, {}, { during: undefined }, { during: null }, { during: "use" }];
+  // Each of these ways names no kind of start, or names use by a person: with a profile that owes nothing, each is use by a person.
+  for (const how of SAID) for (const build of [FORM, NOWHERE]) for (const file of [null, older.profile]) {
+    const plain = start(closeBrowser({ ...newBrowser(build, TABS), profile: file }), how);
+    check(plain.running && plain.mode === "use" && plain.owed === null && plain.profile === null, `a start (${show(how)}) with a profile that owes nothing, in a build ${show(build)}, is not use by a person, or leaves the file`);
+  }
+  for (const step of ["first-run", "step-one-again"]) for (const build of [FORM, NOWHERE, { publicForm: true }, { line: true }, null]) for (const file of [null, older.profile]) for (const tabs of [{ a: "ordinary", b: "ordinary" }, {}]) for (const sent of [[], ["earlier"]]) for (const leaveFrom of LEAVES.keys()) for (const betweenFrom of BETWEEN.keys()) {
+    OWED_RUNS += 1;
+    const need = (holds, words) => holds || check(false, words()); // the words are put together only where a check fails
+    const other = step === "first-run" ? "step-one-again" : "first-run";
+    const asks = build === FORM && file !== null; // only this build has the crash line and the public form, and only a file is asked about
+    const names = Object.keys(tabs);
+    const at = (time) => `${step} owed, in a build ${show(build)}, ${file ? "with a file" : "with no file"}, ${names.length} tabs, ${sent.length} sent before, time ${time}`;
+    // Nothing of the profile, the tabs, the memory or what was sent may change until the step is finished.
+    const untouched = (state) => state.owed === step && same(state.profile, file) && lines(state).length === 0 && Object.keys(state.memory).length === 0 && Object.keys(state.pages).length === 0 && same(Object.keys(state.tabs), names) && same(state.sent, sent);
+    let time = 0;
+    try {
+      let shown = start(closeBrowser({ ...newBrowser(FORM, tabs), build, profile: file, sent }), { during: step });
+      for (time = 1; time <= 6; time += 1) {
+        const [ending, leave] = LEAVES[(leaveFrom + time) % LEAVES.length];
+        const between = BETWEEN[(betweenFrom + time) % BETWEEN.length];
+        need(shown.running && shown.mode === step && untouched(shown), () => `${at(time)}: the start does not show the step, or it read the file, showed a line, opened a tab or ended what is owed (CR10)`);
+        need(same(crash(shown, known()), shown) && same(crash(shown, lost({ tabs: ["a", "b"] })), shown) && throws(() => start(shown)), () => `${at(time)}: a crash of a page at the step leaves a crash record or changes something (CR10)`);
+        let left = leave(shown);
+        need(!left.running && untouched(left), () => `${at(time)}: after the browser was ${ending} at the step, the step is owed no more, or the file, the tabs or what was sent are not as they were (CR10)`);
+        if (between) {
+          const aside = start(left, { during: between });
+          need(aside.running && aside.mode === between && untouched(aside) && throws(() => finishStep(aside)) && same(crash(aside, known()), aside), () => `${at(time)}: a start that is ${between} ends what is owed, can finish the step, or changes the file, the tabs or what was sent`);
+          left = LEAVES[(leaveFrom + time + 2) % LEAVES.length][1](aside);
+          need(!left.running && untouched(left), () => `${at(time)}: after a start that is ${between} ended, the step is owed no more, or something is not as it was`);
+        }
+        need(throws(() => start(left, { during: other })), () => `${at(time)}: a profile that owes ${step} is started at ${other}`);
+        for (const how of SAID) {
+          const again = start(left, how);
+          need(again.running && again.mode === step && untouched(again), () => `${at(time)}: the start (${show(how)}) after the browser was ${ending} at the step is use by a person, or reads the file, shows a crash line or opens a tab (CR10, and FR11 of the first-run screen)`);
+        }
+        shown = start(left, time % 2 ? undefined : { during: step });
+      }
+      const done = finishStep(shown);
+      need(done.mode === "use" && done.owed === null && done.profile === null && same(lines(done), asks ? [names[0] ?? "start"] : []) && Object.keys(done.memory).length === (asks ? 1 : 0) && same(Object.keys(done.tabs), names.length ? names : ["start"]) && same(done.sent, sent), () => `${at(7)}: finishing the step does not end what is owed, read the file and show its one line where the build can ask, or delete it unread where it cannot (CR10, CV2)`);
+      const after = start(closeBrowser(done));
+      need(after.mode === "use" && after.owed === null && lines(after).length === 0 && after.profile === null, () => `${at(7)}: after the step is finished, the next start is not use by a person, or asks again (CQ4)`);
+      need(start(closeBrowser(done), { during: other }).owed === other && start(closeBrowser(done), { during: step }).owed === step && throws(() => finishStep(done)), () => `${at(7)}: after the step is finished, a later start that shows a step leaves the profile owing none, or the step can be finished twice`);
+    } catch (error) {
+      need(false, () => `${at(time)}: the model stopped (${error.message})`);
+    }
+  }
   for (const run of [() => crash(older, known()), () => answer(older, "a", "no"), () => reload(older), () => closeTab(older, "a"), () => closePage(older, "x"), () => closeBrowser(older)]) check(throws(run), "a browser that does not run does something");
   check(throws(() => answer(afterPage, "a", "later")) && throws(() => answer(afterPage, "a", undefined)) && same(answer(afterPage, "nobody", "no"), afterPage), "an answer that is neither of the two buttons is taken, or an answer in a tab that asks nothing changes something (CQ4)");
   // CP6: closing one page leaves the others; closing the browser leaves the file where it is.
@@ -795,14 +863,27 @@ const EVENTS = [
   ["start", "headless"],
   ["finishStep"],
 ];
+// The walk keeps its own count of the step that the profile owes (`owes`), and does not read the model's.
+const STEP_STARTS = ["first-run", "step-one-again"];
 let walked = 0;
-const walk = (state, depth, trail) => {
+const walk = (state, depth, trail, owes) => {
   if (depth === 0) return;
   for (const event of EVENTS) {
     const [what, first] = event;
     if (state.running === (what === "start")) continue; // a browser that runs is not started, and one that does not run does nothing else
     if (what === "finishStep" && state.mode !== "step-one-again" && state.mode !== "first-run") continue;
-    const next = apply(frozen(state), event);
+    if (what === "start" && owes && STEP_STARTS.includes(first) && first !== owes) {
+      // a profile that owes one of the two steps is not started at the other: the model refuses it
+      check(throws(() => apply(frozen(state), event)), `after ${trail.join(", ")} in a build ${show(state.build)}: a profile that owes ${owes} is started at ${first}`);
+      continue;
+    }
+    let next = null;
+    try {
+      next = apply(frozen(state), event);
+    } catch (error) {
+      check(false, `after ${[...trail, what].join(", ")} in a build ${show(state.build)}: the model stopped (${error.message})`);
+      continue;
+    }
     walked += 1;
     const name = what + (typeof first === "string" ? ` ${first}` : Array.isArray(first) ? ` ${first.join(" ")}` : first?.part ? ` ${first.part} ${first.tabs.join("+")}` : "");
     const at = `after ${[...trail, name].join(", ")} in a build ${show(state.build)}`;
@@ -816,9 +897,14 @@ const walk = (state, depth, trail) => {
     check(next.running || (Object.keys(next.memory).length === 0 && Object.keys(next.pages).length === 0 && next.asked.length === 0 && Object.values(next.tabs).every((tab) => tab.kind === "ordinary" && !tab.asks)), `${at}: a browser that does not run holds a crash record in memory, a page, or a private window`);
     check(next.profile === null || (same(Object.keys(next.profile).filter((key) => key !== "where").sort(), ["how", "more", "part", "steps", "thread"]) && next.profile.part === "browser" && next.profile.how === "fault" && next.profile.steps.length <= 60), `${at}: the file is not the record of a fault of the browser itself (CR9)`);
     if (!can) check(next.profile === null && Object.keys(next.memory).length === 0 && lines(next).length === 0 && Object.keys(next.pages).length === 0, `${at}: a build whose reports have nowhere to go keeps or asks something (CV2)`);
+    // A start of which nothing is said is use by a person, unless a step is owed: then it is that step again.
+    const kind = what === "start" ? (first ?? owes ?? "use") : null;
+    const owing = what === "finishStep" ? null : STEP_STARTS.includes(kind) ? kind : owes;
+    check(next.owed === owing, `${at}: the profile owes ${show(next.owed)} of the first-run screen, and not ${show(owing)}`);
+    check(!next.running || (next.mode === "use" ? owing === null : !STEP_STARTS.includes(next.mode) || next.mode === owing), `${at}: a start is use by a person while a step of the first-run screen is owed, or shows a step that is not owed (CR10)`);
     if (what === "start") {
-      check(next.running && next.mode === (first ?? "use"), `${at}: the start is not of the kind it was made as`);
-      if (first) check(same(next.profile, state.profile) && lines(next).length === 0, `${at}: a start that is not use by a person read the file or showed a line (CR10)`);
+      check(next.running && next.mode === kind, `${at}: the start is not of the kind it was made as, or not the step that is owed`);
+      if (kind !== "use") check(same(next.profile, state.profile) && lines(next).length === 0 && same(Object.keys(next.tabs), Object.keys(state.tabs)), `${at}: a start that is not use by a person read the file, showed a line or opened a tab (CR10)`);
       else check(next.profile === null && (lines(next).length === 1) === (can && state.profile !== null), `${at}: a start that is use by a person left the file, or did not show exactly its one line (CR9, CQ1)`);
     }
     if (what === "finishStep") check(next.mode === "use" && next.profile === null && (lines(next).length === 1) === (can && state.profile !== null), `${at}: finishing the step did not read the file and show its line (CR10)`);
@@ -841,13 +927,13 @@ const walk = (state, depth, trail) => {
       const makes = can && state.mode === "use" && Array.isArray(first.frames) && first.frames.length > 0;
       check(!next.running && (makes ? next.profile !== null && next.profile.thread === "tabs and frames" : same(next.profile, state.profile)), `${at}: a crash of the browser itself did not end it, or the file is not what the crash leaves (CR1, CR9, CR10)`);
     }
-    walk(next, depth - 1, [...trail, name]);
+    walk(next, depth - 1, [...trail, name], owing);
   }
 };
 for (const build of BUILDS) {
   const fresh = newBrowser(build, TABS);
   const stopped = crash(fresh, browserStops);
-  for (const [from, label] of [[fresh, "new"], [stopped, "stopped"], [start(stopped, { during: "step-one-again" }), "stopped, step 1 again"], [off(build), "closed"], [crash(crash(fresh, known({ tabs: ["a", "b"] })), lost({ tabs: ["b"] })), "two crashes"]]) walk(from, 4, [label]);
+  for (const [from, label, owes] of [[fresh, "new", null], [stopped, "stopped", null], [start(stopped, { during: "step-one-again" }), "stopped, step 1 again", "step-one-again"], [off(build), "closed", null], [crash(crash(fresh, known({ tabs: ["a", "b"] })), lost({ tabs: ["b"] })), "two crashes", null]]) walk(from, 4, [label], owes);
 }
 
 // ---------- Section 7.2: the crash report page, drawn ----------
@@ -974,7 +1060,7 @@ const ACT_ROWS = [
   ["Press \"Open the public form\"", "yes", "`code.example`", "`https://code.example/browser/reports/new`", "nothing"],
   ["Press \"Open the private form\"", "yes", "`code.example`", "`https://code.example/browser/security/report`", "nothing"],
   ["Close the crash report page", "none. Nothing of the crash is kept", "", "", ""],
-  ["Start the browser after it stopped by itself", "none. The crash line is shown, if a crash record was kept", "", "", ""],
+  ["Start the browser after it stopped by itself", "none. At a start that is use by a person the crash line is shown, if a crash record was kept; any other start shows none and leaves the file", "", "", ""],
   ["The next check for updates or for the blocker's lists", "as ever. The same requests as before the crash: a crash changes no byte of them and sets off none", "", "", ""],
 ];
 const actRows = ACTS.map((row) => [row.act, row.sends === null ? `none${row.note ? `. ${row.note}` : ""}` : row.sends === "as ever" ? `as ever. ${row.note}` : "yes", row.sends?.to ? `\`${row.sends.to}\`` : "", row.sends?.address ? `\`${row.sends.address}\`` : "", row.sends?.holds ?? ""]);
@@ -1239,23 +1325,64 @@ table(["Its name there", "Words", "Where it stands here", "What it is"], BORROWE
 }
 
 // The words taken from the broken-site flow are its words, and what the
-// person writes is made one line as there. Its model is read by its place in
-// the repository; where it is not there, this is said and left out.
-const siblingPath = join(here, "..", "..", "broken-site", "model", "model.mjs");
+// person writes is made one line as there. The model of that flow was
+// deleted when its tables became unit tests of the window (issue #291), so
+// two things stand in its place. What that model made of each written text
+// below was recorded from it as it last stood (commit 7640fffd0e, on
+// 16 December 2026) and is written out beside the text. And the words are
+// read from the table of section 14 of that document, by its place in the
+// repository; where the document is not there, this is said and left out.
+// The window's own function for a written text (`tidy` in
+// preck/shell/src/broken/report.rs) is Rust, and these examples do not run it.
+const WRITTEN = [
+  ["", ""],
+  ["  ", ""],
+  ["a \u200b b", "a b"],
+  ["\u00a0a\u00a0", "a"],
+  [`${"x".repeat(999)}\u00a0y`, "x".repeat(999)],
+  ["plain words", "plain words"],
+  [" a \t b\n\nc ", "a b c"],
+  ["a\u200db", "a\u200db"],
+  ["a\u202eb\u200bc\ufeff", "abc"],
+  ["x".repeat(1005), "x".repeat(1000)],
+  ["x".repeat(999) + "\u{1F600}\u{1F600}", "x".repeat(999) + "\u{1F600}"],
+  ["line one\r\nSite: evil.test\u2028third", "line one Site: evil.test third"],
+  ["\u0000\u001f\u007f\u009f", ""],
+  ["caf\u00e9 na\u00efve \u4f60\u597d", "caf\u00e9 na\u00efve \u4f60\u597d"],
+  ["a\u00adb\u061cc\u2060d\u206fe", "abcde"],
+  ["tab\there", "tab here"],
+  ["   lead and trail   ", "lead and trail"],
+  ["x".repeat(998) + " \u{1F600} y", "x".repeat(998) + " \u{1F600}"],
+  ["x".repeat(999) + " y", "x".repeat(999)],
+  [`${"\u200b".repeat(5)}${"x".repeat(1000)}`, "x".repeat(1000)],
+  ["a\u0085b\u2029c\u200fd\u202ae\u2066f", "a b cdef"],
+  ["   " + "x".repeat(1000), "x".repeat(1000)],
+];
+let agreed = 0;
+for (const [written, line] of WRITTEN) {
+  check(tidy(written) === line, `what is written as ${show(written.slice(0, 30))} is made another line here than the model of the broken-site flow made of it (CP3)`);
+  agreed += tidy(written) === line ? 1 : 0;
+}
+check(WRITTEN.length === 22 && new Set(WRITTEN.map(([written]) => written)).size === 22, "the written texts are not the 22 that were recorded");
+const siblingPath = join(here, "..", "..", "broken-site.md");
 let sibling = "not there: the comparison was left out";
 if (existsSync(siblingPath)) {
-  const other = await import(pathToFileURL(siblingPath).href);
-  for (const [id, words] of BORROWED) check(other.text(id) === words, `the string ${id} of the broken-site flow has other words there`);
-  check(other.FORM_ADDRESS === FORM_ADDRESS && other.PRIVATE_FORM_ADDRESS === PRIVATE_FORM_ADDRESS && other.FORM_HOST === FORM_HOST && other.VERSION === VERSION && other.PLATFORM === PLATFORM && other.TEXT_LIMIT === TEXT_LIMIT, "an address of the forms, the version or the limit of what is written is another one in the broken-site flow");
-  const WRITTEN = ["", "  ", "a \u200b b", "\u00a0a\u00a0", `${"x".repeat(999)}\u00a0y`, "plain words", " a \t b\n\nc ", "a\u200db", "a\u202eb\u200bc\ufeff", "x".repeat(1005), "x".repeat(999) + "\u{1F600}\u{1F600}", "line one\r\nSite: evil.test\u2028third", "\u0000\u001f\u007f\u009f", "caf\u00e9 na\u00efve \u4f60\u597d", "a\u00adb\u061cc\u2060d\u206fe", "tab\there", "   lead and trail   ", "x".repeat(998) + " \u{1F600} y", "x".repeat(999) + " y", `${"\u200b".repeat(5)}${"x".repeat(1000)}`, "a\u0085b\u2029c\u200fd\u202ae\u2066f"];
-  let agreed = 0;
-  for (const written of WRITTEN) {
-    check(other.tidy(written) === tidy(written), `what is written as ${show(written.slice(0, 30))} is made another line here than in the broken-site flow (CP3)`);
-    agreed += other.tidy(written) === tidy(written) ? 1 : 0;
-  }
-  const line = other.STRINGS.find(([id]) => id === "line_close_name");
-  check(line && line[1] === "Close this message" && text("ask_no_name") === "No, close this message", "the name of the button that closes is no longer built like the one of the broken-site flow");
-  sibling = `${BORROWED.length} strings, 6 values and ${agreed} of ${WRITTEN.length} written texts agree`;
+  const other = readFileSync(siblingPath, "utf8");
+  const from = other.indexOf("\n## 14. Every word\n");
+  const lines14 = from < 0 ? [] : other.slice(from, other.indexOf("\n## 15. ", from)).split("\n");
+  // The words of a row of that table, by the string's name; null where the table has no such row, or has it twice.
+  const wordsOf = (id) => {
+    const rows = lines14.filter((line) => line.startsWith(`| \`${id}\` | `));
+    return rows.length === 1 ? rows[0].split(" | ")[1] : null;
+  };
+  check(lines14.length > 100 && wordsOf("nothing_of_this_name") === null, "the table of the strings of the broken-site flow was not found in its document");
+  for (const [id, words] of BORROWED) check(wordsOf(id) === words, `the string ${id} of the broken-site flow has other words in its document, or is not there`);
+  check(wordsOf("line_close_name") === "Close this message" && text("ask_no_name") === "No, close this message", "the name of the button that closes is no longer built like the one of the broken-site flow");
+  // The addresses of the two forms, the version and the kind of computer of the drawings, and the limit of what is written: each is in that document as it is here.
+  const VALUES = [FORM_ADDRESS, PRIVATE_FORM_ADDRESS, FORM_HOST, VERSION, PLATFORM, `${String(TEXT_LIMIT).replace(/(\d)(\d{3})$/, "$1,$2")} characters`];
+  for (const value of VALUES) check(other.includes(value), `${value} is not in the document of the broken-site flow: an address of the forms, the version, the kind of computer or the limit of what is written is another one there`);
+  check(VALUES.length === 6 && VALUES[5] === "1,000 characters", "the values that are looked for in the document of the broken-site flow are not the six");
+  sibling = `${BORROWED.length} strings, the name of the button that closes and ${VALUES.length} values are in it as they are here`;
 }
 
 // ---------- Single cases that a second reader's second pass showed ----------
@@ -1360,8 +1487,8 @@ if (existsSync(siblingPath)) {
 
 const beforeCheck = printed;
 section("Check");
-say(`${STRINGS.length} strings of this document's own and ${BORROWED.length} taken from the broken-site flow; ${PATHS.length} paths, and ${PATHS_MADE} more that were put together from their pieces; ${THREAD_ROWS.length} names of threads; ${CRASHES.length} crashes worked; ${reports} reports and records built with planted words, the shortest of ${shortest} lines and the longest of ${longest}; ${RUNS.length} runs of crash lines, and ${walked} steps walked in runs of up to four events from five states in two kinds of build; ${ACTS.length} acts; ${BUILD_ROWS.length} builds; ${KEYS.length} runs of keys; ${SPOKEN.length} rows for a screen reader.`);
-say(`The model of the broken-site flow: ${sibling}.`);
+say(`${STRINGS.length} strings of this document's own and ${BORROWED.length} taken from the broken-site flow; ${PATHS.length} paths, and ${PATHS_MADE} more that were put together from their pieces; ${THREAD_ROWS.length} names of threads; ${CRASHES.length} crashes worked; ${reports} reports and records built with planted words, the shortest of ${shortest} lines and the longest of ${longest}; ${RUNS.length} runs of crash lines, ${OWED_RUNS} more that were put together for a step of the first-run screen that is owed, and ${walked} steps walked in runs of up to four events from five states in two kinds of build; ${ACTS.length} acts; ${BUILD_ROWS.length} builds; ${KEYS.length} runs of keys; ${SPOKEN.length} rows for a screen reader.`);
+say(`The broken-site flow: ${agreed} of ${WRITTEN.length} written texts are made the line that its model made of them. Its document: ${sibling}.`);
 
 // The last check: what was printed above is what expected.txt holds.
 const expectedPath = join(here, "expected.txt");

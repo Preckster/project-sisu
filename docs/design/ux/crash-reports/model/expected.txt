@@ -211,11 +211,12 @@ Steps before it: 5
 | 15 | The browser itself stops; it is started, the line is left unanswered, and it is closed and started again | none | 0 | no | nothing |
 | 16 | The browser itself stops; at the next start step 1 of the first-run screen is shown again | none | 0 | yes | nothing |
 | 17 | The same, and the step is finished | a | 1 | no | nothing |
-| 18 | The same as row 16, and the browser is closed at that step and started again | a | 1 | no | nothing |
+| 18 | The same as row 16, and the browser is closed at that step and started again: the step is shown again | none | 0 | yes | nothing |
 | 19 | The browser itself stops; the next start is the window's self-check | none | 0 | yes | nothing |
 | 20 | The browser itself stops, is started, and stops again before the line is answered | none | 0 | yes | nothing |
 | 21 | The part that shows tab a stops; then the browser itself is ended by the system, and is started again | none | 0 | no | nothing |
 | 22 | The browser itself stops and is started again; then the part that shows tab a stops | a | 1 | no | nothing |
+| 23 | The same as row 18, and the step is then finished | a | 1 | no | nothing |
 
 == Section 7.2: the page, as it opens ==
 
@@ -371,7 +372,7 @@ Steps before it: 5
 | Press "Open the public form" | yes | `code.example` | `https://code.example/browser/reports/new` | nothing |
 | Press "Open the private form" | yes | `code.example` | `https://code.example/browser/security/report` | nothing |
 | Close the crash report page | none. Nothing of the crash is kept |  |  |  |
-| Start the browser after it stopped by itself | none. The crash line is shown, if a crash record was kept |  |  |  |
+| Start the browser after it stopped by itself | none. At a start that is use by a person the crash line is shown, if a crash record was kept; any other start shows none and leaves the file |  |  |  |
 | The next check for updates or for the blocker's lists | as ever. The same requests as before the crash: a crash changes no byte of them and sets off none |  |  |  |
 
 == Section 9.2: builds, worked ==
@@ -516,6 +517,6 @@ Steps before it: 5
 
 == Check ==
 
-43 strings of this document's own and 8 taken from the broken-site flow; 33 paths, and 108000 more that were put together from their pieces; 24 names of threads; 15 crashes worked; 1620 reports and records built with planted words, the shortest of 4 lines and the longest of 15; 22 runs of crash lines, and 230406 steps walked in runs of up to four events from five states in two kinds of build; 12 acts; 14 builds; 30 runs of keys; 11 rows for a screen reader.
-The model of the broken-site flow: 8 strings, 6 values and 21 of 21 written texts agree.
+43 strings of this document's own and 8 taken from the broken-site flow; 33 paths, and 108000 more that were put together from their pieces; 24 names of threads; 15 crashes worked; 1620 reports and records built with planted words, the shortest of 4 lines and the longest of 15; 23 runs of crash lines, 1200 more that were put together for a step of the first-run screen that is owed, and 226818 steps walked in runs of up to four events from five states in two kinds of build; 12 acts; 14 builds; 30 runs of keys; 11 rows for a screen reader.
+The broken-site flow: 22 of 22 written texts are made the line that its model made of them. Its document: 8 strings, the name of the button that closes and 6 values are in it as they are here.
 All checks passed.

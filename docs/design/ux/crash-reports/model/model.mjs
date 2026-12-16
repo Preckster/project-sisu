@@ -290,12 +290,20 @@ export const reportText = (record, description = "") => reportLines(record, desc
 // tabs, each with its kind of window and the crash it asks about; the crash
 // records held in memory; the one record that may be in the profile; the
 // open crash report pages; and everything that was sent, which the examples
-// watch. `asked` and `next` are the model's own book-keeping, so that the
+// watch. `owed` is the step of the first-run screen that the profile still
+// owes: the whole screen, or its step 1 again. It stands for what the
+// browser finds at a start: a profile with no record of the first-run
+// screen owes the whole screen, and one whose record is older than a
+// change that matters owes step 1 again (rules FR1 and FR11 of the
+// first-run screen). So it outlives the program, and ends when the step
+// is finished: `finishStep`. A profile for which an installer asked both
+// steps owes nothing (its rule FR4), and the model has no installer.
+// `asked` and `next` are the model's own book-keeping, so that the
 // examples can see that one crash is asked about once: the browser keeps
 // neither (CR11), and both start anew whenever the program ends.
 
 export function newBrowser(build = { line: true, publicForm: true }, tabs = { a: "ordinary" }) {
-  return { build, running: true, mode: "use", tabs: Object.fromEntries(Object.entries(tabs).map(([id, kind]) => [id, { kind, asks: null }])), memory: {}, profile: null, pages: {}, sent: [], next: 1, asked: [] };
+  return { build, running: true, mode: "use", owed: null, tabs: Object.fromEntries(Object.entries(tabs).map(([id, kind]) => [id, { kind, asks: null }])), memory: {}, profile: null, pages: {}, sent: [], next: 1, asked: [] };
 }
 
 const copy = (state) => structuredClone(state);
@@ -356,26 +364,44 @@ const readFile = (next) => {
   next.asked.push(id);
 };
 
+// The two starts that show a step of the first-run screen.
+export const STEPS = ["first-run", "step-one-again"];
+
 // A start. `during` says in which way: "use" by a person, or one of the
 // ways of CR10. Only a start that is use by a person reads the file; any
 // other leaves it where it is and shows no crash line.
+// While the profile owes a step of the first-run screen, no start is use by
+// a person: the person quit at the step, or the program ended there, and
+// "The next start shows the step again" (rules FR5, FN10 and FR11 of the
+// first-run screen). So a start that would be use by a person is that step
+// again, and a start at the other of the two steps is none that can
+// happen. The self-check and the headless program show no screen, so they
+// finish no step (its rule FR10): they leave what is owed as it is.
 export function start(state, how = null) {
   const during = how?.during ?? "use";
   if (state.running) throw new Error("a start: the browser runs already");
   if (during !== "use" && !NO_RECORD.includes(during)) throw new Error(`no such start: ${during}`);
+  if (state.owed && STEPS.includes(during) && during !== state.owed) throw new Error(`a start: the profile owes ${state.owed}, not ${during}`);
+  return started(state, during === "use" && state.owed ? state.owed : during);
+}
+
+function started(state, during) {
   const next = copy(state);
   next.running = true;
+  if (STEPS.includes(during)) next.owed = during;
   next.mode = during;
   if (during === "use") readFile(next);
   return next;
 }
 
 // The first-run screen, or its step 1 shown again, is finished: from here on
-// the start is use by a person, and the file is read (CR10).
+// the start is use by a person, and the file is read (CR10). The profile
+// owes no step any more.
 export function finishStep(state) {
   mustRun(state, "finishing the step");
   if (state.mode !== "first-run" && state.mode !== "step-one-again") throw new Error("no step of the first-run screen is shown");
   const next = copy(state);
+  next.owed = null;
   next.mode = "use";
   readFile(next);
   return next;
@@ -479,7 +505,7 @@ export const ACTS = [
   { id: "form", act: "Press \"Open the public form\"", sends: { to: FORM_HOST, address: FORM_ADDRESS, holds: "nothing" } },
   { id: "private", act: "Press \"Open the private form\"", sends: { to: FORM_HOST, address: PRIVATE_FORM_ADDRESS, holds: "nothing" } },
   { id: "close", act: "Close the crash report page", sends: null, note: "Nothing of the crash is kept" },
-  { id: "start", act: "Start the browser after it stopped by itself", sends: null, note: "The crash line is shown, if a crash record was kept" },
+  { id: "start", act: "Start the browser after it stopped by itself", sends: null, note: "At a start that is use by a person the crash line is shown, if a crash record was kept; any other start shows none and leaves the file" },
   { id: "check", act: "The next check for updates or for the blocker's lists", sends: "as ever", note: "The same requests as before the crash: a crash changes no byte of them and sets off none" },
 ];
 
