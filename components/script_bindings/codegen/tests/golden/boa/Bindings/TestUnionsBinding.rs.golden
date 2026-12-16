@@ -65,6 +65,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             has_interface_object: true,
             length: 0,
             constructor: None,
+            factory_functions: &[],
             members: &[],
             static_members: &[],
             constants: &[],

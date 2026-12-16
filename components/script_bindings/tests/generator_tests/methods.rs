@@ -110,6 +110,15 @@ impl EventTargetMethods<DomTypeHolder> for EventTarget {
     ) -> DomRoot<EventTarget> {
         unused()
     }
+    fn MakeEventTarget(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _proto: Option<HandleObject>,
+        _label: DOMString,
+        _note: Option<DOMString>,
+    ) -> Fallible<DomRoot<EventTarget>> {
+        unused()
+    }
 }
 
 impl HeadersMethods<DomTypeHolder> for Headers {
