@@ -488,6 +488,10 @@
   <td>ready</td>
 </tr>
 
+<tr>
+  <td>measure()</td>
+</tr>
+
 </table>
 
 <table id="TestSequences">

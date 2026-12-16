@@ -303,6 +303,31 @@ impl<'a> Page<'a> {
         self.global
     }
 
+    /// Runs the jobs that are queued, as the page's microtask checkpoint does: the reactions of promises that
+    /// have settled, and the jobs that they queue, in order, through the job executor of the runtime
+    /// (`js::jobs`, the trial's).
+    ///
+    /// # Panics
+    /// If a job throws.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[track_caller]
+    pub fn run_jobs(&mut self) {
+        assert!(js::jobs::run_jobs(self.cx), "a job threw");
+    }
+
+    /// The number of jobs that are queued.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn pending_jobs(&mut self) -> usize {
+        js::jobs::pending_jobs(self.cx)
+    }
+
+    /// What the runtime's rejection hook was told since the last call, in order: a promise rejected with no
+    /// handler (`Operation::Reject`), and a handler added to a promise that was rejected (`Operation::Handle`).
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn take_rejections(&mut self) -> Vec<js::jobs::Rejection> {
+        js::jobs::take_rejections(self.cx)
+    }
+
     /// Makes `object` the property `name` of the page's global, as script sees it. The caller keeps the object
     /// alive until this returns (a root, or a table that holds it).
     #[cfg(not(feature = "spidermonkey"))]

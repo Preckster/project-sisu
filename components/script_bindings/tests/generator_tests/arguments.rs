@@ -84,8 +84,8 @@ use crate::{ID, Reflector, with_page};
 
 /// The test build's `DomHelpers::throw_dom_exception`: `script_bindings::error::throw_error` with a
 /// `DOMException` of its own (an object with the `name` and the `message` of the error), as `script` gives it its
-/// `DOMException`. The global is not needed for that object, so it is not asked for.
-fn throw_dom_exception(cx: &mut JSContext, error: Error) {
+/// `DOMException`. The global is not needed for that object, so it is not asked for. `promises.rs` uses it too.
+pub(crate) fn throw_dom_exception(cx: &mut JSContext, error: Error) {
     throw_error(cx, error, test_dom_exception);
 }
 

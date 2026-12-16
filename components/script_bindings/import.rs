@@ -222,5 +222,8 @@ pub(crate) mod module {
         malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,
     };
     pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
-    pub(crate) use crate::utils::{generic_getter, generic_method, generic_setter};
+    pub(crate) use crate::utils::{
+        generic_getter, generic_method, generic_promise_getter, generic_promise_method,
+        generic_setter,
+    };
 }

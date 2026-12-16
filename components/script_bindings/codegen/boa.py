@@ -442,7 +442,6 @@ ISSUE_FEATURES = {
     15: "sequences, `any`, `object` or unions",
     16: "unforgeable members",
     17: "callbacks",
-    18: "promises",
     19: "buffer sources",
     20: "proxies or observable arrays",
     21: "iterable, maplike or setlike",
@@ -465,7 +464,9 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
     if type.isUnion() or type.isAny() or type.isObject():
         return 15
     if type.isPromise():
-        return 18
+        # Since issue 18: the conversion is the embedder's `D::Promise` (`FromJSValConvertible` of its
+        # `StackRoot`, which is `Promise.resolve` of the value), the same text on both engines.
+        return None
     if type.isCallback():
         return 17
     if type.isDictionary():
@@ -685,7 +686,9 @@ ENTRY_SIGNATURE = (
 
 
 class CGBoaGetter(CGThing):
-    """`get_<name>`: unwraps `this`, calls the getter of the `...Methods` trait and converts the result."""
+    """`get_<name>`: unwraps `this`, calls the getter of the `...Methods` trait and converts the result. The getter
+    of an attribute whose type is a promise goes through `generic_promise_getter` (`CGGetterPromiseWrapper`): a
+    wrong `this` and an error of the getter are a rejected promise, not an exception (issue 18)."""
 
     def __init__(self, descriptor: Descriptor, attr: IDLAttribute) -> None:
         CGThing.__init__(self)
@@ -699,9 +702,10 @@ class CGBoaGetter(CGThing):
         body = BoaPerSignatureCall(
             attr.type, [], [], native, False, descriptor, attr, methodType=MethodType.Getter
         ).define()
+        generic = "generic_promise_getter" if attr.type.isPromise() else "generic_getter"
         return (
             f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
-            f"    generic_getter::<{descriptor.concreteType}>(this, args, context, |cx, this, rval| {{\n"
+            f"    {generic}::<{descriptor.concreteType}>(this, args, context, |cx, this, rval| {{\n"
             f"{CGIndenter(CGGeneric(body), 8).define()}\n"
             f"    }})\n"
             f"}}\n"
@@ -766,7 +770,8 @@ def arguments_used(method: IDLMethod) -> str:
 class CGBoaMethod(CGThing):
     """The entry point of an operation: checks how many arguments there are, chooses the signature of an
     overloaded operation, converts the arguments, calls the method and converts the result, as `CGMethodCall`
-    writes it for SpiderMonkey."""
+    writes it for SpiderMonkey. An operation that returns a promise goes through `generic_promise_method`
+    (`CGMethodPromiseWrapper`): every exception, a wrong `this` included, is a rejected promise (issue 18)."""
 
     def __init__(self, descriptor: Descriptor, method: IDLMethod) -> None:
         CGThing.__init__(self)
@@ -780,9 +785,10 @@ class CGBoaMethod(CGThing):
         call = BoaMethodCall(native, descriptor, method).define().lstrip("\n")
         body = f"let argc = args.argc();\n{call}"
         used = arguments_used(method)
+        generic = "generic_promise_method" if method.returnsPromise() else "generic_method"
         return (
             f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
-            f"    generic_method::<{descriptor.concreteType}>(this, args, context, {used}, |cx, this, args, rval| {{\n"
+            f"    {generic}::<{descriptor.concreteType}>(this, args, context, {used}, |cx, this, args, rval| {{\n"
             f"{CGIndenter(CGGeneric(body), 8).define()}\n"
             f"    }})\n"
             f"}}\n"
