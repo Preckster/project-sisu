@@ -519,8 +519,9 @@ const MEMBERS: &[Member] = &[
 fn page_with_the_interface(page: &mut Page<'_>, members: &[Member]) {
     // The objects stay alive here (the prototype by the world's table, the others by their roots) until each is
     // a property of the global.
+    let global = page.global_object();
     let (first, second, objects) = page.in_the_realm(|realm| {
-        let prototype = prototype_object(realm, None, members);
+        let prototype = prototype_object(realm, &global, None, members);
         set_world_prototype(realm, ID::TestMemberExtras as u16, &prototype);
         let first = TestMemberExtras::new(1);
         let second = TestMemberExtras::new(2);

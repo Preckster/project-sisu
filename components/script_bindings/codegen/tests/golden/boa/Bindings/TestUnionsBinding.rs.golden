@@ -7,21 +7,13 @@ pub(crate) use crate::import::base::*;
 
 pub use self::GenericUnionTypes::StringOrLong as TestStringOrNumber;
 
-pub use self::TestUnions_Binding::{Wrap, TestUnionsMethods};
+pub use self::TestUnions_Binding::{Wrap, TestUnionsMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestUnions_Binding {
 pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding;
 pub(crate) use crate::import::module::*;
 
 // boa: not yet written: entry points and member tables of the members that need sequences, `any`, `object` or unions (issue 15)
-// boa: not yet written: interface object and prototype object (issue 10)
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
-
-impl<D: DomTypes> BindingTables<D> {
-    /// The members of the interface's prototype object that step a writes, in the order of
-    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
-    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
-    ];
-}
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
 ///
@@ -42,6 +34,43 @@ pub trait TestUnionsMethods<D: DomTypes> {
     fn SetValue(&self, r#value: GenericUnionTypes::StringOrLong);
     fn Set(&self, r#target: GenericUnionTypes::StringOrNode::<D>, r#flag: Option<GenericUnionTypes::BooleanOrDouble >);
     fn Find(&self, r#name: DOMString) -> Option<GenericUnionTypes::NodeOrString::<D>>;
-}} // mod TestUnions_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestUnions), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestUnions),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestUnions",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestUnions,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 0,
+            constructor: None,
+            members: &[],
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestUnions_Binding
 
 

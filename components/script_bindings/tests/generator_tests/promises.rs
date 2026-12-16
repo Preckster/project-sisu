@@ -324,8 +324,9 @@ const PROMISES: &[Member] = &[
 /// `flush` made and the test did not take are dropped at the end, before the runtime.
 fn with_the_interface(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
     with_page(|page| {
+        let global = page.global_object();
         let (root, objects) = page.in_the_realm(|realm| {
-            let prototype = prototype_object(realm, None, PROMISES);
+            let prototype = prototype_object(realm, &global, None, PROMISES);
             set_world_prototype(realm, ID::TestPromises as u16, &prototype);
             let promises = MaybeUnreflectedDom::from_box(Box::new(TestPromises {
                 reflector_: Reflector::new(),
