@@ -35,3 +35,6 @@ docs/design/ux-direction.md | Work to make accessible | a row of the same compar
 
 # A quotation of GitHub's words about commits in forks.
 docs/decisions/0001-servo-fork-layout.md | can be accessible from other repositories | GitHub's sentence about commits in a network of forks, quoted
+
+# A quotation of another updater's documentation about where signing keys are kept.
+docs/design/updater.md | not having your signing keys accessible from the machine | a sentence of Sparkle's documentation about signing keys, quoted in the specification of the updater; it says nothing about pages

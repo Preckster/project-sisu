@@ -34,8 +34,8 @@ bitflags! {
 }
 
 impl PropertyFlags {
-    // SpiderMonkey's: the `JSPROP_*` attributes of its property API. Boa's `JS_DefineProperty` (issue 14, for the
-    // members of a dictionary; the interfaces use `js::dom::interface::define_value`) makes a property descriptor.
+    // SpiderMonkey's: the `JSPROP_*` attributes of its property API. Boa's interfaces define their properties with
+    // `js::dom::interface::define_value`, which takes a property descriptor.
     #[cfg(feature = "spidermonkey")]
     /// Convert the flags to the underlying SpiderMonkey `JSPROP_*` attributes.
     pub fn as_jsprop_flags(&self) -> u32 {
@@ -53,7 +53,7 @@ impl PropertyFlags {
     }
 }
 
-// not yet ported: issue 14
+// SpiderMonkey's: it defines a property through `JS_DefineProperty`. Its callers are the SpiderMonkey paths of `constant.rs`, `interface.rs` and `utils.rs` and some files of `script`, which is milestone 4's; Boa's generated glue does not use it.
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_DefineProperty`].
 #[allow(non_snake_case)]
