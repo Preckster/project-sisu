@@ -1,0 +1,39 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+one process, run 1: 63968 tests finished, 40904 passed completely, 997 timed out, 57 crashed; 2199573 subtests, 2073144 passed
+one process, run 2: 63968 tests finished, 40903 passed completely, 999 timed out, 56 crashed; 2199642 subtests, 2073109 passed
+
+passed completely with one process, run 1 and not with one process, run 2: 14
+  /IndexedDB/idbtransaction-oncomplete.any.sharedworker.html  (one process, run 2: OK, 0 of 1 subtests passed)
+  /_webgl/conformance2/uniforms/dependent-buffer-change.html  (one process, run 2: CRASH)
+  /css/CSS2/visudet/line-height-204.html  (one process, run 2: FAIL)
+  /css/css-flexbox/flexbox-mbp-horiz-003v.xhtml  (one process, run 2: FAIL)
+  /fetch/api/redirect/redirect-keepalive.https.any.html  (one process, run 2: TIMEOUT, 0 of 1 subtests passed)
+  /focus/focus-event-after-switching-iframes.sub.html  (one process, run 2: ERROR)
+  /html/browsers/origin/inheritance/document-write.https.window.html  (one process, run 2: CRASH)
+  /html/browsers/the-window-object/Document-defaultView.html  (one process, run 2: CRASH)
+  /html/browsers/the-window-object/named-access-on-the-window-object/named-objects.html  (one process, run 2: TIMEOUT, 6 of 6 subtests passed)
+  /html/semantics/embedded-content/media-elements/video_loop_base.html  (one process, run 2: CRASH)
+  /html/semantics/forms/the-input-element/show-picker-does-not-focus.html  (one process, run 2: ERROR)
+  /html/semantics/forms/the-select-element/multiple-pickers-crash.html  (one process, run 2: CRASH)
+  /html/semantics/scripting-1/the-script-element/execution-timing/077.html  (one process, run 2: OK, 0 of 1 subtests passed)
+  /xhr/send-redirect.htm  (one process, run 2: OK, 33 of 34 subtests passed)
+
+passed completely with one process, run 2 and not with one process, run 1: 13
+  /_webgl/conformance2/uniforms/query-uniform-blocks-after-shader-detach.html  (one process, run 1: CRASH)
+  /content-security-policy/worker-src/service-worker-src-default-fallback.https.sub.html  (one process, run 1: TIMEOUT, 0 of 1 subtests passed)
+  /css/css-borders/border-image-repeat-space-9.html  (one process, run 1: FAIL)
+  /css/css-flexbox/flexbox-align-self-baseline-horiz-001a.xhtml  (one process, run 1: FAIL)
+  /css/css-flexbox/flexbox-mbp-horiz-003.xhtml  (one process, run 1: FAIL)
+  /css/css-fonts/font-feature-settings-descriptor-01.html  (one process, run 1: FAIL)
+  /css/css-position/position-fixed-root-element-grid.html  (one process, run 1: FAIL)
+  /fetch/stale-while-revalidate/stale-css.html  (one process, run 1: OK, 0 of 1 subtests passed)
+  /html/anonymous-iframe/embedding.tentative.https.window.html?8-8  (one process, run 1: CRASH)
+  /html/browsers/the-window-object/Window-document.html  (one process, run 1: CRASH)
+  /html/semantics/forms/form-submission-0/jsurl-form-submit.tentative.html  (one process, run 1: OK, 0 of 1 subtests passed)
+  /intersection-observer/v2/animated-opacity.html  (one process, run 1: ERROR, 1 of 1 subtests passed)
+  /mathml/presentation-markup/operators/operator-dictionary-arabic-001.html  (one process, run 1: FAIL)
