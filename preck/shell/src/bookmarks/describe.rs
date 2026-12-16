@@ -254,14 +254,18 @@ mod tests {
         let items = describe(&page);
         let in_items: Vec<Stop> = items.iter().filter_map(|item| item.stop.clone()).collect();
         assert_eq!(in_items, page.stops());
-        let group = items.iter().position(|item| item.kind == Kind::Group).unwrap();
+        let group = items
+            .iter()
+            .position(|item| item.kind == Kind::Group)
+            .unwrap();
         assert_eq!(items[group].name, "Import bookmarks from a file");
         assert_eq!(items[group].depth, 1);
-        assert!(items[group + 1..group + 5].iter().all(|item| item.depth == 2));
-        assert_eq!(
-            items[keyboard_index(&page, &items).unwrap()].name,
-            "File"
+        assert!(
+            items[group + 1..group + 5]
+                .iter()
+                .all(|item| item.depth == 2)
         );
+        assert_eq!(items[keyboard_index(&page, &items).unwrap()].name, "File");
         // Export has its own words.
         page.click(Stop::Export);
         let items = describe(&page);

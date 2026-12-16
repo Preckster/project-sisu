@@ -494,9 +494,7 @@ impl Page {
         }
         let file = match mode {
             Mode::Import => String::new(),
-            Mode::Export => super::transfer::default_export_path()
-                .display()
-                .to_string(),
+            Mode::Export => super::transfer::default_export_path().display().to_string(),
         };
         self.editing = None;
         self.line = None;

@@ -221,7 +221,10 @@ const FIREFOX_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/data/bookmarks-firefox.html"
 );
-const CHROME_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bookmarks-chrome.html");
+const CHROME_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/bookmarks-chrome.html"
+);
 
 /// What a person does: presses the button, types the place of the file, presses Enter. The
 /// window does what the page asked for after each key, as `transfer::run` does here.
@@ -273,7 +276,10 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
         folder_names(&page, &[1]),
         ["Mozilla Firefox", "Bookmarks Toolbar", "Other Bookmarks"]
     );
-    assert_eq!(folder_names(&page, &[1, 1]), ["Tom & Jerry: the \"A\" page", "Reading"]);
+    assert_eq!(
+        folder_names(&page, &[1, 1]),
+        ["Tom & Jerry: the \"A\" page", "Reading"]
+    );
     let Some(Kept::Link(link)) = page.bookmarks.get(&[1, 1, 0]) else {
         panic!("a page");
     };
@@ -309,10 +315,16 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
         Some("Imported 3 bookmarks into the folder Imported from bookmarks-chrome.html.")
     );
     assert_eq!(page.bookmarks.items.len(), 3);
-    assert_eq!(folder_names(&page, &[2]), ["Bookmarks bar", "Other bookmarks"]);
+    assert_eq!(
+        folder_names(&page, &[2]),
+        ["Bookmarks bar", "Other bookmarks"]
+    );
     assert_eq!(folder_names(&page, &[2, 0]), ["Example Domain", "News"]);
     assert_eq!(folder_names(&page, &[2, 0, 1]), ["News & weather", "Local"]);
-    assert_eq!(folder_names(&page, &[2, 0, 1, 1]), ["A page on this computer"]);
+    assert_eq!(
+        folder_names(&page, &[2, 0, 1, 1]),
+        ["A page on this computer"]
+    );
     assert_eq!(folder_names(&page, &[2, 1]), Vec::<String>::new());
     write_changes(&mut page, Some(&store)).expect("written");
     drop(page);
@@ -324,7 +336,9 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
     through_the_form(&mut page, Stop::Export, &out.display().to_string());
     assert!(page.transfer.is_none());
     assert_eq!(
-        page.line.as_deref().map(|line| line.starts_with("Exported 9 bookmarks to ")),
+        page.line
+            .as_deref()
+            .map(|line| line.starts_with("Exported 9 bookmarks to ")),
         Some(true)
     );
     let text = std::fs::read_to_string(&out).expect("the exported file");

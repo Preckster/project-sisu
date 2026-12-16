@@ -138,7 +138,10 @@ fn bookmarks_count(count: usize) -> String {
 /// The line after a file was imported: how many, where they went, and how many entries were left
 /// out because they are not pages of the web or files.
 pub fn imported(count: usize, folder: &str, skipped: usize) -> String {
-    let mut line = format!("Imported {} into the folder {folder}.", bookmarks_count(count));
+    let mut line = format!(
+        "Imported {} into the folder {folder}.",
+        bookmarks_count(count)
+    );
     match skipped {
         0 => {},
         1 => line.push_str(" 1 entry was left out: it is not a page of the web or a file."),

@@ -282,8 +282,15 @@ struct Frame {
 /// What the text between two tags goes to.
 enum Capture {
     Nothing,
-    FolderName { added: u64, text: String },
-    PageName { address: String, added: u64, text: String },
+    FolderName {
+        added: u64,
+        text: String,
+    },
+    PageName {
+        address: String,
+        added: u64,
+        text: String,
+    },
 }
 
 struct Reader {
@@ -298,7 +305,11 @@ struct Reader {
 
 impl Reader {
     fn top(&mut self) -> &mut Vec<Item> {
-        &mut self.stack.last_mut().expect("the top frame is always there").items
+        &mut self
+            .stack
+            .last_mut()
+            .expect("the top frame is always there")
+            .items
     }
 
     fn named_depth(&self) -> usize {
@@ -525,8 +536,14 @@ mod tests {
     fn the_file_has_the_header_and_the_lists_that_browsers_read() {
         let text = write(&sample());
         assert!(text.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"));
-        assert!(text.contains("<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">"));
-        assert!(text.contains("<DT><H3 ADD_DATE=\"1700000001\">Reading &amp; &lt;more&gt;</H3>\n    <DL><p>\n"));
+        assert!(
+            text.contains(
+                "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">"
+            )
+        );
+        assert!(text.contains(
+            "<DT><H3 ADD_DATE=\"1700000001\">Reading &amp; &lt;more&gt;</H3>\n    <DL><p>\n"
+        ));
         assert!(text.contains(
             "<DT><A HREF=\"https://example.org/?a=1&amp;b=2&amp;c=&quot;x&quot;\" ADD_DATE=\"1700000000\">Tom &amp; Jerry"
         ));

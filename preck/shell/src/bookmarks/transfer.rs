@@ -125,9 +125,8 @@ pub fn run(page: &mut Page, now: u64) {
                 Err(why) => page.transfer_failed(&why),
                 Ok(parsed) if parsed.links == 0 => page.transfer_failed(words::NO_PAGES_IN_FILE),
                 Ok(parsed) => {
-                    let name = words::imported_folder(
-                        path.file_name().and_then(|name| name.to_str()),
-                    );
+                    let name =
+                        words::imported_folder(path.file_name().and_then(|name| name.to_str()));
                     let folder = Item::Folder(Folder {
                         name,
                         added: now,
@@ -212,7 +211,12 @@ mod tests {
         page.press(Key::Enter);
         run(&mut page, 5);
         assert!(file.exists());
-        assert!(page.line.as_deref().unwrap().starts_with("Exported 1 bookmark to "));
+        assert!(
+            page.line
+                .as_deref()
+                .unwrap()
+                .starts_with("Exported 1 bookmark to ")
+        );
         assert!(page.transfer.is_none());
         let parsed = read(&file).unwrap();
         assert_eq!(parsed.items, page.bookmarks.items);
@@ -244,20 +248,32 @@ mod tests {
             type_into(page, typed);
             page.press(Key::Enter);
             run(page, 5);
-            page.transfer.as_ref().and_then(|t| t.error.clone()).expect("an error")
+            page.transfer
+                .as_ref()
+                .and_then(|t| t.error.clone())
+                .expect("an error")
         };
         let missing = folder.path().join("nothing.html");
-        assert_eq!(try_import(&mut page, &missing.display().to_string()), words::FILE_NOT_FOUND);
+        assert_eq!(
+            try_import(&mut page, &missing.display().to_string()),
+            words::FILE_NOT_FOUND
+        );
         assert_eq!(
             try_import(&mut page, &folder.path().display().to_string()),
             words::FILE_IS_A_FOLDER
         );
         let text = folder.path().join("a.txt");
         std::fs::write(&text, "Just some words.").unwrap();
-        assert_eq!(try_import(&mut page, &text.display().to_string()), words::NOT_A_BOOKMARKS_FILE);
+        assert_eq!(
+            try_import(&mut page, &text.display().to_string()),
+            words::NOT_A_BOOKMARKS_FILE
+        );
         let empty = folder.path().join("empty.html");
         std::fs::write(&empty, "<DL><p></DL>").unwrap();
-        assert_eq!(try_import(&mut page, &empty.display().to_string()), words::NO_PAGES_IN_FILE);
+        assert_eq!(
+            try_import(&mut page, &empty.display().to_string()),
+            words::NO_PAGES_IN_FILE
+        );
         assert_eq!(try_import(&mut page, "   "), words::NO_FILE_TO_IMPORT);
         // Nothing was changed by any of these.
         assert_eq!(page.bookmarks, page_with_one().bookmarks);
