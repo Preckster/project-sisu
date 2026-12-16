@@ -80,7 +80,7 @@ use crate::conversions::PrototypeCheck;
 use crate::conversions::private_from_proto_check;
 use crate::error::throw_invalid_this;
 use crate::interfaces::DomHelpers;
-// not yet ported: issue 10
+// SpiderMonkey's: the import of `define_dictionary_property` below, whose only callers are in `dom/indexeddb/key.rs` in `script`, which is milestone 4's.
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_DefineProperty;
 // not yet ported: issue 20
@@ -351,7 +351,7 @@ pub fn set_dictionary_property(
     Ok(())
 }
 
-// not yet ported: issue 10
+// SpiderMonkey's: it defines a property through `JS_DefineProperty`. Its only callers are in `dom/indexeddb/key.rs` in `script`, which is milestone 4's, and says what Boa does there.
 #[cfg(feature = "spidermonkey")]
 /// Define an own enumerable data property with name `property` on `object`.
 /// Returns `Err(())` on JSAPI failure, or null object,
