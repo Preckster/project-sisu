@@ -305,7 +305,12 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 0, false), source(events), || {});
-        sender.send(Incoming::Answer { status: 200, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 200,
+                length: None,
+            })
+            .expect("sent");
         sender
             .send(Incoming::Data(b"hello ".to_vec()))
             .expect("sent");
@@ -337,7 +342,12 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 0, false), source(events), || {});
-        sender.send(Incoming::Answer { status: 200, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 200,
+                length: None,
+            })
+            .expect("sent");
         sender.send(Incoming::Done).expect("sent");
         assert_eq!(wait_for(&transfer).outcome, Some(Outcome::Finished));
         assert_eq!(
@@ -357,14 +367,19 @@ mod tests {
                 length: Some(10),
             })
             .expect("sent");
-        sender.send(Incoming::Data(b"hello".to_vec())).expect("sent");
+        sender
+            .send(Incoming::Data(b"hello".to_vec()))
+            .expect("sent");
         sender.send(Incoming::Done).expect("sent");
         let progress = wait_for(&transfer);
         assert_eq!(
             progress.outcome,
             Some(Outcome::Failed("the connection was cut".to_string()))
         );
-        assert!(!folder.path().join("a.bin").exists(), "half a file never has the name");
+        assert!(
+            !folder.path().join("a.bin").exists(),
+            "half a file never has the name"
+        );
 
         // The same for a file that a navigation handed over, whose length came with it, and one
         // that goes on from a byte: the rest is counted from there.
@@ -373,7 +388,9 @@ mod tests {
         handed.expect_answer = false;
         handed.total = Some(8);
         let transfer = Transfer::spawn(handed, source(events), || {});
-        sender.send(Incoming::Data(b"hello".to_vec())).expect("sent");
+        sender
+            .send(Incoming::Data(b"hello".to_vec()))
+            .expect("sent");
         sender.send(Incoming::Done).expect("sent");
         assert!(matches!(
             wait_for(&transfer).outcome,
@@ -389,7 +406,9 @@ mod tests {
                 length: Some(5),
             })
             .expect("sent");
-        sender.send(Incoming::Data(b"world".to_vec())).expect("sent");
+        sender
+            .send(Incoming::Data(b"world".to_vec()))
+            .expect("sent");
         sender.send(Incoming::Done).expect("sent");
         assert_eq!(wait_for(&transfer).outcome, Some(Outcome::Finished));
     }
@@ -399,7 +418,12 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 0, false), source(events), || {});
-        sender.send(Incoming::Answer { status: 200, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 200,
+                length: None,
+            })
+            .expect("sent");
         sender.send(Incoming::Data(vec![7; 1000])).expect("sent");
         std::thread::sleep(Duration::from_millis(150));
         transfer.stop();
@@ -428,7 +452,12 @@ mod tests {
         std::fs::write(folder.path().join("a.bin.part"), b"hello WRONG").expect("a part");
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 6, true), source(events), || {});
-        sender.send(Incoming::Answer { status: 206, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 206,
+                length: None,
+            })
+            .expect("sent");
         sender
             .send(Incoming::Data(b"world".to_vec()))
             .expect("sent");
@@ -446,7 +475,12 @@ mod tests {
         again.path = folder.path().join("b.bin");
         let (sender, events) = channel();
         let transfer = Transfer::spawn(again, source(events), || {});
-        sender.send(Incoming::Answer { status: 200, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 200,
+                length: None,
+            })
+            .expect("sent");
         let outcome = wait_for(&transfer).outcome;
         assert_eq!(
             outcome,
@@ -460,7 +494,12 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 0, false), source(events), || {});
-        sender.send(Incoming::Answer { status: 404, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 404,
+                length: None,
+            })
+            .expect("sent");
         assert_eq!(
             wait_for(&transfer).outcome,
             Some(Outcome::Failed("the server answered 404".to_string()))
@@ -468,7 +507,12 @@ mod tests {
 
         let (sender, events) = channel();
         let transfer = Transfer::spawn(job(folder.path(), 0, false), source(events), || {});
-        sender.send(Incoming::Answer { status: 200, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 200,
+                length: None,
+            })
+            .expect("sent");
         sender.send(Incoming::Data(vec![1; 10])).expect("sent");
         drop(sender);
         assert_eq!(
@@ -485,7 +529,12 @@ mod tests {
         gone.part = folder.path().join("missing").join("a.bin.part");
         let (sender, events) = channel();
         let transfer = Transfer::spawn(gone, source(events), || {});
-        sender.send(Incoming::Answer { status: 200, length: None }).expect("sent");
+        sender
+            .send(Incoming::Answer {
+                status: 200,
+                length: None,
+            })
+            .expect("sent");
         sender.send(Incoming::Data(vec![1])).expect("sent");
         let outcome = wait_for(&transfer).outcome;
         assert!(
