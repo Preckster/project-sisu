@@ -64,9 +64,13 @@ def main(paths: list[str], only: set[str] | None, depth: int = 1) -> None:
                 if only is not None and test not in only:
                     continue
                 if action == "test_result":  # one test as wpt_digest.py cut it down
-                    record = {"subs": ["PASS"] * entry["events_passed"]
-                              + ["FAIL"] * (entry["events"] - entry["events_passed"]),
-                              "status": entry["status"], "ms": entry["ms"]}
+                    passed = entry["events_passed"]
+                    failed = entry["events"] - passed
+                    record = {
+                        "subs": ["PASS"] * passed + ["FAIL"] * failed,
+                        "status": entry["status"],
+                        "ms": entry["ms"],
+                    }
                     tests[test] = record
                     continue
                 stamp = entry["time"]

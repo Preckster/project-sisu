@@ -51,7 +51,7 @@ rm -f "${logs}/${name}".*
 (
     while true; do
         # Anchored to the servoshell that is being tested, so that no other command that only
-        # mentions the option (a `grep`, another sampler) is counted.
+        # mentions the option (a grep, another sampler) is counted.
         pgrep -f -- "^${OUT}/bin/servoshell .*[-]-content-process" > "${logs}/${name}.now" || true
         wc -l < "${logs}/${name}.now" >> "${logs}/${name}.processes"
         cat "${logs}/${name}.now" >> "${logs}/${name}.pids"

@@ -26,11 +26,12 @@ line of the logs that reports a panic, so that `wpt_mode_diff.py` can count them
 import json
 import lzma
 import sys
+from typing import TextIO
 
 PANIC_MARKS = ("panicked at", "internal error")
 
 
-def open_log(path: str):
+def open_log(path: str) -> TextIO:
     if path.endswith(".xz"):
         return lzma.open(path, "rt", encoding="utf-8", errors="replace")
     return open(path, encoding="utf-8", errors="replace")
