@@ -102,7 +102,7 @@ fn the_mode_the_keys_and_the_list_of_sites_are_kept_too() {
     // A key for Settings of the person's own choosing.
     let given = page
         .keymap
-        .give_key(&page.profile, "settings.open", "Ctrl+J", false);
+        .give_key(&page.profile, "settings.open", "Ctrl+Alt+J", false);
     assert!(given.ok, "{:?}", given.line);
     page.profile = given.profile;
     loaded.keep(&page.profile);
@@ -110,10 +110,10 @@ fn the_mode_the_keys_and_the_list_of_sites_are_kept_too() {
     let (loaded, page) = start(folder.path(), None, OpenAt::Menu);
     assert_eq!(
         page.keymap.keys_of(&page.profile, "settings.open"),
-        ["Ctrl+,".to_owned(), "Ctrl+J".to_owned()]
+        ["Ctrl+,".to_owned(), "Ctrl+Alt+J".to_owned()]
     );
     assert_eq!(
-        window::command_for_keys(&loaded.profile, "Ctrl+J").map(|command| command.name()),
+        window::command_for_keys(&loaded.profile, "Ctrl+Alt+J").map(|command| command.name()),
         Some("settings.open")
     );
 }
