@@ -67,6 +67,15 @@ libc = { workspace = true }
 name = "dom_handles"
 required-features = ["boa"]
 
+# The milestone's check (issue 17 of docs/design/boa-swap/milestone-2.md): the pause of one
+# collection and the bytes per node of trees of 100,000 and of 1,000,000 DOM objects, with and
+# without wrappers. The program is with the other measuring programs of the plan. Run it with
+# `--release` and the feature `dom-live-count`, as its documentation says.
+[[example]]
+name = "dom_nodes"
+path = "../../docs/design/boa-swap/measure/dom_nodes.rs"
+required-features = ["boa"]
+
 # The cost of `js::dom::WeakRef`: bytes and time of 100,000 weak references. Run it with `--release`.
 [[example]]
 name = "weak_refs"

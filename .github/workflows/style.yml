@@ -91,6 +91,11 @@ jobs:
           python3 etc/ci/check_licence_headers.py --self-test
           python3 etc/ci/check_licence_headers.py
 
+      # Runs the binding generator on a small set of WebIDL files and compares its output with golden
+      # files; the same Python as above, and a second and a half. See docs/checks.md.
+      - name: Tests of the binding generator (components/script_bindings/codegen/tests)
+        run: python3 -m unittest discover -s components/script_bindings/codegen/tests
+
       - name: Install uv, taplo and cargo-deny
         run: |
           set -euo pipefail

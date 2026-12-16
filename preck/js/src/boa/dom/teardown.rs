@@ -28,7 +28,8 @@
 //!    counterpart of Servo's `mark_runtime_dead`: the debug guard in
 //!    [`Dom::downcast`](super::Dom::downcast) fires on a DOM object that is touched after this;
 //! 2. sweeps and empties the table of [`Trusted`](super::Trusted) ([`destruct_trusted`]) and
-//!    the tables of the stand-in (its roots and its boxes for objects), which hold handles;
+//!    the tables of the stand-in (its roots, its registered realms and the strings that it
+//!    handed out), which hold handles;
 //! 3. drops the `Context` it is given, and with it the realms and the tables of each world
 //!    (prototypes and document) in their host data;
 //! 4. runs a collection, and reads the count of live DOM objects: what is left now is what
@@ -190,7 +191,7 @@ pub unsafe fn shut_down_thread(context: Option<Context>) -> Teardown {
     sweep_trusted();
     let trusted_entries = trusted_entries();
     destruct_trusted();
-    super::super::object::clear_object_boxes();
+    super::super::object::clear_thread_state();
     super::super::roots::clear();
 
     // The context, with the realms and the worlds in them.
@@ -222,6 +223,13 @@ pub unsafe fn shut_down_thread(context: Option<Context>) -> Teardown {
 /// objects is checked at the end of each test by one function and not by a copy in each file.
 pub mod testing {
     use super::{Teardown, set_test_mode, shut_down_thread};
+
+    /// Runs a full collection on the calling thread, for a test that looks at what it frees (with
+    /// [`live_objects`](crate::boa::dom::live_objects)). It is `boa_gc::force_collect`, for the crates that
+    /// test `js::dom` and have no dependency on Boa's collector of their own.
+    pub fn collect() {
+        boa_gc::force_collect();
+    }
 
     /// Runs `test` on a thread of its own, so that it has a collector, a count and a table of
     /// `Trusted` of its own, in the test mode, and shuts the thread down when it returns. The

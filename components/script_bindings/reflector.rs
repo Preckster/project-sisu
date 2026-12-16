@@ -8,37 +8,58 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use js::context::JSContext;
-use js::jsapi::{AddAssociatedMemory, Heap, JSObject, MemoryUse, RemoveAssociatedMemory};
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::{AddAssociatedMemory, MemoryUse, RemoveAssociatedMemory};
+use js::jsapi::{Heap, JSObject};
 use js::rust::HandleObject;
 use malloc_size_of_derive::MallocSizeOf;
 
 use crate::codegen::PrototypeList;
 use crate::conversions::DerivedFrom;
 use crate::interfaces::GlobalScopeHelpers;
-use crate::iterable::{Iterable, IterableIterator};
+use crate::iterable::Iterable;
+// not yet ported: issue 21
+#[cfg(feature = "spidermonkey")]
+use crate::iterable::IterableIterator;
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 use crate::root::{Dom, DomRoot, Root};
 use crate::{DomTypes, JSTraceable};
 
+// What SpiderMonkey's `Reflector` and its traits are on Boa, and what stands behind each name
+// (milestone 3, issue 6 of docs/design/boa-swap/milestone-3.md). The items below that name SpiderMonkey's
+// `Reflector` are for SpiderMonkey only.
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/reflector.rs"]
+mod boa;
+#[cfg(not(feature = "spidermonkey"))]
+pub use self::boa::*;
+
+#[cfg(feature = "spidermonkey")]
 pub trait AssociatedMemorySize: Default {
     fn size(&self) -> usize;
 }
 
+#[cfg(feature = "spidermonkey")]
 impl AssociatedMemorySize for () {
     fn size(&self) -> usize {
         0
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[derive(Default, MallocSizeOf)]
 pub struct AssociatedMemory(Cell<usize>);
 
+#[cfg(feature = "spidermonkey")]
 impl AssociatedMemorySize for AssociatedMemory {
     fn size(&self) -> usize {
         self.0.get()
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 /// A struct to store a reference to the reflector of a DOM object.
 #[derive(MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -52,18 +73,24 @@ pub struct Reflector<T = ()> {
     proto_id: u16,
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe impl<T> js::gc::Traceable for Reflector<T> {
     js::custom_trace!(this, mark, {
         mark(&this.object);
     });
 }
 
+#[cfg(feature = "spidermonkey")]
+js::impl_finalize!([<T>] [] Reflector<T>);
+
+#[cfg(feature = "spidermonkey")]
 impl<T> PartialEq for Reflector<T> {
     fn eq(&self, other: &Reflector<T>) -> bool {
         self.object.get() == other.object.get()
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl<T> Reflector<T> {
     /// Get the reflector.
     #[inline]
@@ -97,6 +124,7 @@ impl<T> Reflector<T> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl<T: AssociatedMemorySize> Reflector<T> {
     /// Create an uninitialized `Reflector`.
     // These are used by the bindings and do not need `default()` functions.
@@ -121,6 +149,7 @@ impl<T: AssociatedMemorySize> Reflector<T> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Reflector<AssociatedMemory> {
     /// Update the associated memory size.
     pub fn update_memory_size<D>(&self, d: &D, new_size: usize) {
@@ -135,14 +164,17 @@ impl Reflector<AssociatedMemory> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 pub trait HasPrototype {
     const PROTOTYPE_ID: PrototypeList::ID;
 }
 
+#[cfg(feature = "spidermonkey")]
 pub trait PrototypeInitializer {
     fn set_proto_id(&mut self, id: PrototypeList::ID);
 }
 
+#[cfg(feature = "spidermonkey")]
 impl<T: AssociatedMemorySize> PrototypeInitializer for Reflector<T> {
     #[inline]
     fn set_proto_id(&mut self, id: PrototypeList::ID) {
@@ -150,6 +182,7 @@ impl<T: AssociatedMemorySize> PrototypeInitializer for Reflector<T> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 /// A trait to provide access to the `Reflector` for a DOM object.
 pub trait DomObject: js::gc::Traceable + 'static {
     type ReflectorType: AssociatedMemorySize;
@@ -157,6 +190,7 @@ pub trait DomObject: js::gc::Traceable + 'static {
     fn reflector(&self) -> &Reflector<Self::ReflectorType>;
 }
 
+#[cfg(feature = "spidermonkey")]
 impl DomObject for Reflector<()> {
     type ReflectorType = ();
 
@@ -165,6 +199,7 @@ impl DomObject for Reflector<()> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl DomObject for Reflector<AssociatedMemory> {
     type ReflectorType = AssociatedMemory;
 
@@ -173,6 +208,7 @@ impl DomObject for Reflector<AssociatedMemory> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 /// A trait to initialize the `Reflector` for a DOM object.
 pub trait MutDomObject: DomObject {
     /// Initializes the Reflector
@@ -191,6 +227,7 @@ pub trait MutDomObject: DomObject {
     unsafe fn init_reflector_without_associated_memory(&self, obj: *mut JSObject);
 }
 
+#[cfg(feature = "spidermonkey")]
 impl MutDomObject for Reflector<()> {
     unsafe fn init_reflector<D>(&self, obj: *mut JSObject) {
         unsafe {
@@ -210,6 +247,7 @@ impl MutDomObject for Reflector<()> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl MutDomObject for Reflector<AssociatedMemory> {
     unsafe fn init_reflector<D>(&self, obj: *mut JSObject) {
         unsafe {
@@ -230,6 +268,8 @@ impl MutDomObject for Reflector<AssociatedMemory> {
 }
 
 pub trait DomGlobalGeneric<D: DomTypes>: DomObject {
+    // not yet ported: issue 9
+    #[cfg(feature = "spidermonkey")]
     /// Returns the [`GlobalScope`] of the realm that the [`DomObject`] was created in.  If this
     /// object is a `Node`, this will be different from it's owning `Document` if adopted by. For
     /// `Node`s it's almost always better to use `NodeTraits::owning_global`.
@@ -285,6 +325,8 @@ pub trait WeakReferenceableDomObjectWrap<D: DomTypes>:
 /// A trait to provide a function pointer to wrap function for
 /// DOM iterator interfaces.
 pub trait DomObjectIteratorWrap<D: DomTypes>: DomObjectWrap<D> + JSTraceable + Iterable {
+    // not yet ported: issue 21
+    #[cfg(feature = "spidermonkey")]
     /// Function pointer to the wrap function for `IterableIterator<T>`
     #[expect(clippy::type_complexity)]
     const ITER_WRAP: unsafe fn(

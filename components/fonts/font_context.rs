@@ -1115,6 +1115,17 @@ impl FontContext {
             })
             .ok()?;
         bytes.shrink_to_fit();
+        self.construct_web_font_from_sanitised_data(bytes, descriptors)
+    }
+
+    /// Make a font template from the bytes of a font that the caller has sanitised, and keep the
+    /// bytes in this context. [`Self::construct_web_font_from_data`] is this after the sanitiser.
+    /// It is public for the tests of this crate, whose hand-made fonts the sanitiser rejects.
+    pub fn construct_web_font_from_sanitised_data(
+        &self,
+        bytes: Vec<u8>,
+        descriptors: CSSFontFaceDescriptors,
+    ) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
         let font_data = FontData::from_vec(bytes);
 
         let identifier = FontIdentifier::ArrayBuffer(Uuid::new_v4());

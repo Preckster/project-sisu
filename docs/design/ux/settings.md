@@ -7,6 +7,7 @@
 # Specification: settings: structure, search and wording
 
 - **Status:** the specification since its pull request (#232) was merged on 11 December 2026; changed twice since (see the two lines "Changed" below)
+- **Built:** the page, its seven categories, its search, "Put back" and "Changed by you", and the file `fixed-settings.json`, for the things that the browser does today, in issue [#285](https://github.com/Preckster/project-sisu/issues/285). [`docs/shell.md`](../../shell.md#settings-issue-285) says which they are, and what each does
 - **Date:** 11 December 2026
 - **Changed:** 11 December 2026, with the specification of own requests (issue [#233](https://github.com/Preckster/project-sisu/issues/233)): the two checks are off in a new profile until a qualified lawyer's written answer exists. What changed is listed under [Changed with own requests](#changed-with-own-requests), and each place is marked "(changed with own requests, #233)" where it stands
 - **Changed:** 11 December 2026, with [the specification of the blocker's lists](../blocker-lists.md) (follow-up 7 of its section 14, issue #222): rule EP7, and the row of the string `lists_failed` in section 12, each marked "(changed with the blocker's lists, #222)"
@@ -67,7 +68,7 @@ Other places said what these rules used to say, and were changed with them: a ro
 | A way to put everything back, which says what it does not touch | [Section 7](#7-putting-everything-back): rules ER1 to ER9, the question in 7.2, and the table of 7.4 |
 | Settings that exist only because another specification asks for them are named with their source | The column "Asked for by" of the tables of section 5 ([EL4](#32-the-rules)) |
 | Settings nobody asks for are left out | [Section 5.8](#58-left-out-on-purpose) |
-| A model that prints the tree and the search results | [settings/model](settings/model/README.md) |
+| A model that prints the tree and the search results | The model was a throw-away program; its tables are now the unit tests of `preck/shell/src/settings/` (rule [ET1](#14-tests)), and the model was deleted with issue #285 |
 | Plain British English, no product name, English only | [EX2 to EX4](#12-every-word); the model checks every string for a name, for donations and for praise. The spelling was read, not checked by a program |
 
 The owner's decisions that the issue records:
@@ -1552,7 +1553,7 @@ None has been filed.
 13. **The row of tabs,** when it is specified: whether a tab that is brought back at the start loads at once (EG1).
 14. **For #177, crash reports:** the sentence of section 6.5 about them stays true only while a report is asked about each time.
 15. **For #178 and #179:** every version of the two texts in every build (EB4); the page of licences (EB5).
-16. **Delete the model** in `docs/design/ux/settings/model/` when the unit tests of ET1 exist.
+16. **Delete the model** in `docs/design/ux/settings/model/` when the unit tests of ET1 exist. **Done with issue #285:** the tables of sections 5.5, 6.3, 7.3, 8.2, 9.2 and 10.3 are unit tests in `preck/shell/src/settings/`, and the directory is gone. Its sources stay in the history of the repository, at the commit before the one that deleted them.
 17. **Phase 4:** the switch for protected video and its "Reset" (EP10), with their words.
 18. **The profile:** what the browser does when the settings file cannot be read. This document recommends saying so on the page, keeping the file, and deleting nothing at close in that run.
 19. **Fingerprinting:** when the first protection exists, what Privacy first tells pages about colours and zoom (EV1, EY4).

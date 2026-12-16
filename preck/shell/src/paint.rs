@@ -14,7 +14,7 @@
 //! of plain text) is also one of them.
 
 use iced::theme::Palette;
-use iced::widget::{button, checkbox, container, text_input};
+use iced::widget::{button, checkbox, container, radio, text_editor, text_input};
 use iced::{Background, Border, Color, Theme};
 
 use crate::look::{self, Colours, Role};
@@ -65,6 +65,33 @@ impl Paint {
             text_color: Some(self.colour(Role::Text)),
             background: Some(Background::Color(self.colour(Role::Panel))),
             border: self.edge(Role::Edge),
+            ..container::Style::default()
+        }
+    }
+
+    /// A tab of the row: the one that is shown has the face of a panel and the others the face of
+    /// a button, both with the text on them that the palette measures against each. The bar and
+    /// the weight of the text say which is shown as well, so that it is not told by a colour
+    /// alone.
+    pub fn tab(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(if selected {
+                Role::Panel
+            } else {
+                Role::Button
+            }))),
+            border: self.edge(Role::Edge),
+            ..container::Style::default()
+        }
+    }
+
+    /// The bar along the top of the tab that is shown: the colour of the text, which the palette
+    /// measures against the panel it is on. The tabs that are not shown have none, in a space of
+    /// the same height, so that nothing moves.
+    pub fn tab_bar(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: selected.then(|| Background::Color(self.colour(Role::Text))),
             ..container::Style::default()
         }
     }
@@ -125,6 +152,53 @@ impl Paint {
                 icon: self.colour(text),
                 placeholder: self.colour(Role::Placeholder),
                 value: self.colour(text),
+                selection: self.colour(Role::Selection),
+            }
+        }
+    }
+
+    /// The line that moves along the lower edge of the toolbar while a page loads (rule NG1): one
+    /// colour, of the palette, with no edge.
+    pub fn loading(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Ring))),
+            ..container::Style::default()
+        }
+    }
+
+    /// A choice of a group (the report page): a ring with a dot in it when it is the one chosen.
+    pub fn radio(self) -> impl Fn(&Theme, radio::Status) -> radio::Style {
+        move |_, status| {
+            let (selected, hovered) = match status {
+                radio::Status::Active { is_selected } => (is_selected, false),
+                radio::Status::Hovered { is_selected } => (is_selected, true),
+            };
+            radio::Style {
+                background: Background::Color(self.colour(if hovered {
+                    Role::ButtonHover
+                } else {
+                    Role::Field
+                })),
+                dot_color: self.colour(if selected { Role::Check } else { Role::Field }),
+                border_width: look::EDGE_WIDTH,
+                border_color: self.colour(Role::Edge),
+                text_color: Some(self.colour(Role::Text)),
+            }
+        }
+    }
+
+    /// The text that can be read and selected and not typed into (the report on the report page).
+    pub fn editor(self) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+        move |_, status| {
+            let edge = match status {
+                text_editor::Status::Disabled => Role::DisabledText,
+                _ => Role::Edge,
+            };
+            text_editor::Style {
+                background: Background::Color(self.colour(Role::Field)),
+                border: self.edge(edge),
+                placeholder: self.colour(Role::Placeholder),
+                value: self.colour(Role::Text),
                 selection: self.colour(Role::Selection),
             }
         }

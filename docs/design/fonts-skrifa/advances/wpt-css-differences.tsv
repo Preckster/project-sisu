@@ -1,0 +1,37 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Tests whose outcome differs between before and after (one run each): test, subtest, before, after. Many are noise: see README.md for the ten repeats.
+# Made with: wpt_summary.py --depth 2 (the first two), wpt_diff.py (the third), as in ../baseline/README.md.
+test	subtest	before	after
+/css/css-borders/border-image-repeat-space-9.html		PASS	FAIL
+/css/css-contain/content-visibility/content-visibility-025.html		TIMEOUT	PASS
+/css/css-flexbox/flex-lines/multi-line-wrap-with-column-reverse.html		PASS	FAIL
+/css/css-flexbox/flexbox-align-self-baseline-horiz-001a.xhtml		FAIL	PASS
+/css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml		FAIL	PASS
+/css/css-flexbox/flexbox-mbp-horiz-003.xhtml		FAIL	PASS
+/css/css-fonts/font-feature-settings-descriptor-01.html		FAIL	PASS
+/css/css-position/sticky/position-sticky-table-pixel-rounding.html		PASS	FAIL
+/css/css-properties-values-api/unit-cycles.html	Font-dependent unregistered variables can be used in font-size	PASS	FAIL
+/css/css-properties-values-api/unit-cycles.html	Font-dependent unregistered variables referencing env() can be used in font-size	PASS	FAIL
+/css/css-properties-values-api/unit-cycles.html	Inherited lengths with ch units may be used	PASS	FAIL
+/css/css-text-decor/text-underline-position-from-font-variable.html		FAIL	PASS
+/css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html	.test 3: the boundaries are not soft wrap opportunities for min-content	FAIL	PASS
+/css/css-transforms/transform-input-002.html		PASS	FAIL
+/css/css-transforms/transform-input-004.html		PASS	FAIL
+/css/css-transforms/transform-input-005.html		PASS	FAIL
+/css/css-transforms/transform-input-006.html		PASS	FAIL
+/css/css-transforms/transform-input-007.html		PASS	FAIL
+/css/css-transforms/transform-input-008.html		PASS	FAIL
+/css/css-transforms/transform-input-010.html		PASS	FAIL
+/css/css-transforms/transform-input-012.html		PASS	FAIL
+/css/css-transforms/transform-input-013.html		PASS	FAIL
+/css/css-transforms/transform-input-014.html		PASS	FAIL
+/css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html		TIMEOUT	OK
+/css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html	pageswap fires once when its handler changes the session history during a traversal	TIMEOUT	FAIL
+/css/css-writing-modes/wm-propagation-body-049.html		PASS	FAIL
+/css/filter-effects/kernel-unit-length-002.html		FAIL	PASS
+/css/selectors/invalidation/has-complexity.html		TIMEOUT	OK

@@ -24,7 +24,8 @@
 //!   of the expected-tree file (`preck/shell/uia-expected-tree.txt`), and say which control
 //!   differs. Positions and sizes are not compared. The elements that Windows itself adds (the
 //!   title bar and the system menu, which name no UI framework) are left out. What is below the
-//!   group `Page` is the page's own tree, and is left out too (issue #119). A tree that is
+//!   group `Page` is the page's own tree, and is left out too (issue #119), except the window's
+//!   own page of settings, a document named "Settings" (issue #285). A tree that is
 //!   still being built is read again for up to ten seconds before it is judged.
 //! - `forbid TEXT`: fail if the name, value or text of any element (Windows' own included)
 //!   holds TEXT. It is the hook for the census rule of issue #72: no password characters and
@@ -33,6 +34,16 @@
 //!   `Text`…) and this name. Prints the name and the type as a screen reader pairs them. It
 //!   looks again for up to ten seconds, because the window hands over the page's tree after the
 //!   page has loaded (issue #119).
+//! - `expect-place TYPE NAME POSITION SIZE`: fail unless the element with this type and name
+//!   says it is entry POSITION of SIZE (UI Automation counts from one: the first of seven is
+//!   `1 7`), which is what a screen reader says as "1 of 7" (issue #285).
+//! - `expect-bounds TYPE NAME`: fail unless the element with this type and name has a place on
+//!   the screen: a rectangle that is not empty and is not at the corner, which is where
+//!   Narrator's focus rectangle and Magnifier's tracking go for an element that has none
+//!   (issue #285).
+//! - `expect-bounds-inside TYPE NAME`: as `expect-bounds`, and the rectangle is also inside the
+//!   group `Page` and smaller than it: an element of the settings page has the place of the
+//!   whole page until the window has found where it is, and this waits for the real one.
 //! - `expect-heading NAME`: fail unless an element with this name says it is a heading (the
 //!   same wait).
 //! - `expect-focused TYPE NAME`: fail unless the element that has the keyboard has this control
@@ -42,6 +53,12 @@
 //!   element called NAME, as an element of the page is below the group `Page` (issue #119). The
 //!   same wait.
 //! - `invoke NAME`: press it (the Invoke pattern).
+//! - `select NAME`: choose it (the SelectionItem pattern), a radio button of a group (issue #291)
+//!   or an entry of a list that keeps which one is chosen, such as a category of the settings
+//!   page (issue #285).
+//! - `expand NAME`, `collapse NAME`: open or close it (the ExpandCollapse pattern), for a
+//!   control that keeps a state of open or closed and so has no Invoke pattern, such as the site
+//!   button that opens its panel (issue #278).
 //! - `set-value NAME VALUE`: type into it (the Value pattern).
 //! - `select-text NAME START END`: select its text from the character numbered START up to
 //!   the one numbered END (the Text pattern), as a screen reader does to move the caret.
@@ -50,6 +67,8 @@
 //!   to three seconds, because the window answers on its own thread (issue #118).
 //! - `expect-value-ends NAME ENDING`: fail unless the text field's value (the Value pattern)
 //!   ends with ENDING; for an address that depends on where the checkout is.
+//! - `expect-value-has NAME PART`: fail unless the field's value holds PART; for a report that
+//!   says what a person wrote among lines that depend on the version and the system.
 //! - `expect-caret NAME N`: fail unless the text field's caret is after the Nth character and
 //!   nothing is selected (the Text pattern; the same wait).
 //! - `expect-selection NAME START END`: fail unless the characters from START up to END are
@@ -124,6 +143,7 @@ mod client {
             UIA_MenuControlTypeId => "Menu",
             UIA_MenuItemControlTypeId => "MenuItem",
             UIA_PaneControlTypeId => "Pane",
+            UIA_RadioButtonControlTypeId => "RadioButton",
             UIA_ScrollBarControlTypeId => "ScrollBar",
             UIA_StatusBarControlTypeId => "StatusBar",
             UIA_TabControlTypeId => "Tab",
@@ -332,7 +352,18 @@ mod client {
                 control_type_name(unsafe { element.CurrentControlType() }.unwrap_or_default());
             let name = text(unsafe { element.CurrentName() });
             let children = if tree::is_the_page(&kind, &name) {
-                Vec::new()
+                // Servo's tree is left out; the window's own page of settings is not.
+                self.children(element)
+                    .iter()
+                    .filter(|child| {
+                        let child_kind = control_type_name(
+                            unsafe { child.CurrentControlType() }.unwrap_or_default(),
+                        );
+                        let child_name = text(unsafe { child.CurrentName() });
+                        tree::is_own_page(&child_kind, &child_name)
+                    })
+                    .map(|child| self.controls(child))
+                    .collect()
             } else {
                 self.children(element)
                     .iter()
@@ -766,6 +797,122 @@ mod client {
                         },
                     }
                 },
+                "expect-place" => {
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let position: i32 = need(&mut args, "a position")?
+                        .parse()
+                        .map_err(|_| "expect-place needs two numbers")?;
+                    let size: i32 = need(&mut args, "a size")?
+                        .parse()
+                        .map_err(|_| "expect-place needs two numbers")?;
+                    let in_set = |element: &Element, property: UIA_PROPERTY_ID| {
+                        unsafe { element.GetCurrentPropertyValue(property) }
+                            .ok()
+                            .and_then(|value| i32::try_from(&value).ok())
+                            .unwrap_or(0)
+                    };
+                    let found = client.find_waiting(&window, &|element| {
+                        text(unsafe { element.CurrentName() }) == name &&
+                            control_type_name(
+                                unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                            ) == wanted_type &&
+                            in_set(element, UIA_PositionInSetPropertyId) == position &&
+                            in_set(element, UIA_SizeOfSetPropertyId) == size
+                    });
+                    match found {
+                        Some(element) => {
+                            println!(
+                                "uia-dump: PASS expect-place {wanted_type} {name:?} {position} {size}: \
+                                 a screen reader says \"{position} of {size}\""
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!(
+                                "uia-dump: FAIL expect-place {wanted_type} {name:?} {position} {size}: \
+                                 no such element says it is {position} of {size}"
+                            );
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-bounds" => {
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let found = client.find_waiting(&window, &|element| {
+                        text(unsafe { element.CurrentName() }) == name &&
+                            control_type_name(
+                                unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                            ) == wanted_type &&
+                            unsafe { element.CurrentBoundingRectangle() }.is_ok_and(|rect| {
+                                rect.right > rect.left &&
+                                    rect.bottom > rect.top &&
+                                    (rect.left > 0 || rect.top > 0)
+                            })
+                    });
+                    match found {
+                        Some(element) => {
+                            println!(
+                                "uia-dump: PASS expect-bounds {wanted_type} {name:?}: it has a \
+                                 place on the screen"
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!(
+                                "uia-dump: FAIL expect-bounds {wanted_type} {name:?}: no such \
+                                 element has a place that is not empty and not at the corner"
+                            );
+                            passed = false;
+                        },
+                    }
+                },
+                "expect-bounds-inside" => {
+                    // A place of its own: not the place of the whole page, which is what an
+                    // element of the settings page has before the window has found where it is.
+                    let wanted_type = need(&mut args, "a control type")?;
+                    let name = need(&mut args, "a name")?;
+                    let found = client.find_waiting(&window, &|element| {
+                        let Some(page) = client
+                            .find_named(&window, "Page")
+                            .and_then(|page| unsafe { page.CurrentBoundingRectangle() }.ok())
+                        else {
+                            return false;
+                        };
+                        text(unsafe { element.CurrentName() }) == name &&
+                            control_type_name(
+                                unsafe { element.CurrentControlType() }.unwrap_or_default(),
+                            ) == wanted_type &&
+                            unsafe { element.CurrentBoundingRectangle() }.is_ok_and(|rect| {
+                                rect.right > rect.left &&
+                                    rect.bottom > rect.top &&
+                                    rect.left >= page.left &&
+                                    rect.top >= page.top &&
+                                    rect.right <= page.right &&
+                                    rect.bottom <= page.bottom &&
+                                    (rect.right - rect.left < page.right - page.left ||
+                                        rect.bottom - rect.top < page.bottom - page.top)
+                            })
+                    });
+                    match found {
+                        Some(element) => {
+                            println!(
+                                "uia-dump: PASS expect-bounds-inside {wanted_type} {name:?}: it \
+                                 has a place of its own inside the page"
+                            );
+                            println!("uia-dump:      {}", client.describe(&element));
+                        },
+                        None => {
+                            println!(
+                                "uia-dump: FAIL expect-bounds-inside {wanted_type} {name:?}: no \
+                                 such element has a place that is inside the page and smaller \
+                                 than it"
+                            );
+                            passed = false;
+                        },
+                    }
+                },
                 "expect-heading" => {
                     let name = need(&mut args, "a name")?;
                     let found = client.find_waiting(&window, &|element| {
@@ -888,6 +1035,53 @@ mod client {
                     );
                     passed &= done.is_some();
                 },
+                // A choice of a group of radio buttons, or an entry of a list that keeps which one
+                // is chosen (a category of the settings page), has no Invoke pattern: UI
+                // Automation gives it SelectionItem, which is what a screen reader's user presses
+                // it with.
+                "select" => {
+                    let name = need(&mut args, "a name")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                                UIA_SelectionItemPatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe { pattern.Select() })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: select {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
+                // A control that keeps a state of open or closed (the site button, which opens
+                // its panel) has no Invoke pattern: UI Automation gives it ExpandCollapse.
+                "expand" | "collapse" => {
+                    let wanted = command.clone();
+                    let name = need(&mut args, "a name")?;
+                    let done = client.find_named(&window, &name).and_then(|element| {
+                        unsafe {
+                            element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                                UIA_ExpandCollapsePatternId,
+                            )
+                        }
+                        .and_then(|pattern| unsafe {
+                            if wanted == "expand" {
+                                pattern.Expand()
+                            } else {
+                                pattern.Collapse()
+                            }
+                        })
+                        .ok()
+                    });
+                    println!(
+                        "uia-dump: {command} {name:?}: {}",
+                        if done.is_some() { "done" } else { "FAILED" }
+                    );
+                    passed &= done.is_some();
+                },
                 "set-value" => {
                     let name = need(&mut args, "a name")?;
                     let value = need(&mut args, "a value")?;
@@ -991,6 +1185,26 @@ mod client {
                         &label,
                         &name,
                         &format!("its value ends with {suffix:?}"),
+                        &holds,
+                    );
+                },
+                "expect-value-has" => {
+                    // For a report that says what the person wrote among lines that depend on
+                    // the version and the system.
+                    let name = need(&mut args, "a name")?;
+                    let part = need(&mut args, "a part")?;
+                    let label = format!("expect-value-has {name:?} {part:?}");
+                    let holds = |field: &Field| {
+                        field
+                            .value
+                            .as_deref()
+                            .is_some_and(|value| value.contains(part.as_str()))
+                    };
+                    passed &= client.check_field(
+                        &window,
+                        &label,
+                        &name,
+                        &format!("its value holds {part:?}"),
                         &holds,
                     );
                 },

@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="generator" content="rustdoc">
+    <meta name="description" content="API documentation for the Rust `servo` crate.">
+    <meta name="keywords" content="rust, rustlang, rust-lang, servo">
+    <title>Supported DOM APIs - servo - Rust</title>
+    <link rel="stylesheet" type="text/css" href="../rustdoc.css">
+    <link rel="stylesheet" type="text/css" href="../main.css">
+</head>
+<body class="rustdoc">
+    <!--[if lte IE 8]>
+    <div class="warning">
+        This old browser is unsupported and will most likely display funky
+        things.
+    </div>
+    <![endif]-->
+    <nav class='sidebar'>
+      <div class='block crate'>
+        <h3>Interfaces</h3>
+        <ul>
+          <li><a href="#CSSStyleProperties">CSSStyleProperties</a></li>
+
+<li><a href="#DOMTokenList">DOMTokenList</a></li>
+
+<li><a href="#Event">Event</a></li>
+
+<li><a href="#EventTarget">EventTarget</a></li>
+
+<li><a href="#Headers">Headers</a></li>
+
+<li><a href="#HeadersIterator">HeadersIterator</a></li>
+
+<li><a href="#Node">Node</a></li>
+
+<li><a href="#Storage">Storage</a></li>
+
+<li><a href="#TestAttributeExtras">TestAttributeExtras</a></li>
+
+<li><a href="#TestBuffers">TestBuffers</a></li>
+
+<li><a href="#TestCallbacks">TestCallbacks</a></li>
+
+<li><a href="#TestDictionaries">TestDictionaries</a></li>
+
+<li><a href="#TestEnums">TestEnums</a></li>
+
+<li><a href="#TestLegacyAlias">TestLegacyAlias</a></li>
+
+<li><a href="#TestMaplike">TestMaplike</a></li>
+
+<li><a href="#TestMaplikeMaplike">TestMaplikeMaplike</a></li>
+
+<li><a href="#TestMemberExtras">TestMemberExtras</a></li>
+
+<li><a href="#TestNoInterfaceObject">TestNoInterfaceObject</a></li>
+
+<li><a href="#TestObserver">TestObserver</a></li>
+
+<li><a href="#TestOverloads">TestOverloads</a></li>
+
+<li><a href="#TestPromises">TestPromises</a></li>
+
+<li><a href="#TestSequences">TestSequences</a></li>
+
+<li><a href="#TestSetOfNames">TestSetOfNames</a></li>
+
+<li><a href="#TestSetOfNamesSetlike">TestSetOfNamesSetlike</a></li>
+
+<li><a href="#TestUnions">TestUnions</a></li>
+
+<li><a href="#URL">URL</a></li>
+
+<li><a href="#Window">Window</a></li>
+
+<li><a href="#console">console</a></li>
+
+        </ul>
+      </div>
+    </nav>
+    <section id='main' class="content mod">
+      <h1 class='fqn'><span class='in-band'>DOM APIs currently supported in <a class='mod' href=''>Servo</a></span></h1>
+      <div id='properties' class='docblock'>
+        <table id="CSSStyleProperties">
+<tr>
+<th>CSSStyleProperties</th>
+</tr>
+
+</table>
+
+<table id="DOMTokenList">
+<tr>
+<th>DOMTokenList</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>item()</td>
+</tr>
+
+<tr>
+  <td>contains()</td>
+</tr>
+
+<tr>
+  <td>__iterable</td>
+</tr>
+
+</table>
+
+<table id="Event">
+<tr>
+<th>Event</th>
+</tr>
+<tr>
+  <td>type</td>
+</tr>
+
+<tr>
+  <td>isTrusted</td>
+</tr>
+
+</table>
+
+<table id="EventTarget">
+<tr>
+<th>EventTarget</th>
+</tr>
+<tr>
+  <td>dispatch()</td>
+</tr>
+
+</table>
+
+<table id="Headers">
+<tr>
+<th>Headers</th>
+</tr>
+<tr>
+  <td>__iterable</td>
+</tr>
+
+<tr>
+  <td>entries()</td>
+</tr>
+
+<tr>
+  <td>keys()</td>
+</tr>
+
+<tr>
+  <td>values()</td>
+</tr>
+
+<tr>
+  <td>forEach()</td>
+</tr>
+
+</table>
+
+<table id="HeadersIterator">
+<tr>
+<th>HeadersIterator</th>
+</tr>
+<tr>
+  <td>next()</td>
+</tr>
+
+</table>
+
+<table id="Node">
+<tr>
+<th>Node</th>
+</tr>
+<tr>
+  <td>ELEMENT_NODE</td>
+</tr>
+
+<tr>
+  <td>TEXT_NODE</td>
+</tr>
+
+<tr>
+  <td>nodeType</td>
+</tr>
+
+<tr>
+  <td>nodeName</td>
+</tr>
+
+<tr>
+  <td>nodeValue</td>
+</tr>
+
+<tr>
+  <td>parentNode</td>
+</tr>
+
+</table>
+
+<table id="Storage">
+<tr>
+<th>Storage</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>getItem()</td>
+</tr>
+
+<tr>
+  <td>setItem()</td>
+</tr>
+
+<tr>
+  <td>removeItem()</td>
+</tr>
+
+</table>
+
+<table id="TestAttributeExtras">
+<tr>
+<th>TestAttributeExtras</th>
+</tr>
+<tr>
+  <td>child</td>
+</tr>
+
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>lenient</td>
+</tr>
+
+<tr>
+  <td>lax</td>
+</tr>
+
+</table>
+
+<table id="TestBuffers">
+<tr>
+<th>TestBuffers</th>
+</tr>
+<tr>
+  <td>take()</td>
+</tr>
+
+<tr>
+  <td>fill()</td>
+</tr>
+
+<tr>
+  <td>bytes()</td>
+</tr>
+
+<tr>
+  <td>samples</td>
+</tr>
+
+</table>
+
+<table id="TestCallbacks">
+<tr>
+<th>TestCallbacks</th>
+</tr>
+<tr>
+  <td>each()</td>
+</tr>
+
+<tr>
+  <td>observe()</td>
+</tr>
+
+<tr>
+  <td>onmessage</td>
+</tr>
+
+</table>
+
+<table id="TestDictionaries">
+<tr>
+<th>TestDictionaries</th>
+</tr>
+<tr>
+  <td>getOptions()</td>
+</tr>
+
+<tr>
+  <td>setOptions()</td>
+</tr>
+
+</table>
+
+<table id="TestEnums">
+<tr>
+<th>TestEnums</th>
+</tr>
+<tr>
+  <td>direction</td>
+</tr>
+
+<tr>
+  <td>resolve()</td>
+</tr>
+
+</table>
+
+<table id="TestLegacyAlias">
+<tr>
+<th>TestLegacyAlias</th>
+</tr>
+<tr>
+  <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestMaplike">
+<tr>
+<th>TestMaplike</th>
+</tr>
+<tr>
+  <td>__maplike</td>
+</tr>
+
+<tr>
+  <td>size</td>
+</tr>
+
+<tr>
+  <td>entries()</td>
+</tr>
+
+<tr>
+  <td>keys()</td>
+</tr>
+
+<tr>
+  <td>values()</td>
+</tr>
+
+<tr>
+  <td>forEach()</td>
+</tr>
+
+<tr>
+  <td>has()</td>
+</tr>
+
+<tr>
+  <td>clear()</td>
+</tr>
+
+<tr>
+  <td>delete()</td>
+</tr>
+
+<tr>
+  <td>get()</td>
+</tr>
+
+<tr>
+  <td>set()</td>
+</tr>
+
+</table>
+
+<table id="TestMaplikeMaplike">
+<tr>
+<th>TestMaplikeMaplike</th>
+</tr>
+<tr>
+  <td>next()</td>
+</tr>
+
+</table>
+
+<table id="TestMemberExtras">
+<tr>
+<th>TestMemberExtras</th>
+</tr>
+<tr>
+  <td>value</td>
+</tr>
+
+<tr>
+  <td>toJSON()</td>
+</tr>
+
+<tr>
+  <td>size</td>
+</tr>
+
+<tr>
+  <td>clear()</td>
+</tr>
+
+</table>
+
+<table id="TestNoInterfaceObject">
+<tr>
+<th>TestNoInterfaceObject</th>
+</tr>
+<tr>
+  <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestObserver">
+<tr>
+<th>TestObserver</th>
+</tr>
+<tr>
+  <td>handle()</td>
+</tr>
+
+</table>
+
+<table id="TestOverloads">
+<tr>
+<th>TestOverloads</th>
+</tr>
+<tr>
+  <td>send()</td>
+</tr>
+
+</table>
+
+<table id="TestPromises">
+<tr>
+<th>TestPromises</th>
+</tr>
+<tr>
+  <td>flush()</td>
+</tr>
+
+<tr>
+  <td>read()</td>
+</tr>
+
+<tr>
+  <td>ready</td>
+</tr>
+
+</table>
+
+<table id="TestSequences">
+<tr>
+<th>TestSequences</th>
+</tr>
+<tr>
+  <td>names</td>
+</tr>
+
+<tr>
+  <td>sizes()</td>
+</tr>
+
+<tr>
+  <td>counts()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
+<table id="TestSetOfNames">
+<tr>
+<th>TestSetOfNames</th>
+</tr>
+<tr>
+  <td>__setlike</td>
+</tr>
+
+<tr>
+  <td>size</td>
+</tr>
+
+<tr>
+  <td>entries()</td>
+</tr>
+
+<tr>
+  <td>keys()</td>
+</tr>
+
+<tr>
+  <td>values()</td>
+</tr>
+
+<tr>
+  <td>forEach()</td>
+</tr>
+
+<tr>
+  <td>has()</td>
+</tr>
+
+<tr>
+  <td>clear()</td>
+</tr>
+
+<tr>
+  <td>delete()</td>
+</tr>
+
+<tr>
+  <td>add()</td>
+</tr>
+
+</table>
+
+<table id="TestSetOfNamesSetlike">
+<tr>
+<th>TestSetOfNamesSetlike</th>
+</tr>
+<tr>
+  <td>next()</td>
+</tr>
+
+</table>
+
+<table id="TestUnions">
+<tr>
+<th>TestUnions</th>
+</tr>
+<tr>
+  <td>value</td>
+</tr>
+
+<tr>
+  <td>set()</td>
+</tr>
+
+<tr>
+  <td>find()</td>
+</tr>
+
+</table>
+
+<table id="URL">
+<tr>
+<th>URL</th>
+</tr>
+<tr>
+  <td>canParse()</td>
+</tr>
+
+<tr>
+  <td>scheme</td>
+</tr>
+
+<tr>
+  <td>href</td>
+</tr>
+
+</table>
+
+<table id="Window">
+<tr>
+<th>Window</th>
+</tr>
+<tr>
+  <td>window</td>
+</tr>
+
+</table>
+
+<table id="console">
+<tr>
+<th>console</th>
+</tr>
+<tr>
+  <td>log()</td>
+</tr>
+
+<tr>
+  <td>count()</td>
+</tr>
+
+</table>
+
+      </div>
+    </section>
+</body>
+</html>

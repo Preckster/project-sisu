@@ -2,9 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 use std::{env, fmt};
@@ -21,14 +21,44 @@ fn main() {
 
     println!("cargo:out_dir={}", out_dir.display());
 
+    let engine = engine();
+
     println!("cargo::rerun-if-changed=webidls");
     println!("cargo::rerun-if-changed=codegen");
+    println!("cargo::rerun-if-changed=tests/webidls");
+    println!("cargo::rerun-if-changed=tests/Bindings.conf");
     println!("cargo::rerun-if-changed={}", css_properties_json.display());
     println!("cargo::rerun-if-changed=third_party/WebIDL/parser/WebIDL.py");
     println!("cargo::rerun-if-changed=third_party/ply");
 
-    let status = find_python()
-        .arg("codegen/run.py")
+    let mut generator = find_python();
+    generator.arg("codegen/run.py").arg("--engine").arg(engine);
+    // The test build (the feature `generator-tests`, issue 7 of docs/design/boa-swap/milestone-3.md): the small
+    // set of the generator's own tests and the interfaces that this crate's code names, with a configuration of
+    // their own, and without the properties that Stylo adds to `CSSStyleProperties`. The generator reads one
+    // directory, so the two directories of the set are copied into one in the output directory.
+    let css_properties_json = if env::var_os("CARGO_FEATURE_GENERATOR_TESTS").is_some() {
+        let webidls = out_dir.join("generator-tests-webidls");
+        copy_webidls(
+            &[
+                Path::new("codegen/tests/webidls"),
+                Path::new("tests/webidls"),
+            ],
+            &webidls,
+        );
+        let css_properties_json = out_dir.join("generator-tests-css-properties.json");
+        fs::write(&css_properties_json, "{}").unwrap();
+        generator
+            .arg("--sort-webidls")
+            .arg("--webidls")
+            .arg(&webidls)
+            .arg("--conf")
+            .arg("tests/Bindings.conf");
+        css_properties_json
+    } else {
+        css_properties_json
+    };
+    let status = generator
         .arg(&css_properties_json)
         .arg(&out_dir)
         .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -62,6 +92,47 @@ fn main() {
         map.build(),
     )
     .unwrap();
+}
+
+/// Copies the `.webidl` files of `sources` into `destination`, which starts empty. A file of a later directory
+/// replaces the file of the same name of an earlier one: the crate's own set (`tests/webidls/`) is the last, and
+/// replaces what the generator's small set says where the crate's code needs more of it (a `Window` that is a
+/// `GlobalScope` and has a `document`).
+fn copy_webidls(sources: &[&Path], destination: &Path) {
+    if destination.exists() {
+        fs::remove_dir_all(destination).unwrap();
+    }
+    fs::create_dir_all(destination).unwrap();
+    for source in sources {
+        for entry in fs::read_dir(source).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_none_or(|extension| extension != "webidl")
+            {
+                continue;
+            }
+            fs::copy(&path, destination.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+}
+
+/// The engine that the glue is written for, from the Cargo features of this crate, which `preck-js`
+/// also gets: `spidermonkey` wins when both are on, as it does in `preck-js` (its library offers
+/// only one engine, and this output must be written for that one).
+fn engine() -> &'static str {
+    // Cargo gives a build script the features of its package as `CARGO_FEATURE_*`.
+    let on = |feature: &str| env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    if on("SPIDERMONKEY") {
+        "spidermonkey"
+    } else if on("BOA") {
+        "boa"
+    } else {
+        panic!(
+            "servo-script-bindings needs an engine: the feature `spidermonkey` (the default) or \
+             `boa` (with `--no-default-features`)"
+        );
+    }
 }
 
 #[derive(Eq, Hash, PartialEq)]

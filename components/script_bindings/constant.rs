@@ -11,7 +11,10 @@ use js::jsval::{BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, UInt32V
 use js::rooted;
 use js::rust::HandleObject;
 
-use crate::js::{JS_DefineProperty, PropertyFlags};
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
+use crate::js::JS_DefineProperty;
+use crate::js::PropertyFlags;
 
 /// Representation of an IDL constant.
 #[derive(Clone)]
@@ -51,6 +54,8 @@ impl ConstantSpec {
     }
 }
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 /// Defines constants on `obj`.
 /// Fails on JSAPI failure.
 pub fn define_constants(cx: &mut JSContext, obj: HandleObject, constants: &[ConstantSpec]) {

@@ -10,12 +10,13 @@ use embedder_traits::{
     ConfirmResponse, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformation,
     ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlResponse, FilePickerRequest,
     FilterPattern, InputEventId, InputEventResult, InputMethodType, LoadStatus, MediaSessionEvent,
-    NewWebViewDetails, Notification, PermissionFeature, PromptResponse, RgbColor, ScreenGeometry,
-    SelectElementOptionOrOptgroup, SelectElementRequest, SimpleDialogRequest, TraversalId,
-    WebResourceRequest, WebResourceResponse, WebResourceResponseMsg,
+    NewWebViewDetails, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
+    PromptResponse, RgbColor, ScreenGeometry, SelectElementOptionOrOptgroup, SelectElementRequest,
+    SimpleDialogRequest, TraversalId, WebResourceRequest, WebResourceResponse,
+    WebResourceResponseMsg,
 };
 use paint_api::rendering_context::RenderingContext;
-use servo_base::generic_channel::{GenericCallback, GenericSender, SendError};
+use servo_base::generic_channel::{GenericSender, SendError};
 use servo_base::id::PipelineId;
 use servo_constellation_traits::EmbedderToConstellationMessage;
 use tokio::sync::mpsc::UnboundedSender as TokioSender;
@@ -31,6 +32,9 @@ use crate::{RegisterOrUnregister, Servo, WebView, WebViewBuilder};
 /// asynchronously. If not handled, the request will automatically be allowed.
 pub struct NavigationRequest {
     pub url: Url,
+    /// Whether the navigation is of the webview's top-level document, and not of one of the
+    /// frames in it.
+    pub is_top_level: bool,
     pub(crate) pipeline_id: PipelineId,
     pub(crate) constellation_proxy: ConstellationProxy,
     pub(crate) response_sent: bool,
@@ -72,10 +76,15 @@ impl Drop for NavigationRequest {
 
 /// A permissions request for a [`WebView`]. The embedder should allow or deny the request,
 /// either by reading a cached value or querying the user for permission via the user
-/// interface.
+/// interface. The page is not stopped while the embedder decides.
+///
+/// A request that is dropped without an answer is refused, and the refusal is remembered for the
+/// document that asked (as [`PermissionRequest::deny`] does).
 pub struct PermissionRequest {
     pub(crate) requested_feature: PermissionFeature,
-    pub(crate) allow_deny_request: AllowOrDenyRequest,
+    pub(crate) source: PermissionSource,
+    pub(crate) responder: AutomaticResponder<PermissionAnswer>,
+    pub(crate) error_sender: ServoErrorSender,
 }
 
 impl PermissionRequest {
@@ -84,14 +93,33 @@ impl PermissionRequest {
         self.requested_feature
     }
 
-    /// Grant permission to the web content to access the requested feature.
-    pub fn allow(self) {
-        self.allow_deny_request.allow();
+    /// Which document asks: its origin, and whether it is a frame in the [`WebView`] or the page
+    /// itself.
+    pub fn source(&self) -> &PermissionSource {
+        &self.source
     }
 
-    /// Deny permission to the web content to access the requested feature.
+    /// Grant permission to the web content to access the requested feature.
+    pub fn allow(self) {
+        self.answer(PermissionAnswer::Allow);
+    }
+
+    /// Deny permission to the web content to access the requested feature. The document
+    /// remembers the refusal until [`WebView::reset_permission`] is called for the feature.
     pub fn deny(self) {
-        self.allow_deny_request.deny();
+        self.answer(PermissionAnswer::Deny);
+    }
+
+    /// Refuse this one request and have the document forget it: the page is told that it was
+    /// refused, and its state for the feature stays what it was, so that it may ask again.
+    pub fn not_now(self) {
+        self.answer(PermissionAnswer::NotNow);
+    }
+
+    fn answer(mut self, answer: PermissionAnswer) {
+        if let Err(error) = self.responder.send(answer) {
+            self.error_sender.raise_response_send_error(error);
+        }
     }
 }
 
@@ -109,17 +137,6 @@ impl AllowOrDenyRequest {
     ) -> Self {
         Self(
             AutomaticResponder::new(response_sender, default_response),
-            error_sender,
-        )
-    }
-
-    pub(crate) fn new_from_callback(
-        callback: GenericCallback<AllowOrDeny>,
-        default_response: AllowOrDeny,
-        error_sender: ServoErrorSender,
-    ) -> Self {
-        Self(
-            AutomaticResponder::new_same_process(Box::new(callback), default_response),
             error_sender,
         )
     }

@@ -12,7 +12,7 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 
 - **Every release publishes a build.** Since issue #234, publishing a release starts the workflow that attaches the Windows zip of the browser window. A pre-release gets the zip in the same way (`v0.2.0-rc.1` did), so the list is gone through for a pre-release too.
 - **The package** is what a person downloads: today the one zip, `shell-<version>-windows-x64.zip`. When a release has more than one package, each step is gone through for each of them.
-- **Not every step can be ticked today.** Steps 2, 3 and 6 wait for work that is not merged, step 7 for a reading that nobody has done yet, and steps 10 to 13 for the blocker's lists and their release check. [The table below](#what-cannot-be-ticked-today) says what each waits for. Until they can be ticked, no release passes this list.
+- **Not every step can be ticked today.** Step 6 waits for work that is not merged, step 7 for a reading that nobody has done yet, and steps 10 to 13 for the blocker's lists and their release check. [The table below](#what-cannot-be-ticked-today) says what each waits for. Until they can be ticked, no release passes this list.
 
 ## How to use it
 
@@ -90,31 +90,33 @@ Before the tag, the Boa commit is checked for what the tag will hold: the two li
 
 **Rule.** The page of third-party licences in the package was generated from the crates that this build holds, and its opening paragraph says who makes the build available, where the source is, and the tag (issues #188 and #189).
 
-**Shown by.** The page in the package. Today that is `resources/resource_protocol/license.html`; when issue #189 or #190 moves it, the path below changes with it.
+**Shown by.** The page beside the program in the package. The zip holds `preck-shell.exe`, so the page is `LICENCES.html` at the top of the zip: the file `preck/shell/LICENCES.html`, which is also compiled into the program (issue #189 makes it for each program, issue #190 puts it beside the program).
 
 ```sh
-page=resources/resource_protocol/license.html
+page=LICENCES.html
 unzip -p "$zip" "$page" | grep -c 'made available by Preck.Dev'    # must print: 1
 unzip -p "$zip" "$page" | grep -c 'Servo Project</a>'              # must print: 0 (the sentence of Servo's own page)
 unzip -p "$zip" "$page" | grep -c 'PLACEHOLDER'                    # must print: 0
 unzip -p "$zip" "$page" | grep -o 'at the tag or commit [^<]*'     # must print: at the tag or commit <the tag>.
 ```
 
-The last line prints what stands where the tag belongs, to be read: a count of the lines that hold the tag would also pass a page that names `v0.2.0-rc.1` for the release `v0.2.0`. That the page is the one for this build, and not an older one, is shown by what issue #189 brings: either a check that fails when the page that is checked in is not the one the generator writes, or a page that is generated in the build and no longer checked in. Which of the two, and its name, goes here in the pull request that closes that issue. Before the tag: `git show origin/dev:"$page" | grep -c 'Servo Project</a>'` must print `0`.
+The last line prints what stands where the tag belongs, to be read: a count of the lines that hold the tag would also pass a page that names `v0.2.0-rc.1` for the release `v0.2.0`. It is the line that shows the tag was filled in: the pages that are checked in say `at the tag or commit named in the release that holds this build.`, which holds no placeholder, so the third line passes on a page that was never filled. The release build closes that gap itself: `python3 etc/ci/licence_pages.py fill <tag>` fails unless each page holds that phrase exactly once, the build then checks that `preck/shell/LICENCES.html` holds `at the tag or commit <tag>.`, and the step that opens the zip fails unless `LICENCES.html` in it names the tag and holds no `PLACEHOLDER` ([checks.md](checks.md#releases)).
 
-**Today.** Not met. The template of the page, `etc/about.hbs`, has the paragraph since issue #188, with the words `PLACEHOLDER: the tag or commit of this build` where the tag belongs. The page itself is a file that was generated once and checked in: it still opens with the sentence of Servo's page, and it lists none of the crates that this fork added. Issue #189 generates it for each program and fills in the tag.
+**That the page is the one for this build, and not an older one,** is shown by the check that issue #189 added: the pages stay checked in, and `python3 etc/ci/licence_pages.py check`, which the `Dependencies` check runs on every pull request, fails when a page is not what `cargo-about` writes for the current `Cargo.lock`, manifests, `about.toml` and `etc/about.hbs` ([how the pages are made](building.md#how-the-licence-pages-are-made)). There is one page for each program (`resources/resource_protocol/license.html` for servoshell, `preck/shell/LICENCES.html`, `preck/headless/LICENCES.html`), each made from the packages and features of that program. Before the tag, run that check on the tip of `dev` (`git switch --detach origin/dev && python3 etc/ci/licence_pages.py check`, which needs `cargo-about`), and `git show origin/dev:preck/shell/LICENCES.html | grep -c 'Servo Project</a>'` must print `0`.
+
+**Today.** Met, once a release build has filled in the tag: the template has the paragraph (issue #188), the pages are written for each program and held to `Cargo.lock` by a check (issue #189), and the release build puts its tag in before it compiles. The pages of servoshell and `preck-shell` are made from the default features, so the page of servoshell may list a few packages that the published build does not hold (the Windows download builds it with `--media-stack dummy`): too many, never too few.
 
 ### 3. Each program in the package can show the page, and a file beside the program holds it
 
 **Rule.** A person can read the licences from the program itself, with no network, and can read them without starting it: a file beside the program holds the same page (issue #190; [rule FN7 of the first-run screen](design/first-run.md#52-the-rules) calls it the third file beside `TERMS.txt` and `PRIVACY.txt`).
 
-**Shown by.** The file among the files at the top of the package, and the way of showing the page that issue #190 gives each program. The names of both go here in the pull request that closes that issue.
+**Shown by.** The file `LICENCES.html` among the files at the top of the package (a package with several programs has `LICENCES-<program>.html` for each), and the way each program shows the page: `preck-shell.exe --licences` opens the window on it, `preck-shell.exe --write-licences FILE` writes it, and `preck-headless licences` writes it ([shell.md](shell.md#the-licences-and-the-address-of-the-source), [headless.md](headless.md#the-licences-and-the-address-of-the-source)). Each program's `--help` ends with the address of the source.
 
 ```sh
-unzip -Z1 "$zip" | grep -v / | grep -v -i '\.dll$'     # the files beside the program: the licence page must be one of them
+unzip -Z1 "$zip" | grep -v / | grep -v -i '\.dll$'     # the files beside the program: LICENCES.html must be one of them
 ```
 
-**Today.** Not met. The command prints `LICENSE`, `README.txt`, `SOURCE.txt` and `preck-shell.exe`, and `preck-shell.exe` has no way to show the page.
+**Today.** Met for `preck-shell`: the Windows download and the zip of a release hold `LICENCES.html`, and the collect step and the step that opens the zip fail without it. `preck-headless` is in no package yet; it has the command, and the file comes with its first package.
 
 ### 4. `docs/licences-native.md` is up to date for every library in the package
 
@@ -286,13 +288,11 @@ As of 11 December 2026.
 
 | Step | What is missing | Waits for |
 | --- | --- | --- |
-| 2 | The page is not generated for each build, names no tag, and still opens with Servo's sentence | #189 (the template is done: #188) |
-| 3 | No file beside the program holds the page, and `preck-shell` cannot show it | #190 |
 | 6 | No approved terms and no approved privacy notice, no archive, and no first-run screen in any program | #172 and #178; the screen is specified ([first-run.md](design/first-run.md)) and not built |
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
 | 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
-Steps 1, 4, 5, 8, 9 and 14 can be ticked today.
+Steps 1 to 5, 8, 9 and 14 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
 
 ## Tried
 

@@ -5,6 +5,8 @@
 use std::thread;
 
 use js::context::JSContext;
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{HideScriptedCaller, UnhideScriptedCaller};
 use js::rust::Runtime;
 
@@ -64,6 +66,8 @@ where
     result
 }
 
+// not yet ported: issue 17
+#[cfg(feature = "spidermonkey")]
 /// Wrapper that pushes and pops entries from the script settings stack.
 ///
 /// <https://html.spec.whatwg.org/multipage/#prepare-to-run-a-callback>

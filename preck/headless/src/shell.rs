@@ -25,6 +25,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,21 @@ use crate::webdriver::Client;
 
 /// The environment variable that names the servoshell to run.
 pub const SERVOSHELL_ENV: &str = "PRECK_SERVOSHELL";
+
+/// The refusals of the test lockdown that the shells of this program have logged and that nobody
+/// has taken yet (see [`take_refusals`]).
+static REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Every refusal of the test lockdown (issue #92) that the runs of this program have logged since
+/// the last call, as the lines of servoshell's log that say them, and forget them. A shell logs
+/// them when it is dropped. The smoke test asks at its end, because with `--sandbox` it requires
+/// that there were none (issue #94, `docs/design/process-other-files.md`).
+pub fn take_refusals() -> Vec<String> {
+    REFUSALS
+        .lock()
+        .map(|mut refusals| std::mem::take(&mut *refusals))
+        .unwrap_or_default()
+}
 
 /// How the shell is started.
 #[derive(Clone, Debug)]
@@ -234,6 +250,14 @@ impl Shell {
         self.child.as_ref().map(Child::id)
     }
 
+    /// The process ids of the content processes that have written the start line of the test
+    /// lockdown to the log so far (`preck-lockdown: content process 4242: open, socket and exec
+    /// are refused ...`, written by `LinuxLockdown::enter` before the process is told anything).
+    #[cfg(target_os = "linux")]
+    pub fn content_processes_locked_down(&self) -> Vec<u32> {
+        lockdown_started_in(&fs::read_to_string(&self.log_path).unwrap_or_default())
+    }
+
     /// What servoshell has written to its output so far (the last 4000 characters).
     pub fn log_tail(&self) -> String {
         let text = fs::read_to_string(&self.log_path).unwrap_or_default();
@@ -352,8 +376,35 @@ impl Shell {
                 (stacks && line.contains(" [0x"))
         }) {
             eprintln!("servoshell log: {line}");
+            if line.starts_with("preck-lockdown:") &&
+                (line.contains("was refused") || line.contains("that is enough")) &&
+                let Ok(mut refusals) = REFUSALS.lock()
+            {
+                refusals.push(line.to_owned());
+            }
         }
     }
+}
+
+/// The process ids in the start lines of the test lockdown in `log`. A line counts when it begins
+/// `preck-lockdown: content process <number>: open, socket and exec are refused with EPERM and
+/// logged`, which is what `LinuxLockdown::enter` (preck/process/src/linux.rs) writes, in one
+/// `write`, when a content process is locked down. A worker's line does not count.
+#[cfg(target_os = "linux")]
+fn lockdown_started_in(log: &str) -> Vec<u32> {
+    let mut found: Vec<u32> = log
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("preck-lockdown: content process ")?;
+            let (number, rest) = rest.split_once(": ")?;
+            rest.starts_with("open, socket and exec are refused with EPERM and logged")
+                .then(|| number.parse().ok())
+                .flatten()
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// Those of `pids` that are running content processes of an engine now. Used after an engine
@@ -881,6 +932,27 @@ mod tests {
                     1044\t\"C:\\x y\\servoshell.exe\" --content-process 77aa\r\n";
         assert_eq!(parse_process_list(list), [812, 1044]);
         assert!(parse_process_list("").is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_start_lines_of_the_lockdown_give_the_content_processes_that_it_covers() {
+        let log = "servoshell log line\n\
+            preck-lockdown: content process 4242: open, socket and exec are refused with EPERM and logged (a few files)\n\
+            preck-lockdown: worker process 4300: open, socket and exec are refused with EPERM and logged\n\
+            preck-lockdown: content process 4100: open, socket and exec are refused with EPERM and logged\n\
+            preck-lockdown: content process 4242: openat(\"/etc/hosts\") was refused (EPERM)\n\
+            preck-lockdown: content process x: open, socket and exec are refused with EPERM and logged\n\
+            content process 4999: open, socket and exec are refused with EPERM and logged\n";
+        assert_eq!(lockdown_started_in(log), [4100, 4242]);
+        assert!(lockdown_started_in("").is_empty());
+        // A refusal is not a start line.
+        assert!(
+            lockdown_started_in(
+                "preck-lockdown: content process 7: openat(\"/x\") was refused (EPERM)"
+            )
+            .is_empty()
+        );
     }
 
     #[test]

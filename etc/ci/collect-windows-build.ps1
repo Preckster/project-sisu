@@ -47,6 +47,15 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 foreach ($program in $Programs) {
   Copy-Item "target\$TargetDir\$program" -Destination $Stage
 }
+# The page of third-party licences of each program, as a plain file beside it (issue #190, rule
+# FN7 of the first-run screen). It is the page that is compiled into the program: the same file.
+# One program gets LICENCES.html; with several, each gets LICENCES-<program>.html.
+$pages = @{ 'preck-shell.exe' = 'preck\shell\LICENCES.html'; 'preck-headless.exe' = 'preck\headless\LICENCES.html' }
+foreach ($program in $Programs) {
+  if (-not $pages.ContainsKey($program)) { continue }
+  $pageName = if ($Programs.Count -eq 1) { 'LICENCES.html' } else { 'LICENCES-' + [IO.Path]::GetFileNameWithoutExtension($program) + '.html' }
+  Copy-Item $pages[$program] -Destination (Join-Path $Stage $pageName)
+}
 Copy-Item "target\$TargetDir\*.dll" -Destination $Stage
 Copy-Item resources -Destination "$Stage\resources" -Recurse
 Copy-Item components\default-resources\resources -Destination "$Stage\resources\named_resources" -Recurse
@@ -90,6 +99,13 @@ foreach ($name in 'LICENSE', 'SOURCE.txt', 'licences\index.txt') {
   if (-not (Test-Path "$Stage\$name")) { $problems += "$name is not in the download" }
 }
 if ((Get-Item "$Stage\LICENSE").Length -lt 10000) { $problems += 'LICENSE is too short to be the Mozilla Public Licence 2.0' }
+foreach ($program in ($Programs | Where-Object { $pages.ContainsKey($_) })) {
+  $pageName = if ($Programs.Count -eq 1) { 'LICENCES.html' } else { 'LICENCES-' + [IO.Path]::GetFileNameWithoutExtension($program) + '.html' }
+  $pagePath = Join-Path $Stage $pageName
+  if (-not (Test-Path $pagePath)) { $problems += "$pageName, the page of third-party licences of $program, is not in the download"; continue }
+  if ((Get-Item $pagePath).Length -lt 10000) { $problems += "$pageName is too short to be a licence page" }
+  if (Select-String -Path $pagePath -SimpleMatch 'PLACEHOLDER' -Quiet) { $problems += "$pageName still holds the word PLACEHOLDER" }
+}
 $index = Get-Content "$licenceDir\index.txt" | Where-Object { $_.Trim() -and -not $_.StartsWith('#') }
 $rows = foreach ($line in $index) {
   $columns = $line -split ' \| '

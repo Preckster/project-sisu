@@ -34,7 +34,7 @@ A DOM object on Boa lives in the collector and owns its wrappers: one JavaScript
 | `rust_size(&D)` | `rust_size` | **Only the associated memory.** Servo's `size_of::<D>() + size_of::<Box<D>>()` is memory the engine cannot see; here the allocation is in the collector and counted already, so counting `D` again would count it twice. |
 | `update_memory_size(&D, n)` | `update_memory_size` | Replaces what the reflector has counted with `n`, through `external_memory::subtract` and `add`. |
 | `drop_memory(&D)` | `drop_memory` | Takes back what was counted. The reflector's `Drop` does the same, so a DOM object that forgets the call loses nothing. |
-| `init_reflector(obj)` (`unsafe`) | `MutDomObject::init_reflector` | For an object that code made itself. The normal path is `reflect_in`. |
+| `init_reflector(obj)` (`unsafe`) | `MutDomObject::init_reflector` | For an object that code made itself. The normal path is `reflect_in`. Takes the type argument `D` that Servo's has (not used here), since issue 6 of milestone 3; `init_reflector_without_associated_memory` is there too. |
 | `AssociatedMemory`, `AssociatedMemorySize` | same | None. |
 | `rooted_heap_handle(&T, f)` | `rooted_heap_handle` | None. |
 | `DomObject` (`unsafe`) | `DomObject` | Adds `derives(proto_id)`, which is Servo's `IDLInterface::derives`. The generator writes it (the ranges of descendants come from it). |

@@ -174,8 +174,8 @@ pub struct JSClassOps {
     pub resolve: Option<UnsupportedHook>,
     /// Not called on Boa.
     pub mayResolve: Option<UnsupportedHook>,
-    /// Called when Boa frees an object made with `JS_NewObject` of this class. Boa passes null
-    /// for both arguments.
+    /// Called when Boa frees an object made with `JS_NewObject` of this class. The first argument
+    /// is null (there is no `GCContext`); the second is the dying object's address.
     pub finalize: Option<unsafe extern "C" fn(*mut GCContext, *mut JSObject)>,
     /// Not called on Boa.
     pub call: Option<UnsupportedHook>,

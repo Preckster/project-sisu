@@ -38,6 +38,34 @@ pub enum Command {
     /// Press the button that has the keyboard (Space; Enter does the same, and is also
     /// [`Command::GoToAddress`] in the address field).
     PressFocused,
+    /// Open the site button's panel, or close it if it is open (rule SB11 and section 9.1 of
+    /// `docs/design/ux/site-button.md`). The button sends it. It has no key of its own: none is
+    /// proposed there, and Enter or Space on the button does the same.
+    ShowSiteInformation,
+    /// Turn blocking off for this site, or on again (rules SW1 and SW3): what the switch of the
+    /// panel does. It has no key of its own either.
+    ToggleBlocking,
+    /// Open the page of settings in this tab (`docs/design/ux/settings.md`, rule EL1). It has no
+    /// key of its own until the person gives it one on the page (rule EK2).
+    OpenSettings,
+    /// Open a new tab, after the last, and show it (`docs/design/ux/tabs.md`, rule TB4).
+    NewTab,
+    /// Close the tab that is shown (rule TB5).
+    CloseTab,
+    /// Show the next tab, and from the last the first (rule TB6).
+    NextTab,
+    /// Show the previous tab, and from the first the last (rule TB6).
+    PreviousTab,
+    /// Open the tab that was closed last, in its place (rule TB8).
+    ReopenTab,
+    /// Move the tab that is shown one place to the left, or one to the right (rule TB7): the
+    /// keys that do what dragging does.
+    MoveTabLeft,
+    MoveTabRight,
+    /// Show the tab with this number, from 1 to 8 (rule TB6).
+    GoToTab(u8),
+    /// Show the last tab, whatever its number (rule TB6).
+    GoToLastTab,
 }
 
 /// A key that is not a letter or a digit.
@@ -47,12 +75,19 @@ pub enum Key {
     Char(char),
     Left,
     Right,
+    /// The arrow keys that move up and down. They are no command of the window: the page of its own
+    /// that has a group of choices (the report page) reads them, as any group does.
+    Up,
+    Down,
     Enter,
     Escape,
     Tab,
     Space,
+    F4,
     F5,
     F6,
+    PageUp,
+    PageDown,
 }
 
 /// A key with the modifiers that must be held down with it, and only those: Ctrl+L is not
@@ -101,6 +136,15 @@ const fn shift(key: Key) -> Shortcut {
     }
 }
 
+const fn ctrl_shift(key: Key) -> Shortcut {
+    Shortcut {
+        ctrl: true,
+        alt: false,
+        shift: true,
+        key,
+    }
+}
+
 const BACK_KEYS: [Shortcut; 1] = [alt(Key::Left)];
 const FORWARD_KEYS: [Shortcut; 1] = [alt(Key::Right)];
 const RELOAD_KEYS: [Shortcut; 2] = [plain(Key::F5), ctrl(Key::Char('r'))];
@@ -111,10 +155,40 @@ const NEXT_KEYS: [Shortcut; 1] = [plain(Key::Tab)];
 const PREVIOUS_KEYS: [Shortcut; 1] = [shift(Key::Tab)];
 const SWITCH_KEYS: [Shortcut; 1] = [plain(Key::F6)];
 const PRESS_KEYS: [Shortcut; 1] = [plain(Key::Space)];
+/// Settings has Ctrl+comma, the key that the specification of the settings page gives it in its
+/// examples (`docs/design/ux/settings.md`, section 5.5); neither Firefox nor Chrome lists one on
+/// Windows or on Linux, so no other command is made to give one up (note 9 of the table).
+const SETTINGS_KEYS: [Shortcut; 1] = [ctrl(Key::Char(','))];
+/// The commands of the site button have no key of their own (section 9.1 of its specification).
+const NO_KEYS: [Shortcut; 0] = [];
+// The keys of the tabs are the ones that Firefox and Chrome both list for Windows (and Chrome
+// for Linux): `docs/design/ux/commands.md`, section 2, and the notes there.
+const NEW_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('t'))];
+const CLOSE_TAB_KEYS: [Shortcut; 2] = [ctrl(Key::Char('w')), ctrl(Key::F4)];
+const NEXT_TAB_KEYS: [Shortcut; 2] = [ctrl(Key::Tab), ctrl(Key::PageDown)];
+const PREVIOUS_TAB_KEYS: [Shortcut; 2] = [ctrl_shift(Key::Tab), ctrl(Key::PageUp)];
+const REOPEN_TAB_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('t'))];
+const MOVE_LEFT_KEYS: [Shortcut; 1] = [ctrl_shift(Key::PageUp)];
+const MOVE_RIGHT_KEYS: [Shortcut; 1] = [ctrl_shift(Key::PageDown)];
+static GO_TO_TAB_KEYS: [[Shortcut; 1]; 8] = [
+    [ctrl(Key::Char('1'))],
+    [ctrl(Key::Char('2'))],
+    [ctrl(Key::Char('3'))],
+    [ctrl(Key::Char('4'))],
+    [ctrl(Key::Char('5'))],
+    [ctrl(Key::Char('6'))],
+    [ctrl(Key::Char('7'))],
+    [ctrl(Key::Char('8'))],
+];
+const LAST_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('9'))];
+
+/// How many tabs have a command of their own by number: the first eight (rule TB6). The last tab
+/// has one more.
+pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 10] = [
+    pub const ALL: [Command; 29] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -125,6 +199,25 @@ impl Command {
         Command::PreviousControl,
         Command::SwitchPane,
         Command::PressFocused,
+        Command::ShowSiteInformation,
+        Command::ToggleBlocking,
+        Command::OpenSettings,
+        Command::NewTab,
+        Command::CloseTab,
+        Command::NextTab,
+        Command::PreviousTab,
+        Command::ReopenTab,
+        Command::MoveTabLeft,
+        Command::MoveTabRight,
+        Command::GoToTab(1),
+        Command::GoToTab(2),
+        Command::GoToTab(3),
+        Command::GoToTab(4),
+        Command::GoToTab(5),
+        Command::GoToTab(6),
+        Command::GoToTab(7),
+        Command::GoToTab(8),
+        Command::GoToLastTab,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -140,6 +233,27 @@ impl Command {
             Command::PreviousControl => "focus.previous",
             Command::SwitchPane => "focus.switch",
             Command::PressFocused => "focus.press",
+            Command::ShowSiteInformation => "site.information",
+            Command::ToggleBlocking => "site.blocking",
+            Command::OpenSettings => "settings.open",
+            Command::NewTab => "tabs.new",
+            Command::CloseTab => "tabs.close",
+            Command::NextTab => "tabs.next",
+            Command::PreviousTab => "tabs.previous",
+            Command::ReopenTab => "tabs.reopen",
+            Command::MoveTabLeft => "tabs.move_left",
+            Command::MoveTabRight => "tabs.move_right",
+            Command::GoToTab(1) => "tabs.go_to_1",
+            Command::GoToTab(2) => "tabs.go_to_2",
+            Command::GoToTab(3) => "tabs.go_to_3",
+            Command::GoToTab(4) => "tabs.go_to_4",
+            Command::GoToTab(5) => "tabs.go_to_5",
+            Command::GoToTab(6) => "tabs.go_to_6",
+            Command::GoToTab(7) => "tabs.go_to_7",
+            Command::GoToTab(8) => "tabs.go_to_8",
+            // A number that has no command: none is made (`Command::ALL`).
+            Command::GoToTab(_) => "tabs.go_to_none",
+            Command::GoToLastTab => "tabs.go_to_last",
         }
     }
 
@@ -156,6 +270,18 @@ impl Command {
             Command::PreviousControl => strings::PREVIOUS_CONTROL,
             Command::SwitchPane => strings::SWITCH_PANE,
             Command::PressFocused => strings::PRESS_FOCUSED,
+            Command::ShowSiteInformation => strings::SHOW_SITE_INFORMATION,
+            Command::ToggleBlocking => strings::TOGGLE_BLOCKING,
+            Command::OpenSettings => strings::OPEN_SETTINGS,
+            Command::NewTab => strings::NEW_TAB_COMMAND,
+            Command::CloseTab => strings::CLOSE_TAB_COMMAND,
+            Command::NextTab => strings::NEXT_TAB_COMMAND,
+            Command::PreviousTab => strings::PREVIOUS_TAB_COMMAND,
+            Command::ReopenTab => strings::REOPEN_TAB_COMMAND,
+            Command::MoveTabLeft => strings::MOVE_TAB_LEFT_COMMAND,
+            Command::MoveTabRight => strings::MOVE_TAB_RIGHT_COMMAND,
+            Command::GoToTab(number) => strings::go_to_tab(number),
+            Command::GoToLastTab => strings::GO_TO_LAST_TAB_COMMAND,
         }
     }
 
@@ -172,6 +298,25 @@ impl Command {
             Command::PreviousControl => &PREVIOUS_KEYS,
             Command::SwitchPane => &SWITCH_KEYS,
             Command::PressFocused => &PRESS_KEYS,
+            Command::ShowSiteInformation | Command::ToggleBlocking => &NO_KEYS,
+            Command::OpenSettings => &SETTINGS_KEYS,
+            Command::NewTab => &NEW_TAB_KEYS,
+            Command::CloseTab => &CLOSE_TAB_KEYS,
+            Command::NextTab => &NEXT_TAB_KEYS,
+            Command::PreviousTab => &PREVIOUS_TAB_KEYS,
+            Command::ReopenTab => &REOPEN_TAB_KEYS,
+            Command::MoveTabLeft => &MOVE_LEFT_KEYS,
+            Command::MoveTabRight => &MOVE_RIGHT_KEYS,
+            Command::GoToTab(number) => {
+                match usize::from(number)
+                    .checked_sub(1)
+                    .and_then(|index| GO_TO_TAB_KEYS.get(index))
+                {
+                    Some(keys) => keys,
+                    None => &NO_KEYS,
+                }
+            },
+            Command::GoToLastTab => &LAST_TAB_KEYS,
         }
     }
 
@@ -180,6 +325,38 @@ impl Command {
         Command::ALL
             .into_iter()
             .find(|command| command.shortcuts().contains(&shortcut))
+    }
+
+    /// Whether a key of this command is the window's when the keyboard is on the page of the web
+    /// (issue #331), and not the page's. Every key of the table is, except those that do nothing
+    /// from the page: Enter and Space belong to the page (Enter sends a form, Space types a space
+    /// or scrolls), and so does Escape, unless it has something to do (`escape_has_work`: the
+    /// address field was edited, or the window said something about the address, and Escape puts
+    /// the address back). A command that is added has to be placed here: there is no `_`.
+    pub fn kept_from_page(self, escape_has_work: bool) -> bool {
+        match self {
+            Command::GoToAddress | Command::PressFocused => false,
+            Command::Cancel => escape_has_work,
+            Command::Back |
+            Command::Forward |
+            Command::Reload |
+            Command::FocusAddress |
+            Command::NextControl |
+            Command::PreviousControl |
+            Command::SwitchPane |
+            Command::ShowSiteInformation |
+            Command::ToggleBlocking |
+            Command::OpenSettings |
+            Command::NewTab |
+            Command::CloseTab |
+            Command::NextTab |
+            Command::PreviousTab |
+            Command::ReopenTab |
+            Command::MoveTabLeft |
+            Command::MoveTabRight |
+            Command::GoToTab(_) |
+            Command::GoToLastTab => true,
+        }
     }
 
     /// The label and the first key, for a tooltip: `Back (Alt+Left)`.
@@ -198,12 +375,17 @@ impl Shortcut {
             Key::Char(letter) => letter.to_ascii_uppercase().to_string(),
             Key::Left => "Left".to_string(),
             Key::Right => "Right".to_string(),
+            Key::Up => "Up".to_string(),
+            Key::Down => "Down".to_string(),
             Key::Enter => "Enter".to_string(),
             Key::Escape => "Escape".to_string(),
             Key::Tab => "Tab".to_string(),
             Key::Space => "Space".to_string(),
+            Key::F4 => "F4".to_string(),
             Key::F5 => "F5".to_string(),
             Key::F6 => "F6".to_string(),
+            Key::PageUp => "Page Up".to_string(),
+            Key::PageDown => "Page Down".to_string(),
         };
         let mut text = String::new();
         if self.ctrl {
@@ -255,8 +437,15 @@ mod tests {
             "Escape" => Key::Escape,
             "Tab" => Key::Tab,
             "Space" => Key::Space,
+            "F4" => Key::F4,
             "F5" => Key::F5,
             "F6" => Key::F6,
+            "Page Up" => Key::PageUp,
+            "Page Down" => Key::PageDown,
+            "," => Key::Char(','),
+            digit if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) => {
+                Key::Char(digit.chars().next().unwrap())
+            },
             letter if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_uppercase()) => {
                 Key::Char(letter.to_ascii_lowercase().chars().next().unwrap())
             },
@@ -278,6 +467,10 @@ mod tests {
     }
 
     fn parse_shortcuts(cell: &str) -> Result<Vec<Shortcut>, String> {
+        // A command with no key says so: the commands of the site button (its section 9.1).
+        if cell == "None" {
+            return Ok(Vec::new());
+        }
         cell.split(", ").map(parse_shortcut).collect()
     }
 
@@ -475,6 +668,66 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_of_the_tabs_are_those_of_firefox_and_chrome() {
+        let find = |ctrl, shift, key| {
+            Command::for_shortcut(Shortcut {
+                ctrl,
+                alt: false,
+                shift,
+                key,
+            })
+        };
+        assert_eq!(find(true, false, Key::Char('t')), Some(Command::NewTab));
+        assert_eq!(find(true, false, Key::Char('w')), Some(Command::CloseTab));
+        assert_eq!(find(true, false, Key::F4), Some(Command::CloseTab));
+        assert_eq!(find(true, false, Key::Tab), Some(Command::NextTab));
+        assert_eq!(find(true, false, Key::PageDown), Some(Command::NextTab));
+        assert_eq!(find(true, true, Key::Tab), Some(Command::PreviousTab));
+        assert_eq!(find(true, false, Key::PageUp), Some(Command::PreviousTab));
+        assert_eq!(find(true, true, Key::Char('t')), Some(Command::ReopenTab));
+        assert_eq!(find(true, true, Key::PageUp), Some(Command::MoveTabLeft));
+        assert_eq!(find(true, true, Key::PageDown), Some(Command::MoveTabRight));
+        for number in 1..=NUMBERED_TABS {
+            let digit = char::from_digit(u32::from(number), 10).expect("a digit");
+            assert_eq!(
+                find(true, false, Key::Char(digit)),
+                Some(Command::GoToTab(number))
+            );
+        }
+        assert_eq!(
+            find(true, false, Key::Char('9')),
+            Some(Command::GoToLastTab)
+        );
+        // No key for a tab that has no command, and a digit without Ctrl is the page's.
+        assert!(Command::GoToTab(9).shortcuts().is_empty());
+        assert!(Command::GoToTab(0).shortcuts().is_empty());
+        assert_eq!(find(false, false, Key::Char('1')), None);
+        // Tab and Shift+Tab are still the keyboard's, and Ctrl+Tab is not Tab.
+        assert_eq!(
+            Command::for_shortcut(plain(Key::Tab)),
+            Some(Command::NextControl)
+        );
+    }
+
+    #[test]
+    fn the_tab_commands_have_their_words_and_a_hint_with_the_first_key() {
+        assert_eq!(Command::NewTab.hint(), "Open a new tab (Ctrl+T)");
+        assert_eq!(Command::CloseTab.hint(), "Close the tab (Ctrl+W)");
+        assert_eq!(Command::GoToTab(3).hint(), "Go to tab 3 (Ctrl+3)");
+        assert_eq!(Command::GoToLastTab.hint(), "Go to the last tab (Ctrl+9)");
+        assert_eq!(
+            Command::MoveTabLeft.hint(),
+            "Move the tab to the left (Ctrl+Shift+Page Up)"
+        );
+        // Every number that has a command has a name and a label of its own.
+        let names: Vec<&str> = (1..=NUMBERED_TABS)
+            .map(|number| Command::GoToTab(number).name())
+            .collect();
+        assert_eq!(names.len(), usize::from(NUMBERED_TABS));
+        assert!(!names.contains(&"tabs.go_to_none"));
+    }
+
+    #[test]
     fn shift_tab_is_the_other_way_and_shift_changes_no_other_key() {
         let with_shift = |key| {
             Command::for_shortcut(Shortcut {
@@ -499,14 +752,32 @@ mod tests {
     }
 
     #[test]
-    fn names_are_unique_and_every_command_has_a_key_and_a_label() {
+    fn names_are_unique_and_every_command_has_a_label_and_a_key_but_two() {
         let mut names = Vec::new();
+        let mut without_a_key = Vec::new();
         for command in Command::ALL {
             assert!(!names.contains(&command.name()));
             names.push(command.name());
             assert!(!command.label().is_empty());
-            assert!(!command.shortcuts().is_empty());
+            if command.shortcuts().is_empty() {
+                without_a_key.push(command);
+            }
         }
+        // The two commands of the site button have no key of their own, and say so in the table
+        // (section 9.1 of its specification proposes none).
+        assert_eq!(
+            without_a_key,
+            [Command::ShowSiteInformation, Command::ToggleBlocking]
+        );
+    }
+
+    #[test]
+    fn the_site_commands_have_their_words_and_a_hint_with_no_key() {
+        assert_eq!(Command::ShowSiteInformation.hint(), "Show site information");
+        assert_eq!(
+            Command::ToggleBlocking.hint(),
+            "Turn blocking off (or on) for this site"
+        );
     }
 
     #[test]
@@ -518,5 +789,29 @@ mod tests {
             Command::PreviousControl.hint(),
             "Go to the previous control (Shift+Tab)"
         );
+    }
+
+    #[test]
+    fn the_page_gets_enter_space_and_escape_that_has_no_work() {
+        // With the keyboard on the page, Enter, Space and Escape are the page's (a form is sent
+        // with Enter, a space is typed with Space); every other key of the table is the window's.
+        let page_gets: Vec<&str> = Command::ALL
+            .into_iter()
+            .filter(|command| !command.kept_from_page(false))
+            .map(Command::name)
+            .collect();
+        assert_eq!(page_gets, ["address.go", "address.cancel", "focus.press"]);
+        // Escape has something to do when the address was edited or a message is shown.
+        assert!(Command::Cancel.kept_from_page(true));
+        // The other commands do not depend on it.
+        for command in Command::ALL {
+            if command != Command::Cancel {
+                assert_eq!(
+                    command.kept_from_page(true),
+                    command.kept_from_page(false),
+                    "{command:?}"
+                );
+            }
+        }
     }
 }

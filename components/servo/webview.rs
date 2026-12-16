@@ -14,8 +14,9 @@ use dpi::PhysicalSize;
 use embedder_traits::{
     ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest, Image,
     InputEvent, InputEventAndId, InputEventId, JSValue, JavaScriptEvaluationError, LoadStatus,
-    MediaSessionActionType, NewWebViewDetails, ScreenGeometry, ScreenshotCaptureError, Scroll,
-    Theme, TraversalId, UrlRequest, ViewportDetails, WebViewPoint, WebViewRect,
+    MediaSessionActionType, NewWebViewDetails, PermissionFeature, ScreenGeometry,
+    ScreenshotCaptureError, Scroll, Theme, TraversalId, UrlRequest, ViewportDetails, WebViewPoint,
+    WebViewRect,
 };
 use euclid::{Scale, Size2D};
 use image::RgbaImage;
@@ -675,6 +676,19 @@ impl WebView {
     /// These values will be clamped internally to the inclusive range [0.1, 10.0]).
     pub fn set_page_zoom(&self, new_zoom: f32) {
         self.servo().paint().set_page_zoom(self.id(), new_zoom);
+    }
+
+    /// Make the page and its frames forget what they were told about a permission: the next
+    /// request for `feature` by a document of this [`WebView`] reaches
+    /// [`WebViewDelegate::request_permission`] again, also in a document that asked before. An
+    /// embedder calls it when a person takes an answer back.
+    pub fn reset_permission(&self, feature: PermissionFeature) {
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::ResetPermission(
+                self.id(),
+                feature,
+            ));
     }
 
     /// Get the page zoom of the [`WebView`].

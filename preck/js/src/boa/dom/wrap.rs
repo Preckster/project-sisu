@@ -43,7 +43,7 @@ use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
 use crate::boa::jsapi::JSObject;
-use crate::boa::object::{object_box, object_from_raw, object_to_raw};
+use crate::boa::object::{object_from_raw, object_to_raw};
 use crate::boa::realm::AutoRealm;
 
 /// The data of a wrapper.
@@ -124,10 +124,10 @@ fn wrapper_in<T: DomObject>(ctx: &mut Context, dom: &T) -> NonNull<JSObject> {
         prototype,
         WrapperData::new(base_handle, realm.clone(), number),
     );
-    // The first box for the object, so it records the world's realm (`object.rs`).
-    let pointer = object_to_raw(&object_box(&object, &realm));
+    // The object's own address is the pointer; its data records the world's realm (`object.rs`).
+    let pointer = object_to_raw(&object);
     base.set_wrapper(number, pointer);
-    NonNull::new(pointer).expect("a box is not null")
+    NonNull::new(pointer).expect("an object's address is not null")
 }
 
 /// The wrapper of `dom` for the world of the current realm, as the pointer that the rest of the
@@ -149,7 +149,7 @@ pub fn wrap_object<T: DomObject>(dom: &T, cx: &mut impl ContextAccess) -> JsObje
     let pointer = wrapper_in(cx.boa_context(), dom);
     // SAFETY: the DOM object holds the wrapper in its reflector, and the caller holds the DOM
     // object (it has a reference to it).
-    unsafe { object_from_raw(pointer) }.obj.clone()
+    unsafe { object_from_raw(pointer) }
 }
 
 /// The DOM object that a wrapper stands for, as a `T`, if the object is a wrapper and its

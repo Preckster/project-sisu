@@ -6,58 +6,62 @@
 
 //! What `*mut JSObject` and `*mut JSString` are on Boa.
 //!
-//! Boa 0.22 gives an embedder no way to turn a `JsObject` into a bare pointer and back (the
-//! functions are private; decision record 0003 names the topic `raw-handles` for them). So each
-//! pointer here points at a box of our own, allocated in Boa's collector with `Gc`, which holds
-//! the `JsObject` or `JsString`. A pointer is that box's address and, like a SpiderMonkey
-//! pointer, does not keep anything alive. A rooting slot does, by holding a counted `Gc` to the
-//! box (see `gc`), and the box holds the object.
+//! A `*mut JSObject` is the address of the object itself: the allocation that a `JsObject` is a
+//! counted handle to. It comes from the fork's topic `raw-handles` (decision record 0003,
+//! `boa_engine::value::raw_handles`), and so the same object always has the same pointer, with no
+//! box in between and no table to find a box again. Like a SpiderMonkey pointer, it does not keep
+//! anything alive. A rooting slot does, by holding a counted `JsObject` (see `gc`).
 //!
-//! Two pointers to one object must be equal, as on SpiderMonkey, and Boa does not promise one
-//! box per object. So boxes are found again through a table, per thread, that holds them weakly.
+//! A `*mut JSString` is the address of the string's allocation, from `JsString::into_raw`. Boa's
+//! strings are counted, not collected, so something has to own a string between the call that
+//! made the pointer and the call that roots it. The thread keeps the strings it has handed out in
+//! a list until the next collection after them, which is what a pointer to a string of
+//! SpiderMonkey is worth (see [`string_to_raw`]).
+//!
+//! One thing that the box of the first slice also held is not in the object: its realm. Boa cannot
+//! say which realm an object belongs to, so [`realm_of`] finds it as `stand-in-slice-1.md`, row 7,
+//! says.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::hash::{Hash, Hasher};
-use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
-use boa_engine::JsString;
 use boa_engine::object::JsObject;
 use boa_engine::prelude::JsData;
 use boa_engine::realm::Realm;
-use boa_gc::{Finalize, Gc, Trace, WeakGc};
+use boa_engine::value::raw_handles;
+use boa_engine::{Context, JsString, JsValue, Source};
+use boa_gc::{Finalize, Trace};
 
 use super::jsapi::{JSClass, JSObject, JSString};
 
-/// What a `*mut JSObject` points at.
-#[derive(Trace, Finalize)]
-pub(crate) struct ObjBox {
-    pub(crate) obj: JsObject,
-    /// The realm the object was made in or first met in. Boa cannot say which realm an object
-    /// belongs to, and SpiderMonkey can; see the pull request's list of differences.
-    pub(crate) realm: Realm,
-}
-
-/// What a `*mut JSString` points at.
-#[derive(Trace, Finalize)]
-pub(crate) struct StrBox {
-    pub(crate) string: JsString,
-}
-
 /// The data of an object made with `JS_NewObject`: its class, so that the class's finalizer can
-/// be called when Boa frees the object.
+/// be called when Boa frees the object, the realm that it was made in, and its own address, which
+/// the finalizer is given.
 #[derive(Trace, JsData)]
 pub(crate) struct ClassData {
     #[unsafe_ignore_trace]
     class: *const JSClass,
+    realm: Realm,
+    #[unsafe_ignore_trace]
+    this: Cell<*mut JSObject>,
 }
 
 impl ClassData {
-    pub(crate) fn new(class: *const JSClass) -> ClassData {
-        ClassData { class }
+    /// An object of `class` with `prototype`, made in `realm`.
+    pub(crate) fn object(class: *const JSClass, realm: Realm, prototype: JsObject) -> JsObject {
+        let object = JsObject::from_proto_and_data(
+            prototype,
+            ClassData {
+                class,
+                realm,
+                this: Cell::new(std::ptr::null_mut()),
+            },
+        );
+        if let Some(data) = object.downcast_ref::<ClassData>() {
+            data.this.set(object_to_raw(&object));
+        }
+        object
     }
 }
 
@@ -72,95 +76,184 @@ impl Finalize for ClassData {
                 .and_then(|ops| ops.finalize)
         };
         if let Some(finalize) = finalize {
-            // Boa has no object to hand over at this point: the box that pointers point at may
-            // be gone already (see the list of differences).
+            // The object is being freed, as on SpiderMonkey, and its address is still good: the
+            // collector has not dropped it. Nothing of the stand-in may be called on it (a
+            // counted handle to an object that is being freed would bring it back).
             // SAFETY: a finalizer of a class is written to be called by the engine.
-            unsafe { finalize(std::ptr::null_mut(), std::ptr::null_mut()) };
+            unsafe { finalize(std::ptr::null_mut(), self.this.get()) };
         }
     }
 }
 
+// --- Objects ------------------------------------------------------------------------------------
+
+/// The pointer for `object`. It does not keep the object alive, and no count changes.
+pub(crate) fn object_to_raw(object: &JsObject) -> *mut JSObject {
+    raw_handles::object_as_raw(object).as_ptr().cast()
+}
+
+/// A counted handle to the object that `object` points at.
+///
+/// # Safety
+/// `object` must point to a live object made by `object_to_raw`.
+pub(crate) unsafe fn object_from_raw(object: NonNull<JSObject>) -> JsObject {
+    // SAFETY: the caller promises that the object is alive.
+    unsafe { raw_handles::object_ref_from_raw(object.cast::<c_void>()) }
+}
+
+// --- Strings ------------------------------------------------------------------------------------
+
+/// The strings that this thread has handed out as pointers, and the number of collections that
+/// the thread had made when the first of them was added.
+struct Young {
+    collections: usize,
+    strings: Vec<JsString>,
+}
+
 thread_local! {
-    static OBJECT_BOXES: RefCell<HashMap<u64, Vec<WeakGc<ObjBox>>>> = RefCell::new(HashMap::new());
+    static YOUNG: RefCell<Young> = const {
+        RefCell::new(Young { collections: 0, strings: Vec::new() })
+    };
+    static REALMS: RefCell<Option<RealmMap>> = const { RefCell::new(None) };
 }
 
-/// Forgets the table. Called when a runtime ends, before the thread's other state goes.
-pub(crate) fn clear_object_boxes() {
-    OBJECT_BOXES.with(|boxes| boxes.borrow_mut().clear());
-}
-
-fn hash_of(obj: &JsObject) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    obj.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The box for `obj`, made if there is none. `realm` is the realm to record for a new box.
-pub(crate) fn object_box(obj: &JsObject, realm: &Realm) -> Gc<ObjBox> {
-    OBJECT_BOXES.with(|boxes| {
-        let mut boxes = boxes.borrow_mut();
-        let bucket = boxes.entry(hash_of(obj)).or_default();
-        let mut found = None;
-        bucket.retain(|weak| match weak.upgrade() {
-            Some(existing) => {
-                if JsObject::equals(&existing.obj, obj) {
-                    found = Some(existing);
-                }
-                true
-            },
-            None => false,
-        });
-        if let Some(existing) = found {
-            return existing;
+/// The pointer for `string`.
+///
+/// A string of SpiderMonkey is valid until a collection that nothing roots it for, and the
+/// caller roots the result before anything else can allocate. Boa's strings are counted, so the
+/// pointer is made valid in the same way: the thread keeps `string` in a list until the first
+/// call of this function after a collection (`boa_gc::control::collections` has moved), which
+/// is when a string that nothing rooted would have been freed. A rooting slot holds a count of
+/// its own (`gc::Keep`). The list is not counted in the collector's bytes, so a thread that
+/// makes strings and no allocation of the collector keeps them all until it makes one.
+pub(crate) fn string_to_raw(string: JsString) -> *mut JSString {
+    let raw = raw_string_pointer(&string);
+    YOUNG.with(|young| {
+        let mut young = young.borrow_mut();
+        let collections = boa_gc::control::collections();
+        if young.collections != collections {
+            young.collections = collections;
+            young.strings.clear();
         }
-        let created = Gc::new(ObjBox {
-            obj: obj.clone(),
-            realm: realm.clone(),
+        young.strings.push(string);
+    });
+    raw
+}
+
+fn raw_string_pointer(string: &JsString) -> *mut JSString {
+    let raw = string.clone().into_raw();
+    // SAFETY: `raw` came from `into_raw` in the line above, and this gives back its count.
+    drop(unsafe { JsString::from_raw(raw) });
+    raw.as_ptr().cast()
+}
+
+/// A counted handle to the string that `string` points at.
+///
+/// # Safety
+/// `string` must point to a live string made by `string_to_raw`.
+pub(crate) unsafe fn string_from_raw(string: NonNull<JSString>) -> JsString {
+    // SAFETY: the caller promises that the string is alive. The borrowed handle is not dropped,
+    // so it gives back no count that it never took.
+    let borrowed = std::mem::ManuallyDrop::new(unsafe { JsString::from_raw(string.cast()) });
+    JsString::clone(&borrowed)
+}
+
+// --- Realms -------------------------------------------------------------------------------------
+
+/// What the realm map holds for a global object: its realm.
+#[derive(Trace, Finalize, JsData)]
+struct RealmHolder {
+    realm: Realm,
+}
+
+/// The map from the global object of a realm to a [`RealmHolder`]: a JavaScript `WeakMap` that no
+/// script can reach, with its `get` and `set` taken before any script runs (a script may replace
+/// those of the prototype). It is weak in its keys, so a global that nothing holds is freed with
+/// its realm, as on SpiderMonkey, and the map keeps nothing alive.
+struct RealmMap {
+    map: JsValue,
+    get: JsObject,
+    set: JsObject,
+}
+
+/// The map of this thread, made on first use. `None` if the engine has no `WeakMap`.
+fn realm_map(ctx: &mut Context) -> Option<(JsValue, JsObject, JsObject)> {
+    if let Some(found) = REALMS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|m| (m.map.clone(), m.get.clone(), m.set.clone()))
+    }) {
+        return Some(found);
+    }
+    let map = ctx.eval(Source::from_bytes("new WeakMap()")).ok()?;
+    let object = map.as_object()?;
+    let get = object
+        .get(boa_engine::js_string!("get"), ctx)
+        .ok()?
+        .as_callable()?;
+    let set = object
+        .get(boa_engine::js_string!("set"), ctx)
+        .ok()?
+        .as_callable()?;
+    REALMS.with(|slot| {
+        *slot.borrow_mut() = Some(RealmMap {
+            map: map.clone(),
+            get: get.clone(),
+            set: set.clone(),
         });
-        bucket.push(WeakGc::new(&created));
-        created
-    })
+    });
+    Some((map, get, set))
 }
 
-/// The pointer for a box. It does not keep the box alive: the count that `Gc::into_raw` would
-/// leave behind is taken off again at once.
-pub(crate) fn object_to_raw(object: &Gc<ObjBox>) -> *mut JSObject {
-    let raw = Gc::into_raw(object.clone());
-    // SAFETY: `raw` came from `Gc::into_raw` just above; this gives back its count.
-    drop(unsafe { Gc::from_raw(raw) });
-    raw.as_ptr().cast::<c_void>().cast()
+/// Remembers that `global` is the global object of `realm`, so that `AutoRealm::new` on it
+/// enters `realm` from any other realm. One entry for each realm, not for each object, and the
+/// entry goes with the global.
+pub(crate) fn register_realm(ctx: &mut Context, global: &JsObject, realm: &Realm) {
+    let Some((map, _, set)) = realm_map(ctx) else {
+        return;
+    };
+    let holder = JsObject::from_proto_and_data(
+        Option::<JsObject>::None,
+        RealmHolder {
+            realm: realm.clone(),
+        },
+    );
+    let _ = set.call(
+        &map,
+        &[JsValue::from(global.clone()), JsValue::from(holder)],
+        ctx,
+    );
 }
 
-/// A counted handle to the box that `object` points at.
-///
-/// # Safety
-/// `object` must point to a live box made by `object_to_raw`.
-pub(crate) unsafe fn object_from_raw(object: NonNull<JSObject>) -> Gc<ObjBox> {
-    // SAFETY: the caller promises that the box is alive. `ManuallyDrop` keeps the borrowed
-    // handle from giving back a count that it never took.
-    let borrowed = ManuallyDrop::new(unsafe { Gc::<ObjBox>::from_raw(object.cast()) });
-    Gc::clone(&borrowed)
+/// The realm to enter for `object`, which `AutoRealm::new` is asked to enter. In order: the realm
+/// of a wrapper, which records its world's; the realm that an object made with `JS_NewObject`
+/// was made in; the realm of a global object that this thread made or started with; the current
+/// realm, for any other object (a plain object, a function that script made). Boa cannot say
+/// better (`stand-in-slice-1.md`, row 7).
+pub(crate) fn realm_of(ctx: &mut Context, object: &JsObject) -> Realm {
+    #[cfg(target_pointer_width = "64")]
+    if let Some(realm) = super::dom::wrapper_realm(object) {
+        return realm;
+    }
+    if let Some(data) = object.downcast_ref::<ClassData>() {
+        return data.realm.clone();
+    }
+    let found = realm_map(ctx)
+        .and_then(|(map, get, _)| get.call(&map, &[JsValue::from(object.clone())], ctx).ok());
+    found
+        .and_then(|found| found.as_object())
+        .and_then(|holder| {
+            holder
+                .downcast_ref::<RealmHolder>()
+                .map(|h| h.realm.clone())
+        })
+        .unwrap_or_else(|| ctx.realm().clone())
 }
 
-/// A box for a new string.
-pub(crate) fn string_box(string: JsString) -> Gc<StrBox> {
-    Gc::new(StrBox { string })
-}
-
-/// The pointer for a string box. See [`object_to_raw`].
-pub(crate) fn string_to_raw(string: &Gc<StrBox>) -> *mut JSString {
-    let raw = Gc::into_raw(string.clone());
-    // SAFETY: `raw` came from `Gc::into_raw` just above; this gives back its count.
-    drop(unsafe { Gc::from_raw(raw) });
-    raw.as_ptr().cast::<c_void>().cast()
-}
-
-/// A counted handle to the box that `string` points at.
-///
-/// # Safety
-/// `string` must point to a live box made by `string_to_raw`.
-pub(crate) unsafe fn string_from_raw(string: NonNull<JSString>) -> Gc<StrBox> {
-    // SAFETY: as for `object_from_raw`.
-    let borrowed = ManuallyDrop::new(unsafe { Gc::<StrBox>::from_raw(string.cast()) });
-    Gc::clone(&borrowed)
+/// Forgets what the thread holds outside Boa's heap for the pointers: the strings that were
+/// handed out and the map of realms. Called when a runtime ends, before the thread's other
+/// state goes.
+pub(crate) fn clear_thread_state() {
+    YOUNG.with(|young| young.borrow_mut().strings.clear());
+    REALMS.with(|slot| slot.borrow_mut().take());
 }

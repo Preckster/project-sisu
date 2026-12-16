@@ -2996,7 +2996,9 @@ def UnionTypes(
         name = str(t)
         if name not in unionStructs:
             provider = descriptor or config.getDescriptorProvider()
-            unionStructs[name] = CGList([CGUnionStruct(t, provider, config), CGUnionConversionStruct(t, provider)])
+            unionStructs[name] = config.backend.shared(
+                "union", name, CGList([CGUnionStruct(t, provider, config), CGUnionConversionStruct(t, provider)])
+            )
 
     # Sort unionStructs by key, retrieve value
     unionStructsCG = (i[1] for i in sorted(list(unionStructs.items()), key=operator.itemgetter(0)))
@@ -7992,7 +7994,11 @@ class CGInitStatics(CGThing):
 class CGDescriptor(CGThing):
     def __init__(self, descriptor: Descriptor, config: Configuration, soleDescriptor: bool) -> None:
         CGThing.__init__(self)
+        # What is written for a descriptor depends on the engine (backend.py).
+        self.cgRoot = config.backend.descriptor_root(self, descriptor, config, soleDescriptor)
 
+    def spidermonkey_root(self, descriptor: Descriptor, config: Configuration, soleDescriptor: bool) -> CGThing:
+        """The tree that `SpiderMonkeyBackend` writes for a descriptor; the body is what `__init__` was."""
         assert not descriptor.concrete or not descriptor.interface.isCallback()
 
         reexports = []
@@ -8212,7 +8218,7 @@ class CGDescriptor(CGThing):
             enums=[],
             typedefs=[],
             imports=[
-                "crate::import::module::*",
+                f"{config.backend.import_module}::*",
             ],
             config=config,
         )
@@ -8224,7 +8230,7 @@ class CGDescriptor(CGThing):
             namespace = toBindingNamespace(descriptor.name)
             cgRoot = CGList([CGGeneric(f"pub use self::{namespace}::{{{reexports}}};"), cgRoot], "\n")
 
-        self.cgRoot = cgRoot
+        return cgRoot
 
     def define(self) -> str:
         return self.cgRoot.define()
@@ -8855,12 +8861,16 @@ class CGConcreteBindingRoot(CGThing):
                     cgthings += [CGStructuredCloneMarker(d, marker, generic=generic)]
 
             if d.concrete:
-                if not d.interface.isIteratorInterface():
-                    cgthings.append(CGAssertInheritance(d, generic=generic))
-                else:
+                if d.interface.isIteratorInterface():
                     cgthings.append(CGIteratorDerives(d, generic=generic))
+                elif config.backend.identity_in_bindings(generic):
+                    cgthings.append(CGAssertInheritance(d, generic=generic))
 
-            if (d.concrete or d.hasDescendants()) and not d.interface.isIteratorInterface():
+            if (
+                config.backend.identity_in_bindings(generic)
+                and (d.concrete or d.hasDescendants())
+                and not d.interface.isIteratorInterface()
+            ):
                 cgthings.append(CGIDLInterface(d, generic=generic))
 
             if not generic:
@@ -8908,6 +8918,8 @@ pub(crate) fn GetConstructorObject(
                 cgthings += [
                     CGGeneric(f"pub(crate) type {ifaceName} = {originalBinding}::{ifaceName}<crate::DomTypeHolder>;")
                 ]
+
+        cgthings += config.backend.concrete_root_things(config, webIDLFile, descriptors, generic)
 
         # And make sure we have the right number of newlines at the end
         curr = CGWrapper(CGList(cgthings, "\n\n"), post="\n\n")
@@ -8968,7 +8980,7 @@ class CGBindingRoot(CGThing):
             return
 
         # Do codegen for all the enums.
-        cgthings: list = [CGEnum(e, config) for e in enums]
+        cgthings: list = [config.backend.shared("enum", e.identifier.name, CGEnum(e, config)) for e in enums]
 
         # Do codegen for all the typedefs
         for t in typedefs:
@@ -8987,11 +8999,22 @@ class CGBindingRoot(CGThing):
             cgthings.append(CGGeneric(typeDefinition))
 
         # Do codegen for all the dictionaries.
-        cgthings.extend([CGDictionary(d, config.getDescriptorProvider(), config) for d in dictionaries])
+        cgthings.extend(
+            [
+                config.backend.shared(
+                    "dictionary", d.identifier.name, CGDictionary(d, config.getDescriptorProvider(), config)
+                )
+                for d in dictionaries
+            ]
+        )
 
         # Do codegen for all the callbacks.
         cgthings.extend(
-            CGList([CGCallbackFunction(c, config.getDescriptorProvider()), CGCallbackFunctionImpl(c)], "\n")
+            config.backend.shared(
+                "callback function",
+                c.identifier.name,
+                CGList([CGCallbackFunction(c, config.getDescriptorProvider()), CGCallbackFunctionImpl(c)], "\n"),
+            )
             for c in mainCallbacks
         )
 
@@ -9000,9 +9023,15 @@ class CGBindingRoot(CGThing):
 
         # Do codegen for all the callback interfaces.
         cgthings.extend(
-            CGList([CGCallbackInterface(x), CGCallbackFunctionImpl(assert_type(x.interface, IDLInterface))], "\n")
+            config.backend.shared(
+                "callback interface",
+                x.interface.identifier.name,
+                CGList([CGCallbackInterface(x), CGCallbackFunctionImpl(assert_type(x.interface, IDLInterface))], "\n"),
+            )
             for x in callbackDescriptors
         )
+
+        cgthings.extend(config.backend.binding_root_things(config, webIDLFile, descriptors))
 
         # And make sure we have the right number of newlines at the end
         curr = CGWrapper(CGList(cgthings, "\n\n"), post="\n\n")
@@ -10079,18 +10108,13 @@ class GlobalGenRoots:
                     "}\n\n"
                 ),
             ]
+            + config.backend.prototype_list_things(config, protos, proto_ranges)
         )
 
     @staticmethod
     def RegisterBindings(config: Configuration) -> CGThing:
         # TODO - Generate the methods we want
-        code = CGList(
-            [
-                CGRegisterProxyHandlers(config),
-                CGInitAllStatics(config),
-            ],
-            "\n",
-        )
+        code = CGList(config.backend.registration_things(config), "\n")
 
         return CGImports(
             code,
@@ -10209,7 +10233,9 @@ class GlobalGenRoots:
     """)
                 )
 
-        curr = CGList(imports + typeIdCode + allprotos)
+        curr = CGList(
+            config.backend.concrete_inherit_types(config, only_interfaces, generic, imports, typeIdCode, allprotos)
+        )
         curr = CGWrapper(curr, pre=AUTOGENERATED_WARNING_COMMENT)
         return curr
 

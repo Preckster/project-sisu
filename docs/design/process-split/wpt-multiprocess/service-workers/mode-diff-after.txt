@@ -1,0 +1,36 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+== 1. The four runs
+one process, run 1: 653 tests finished, 562 passed completely, 16 timed out, 2 crashed; 4501 subtests, 4233 passed
+one process, run 2: 653 tests finished, 562 passed completely, 16 timed out, 2 crashed; 4501 subtests, 4233 passed
+several processes, run 1: 653 tests finished, 561 passed completely, 17 timed out, 2 crashed; 4501 subtests, 4233 passed
+several processes, run 2: 653 tests finished, 561 passed completely, 16 timed out, 2 crashed; 4501 subtests, 4233 passed
+
+== 2. Directories whose count of passed tests is not the same in all four runs
+directory	tests	one process 1	one process 2	several 1	several 2	verdict	subtests passed (same order)
+webstorage	54	48	48	47	47	fewer in several processes	1273 1273 1273 1273
+3 directories have the same counts in all four runs; in 1 the mode moved the count.
+
+== 3. Tests that differ in both pairs of runs: passed in both runs in one process, in neither in several: 1
+by directory: webstorage 1
+  /webstorage/storage_local_setitem_quotaexceedederr.window.html  (several processes: TIMEOUT, 1 of 1 subtests passed; TIMEOUT, 1 of 1 subtests passed)
+
+   passed in both runs in several processes, in neither in one process: 0
+
+== 4. Tests with fewer subtests passed in both runs in several processes than in both runs in one: 0
+   and with more subtests passed in several processes: 0
+
+== 5. Noise: tests whose result is not the same in two runs of one mode
+one process: 0 tests passed completely in one run and not in the other
+several processes: 0 tests passed completely in one run and not in the other
+0 tests passed completely in one mode and not in the other in run 1 or in run 2, not in both
+
+== 6. Panics in the process output, by place in the source
+one process, run 1: 0 panics
+one process, run 2: 0 panics
+several processes, run 1: 0 panics
+several processes, run 2: 0 panics

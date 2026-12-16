@@ -8,7 +8,7 @@ import functools
 import os
 from collections.abc import Iterable
 from enum import Enum
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from WebIDL import (
     IDLAttribute,
@@ -28,6 +28,9 @@ from WebIDL import (
     IDLWrapperType,
     WebIDLError,
 )
+
+if TYPE_CHECKING:
+    from backend import Backend
 
 EVENT_HANDLER_CALLBACKS = {
     "EventHandlerNonNull",
@@ -91,8 +94,15 @@ class Configuration:
     dictionaries: list[IDLDictionary]
     callbacks: list[IDLCallback]
     sub_crates: dict[str, list[str]]
+    backend: Backend
 
-    def __init__(self, filename: str, parseData: list[IDLObjectWithIdentifier]) -> None:
+    def __init__(self, filename: str, parseData: list[IDLObjectWithIdentifier], backend: Backend | None = None) -> None:
+        if backend is None:
+            from backend import SpiderMonkeyBackend
+
+            backend = SpiderMonkeyBackend()
+        self.backend = backend
+
         # Read the configuration file.
         glbl = {}
         exec(compile(open(filename).read(), filename, "exec"), glbl)

@@ -1,7 +1,6 @@
 libtool
 gcc
 libXi-devel
-freetype-devel
 libunwind-devel
 MesaLib-devel
 glib-devel

@@ -77,6 +77,38 @@ pub fn contrast() -> Option<SystemColours> {
     None
 }
 
+/// Whether the system is set to show less motion, which the line that moves while a page loads
+/// follows (rule NG2 of `docs/design/ux/broken-site.md`). Only Windows says: `SystemParametersInfo`
+/// tells whether animations in the client area are on. Elsewhere there is nothing to read, and
+/// the answer is that the person has not asked for less motion. The setting `accessibility.motion`
+/// of the specification does not exist yet.
+#[cfg(windows)]
+pub fn reduced_motion() -> bool {
+    use std::ffi::c_void;
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    use windows::core::BOOL;
+
+    let mut animations = BOOL(1);
+    // SAFETY: `animations` is a BOOL, which is what this call writes, and it outlives the call.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut animations as *mut BOOL).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    asked.is_ok() && !animations.as_bool()
+}
+
+#[cfg(not(windows))]
+pub fn reduced_motion() -> bool {
+    false
+}
+
 /// What the system says now, each time it says something else: a contrast theme was switched on
 /// or off, or changed to another. It does not say the first thing it finds; the window asks for
 /// that itself when it starts.

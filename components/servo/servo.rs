@@ -82,7 +82,7 @@ use crate::geolocation_delegate::{PositionRequest, PositionWatch};
 use crate::javascript_evaluator::JavaScriptEvaluator;
 use crate::network_manager::NetworkManager;
 use crate::proxies::ConstellationProxy;
-use crate::responders::ServoErrorChannel;
+use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
 use crate::webview::{MINIMUM_WEBVIEW_SIZE, WebView, WebViewInner};
@@ -611,11 +611,11 @@ impl ServoInner {
                     webview.clipboard_delegate().clear(webview);
                 }
             },
-            EmbedderMsg::GetClipboardText(webview_id, result_sender) => {
+            EmbedderMsg::GetClipboardText(webview_id, reader, result_sender) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview
                         .clipboard_delegate()
-                        .get_text(webview, StringRequest::from(result_sender));
+                        .get_text(webview, StringRequest::new(result_sender, reader));
                 }
             },
             EmbedderMsg::SetClipboardText(webview_id, string) => {
@@ -653,30 +653,16 @@ impl ServoInner {
                     );
                 }
             },
-            EmbedderMsg::PromptPermission(webview_id, requested_feature, response_sender) => {
+            EmbedderMsg::RequestPermission(webview_id, requested_feature, source, callback) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     let permission_request = PermissionRequest {
                         requested_feature,
-                        allow_deny_request: AllowOrDenyRequest::new(
-                            response_sender,
-                            AllowOrDeny::Deny,
-                            self.servo_errors.sender(),
+                        source,
+                        responder: AutomaticResponder::new_same_process(
+                            Box::new(callback),
+                            PermissionAnswer::Deny,
                         ),
-                    };
-                    webview
-                        .delegate()
-                        .request_permission(webview, permission_request);
-                }
-            },
-            EmbedderMsg::RequestPermission(webview_id, requested_feature, callback) => {
-                if let Some(webview) = self.get_webview_handle(webview_id) {
-                    let permission_request = PermissionRequest {
-                        requested_feature,
-                        allow_deny_request: AllowOrDenyRequest::new_from_callback(
-                            callback,
-                            AllowOrDeny::Deny,
-                            self.servo_errors.sender(),
-                        ),
+                        error_sender: self.servo_errors.sender(),
                     };
                     webview
                         .delegate()
@@ -857,10 +843,12 @@ impl ServoInner {
                 webview_id,
                 pipeline_id,
                 servo_url,
+                is_top_level,
             ) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     let request = NavigationRequest {
                         url: servo_url.into_url(),
+                        is_top_level,
                         pipeline_id,
                         constellation_proxy: self.constellation_proxy.clone(),
                         response_sent: false,
@@ -1004,6 +992,18 @@ impl Servo {
 
         if !opts.multiprocess {
             media_platform::init();
+        }
+
+        // With `--sandbox` a content process has no media library and no debugging aids that
+        // touch the disk (issue #94, `docs/design/process-other-files.md`). Say so once, here, on
+        // standard error: the default log level shows errors only, and this is not one.
+        if opts.multiprocess && opts.sandbox {
+            let mut off = opts.off_in_locked_down_content_processes();
+            off.push("media (no audio or video is decoded in a content process)");
+            eprintln!(
+                "--sandbox: these are off in content processes: {}",
+                off.join(", ")
+            );
         }
 
         // Reserving a namespace to create WebViewId.
@@ -1430,6 +1430,24 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
     log::set_max_level(filter);
 }
 
+/// Start the media library in a content process, unless the process is locked down.
+///
+/// The media library (GStreamer) scans directories for plug-ins, reads and writes its registry,
+/// starts `gst-plugin-scanner` and reads glib's character set tables, all of which a locked-down
+/// process may not do (gap G6 of `docs/design/process-split.md`). With `--sandbox` the process gets
+/// the backend that decodes nothing, the one that a build without GStreamer has, so that a page
+/// that asks for a player or `canPlayType` gets the answer "no" and does not wait for a library
+/// that is not there. Upstream Servo starts the library in every content process; where media
+/// decoding should live is in `docs/design/process-other-files.md`.
+#[cfg(feature = "multiprocess")]
+fn init_media_in_content_process() {
+    if opts::get().sandbox {
+        ServoMedia::init::<servo_media_dummy::DummyBackend>();
+    } else {
+        media_platform::init();
+    }
+}
+
 /// Content process entry point.
 ///
 /// The first thing it does is [`preck_process::enter`], which connects to the process that started
@@ -1452,7 +1470,7 @@ pub fn run_content_process(token: String) {
 
     match unprivileged_content {
         UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
-            media_platform::init();
+            init_media_in_content_process();
 
             set_logger(
                 new_event_loop_info
@@ -1493,10 +1511,15 @@ pub fn run_content_process(token: String) {
             FetchThread::exit();
         },
         UnprivilegedContent::ServiceWorker(content) => {
-            content.start::<ServiceWorkerManager>();
+            // Without the join, this process would end as soon as the manager's thread started.
+            content
+                .start::<ServiceWorkerManager>()
+                .join()
+                .expect("Failed to join on the service worker manager thread.");
+            FetchThread::exit();
         },
         UnprivilegedContent::SharedWorker(content) => {
-            media_platform::init();
+            init_media_in_content_process();
             content
                 .start::<script::ScriptThread>(Arc::new(ImageCacheFactoryImpl::new(
                     resources::read_bytes(resources::Resource::BrokenImageIcon),

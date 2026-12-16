@@ -27,6 +27,36 @@ mod boa;
 #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
 pub use boa::*;
 
+/// A piece of generated glue that the Boa back end of the binding generator has not written yet.
+///
+/// `js::boa_stub!("what", "issue N")` expands to a `panic!` that says what is missing and which issue of
+/// `docs/design/boa-swap/milestone-3.md` writes it, so a stub compiles wherever the code around it does and
+/// fails loudly, naming its cause, if it is ever run. It has the type `!`, so it stands for an expression of
+/// any type, and for the body of a function of any signature.
+///
+/// The name `boa_stub!` is the marker that `docs/design/boa-swap/measure/stub_count.py <output directory>`
+/// counts in the generator's output (decision D3 of the milestone's document): the count only falls, and
+/// each issue that writes a conversion removes its stubs. A stub that stays for a later milestone says so
+/// in its second string (`"6a"` and `"6e"`).
+///
+/// The macro is the same under both engines, because the generator's text names it by one path.
+///
+/// ```should_panic
+/// fn answer() -> u32 {
+///     js::boa_stub!("the answer", "issue 99")
+/// }
+/// answer();
+/// ```
+#[macro_export]
+macro_rules! boa_stub {
+    ($what:literal, $issue:literal) => {
+        panic!(
+            "js::boa_stub!: {} is not written for Boa yet ({})",
+            $what, $issue
+        )
+    };
+}
+
 /// Writes the methods of the engine's trace trait for a type that is traced by hand, in the
 /// shape of Boa's `custom_trace!` (`core/gc/src/trace.rs`), so that one text compiles against
 /// either engine's trait (decision D2 of `docs/design/boa-swap/milestone-2.md`).

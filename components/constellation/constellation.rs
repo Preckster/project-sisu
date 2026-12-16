@@ -115,8 +115,9 @@ use embedder_traits::{
     GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome, JSValue,
     JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
     MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
-    NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
-    WebDriverCommandMsg, WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme, ViewportDetails,
+    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverLoadStatus,
+    WebDriverLoadStatusMessage, WebDriverScriptCommand,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -160,6 +161,7 @@ use servo_bluetooth_traits::BluetoothRequest;
 use servo_canvas::canvas_paint_thread::CanvasPaintThread;
 use servo_canvas_traits::ConstellationCanvasMsg;
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
+use servo_config::prefs::Preferences;
 use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
@@ -1543,17 +1545,22 @@ where
                 }
             },
             EmbedderToConstellationMessage::PreferencesUpdated(updates) => {
-                let event_loops = self
-                    .pipelines
-                    .values()
-                    .map(|pipeline| pipeline.event_loop.clone());
-                for event_loop in event_loops {
-                    let _ = event_loop.send(ScriptThreadMessage::PreferencesUpdated(
-                        updates
-                            .iter()
-                            .map(|(name, value)| (String::from(*name), value.clone()))
-                            .collect(),
-                    ));
+                // Only the preferences that a content process is given at its start
+                // (`Preferences::for_content_process`, issue #94) are passed on when they change.
+                let updates: Vec<_> = updates
+                    .iter()
+                    .filter(|(name, _)| Preferences::is_given_to_content_processes(name))
+                    .map(|(name, value)| (String::from(*name), value.clone()))
+                    .collect();
+                if !updates.is_empty() {
+                    let event_loops = self
+                        .pipelines
+                        .values()
+                        .map(|pipeline| pipeline.event_loop.clone());
+                    for event_loop in event_loops {
+                        let _ = event_loop
+                            .send(ScriptThreadMessage::PreferencesUpdated(updates.clone()));
+                    }
                 }
             },
             EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id) => {
@@ -1590,6 +1597,9 @@ where
             },
             EmbedderToConstellationMessage::StoreCacheToDisk(sender) => {
                 self.public_resource_threads.store_cache_to_disk(sender);
+            },
+            EmbedderToConstellationMessage::ResetPermission(webview_id, feature) => {
+                self.handle_reset_permission(webview_id, feature);
             },
         }
     }
@@ -2887,6 +2897,7 @@ where
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
                     system_font_service_sender: self.system_font_service.to_sender(),
+                    namespace_request_sender: self.namespace_ipc_sender.clone(),
                 };
 
                 #[cfg(feature = "multiprocess")]
@@ -3680,6 +3691,22 @@ where
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request),
             "Action request failed: sending message to pipeline failed.",
         );
+    }
+
+    /// Make every document of the `WebView` that is fully active (the page and its frames) forget
+    /// what it was told about a permission.
+    fn handle_reset_permission(&mut self, webview_id: WebViewId, feature: PermissionFeature) {
+        let pipeline_ids: Vec<PipelineId> = self
+            .fully_active_browsing_contexts_iter(webview_id)
+            .map(|browsing_context| browsing_context.pipeline_id)
+            .collect();
+        for pipeline_id in pipeline_ids {
+            self.send_message_to_pipeline(
+                pipeline_id,
+                ScriptThreadMessage::ResetPermission(pipeline_id, feature),
+                "Reset permission after closure",
+            );
+        }
     }
 
     fn handle_clear_session_history(&mut self, webview_id: WebViewId) {
@@ -4539,12 +4566,18 @@ where
             // cares about a navigation that follows it.
             self.handle_allow_navigation_response(source_id, true);
         } else {
+            // Whether the pipeline is the top-level document of the webview or one of the frames
+            // in it: an embedder may treat what a frame asks for as the page's own matter.
+            let top_level = self.pipelines.get(&source_id).is_some_and(|pipeline| {
+                pipeline.browsing_context_id == BrowsingContextId::from(webview_id)
+            });
             // Allow the embedder to handle the url itself
             self.constellation_to_embedder_proxy.send(
                 ConstellationToEmbedderMsg::AllowNavigationRequest(
                     webview_id,
                     source_id,
                     load_data.url,
+                    top_level,
                 ),
             );
         }

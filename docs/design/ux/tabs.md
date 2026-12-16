@@ -1,0 +1,76 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Tabs
+
+- **Status:** specification, with the first build ([#344](https://github.com/Preckster/project-sisu/issues/344))
+- **Date:** 13 December 2026
+- **Builds on:** [the UX direction](../ux-direction.md), section 3.2 (what the browsers do), section 5.2 (the layout) and section 5.3 (the tab model); [the title bar](title-bar.md) (#80: the system's title bar stays); [the commands table](commands.md) (#73: where the keys are); [the permission questions](permission-prompts.md) (#322: rules PQ9, PQ10, PI3); [the site button](site-button.md) (#278); [the pages for a broken site](broken-site.md) (#291); [the settings](settings.md) (#285: "when the browser starts")
+- **Not here:** tab groups, search of the open tabs, pinned tabs, vertical tabs, moving a tab to another window, a private window. The UX direction rules the first and the last out for now or says they come later; none is built.
+
+## In brief
+
+A window holds an ordered list of tabs, drawn in one row along the top, under the system's title bar. A tab is a page of its own in the engine. The keys are those that Firefox and Chrome share, and no key is given to two commands. What the site button, the line under the toolbar and the permission question say is about the tab that is shown, and each tab keeps its own while another is shown. A tab that uses the camera, the microphone or the location says so on the tab. When the person has asked for "the tabs from last time", every web page that was open comes back, not only one.
+
+## 1. What the browsers do
+
+| Browser | What it does with tabs | Source |
+| --- | --- | --- |
+| Firefox | Tabs on top. A tab closes by its button or by a middle click; it moves by dragging along the strip. Ctrl+T opens, Ctrl+W closes, Ctrl+Tab and Ctrl+Page Down go to the next tab, Ctrl+Shift+Tab and Ctrl+Page Up to the previous, Ctrl+1 to Ctrl+8 to the tab in that place, Ctrl+9 to the last, Ctrl+Shift+T reopens the one closed last. Ctrl+Shift+Page Up and Page Down move the tab. Groups come from dragging one tab onto another, and vertical tabs are a choice. | [1][2][5] and [UX direction 3.2](../ux-direction.md) |
+| Chrome and Chromium | The same keys, with Ctrl+F4 for close and Ctrl+9 for the rightmost tab. A tab-search button sits in the strip; vertical tabs are an option; tabs can be pinned and grouped. | [3] and [UX direction 3.2](../ux-direction.md) |
+| Brave, Edge | Tabs on top; vertical tabs are a choice, from the tab's menu or the tab-actions button. | [UX direction 3.2](../ux-direction.md) |
+| Safari | Tabs in their own bar below the toolbar ("Separate"), or moved into the toolbar ("Compact"). | [UX direction 3.2](../ux-direction.md) |
+| Vivaldi, Zen, Arc | The tab list is in a side bar or has several layouts; groups, workspaces and spaces. | [UX direction 3.2](../ux-direction.md) |
+
+What this tells us is what the UX direction already said: tabs on top with one toolbar is the common start, the keys are the same in the two browsers that most people know, and the extras (groups, search, vertical lists, spaces) are choices that a person makes later or never. Arc's own figure, that 5.52% of its daily users use more than one Space regularly, argues against building them early.
+
+## 2. What we do, and why
+
+Each rule has an identifier, which the code names where it keeps the rule.
+
+**The row**
+
+- **TB1. One row of tabs, under the system's title bar, above the toolbar.** The title bar is the system's (#80). A tab is a button-like control with its name and a button that closes it; at the end of the row is a button that opens a tab. The row is its own part of the layout, so that moving it into the title bar later is a change to this one row.
+- **TB2. The tabs share the width of the row.** Each is as wide as the room allows, but not narrower than 96 and not wider than 220 pixels (`tab_min_width` and `tab_max_width` in the palette). Past the least width the row scrolls sideways, and the tab that is shown, or has the keyboard, is brought into sight. The button that opens a tab stays at the end of the row and does not scroll. Reason: Firefox and Chrome shrink the tabs and then scroll; a tab with no readable name helps nobody, so there is a least.
+- **TB3. The tab that is shown is told by more than colour.** It has a bar along its top, its name is bold, and its face is the panel's. A tab that has the keyboard has the ring of every control (#117). The name is the page's title, or its address, or "New tab" where it has neither. The button that closes it is named "Close tab" for a screen reader, and the tab list says which tab is selected.
+
+**Opening, closing, switching, moving**
+
+- **TB4. A new tab opens after the last tab and is shown at once,** on the new tab page (#78), with the cursor in the address field.
+- **TB5. Closing a tab shows the tab that was to its right, or, if it was the last, the one to its left.** The tab that was shown stays shown if it is not the one closed. A middle click on a tab closes it, and so does its button. Closing the last tab closes the window, as both browsers do on Windows and Linux.
+- **TB6. Switching by key follows the browsers.** Next and previous come round from the last to the first and the first to the last. A number from 1 to 8 goes to the tab in that place; if there is none, nothing happens. 9 goes to the last tab, whatever its number.
+- **TB7. A tab is moved by dragging it along the row, or by key.** The pointer has to move 4 pixels before a press is a drag, so that a click stays a click. Escape during a drag puts the tab back where it was picked up. The keys do what the drag does, for a person who cannot drag; Firefox and Chrome both list them.
+- **TB8. The last closed tabs can be opened again.** Ten are kept, in memory only: they are never written anywhere (the UX direction asks for "reopen closed tab" from the start, and keeps what a person did out of the files). A tab comes back where it was, at the address it had. A page that is the window's own (the report, the welcome page) is not kept, and the new tab page is not either, because there is nothing to open again.
+
+**What follows the tab**
+
+- **TB9. The site button, the line under the toolbar and the permission question belong to the tab that is shown.** What the site button counted and said, the line's words and whether "Details" is open, what was asked and has not been answered: each tab has its own, and a tab that is not shown goes on being told what its page does. A question is shown only while its tab is in front (PQ9), and its half second starts again when the person comes back (PQ10). The site panel is closed when the person leaves the tab (SP3). A page in a tab that is not shown that asks for the camera, the microphone or the location is refused without a question, as the rules of permission questions say for a page that is behind (PG4).
+- **TB10. A tab that is using the camera, the microphone or the location says so** (PI3 of [the permission questions](permission-prompts.md)), in its name, in words ("Blue room, camera and microphone in use"), and only where the engine says that it is in use. As of this issue the engine does not say so, so the words are built and wait for it; nothing is said that is not known. A mark drawn on the tab, which the permission specification leaves to the row of tabs, is a follow-up: the words are what a screen reader is given, and a drawing needs the engine first.
+- **TB11. "The tabs from last time" restores all of them.** While the setting asks for it, the addresses of every tab that shows a page of the web are written, in the order of the row, one to a line, whenever they change, and only then. At the start the first is opened as the window's first tab and the others after it, in the same order. When the setting is turned off, the file is taken away, as it was before. A page that was not loaded when the window closed (a tab that never left the new tab page) has no address and is left out.
+
+## 3. What is not done yet
+
+- A tab that is not shown starts loading at once at a start. Firefox and Chrome load such tabs when they are first shown. This is cheaper in memory and in requests, and is a follow-up.
+- The mark of TB10 has nothing to show until the engine reports which page uses the camera, the microphone or the location.
+- A tab cannot be moved to another window, and there is no second window.
+
+## 4. How it is tested
+
+- `tab.rs`, `tab_row.rs`, `commands.rs` and `permission/window.rs` have their tests without the window (`cargo test -p preck-shell --no-default-features`): the list, the closed tabs, the widths and the drag, the keys against the two browsers' lists with no key twice, and a question that goes with its tab.
+- The page test of the window (`preck-shell --check-tabs`, then `--check-tabs-again` on the same profile folder) opens three tabs on three pages, switches with the keys, closes one, opens it again, moves one, and then starts again with "the tabs from last time" and finds all three in the order they were left. `cargo test -p preck-shell --test tabs_page` does the same with the engine alone, with no display, and also shows that what the site button counted belongs to the tab it was counted in.
+- The tab list is read from the accessibility tree, as UI Automation does: a `Tab` with a `TabItem` for each tab, named for its page and saying its place in the list, and the selected one (`uia-expected-tree*.txt`, `uia-expected-tree-tabs.txt`). The keyboard reaches each tab and the button that opens one (`focus.rs`, issue #117).
+
+## Sources
+
+Read on 13 December 2026.
+
+- [1] Mozilla Support: "Keyboard shortcuts - Perform common Firefox tasks quickly", https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly (the Windows & Tabs rows; see [the commands table](commands.md#7-sources) for how it was read).
+- [2] Mozilla Support: "Use tabs to organize lots of websites in a single window", https://support.mozilla.org/en-US/kb/tabs-organize-websites-single-window ("To close a tab, just click on the [button] on the tab itself, or middle-click on the tab"; "To move a tab to a different position on the tab strip, just drag it there using your mouse").
+- [3] Google Chrome Help: "Chrome keyboard shortcuts", the "Windows & Linux" part, https://support.google.com/chrome/answer/157179?hl=en&co=GENIE.Platform%3DDesktop (Tab & window shortcuts).
+- [4] Firefox source, `browser/base/content/browser-sets.inc.xhtml`, https://github.com/mozilla-firefox/firefox/blob/main/browser/base/content/browser-sets.inc.xhtml (the keys `key_selectTab1` to `key_selectLastTab` and the keys that move a tab).
+- [5] The UX direction, [section 3.2](../ux-direction.md), whose own sources are numbered there ([1], [15], [16], [26], [33], [44], [48], [53], [54], [56], [57]).
+
+What was not checked: that the browsers close the window with the last tab is their behaviour on Windows and Linux as the browsers' own settings describe it, and was not read from a page in this issue; the tab's name read out by a screen reader is checked in the accessibility tree, not with a screen reader.

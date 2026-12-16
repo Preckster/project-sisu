@@ -10,6 +10,8 @@ use js::realm::AutoRealm;
 use crate::DomTypes;
 use crate::reflector::DomObject;
 
+// not yet ported: issue 9
+#[cfg(feature = "spidermonkey")]
 pub fn enter_auto_realm<'cx, D: DomTypes>(
     cx: &'cx mut JSContext,
     object: &impl DomObject,

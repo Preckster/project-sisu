@@ -126,6 +126,21 @@ One server serves one session at a time and is one engine process: everything do
 
 **Stopping it.** Any of these stops the engine and deletes the profile: the shutdown request above, Ctrl-C, or `kill` (SIGTERM) of the `preck-headless webdriver` process. On Linux the engine is also ended when `preck-headless` itself dies in any way, including SIGKILL (the engine ignores SIGTERM, so it is sent SIGKILL by the kernel when its parent goes). On other systems a `preck-headless` that is killed with SIGKILL leaves the engine running. Stop that one with the shutdown request. After SIGKILL of `preck-headless` on any system, the profile stays in the temporary directory.
 
+### The licences and the address of the source
+
+```sh
+target/debug/preck-headless licences                  # writes LICENCES.html in the current directory
+target/debug/preck-headless licences --output FILE    # writes FILE (a name that ends in .html opens in any browser)
+target/debug/preck-headless licences --output -       # prints the page on standard output
+```
+
+A published build has to carry the licences of its parts and say where its source is (issue #190, from the licence review, #173). `licences` writes the page of third-party licences: the packages that `preck-headless` itself is built from, with their licences and their copyright notices, and the tag or commit that the source of the build is at. **The page is inside the program.** The command starts no engine, looks for no servoshell, opens no connection and needs no other file, so it works with no network and on a machine where nothing else has been installed. `--help` ends with the address of the source (`https://github.com/Preckster/project-sisu`) and names the command.
+
+- **A plain file beside the program.** A package holds the same page as a file, `LICENCES.html` (with several programs in one package, `LICENCES-<program>.html`), next to the program, for a person who has not started it (rule FN7 of [the first-run screen](design/first-run.md#52-the-rules)). The Windows download and the zip of a release get it from `etc/ci/collect-windows-build.ps1`. No package of `preck-headless` is made yet, so only the page that is inside the program exists today.
+- **The engine has a page of its own.** `preck-headless` starts a servoshell, which is another program, with its own page (`resources/resource_protocol/license.html`, shown by servoshell). A package that holds both holds both pages.
+- **How the page is made and kept true** is in [building.md](building.md#how-the-licence-pages-are-made): `preck/headless/LICENCES.html` is written by `cargo-about` from this program's own packages, and the `Dependencies` check fails when it is out of date.
+- **Tests.** `preck/headless/tests/licences.rs` runs the program as a person does and checks that the page that comes out lists the package `preck-headless` (as a package entry with a version, not as a word) and says that the program starts `servo` as a separate program, which is what "names Servo" means for this program, since it does not contain the engine and its page has no `servo` package, that `--output -` prints it, that the help names `licences` and the address of the source, and that a mistake is a usage error. They are part of `cargo test -p preck-headless`.
+
 ## Isolation
 
 **The guarantee.** Every run starts its own engine process with its own, empty, throw-away profile. Two runs share no cookies, no local or session storage and no HTTP cache, and nothing a run does is read from or written to the user's own profile. Runs are checked one after another; running several at once has not been tested.
@@ -234,19 +249,21 @@ ok    fetch.html
 ok    hello.html
 ok    layout.html
 ok    text.html
+ok    upload.html
 ok    a page that cannot be loaded is reported as an error
 ok    multi-process: the page runs in a content process, and none is left behind
 ok    multi-process: killing the engine leaves no content process behind
 ok    isolation: a second run shares no cookies, storage or cache
-smoke: 8 passed, 0 failed
+smoke: 9 passed, 0 failed
 $ target/debug/preck-headless smoke --single-process
 ok    fetch.html
 ok    hello.html
 ok    layout.html
 ok    text.html
+ok    upload.html
 ok    a page that cannot be loaded is reported as an error
 ok    isolation: a second run shares no cookies, storage or cache
-smoke: 6 passed, 0 failed
+smoke: 7 passed, 0 failed
 ```
 
 The extra check is there because the pages alone would not notice a servoshell that ignored the option: they look the same from one process. It loads a page, lists the content processes of the engine (the children of servoshell started with `--content-process`), requires at least one, stops the engine, and requires that they are gone within 5 seconds. The list comes from `/proc` on Linux and from PowerShell (`Get-CimInstance Win32_Process`) on Windows. On other systems the check fails, saying that it cannot look. With `--single-process` the check does not run.
@@ -278,7 +295,7 @@ FAIL  fetch.html
         the screenshot has one colour only: the page did not render
 ```
 
-The failures of this run, grouped by the issue that will fix them, are the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94). The check does not run in the automated checks: it fails until those issues are done.
+The failures of that run, when it was first made, were the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94); issues #93 and #94 did it, and the run now passes with no refusal ([design/process-other-files.md](design/process-other-files.md)). It is a step of the Linux job. With `--sandbox` on Linux the smoke test ends with one more check, "lockdown: no content process was refused a file, a program or a socket", which fails and prints the first refusals if the log of any of its runs holds one, so a content process that starts to reach for a file, a program or a socket again turns the job red. `docs/design/process-split/probe/refusals.py` sorts the refusals of a run by kind (`target/debug/preck-headless smoke --sandbox 2> smoke.err; python3 docs/design/process-split/probe/refusals.py smoke.err`). With the lockdown on, a content process has no media library and does not run the debugging aids that write files (`--unminify-js`, `--unminify-css`, `--local-script-source`): servoshell says so on standard error.
 
 **On Windows `--sandbox` is the pieces of the Windows lockdown that today's engine runs under** (issue #270, [design/process-lockdown-windows.md](design/process-lockdown-windows.md#510-what---sandbox-is-since-270)): each content process runs under a token at low integrity, in a job of its own that holds one process at most and has the job's limits on the window system, and under mitigation policies (the general ones, the system's fonts only, no child processes, strict handle checks); and servoshell labels itself so that a process of a lower level cannot open it with any right, the right to copy handles into and out of it among them. Until #270 it was the test token of issue #91 ([decisions/0004-windows-transport.md](decisions/0004-windows-transport.md)), which gave a content process the same level and nothing more. It still refuses much less than the Linux lockdown, and it is not a security boundary either: a content process under it can read the user's files and registry and open the user's other programs, and it is not the lockdown that the design proposes, whose token today's engine cannot run under. Every channel and every piece of shared memory reaches a content process through servoshell, so here the pages are expected to pass, and `smoke --sandbox` is a step of the Windows check, once as the runner's administrator and once as a user who is no administrator. That run has one check more: it asks Windows from outside for the integrity level of servoshell and of each content process, and for the mitigation policies of each content process, prints them, and fails unless the content processes are at low integrity and below servoshell, and Windows reports as on every policy that one of the pieces turns on. What `preck-headless` expects is its own copy of the list of pieces (`WINDOWS_PIECES_TURNED_ON` in `preck/headless/src/shell.rs`), so a piece that is taken out of the engine's list fails here. The job cannot be asked about from outside; the probe of `preck-process` reads it.
 
@@ -312,7 +329,7 @@ What each of them owes:
 - **The line is the same in the help, in the usage text and in the version output, and it is the last line,** so that it is still on the screen when the output has scrolled past. It is legal wording. Until a lawyer and the owner have approved it, it is a placeholder that says so in capitals, like the texts themselves.
 - **The texts are placeholders today.** Their drafts are not approved and are not in this repository. A build with the word PLACEHOLDER in either text, in either file or in the line must not be published: the release check of the first-run screen ([its rule FN9](design/first-run.md#52-the-rules) and [its test FT5](design/first-run.md#135-ft5-the-words)) covers this program too.
 - **The files and the commands give the same text.** A test compares what `terms` prints with `TERMS.txt`, and what `privacy` prints with `PRIVACY.txt`.
-- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well. That is #179.
+- **The licences and the notices** of the parts of a build, and the address of the source code, come with every package as well: the command `licences` and the file `LICENCES.html` ([below](#the-licences-and-the-address-of-the-source)). That is #190; the terms and the privacy notice are not part of it.
 - **The program keeps no record** that anyone read or accepted anything. Each run has a throw-away profile ([Isolation](#isolation)), and nothing is sent.
 
 Whether notice of this kind is enough for this program is one of the two questions of the legal review that are left to a qualified lawyer (#172). If the answer asks for more, this section changes.

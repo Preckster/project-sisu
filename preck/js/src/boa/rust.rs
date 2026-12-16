@@ -7,8 +7,8 @@
 //! `js::rust`: handles, the engine and runtime, and the global class, plus
 //! `js::rust::wrappers2`, the functions of SpiderMonkey's interface that this slice offers.
 
+use std::cell::Cell;
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -25,7 +25,8 @@ use super::jsapi;
 use super::jsapi::{JSClass, JSClassOps};
 
 thread_local! {
-    static RUNTIME_ON_THIS_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The context of this thread's runtime, while there is one ([`Runtime::get`]).
+    static RUNTIME_CONTEXT: Cell<Option<NonNull<RawJSContext>>> = const { Cell::new(None) };
 }
 
 /// Options for a new realm. Not used by this slice.
@@ -135,7 +136,10 @@ impl Drop for JSEngine {
 
 /// A runtime: Boa's context, with the thread's collector. One per thread.
 pub struct Runtime {
-    state: ManuallyDrop<Box<RawJSContext>>,
+    /// The context, from `Box::leak`: owned by the runtime, given back in `drop`, and reached
+    /// only through this pointer and copies of it (`cx`, [`Runtime::get`]), so that no `Box` of
+    /// it is moved or used while they are.
+    state: NonNull<RawJSContext>,
     cx: JSContext,
     _engine: JSEngineHandle,
 }
@@ -144,26 +148,41 @@ impl Runtime {
     /// Makes the runtime of this thread.
     pub fn new(engine: JSEngineHandle) -> Runtime {
         assert!(
-            !RUNTIME_ON_THIS_THREAD.get(),
+            RUNTIME_CONTEXT.get().is_none(),
             "this thread has a runtime already"
         );
-        RUNTIME_ON_THIS_THREAD.set(true);
-        let mut state = Box::new(RawJSContext {
-            ctx: Context::default(),
-            pending_exception: None,
-        });
+        let mut state = Box::new(RawJSContext::new(Context::default()));
+        // The realm that the context starts in, so that `AutoRealm::new` on its global enters it
+        // from another realm.
+        let global = state.ctx.global_object();
+        let realm = state.ctx.realm().clone();
+        super::object::register_realm(&mut state.ctx, &global, &realm);
         // With the feature `gc-stress`, the thread is in the mode that collects at every
         // allocation from here on (`js::dom::start_thread`). Not before: the thousands of objects
         // that Boa makes for its built-ins are not what the mode is for.
         #[cfg(target_pointer_width = "64")]
         super::dom::start_thread();
-        // SAFETY: the box is alive as long as the runtime, and this is its only `JSContext`.
-        let cx = unsafe { JSContext::from_ptr(NonNull::from(&mut *state)) };
+        let state = NonNull::from(Box::leak(state));
+        // SAFETY: the context is alive as long as the runtime, and this is its first `JSContext`.
+        let cx = unsafe { JSContext::from_ptr(state) };
+        RUNTIME_CONTEXT.set(Some(state));
         Runtime {
-            state: ManuallyDrop::new(state),
+            state,
             cx,
             _engine: engine,
         }
+    }
+
+    /// The context of this thread's runtime, or `None` if the thread has none, as on
+    /// SpiderMonkey. `script_bindings` uses it where no `JSContext` is at hand (when a
+    /// `PermanentRoot` is dropped, for instance).
+    ///
+    /// The pointer is the one that every `JSContext` of the runtime holds. A `JSContext` made
+    /// from it with [`JSContext::from_ptr`] is subject to that function's rules: in particular,
+    /// `from_ptr` panics while a native function that `js::context::in_native_function` runs is
+    /// running on the thread, because that function's own `JSContext` is the one to use then.
+    pub fn get() -> Option<NonNull<RawJSContext>> {
+        RUNTIME_CONTEXT.get()
     }
 
     /// The context.
@@ -181,13 +200,75 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         // Boa frees what is left while the thread's other state is being destroyed, and a
         // thread must not be left with live objects (the plan, 4.1: "Leaving a thread in
-        // order"). So the table of boxes goes, the context goes, and everything is collected.
-        super::object::clear_object_boxes();
+        // order"). So what the thread holds for pointers (the realms and the strings that were
+        // handed out) goes, the context goes, and everything is collected.
+        super::object::clear_thread_state();
         super::roots::clear();
-        // SAFETY: dropped here and nowhere else; `cx` is not used again.
-        unsafe { ManuallyDrop::drop(&mut self.state) };
+        RUNTIME_CONTEXT.set(None);
+        // SAFETY: made by `Box::leak` in `new` and given back here only; `cx` is not used again,
+        // and `Runtime::get` gives no pointer from now on.
+        drop(unsafe { Box::from_raw(self.state.as_ptr()) });
         boa_gc::force_collect();
-        RUNTIME_ON_THIS_THREAD.set(false);
+    }
+}
+
+/// What `evaluate_script` is told about a script: its name and its first line, for the messages and the
+/// stack of an error. SpiderMonkey's wrapper of this name also holds the options that its compiler is given;
+/// on Boa there are none, so only the name and the line are kept.
+pub struct CompileOptionsWrapper {
+    filename: std::ffi::CString,
+    line: u32,
+}
+
+impl CompileOptionsWrapper {
+    /// The options for a script called `filename` that begins at `line`.
+    pub fn new(_cx: &JSContext, filename: std::ffi::CString, line: u32) -> Self {
+        CompileOptionsWrapper { filename, line }
+    }
+
+    /// The name of the script.
+    pub fn filename(&self) -> &str {
+        self.filename.to_str().unwrap_or("<not UTF-8>")
+    }
+
+    /// The first line of the script.
+    pub fn line(&self) -> u32 {
+        self.line
+    }
+}
+
+/// Runs a script in the realm of `glob` and stores what it gives in `rval`. If it throws, the error is the
+/// pending exception of the context and the result is `Err(())`, as on SpiderMonkey.
+///
+/// Boa gives the value of the last statement, as SpiderMonkey does. A symbol or a big integer is a
+/// `TypeError` (the stand-in has no `JSVal` for them). `rval` must be a rooted slot, as the result of
+/// `rooted!` is.
+// The error is the pending exception of the context, and the signature copies mozjs's `evaluate_script`.
+#[allow(clippy::result_unit_err)]
+pub fn evaluate_script(
+    cx: &mut JSContext,
+    glob: HandleObject,
+    script: &str,
+    mut rval: MutableHandleValue,
+    _options: CompileOptionsWrapper,
+) -> Result<(), ()> {
+    let mut realm = super::realm::AutoRealm::new_from_handle(cx, glob);
+    let result = realm
+        .state()
+        .ctx
+        .eval(boa_engine::Source::from_bytes(script));
+    match result {
+        Ok(value) => match super::value::to_jsval(&mut realm, &value) {
+            Some(value) => {
+                rval.set(value);
+                Ok(())
+            },
+            None => Err(()),
+        },
+        Err(error) => {
+            super::value::set_pending(&mut realm, error);
+            Err(())
+        },
     }
 }
 
@@ -227,7 +308,7 @@ pub mod wrappers2 {
     use super::super::jsapi::{
         GCReason, JSClass, JSObject, JSPrincipals, OnNewGlobalHookOption, RealmOptions, Value,
     };
-    use super::super::object::{ClassData, object_box, object_to_raw};
+    use super::super::object::{ClassData, object_to_raw, register_realm};
     use super::super::roots;
     use super::super::value::{from_jsval, set_pending, to_jsval};
 
@@ -262,7 +343,8 @@ pub mod wrappers2 {
         let old = ctx.enter_realm(realm.clone());
         let global = ctx.global_object();
         ctx.enter_realm(old);
-        object_to_raw(&object_box(&global, &realm))
+        register_realm(ctx, &global, &realm);
+        object_to_raw(&global)
     }
 
     /// Makes an object like `{}` in the current realm.
@@ -272,12 +354,13 @@ pub mod wrappers2 {
     pub unsafe fn JS_NewPlainObject(cx: &mut JSContext) -> *mut JSObject {
         let ctx = &mut cx.state().ctx;
         let object = JsObject::with_object_proto(ctx.intrinsics());
-        let realm = ctx.realm().clone();
-        object_to_raw(&object_box(&object, &realm))
+        object_to_raw(&object)
     }
 
     /// Makes an object of a class in the current realm. Boa calls the class's `finalize` when it
-    /// frees the object, with null for both arguments.
+    /// frees the object. The first argument is null (there is no `GCContext`); the second is the
+    /// dying object's address (`ClassData::this`), which is good while the finalizer runs and
+    /// must not be used to make a handle (`stand-in-slice-1.md`, row 10).
     ///
     /// # Safety
     /// `clasp` must outlive the object. As on SpiderMonkey, the result must be rooted before
@@ -285,9 +368,9 @@ pub mod wrappers2 {
     pub unsafe fn JS_NewObject(cx: &mut JSContext, clasp: *const JSClass) -> *mut JSObject {
         let ctx = &mut cx.state().ctx;
         let prototype = ctx.intrinsics().constructors().object().prototype();
-        let object = JsObject::from_proto_and_data(prototype, ClassData::new(clasp));
         let realm = ctx.realm().clone();
-        object_to_raw(&object_box(&object, &realm))
+        let object = ClassData::object(clasp, realm, prototype);
+        object_to_raw(&object)
     }
 
     /// Reads a property. Returns false, with an exception pending, if reading fails.
@@ -353,9 +436,7 @@ pub mod wrappers2 {
     /// # Safety
     /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
     pub unsafe fn JS_IsExceptionPending(cx: &JSContext) -> bool {
-        // SAFETY: a `JSContext` points to a live context, and nothing else borrows it while
-        // a `&JSContext` is being used.
-        unsafe { (*cx.ptr.as_ptr()).pending_exception.is_some() }
+        cx.is_pending()
     }
 
     /// Clears the pending exception.
@@ -363,8 +444,7 @@ pub mod wrappers2 {
     /// # Safety
     /// None needed beyond a live context; `unsafe` as on SpiderMonkey.
     pub unsafe fn JS_ClearPendingException(cx: &JSContext) {
-        // SAFETY: as above.
-        unsafe { (*cx.ptr.as_ptr()).pending_exception = None }
+        cx.clear_pending();
     }
 
     /// Makes the location `vp` a root until [`RemoveRawValueRoot`]: the value in it is kept alive
@@ -395,7 +475,5 @@ pub mod wrappers2 {
         let pointer = std::ptr::NonNull::new(handle.get()).expect("the object is not null");
         // SAFETY: the caller promises that the object is alive.
         unsafe { super::super::object::object_from_raw(pointer) }
-            .obj
-            .clone()
     }
 }

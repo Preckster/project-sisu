@@ -49,7 +49,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype.** On the `dev` branch today:
 
-- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has one tab, and the keyboard does not reach the page yet, so a form cannot be typed into ([docs/shell.md](docs/shell.md)).
+- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has tabs in a row along the top, and a page can be typed into, but not tabbed through ([docs/shell.md](docs/shell.md)).
 - **A headless program, `preck-headless`,** which loads real pages with no window, writes a screenshot and the page's text, and can be driven over WebDriver ([docs/headless.md](docs/headless.md)).
 - **Six automated checks on every pull request,** among them a build and the tests on Linux and on Windows ([docs/checks.md](docs/checks.md)).
 - **The first steps of the move to Rust:** the groundwork for replacing the JavaScript engine, and text shaping in Rust ([how it is built](#how-it-is-built)).
@@ -180,7 +180,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 
 ## Limitations
 
-- **It is not a browser yet.** The window of ours on `dev` is a first slice: one tab, no typing into pages, no search, no dialogs, and no message of its own when a page fails to load. There are no bookmarks, settings, downloads or ad blocking ([docs/shell.md, What is there and what is not](docs/shell.md#what-is-there-and-what-is-not)).
+- **It is not a browser yet.** The window of ours on `dev` is a first slice: no typing into pages, no search, no dialogs, and no message of its own when a page fails to load. There are no bookmarks, settings, downloads or ad blocking ([docs/shell.md, What is there and what is not](docs/shell.md#what-is-there-and-what-is-not)).
 - **Nobody has used the window on a real screen.** It was tried in a virtual display on Linux, and its self-check runs in the automated checks on Linux and on Windows. A real screen, a graphics card, Wayland, a high-resolution display and Windows by hand are not tested ([docs/shell.md, Where it was tested](docs/shell.md#where-it-was-tested)).
 - **There is nothing to download.** Release 0.1.0 is a tag and a release note. No builds and no installer are published.
 - **It is not all Rust yet.** JavaScript still runs on SpiderMonkey (C++), and fonts on Linux, graphics and media still use C and C++ libraries ([the table below](#the-move-to-rust)).
@@ -234,7 +234,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | JavaScript and WebAssembly | SpiderMonkey (C++) | Boa and Wasmtime | Under way: the seam, Boa and Wasmtime behind a build feature, and a first slice with one test suite for both engines. Pages still run on SpiderMonkey ([plan](docs/design/boa-swap.md), [first slice](docs/design/boa-swap/stand-in-slice-1.md)) |
 | Text shaping | HarfBuzz (C++) | HarfRust | The browser shapes with HarfRust, the only shaper since issue #70; HarfBuzz is out of the tree. The two were compared on the web platform tests and the target sites before it went ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
-| Fonts | FreeType (C), on Linux | Skrifa | Under way: since step 3 the default Linux build reads fonts (glyphs, advances, boxes, measurements) with Skrifa; FreeType is still there for the font list and for drawing in WebRender, and as an opt-in fall-back for one release (`--features freetype_backend`). Windows and macOS keep their own system backends ([plan](docs/design/fonts-skrifa.md)) |
+| Fonts | FreeType (C), on Linux | Skrifa | Done: fonts are read (`servo-fonts`) and glyphs are drawn (WebRender) with Skrifa, and FreeType has been out of the tree and the build since issue #108, with its notice off the licence pages. Fontconfig still gives the list of fonts on Linux. Windows and macOS keep their own system backends. The same change is made for Android, OpenHarmony and FreeBSD, which we do not build ([plan](docs/design/fonts-skrifa.md)) |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Not started |
 | Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Not started |
 
