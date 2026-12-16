@@ -58,7 +58,7 @@ It is research and a recommendation. Nothing in it is built, nobody has been ask
 
 ## 3. What the browser does today
 
-The code was read on `dev` at commit `ada9395fa5`, on 16 December 2026. It was read, not run, and only the files named were looked at.
+The code was read on `dev` at commit `ada9395fa5`, on 16 December 2026, and what is said here of the files named was held against commit `dd5221607e` later that day. It was read, not run, and only the files named were looked at.
 
 | What | What was found | What follows |
 | --- | --- | --- |

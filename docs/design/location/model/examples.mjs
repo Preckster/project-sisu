@@ -10,7 +10,8 @@
 // 1. What is expected is written here a second time, and is not taken from the model: a figure,
 //    a sentence or a rounding that the model gets wrong is then a difference, not an agreement of
 //    the model with itself.
-// 2. Everything that is printed is compared with expected.txt. That comparison knows only that
+// 2. Everything that is printed is compared with expected.txt, which holds what a run that
+//    passes prints, its last line too. That comparison knows only that
 //    something changed, not whether the change is right: when it fails, read the difference, and
 //    if the change is meant, run `node examples.mjs --write` and read expected.txt again.
 
@@ -551,9 +552,9 @@ say(`entries that are refused: ${refused}; ways of placing spaces that are read:
 say(`runs of a page that watches: ${Object.keys(RUNS).length}, with ${stepsTried} steps on ${MACHINES.length} states of a system; answers under a source tried: ${answersTried}`);
 say(`strings: ${STRINGS.length}, of which for the system's service: ${forSystem.length}; the label and the first line: ${compared}`);
 
-// Everything printed so far, against expected.txt.
+// Everything printed so far, and the line that a run that passes ends with, against expected.txt.
 const golden = process.env.LOCATION_EXPECTED || join(here, "expected.txt");
-const body = `${printed.join("\n")}\n`;
+const body = `${printed.join("\n")}\nall checks passed\n`;
 if (process.argv.includes("--write")) writeFileSync(golden, body);
 else check(existsSync(golden) && readFileSync(golden, "utf8") === body, "what was printed is not what expected.txt holds");
 

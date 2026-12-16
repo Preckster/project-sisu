@@ -14,7 +14,7 @@ It is a throwaway. It is written in JavaScript, not Rust, so that it can be run 
 | --- | --- |
 | `model.mjs` | The kinds of source, and which is the usual one (LO1, LO2, LS1, LN1); how coordinates are read, kept and shown, and how accurate a place is (LP2, LP4); what a site is told and what leaves the computer to find it (LP3, LP5, LO3, LO4, LS3, LS4); which answers hold under which source (LO5); a page that watches (LP3, LO5); every word, the lines of the question, the label, what the panel says of a refusal, and the drawings (LQ1 to LQ3, LS2, LS4). Each part is marked with the rules it carries out |
 | `examples.mjs` | The tables and the drawings of the document, and the checks |
-| `expected.txt` | What `examples.mjs` printed on 16 December 2026, without its last line |
+| `expected.txt` | What `examples.mjs` printed on 16 December 2026 |
 | `faults.mjs` | Breaks the model on purpose, one fault at a time, and expects `examples.mjs` to fail each time |
 
 ## Running it
