@@ -502,6 +502,13 @@ impl ServoInner {
                         .request_authentication(webview, authentication_request);
                 }
             },
+            NetToEmbedderMsg::Download(webview_id, download) => {
+                // A web view that is gone has nobody to take the file: it is dropped, which
+                // stops the transfer.
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.delegate().request_download(webview, download);
+                }
+            },
             NetToEmbedderMsg::EmbedderCookieOperationResponseWithCookies(operation_id, cookies) => {
                 self.site_data_manager.handle_cookie_response(
                     operation_id,

@@ -50,6 +50,7 @@ use accesskit::{
 
 use crate::bookmarks::describe::{Item as BookmarkItem, Kind as BookmarkKind};
 use crate::commands::Command;
+use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
 use crate::field::{self, Caret};
 use crate::focus::{Focus, QuestionStop};
 use crate::notice::{Row as LineRow, Screen};
@@ -60,7 +61,8 @@ use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
 use crate::strings::{
-    self, Control as Kind, broken as strings_broken, permission as strings_permission,
+    self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
+    permission as strings_permission,
 };
 
 /// The window itself: the root of the tree.
@@ -139,6 +141,24 @@ const NOTIFICATION_TITLE: NodeId = NodeId(96);
 const NOTIFICATION_BODY: NodeId = NodeId(97);
 const NOTIFICATION_WAITING: NodeId = NodeId(98);
 pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
+/// The downloads button, after the address field (rule DL5 of `docs/design/ux/downloads.md`), and
+/// what hangs from it. The panel is a dialog with a list of rows, "Show all downloads" and "Clear
+/// the list"; the page `about:downloads` is a document with the same list. The rows of each are
+/// numbered from their own base, and the buttons of the panel are `DOWNLOAD_PANEL_STOP + the
+/// number of the stop`; the buttons of the page are the nodes of [`ours_button_node`], since the
+/// keyboard goes through the stops of a page of the window's own in the same way (`Focus::Stop`).
+pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
+pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
+const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
+pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
+const DOWNLOADS_PAGE_LIST: NodeId = NodeId(87);
+const DOWNLOADS_PANEL_EMPTY: NodeId = NodeId(88);
+const DOWNLOADS_PAGE_EMPTY: NodeId = NodeId(89);
+const DOWNLOAD_PANEL_ROW: u64 = 800_000;
+const DOWNLOAD_PANEL_TEXT: u64 = 810_000;
+const DOWNLOAD_PANEL_STOP: u64 = 820_000;
+const DOWNLOAD_PAGE_ROW: u64 = 830_000;
+const DOWNLOAD_PAGE_TEXT: u64 = 840_000;
 /// The three answers, `QUESTION_ANSWER + the number of the answer`, and the lines under the
 /// sentence, `QUESTION_TEXT + the number of the line`.
 const QUESTION_ANSWER: u64 = 400_000;
@@ -187,6 +207,8 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Panel(control) => control_node(control),
         Focus::Blocked => BLOCKED,
         Focus::Notification => NOTIFICATION_CLOSE,
+        Focus::Downloads => DOWNLOADS_BUTTON,
+        Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
         Focus::Question(QuestionStop::Answer(answer)) => answer_node(answer),
     }
@@ -215,6 +237,19 @@ pub fn line_button_node(index: usize) -> NodeId {
 /// The node of the button of the page of ours with this number.
 pub fn ours_button_node(index: usize) -> NodeId {
     NodeId(OURS_BUTTON + index as u64)
+}
+
+/// The node of the stop with this number of the open downloads panel.
+pub fn download_panel_stop_node(index: usize) -> NodeId {
+    NodeId(DOWNLOAD_PANEL_STOP + index as u64)
+}
+
+/// The number of the stop of the downloads panel that a node stands for, if it is one.
+pub fn download_panel_stop_of(node: NodeId) -> Option<usize> {
+    let index = node.0.checked_sub(DOWNLOAD_PANEL_STOP)?;
+    (index < DOWNLOAD_PAGE_ROW - DOWNLOAD_PANEL_STOP)
+        .then(|| usize::try_from(index).ok())
+        .flatten()
 }
 
 /// The number of the button of the line that a node stands for, if it is one.
@@ -320,6 +355,12 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     if node == NOTIFICATION_CLOSE {
         return Some(Focus::Notification);
     }
+    if node == DOWNLOADS_BUTTON {
+        return Some(Focus::Downloads);
+    }
+    if let Some(index) = download_panel_stop_of(node) {
+        return Some(Focus::Download(index));
+    }
     if node == QUESTION_SENTENCE {
         return Some(Focus::Question(QuestionStop::Sentence));
     }
@@ -381,6 +422,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::MoveTabLeft |
         Command::MoveTabRight |
         Command::GoToTab(_) |
+        Command::OpenDownloads |
         Command::GoToLastTab => None,
     }
 }
@@ -433,6 +475,14 @@ pub enum Part {
     /// The card that shows a notification, and its button that closes it.
     Notification,
     NotificationClose,
+    /// The downloads button, and its panel with one of its buttons by its number among the
+    /// panel's stops; the page of downloads with one of its buttons by its number among the
+    /// page's stops.
+    Downloads,
+    DownloadsPanel,
+    DownloadsPanelStop(usize),
+    DownloadsPage,
+    DownloadsPageStop(usize),
     /// The page of ours for a failed load, and its button with this number.
     Ours,
     OursButton(usize),
@@ -610,6 +660,11 @@ pub struct State {
     /// The notification that a page was allowed to show, while one is shown
     /// (`notification.rs`).
     pub notification: Option<NotificationCard>,
+    /// The downloads button, once the window has had a download, and its panel while it is open
+    /// (`download_page.rs`).
+    pub downloads: Option<DownloadBar>,
+    /// The page of downloads, while the tab shows it. Its stops are the stops of the page.
+    pub downloads_page: Option<DownloadScreen>,
 }
 
 impl State {
@@ -639,6 +694,7 @@ impl State {
             Command::MoveTabLeft |
             Command::MoveTabRight |
             Command::GoToTab(_) |
+            Command::OpenDownloads |
             Command::GoToLastTab => false,
         }
     }
@@ -691,9 +747,19 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.report.is_some() {
         window_children.push(REPORT);
     }
+    if state.downloads_page.is_some() {
+        window_children.push(DOWNLOADS_PAGE);
+    }
     window_children.push(STATUS);
     if state.panel.is_some() {
         window_children.push(PANEL);
+    }
+    if state
+        .downloads
+        .as_ref()
+        .is_some_and(|bar| bar.panel.is_some())
+    {
+        window_children.push(DOWNLOADS_PANEL);
     }
     if state.question.is_some() {
         window_children.push(QUESTION);
@@ -761,6 +827,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .chain([SITE_BUTTON])
         .chain(state.blocked.is_some().then_some(BLOCKED))
         .chain([ADDRESS, STAR])
+        .chain(state.downloads.is_some().then_some(DOWNLOADS_BUTTON))
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
@@ -911,6 +978,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     question_nodes(state, layout, &mut nodes);
     notification_nodes(state, layout, &mut nodes);
+    downloads_nodes(state, layout, &mut nodes);
     notice_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);
 
@@ -1326,6 +1394,148 @@ fn notification_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, N
 
     dialog.set_children(children);
     nodes.push((NOTIFICATION, dialog));
+}
+
+/// Where the nodes of a list of downloads are numbered from, and which parts of the window give
+/// them their places: one for the panel and one for the page.
+struct DownloadIds {
+    list: NodeId,
+    empty: NodeId,
+    row: u64,
+    text: u64,
+    stop: fn(usize) -> NodeId,
+    whole: Part,
+    stop_part: fn(usize) -> Part,
+}
+
+/// The nodes of the rows of a list of downloads, and of the buttons after them ("Show all
+/// downloads", "Clear the list"). Answers the children of whatever holds the list.
+fn download_list(
+    screen: &DownloadScreen,
+    layout: &Layout,
+    nodes: &mut Vec<(NodeId, Node)>,
+    ids: &DownloadIds,
+) -> Vec<NodeId> {
+    let stops = screen.stops();
+    let mut children = Vec::new();
+    let mut stop_at = 0;
+    if let Some(words) = screen.empty_words() {
+        let mut empty = Node::new(Role::Label);
+        empty.set_value(words);
+        set_bounds(&mut empty, layout, ids.whole);
+        nodes.push((ids.empty, empty));
+        children.push(ids.empty);
+    } else {
+        let mut list = Node::new(Role::List);
+        list.set_label(strings_downloads::LIST_NAME);
+        list.set_size_of_set(screen.rows.len());
+        set_bounds(&mut list, layout, ids.whole);
+        let mut rows = Vec::new();
+        for (index, row) in screen.rows.iter().enumerate() {
+            let row_id = NodeId(ids.row + index as u64);
+            let text_id = NodeId(ids.text + index as u64);
+            let mut item = Node::new(Role::ListItem);
+            item.set_label(row.name.clone());
+            item.set_description(row.description());
+            item.set_position_in_set(index);
+            set_bounds(&mut item, layout, ids.whole);
+            let mut text = Node::new(Role::Label);
+            text.set_value(row.description());
+            set_bounds(&mut text, layout, ids.whole);
+            nodes.push((text_id, text));
+            let mut kids = vec![text_id];
+            for button in 0..row.buttons.len() {
+                let id = (ids.stop)(stop_at);
+                let mut node = Node::new(Role::Button);
+                node.set_label(screen.name_of(DownloadStop::Row { row: index, button }));
+                node.add_action(Action::Click);
+                node.add_action(Action::Focus);
+                set_bounds(&mut node, layout, (ids.stop_part)(stop_at));
+                nodes.push((id, node));
+                kids.push(id);
+                stop_at += 1;
+            }
+            item.set_children(kids);
+            nodes.push((row_id, item));
+            rows.push(row_id);
+        }
+        list.set_children(rows);
+        nodes.push((ids.list, list));
+        children.push(ids.list);
+    }
+    // The buttons that are not a row's.
+    for stop in stops.iter().skip(stop_at) {
+        let id = (ids.stop)(stop_at);
+        let mut node = Node::new(Role::Button);
+        node.set_label(screen.name_of(*stop));
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        set_bounds(&mut node, layout, (ids.stop_part)(stop_at));
+        nodes.push((id, node));
+        children.push(id);
+        stop_at += 1;
+    }
+    children
+}
+
+/// The nodes of the downloads button, of its panel while it is open, and of the page of
+/// downloads while a tab shows it (rules DL5 to DL8 of `docs/design/ux/downloads.md`). The panel
+/// is a dialog, and the page a document, named "Downloads"; each holds the same list, made from
+/// the same data that the window draws it from.
+fn downloads_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    if let Some(bar) = &state.downloads {
+        let mut button = Node::new(Role::Button);
+        button.set_label(bar.name.clone());
+        button.set_expanded(bar.panel.is_some());
+        button.add_action(Action::Expand);
+        button.add_action(Action::Collapse);
+        button.add_action(Action::Click);
+        button.add_action(Action::Focus);
+        set_bounds(&mut button, layout, Part::Downloads);
+        nodes.push((DOWNLOADS_BUTTON, button));
+        if let Some(screen) = &bar.panel {
+            let mut dialog = Node::new(Role::Dialog);
+            dialog.set_label(screen.heading());
+            set_bounds(&mut dialog, layout, Part::DownloadsPanel);
+            let children = download_list(
+                screen,
+                layout,
+                nodes,
+                &DownloadIds {
+                    list: DOWNLOADS_PANEL_LIST,
+                    empty: DOWNLOADS_PANEL_EMPTY,
+                    row: DOWNLOAD_PANEL_ROW,
+                    text: DOWNLOAD_PANEL_TEXT,
+                    stop: download_panel_stop_node,
+                    whole: Part::DownloadsPanel,
+                    stop_part: Part::DownloadsPanelStop,
+                },
+            );
+            dialog.set_children(children);
+            nodes.push((DOWNLOADS_PANEL, dialog));
+        }
+    }
+    if let Some(screen) = &state.downloads_page {
+        let mut document = Node::new(Role::Document);
+        document.set_label(screen.heading());
+        set_bounds(&mut document, layout, Part::DownloadsPage);
+        let children = download_list(
+            screen,
+            layout,
+            nodes,
+            &DownloadIds {
+                list: DOWNLOADS_PAGE_LIST,
+                empty: DOWNLOADS_PAGE_EMPTY,
+                row: DOWNLOAD_PAGE_ROW,
+                text: DOWNLOAD_PAGE_TEXT,
+                stop: ours_button_node,
+                whole: Part::DownloadsPage,
+                stop_part: Part::DownloadsPageStop,
+            },
+        );
+        document.set_children(children);
+        nodes.push((DOWNLOADS_PAGE, document));
+    }
 }
 
 /// The nodes of the panel of the site button (rules SA4, SA5, SA8 and SA9): a dialog named "Site
@@ -1887,6 +2097,8 @@ mod tests {
             question: None,
             blocked: None,
             notification: None,
+            downloads: None,
+            downloads_page: None,
             star: Star::default(),
             suggestions: None,
             bookmarks: None,
@@ -2038,7 +2250,8 @@ mod tests {
                 Command::GoToTab(6),
                 Command::GoToTab(7),
                 Command::GoToTab(8),
-                Command::GoToLastTab
+                Command::GoToLastTab,
+                Command::OpenDownloads
             ]
         );
         for command in Command::ALL {
@@ -2999,6 +3212,8 @@ mod tests {
             question: None,
             blocked: None,
             notification: None,
+            downloads: None,
+            downloads_page: None,
             star: Star::default(),
             suggestions: None,
             bookmarks: None,
@@ -3200,6 +3415,144 @@ mod tests {
             status: None,
             ..state()
         }
+    }
+
+    /// The window as the Windows run reads it after a file came from the loopback server: the
+    /// button after the address field, and the page of downloads with the one row.
+    fn downloads_state(panel: bool, page: bool) -> State {
+        use crate::download::{Entry, State as Row};
+        use crate::download_list::List;
+        use crate::download_page::{Bar, Screen};
+
+        let mut list = List::in_memory();
+        list.add(Entry {
+            id: 0,
+            name: "download-sample.bin".to_owned(),
+            folder: "/tmp".to_owned(),
+            url: "http://127.0.0.1:8732/download-sample.bin".to_owned(),
+            ask_url: String::new(),
+            host: "127.0.0.1:8732".to_owned(),
+            state: Row::Finished,
+            received: 56,
+            total: Some(56),
+            accepts_ranges: false,
+            validator: None,
+            referrer: None,
+            repeatable: true,
+        });
+        let screen = Screen::page(&list);
+        State {
+            title: "Downloads - Preck".to_owned(),
+            tabs: vec!["Downloads".to_owned()],
+            address: "about:downloads".to_owned(),
+            status: None,
+            page_stops: if page { screen.stops().len() } else { 0 },
+            downloads: Bar::of(&list, panel),
+            downloads_page: page.then_some(screen),
+            focus: Focus::Page,
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_page_of_downloads_is_a_document_with_the_row_its_buttons_and_the_one_that_clears() {
+        // What the Windows run compares with the window is
+        // preck/shell/uia-expected-tree-downloads.txt: the same file, read here as UI Automation
+        // would name each control.
+        let update = build(&downloads_state(false, true), &Layout::default());
+        let text = uia_lines(&update);
+        let expected = include_str!("../uia-expected-tree-downloads.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        // The address field holds `about:downloads` there, as it does in the file, and the
+        // tab is named for the page.
+        assert_eq!(
+            text, expected,
+            "the tree of the page of downloads differs from preck/shell/uia-expected-tree-downloads.txt; \
+             this is what the tree says:\n{text}"
+        );
+        // The keyboard reaches each button of the page: they are the stops of a page of ours.
+        let stops = crate::download_page::Screen::page(&{
+            let mut list = crate::download_list::List::in_memory();
+            list.add(crate::download::Entry {
+                id: 0,
+                name: "a".to_owned(),
+                folder: "/tmp".to_owned(),
+                url: "http://example.org/a".to_owned(),
+                ask_url: String::new(),
+                host: "example.org".to_owned(),
+                state: crate::download::State::Finished,
+                received: 1,
+                total: Some(1),
+                accepts_ranges: false,
+                validator: None,
+                referrer: None,
+                repeatable: true,
+            });
+            list
+        })
+        .stops()
+        .len();
+        assert_eq!(stops, 4, "Open, Show in folder, Remove, Clear the list");
+        assert_eq!(ours_button_of(ours_button_node(3)), Some(3));
+    }
+
+    #[test]
+    fn the_downloads_button_and_its_panel_are_a_button_that_expands_and_a_dialog_with_a_list() {
+        // Without the panel: a button after the address field that can be opened.
+        let closed = build(&downloads_state(false, false), &Layout::default());
+        let button = node_named(&closed, Role::Button, "Downloads");
+        assert!(button.supports_action(Action::Click));
+        assert!(button.supports_action(Action::Focus));
+        assert_eq!(button.is_expanded(), Some(false));
+        assert!(
+            !closed
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Dialog && node.label() == Some("Downloads")),
+            "no panel while it is shut"
+        );
+        // With it: a dialog named for the button, holding the list, the buttons of the row named
+        // for what they do and to which file, then "Show all downloads" and "Clear the list".
+        let open = build(&downloads_state(true, false), &Layout::default());
+        assert_eq!(
+            node_named(&open, Role::Button, "Downloads").is_expanded(),
+            Some(true)
+        );
+        let text = uia_lines(&open);
+        for line in [
+            "Window \"Downloads\"",
+            "List \"Downloads\"",
+            "ListItem \"download-sample.bin\"",
+            "Text \"56 B, finished. From 127.0.0.1:8732\"",
+            "Button \"Open: download-sample.bin\"",
+            "Button \"Show in folder: download-sample.bin\"",
+            "Button \"Remove from the list: download-sample.bin\"",
+            "Button \"Show all downloads\"",
+            "Button \"Clear the list\"",
+        ] {
+            assert!(text.contains(line), "{line} is not in\n{text}");
+        }
+        // The keyboard is on the panel's buttons by their number, and on the button.
+        assert_eq!(focus_of(DOWNLOADS_BUTTON, 1), Some(Focus::Downloads));
+        assert_eq!(node_of(Focus::Downloads), DOWNLOADS_BUTTON);
+        for index in 0..5 {
+            assert_eq!(
+                focus_of(download_panel_stop_node(index), 1),
+                Some(Focus::Download(index))
+            );
+            assert_eq!(
+                node_of(Focus::Download(index)),
+                download_panel_stop_node(index)
+            );
+            assert_eq!(
+                download_panel_stop_of(download_panel_stop_node(index)),
+                Some(index)
+            );
+        }
+        assert_eq!(download_panel_stop_of(ours_button_node(0)), None);
     }
 
     #[test]

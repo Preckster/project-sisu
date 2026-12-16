@@ -256,6 +256,22 @@ pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "startup.open") == "last_tabs"
 }
 
+/// Whether each download waits for the person to choose Save (the switch `downloads.ask`).
+pub fn asks_where_to_save(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "downloads.ask") == "on"
+}
+
+/// The folder that downloads go to, if the person (or the file beside the program) chose one
+/// (the setting `downloads.folder`); none means the system's folder for downloads.
+pub fn downloads_folder(profile: &Profile, _context: &Context) -> Option<std::path::PathBuf> {
+    let chosen = profile
+        .fixed
+        .get("downloads.folder")
+        .or_else(|| profile.own.get("downloads.folder"))?;
+    let chosen = chosen.trim();
+    (!chosen.is_empty()).then(|| std::path::PathBuf::from(chosen))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,10 +344,10 @@ mod tests {
         let context = context();
         let keymap = keymap();
         let profile = Profile::new(&context);
-        let result = keymap.give_key(&profile, "settings.open", "Ctrl+J", false);
+        let result = keymap.give_key(&profile, "settings.open", "Ctrl+Alt+J", false);
         assert!(result.ok, "{:?}", result.line);
         assert_eq!(
-            command_for_keys(&result.profile, "Ctrl+J"),
+            command_for_keys(&result.profile, "Ctrl+Alt+J"),
             Some(Command::OpenSettings)
         );
         // A command can have several keys: its own stay.

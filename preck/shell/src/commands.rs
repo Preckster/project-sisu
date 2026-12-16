@@ -71,6 +71,9 @@ pub enum Command {
     GoToTab(u8),
     /// Show the last tab, whatever its number (rule TB6).
     GoToLastTab,
+    /// Open the page of all downloads in this tab (`docs/design/ux/downloads.md`, rule DL7). The
+    /// downloads button and the panel's "Show all downloads" send it too.
+    OpenDownloads,
 }
 
 /// A key that is not a letter or a digit.
@@ -191,6 +194,9 @@ static GO_TO_TAB_KEYS: [[Shortcut; 1]; 8] = [
     [ctrl(Key::Char('8'))],
 ];
 const LAST_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('9'))];
+/// Downloads has Ctrl+J, the key that both Firefox (on Windows) and Chrome list for it
+/// (`docs/design/ux/commands.md`, note 16).
+const DOWNLOADS_KEYS: [Shortcut; 1] = [ctrl(Key::Char('j'))];
 
 /// How many tabs have a command of their own by number: the first eight (rule TB6). The last tab
 /// has one more.
@@ -198,7 +204,7 @@ pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 31] = [
+    pub const ALL: [Command; 32] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -230,6 +236,7 @@ impl Command {
         Command::GoToTab(7),
         Command::GoToTab(8),
         Command::GoToLastTab,
+        Command::OpenDownloads,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -268,6 +275,7 @@ impl Command {
             // A number that has no command: none is made (`Command::ALL`).
             Command::GoToTab(_) => "tabs.go_to_none",
             Command::GoToLastTab => "tabs.go_to_last",
+            Command::OpenDownloads => "downloads.open",
         }
     }
 
@@ -298,6 +306,7 @@ impl Command {
             Command::MoveTabRight => strings::MOVE_TAB_RIGHT_COMMAND,
             Command::GoToTab(number) => strings::go_to_tab(number),
             Command::GoToLastTab => strings::GO_TO_LAST_TAB_COMMAND,
+            Command::OpenDownloads => strings::OPEN_DOWNLOADS,
         }
     }
 
@@ -335,6 +344,7 @@ impl Command {
                 }
             },
             Command::GoToLastTab => &LAST_TAB_KEYS,
+            Command::OpenDownloads => &DOWNLOADS_KEYS,
         }
     }
 
@@ -375,7 +385,8 @@ impl Command {
             Command::MoveTabLeft |
             Command::MoveTabRight |
             Command::GoToTab(_) |
-            Command::GoToLastTab => true,
+            Command::GoToLastTab |
+            Command::OpenDownloads => true,
         }
     }
 
