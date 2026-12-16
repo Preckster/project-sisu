@@ -94,6 +94,7 @@ impl Focus {
         }
         (0..state.tabs.len())
             .map(Focus::Tab)
+            .chain([Focus::Button(Command::NewTab)])
             .chain(
                 BUTTONS
                     .into_iter()
@@ -269,7 +270,16 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::PressFocused |
         Command::ShowSiteInformation |
         Command::ToggleBlocking |
-        Command::OpenSettings => None,
+        Command::OpenSettings |
+        Command::NewTab |
+        Command::CloseTab |
+        Command::NextTab |
+        Command::PreviousTab |
+        Command::ReopenTab |
+        Command::MoveTabLeft |
+        Command::MoveTabRight |
+        Command::GoToTab(_) |
+        Command::GoToLastTab => None,
     }
 }
 
@@ -316,7 +326,7 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Tab(0);
         let mut visited = vec![state.focus];
-        for _ in 0..6 {
+        for _ in 0..7 {
             key(&mut state, press(false, Key::Tab));
             visited.push(state.focus);
         }
@@ -324,6 +334,7 @@ mod tests {
             visited,
             [
                 Focus::Tab(0),
+                Focus::Button(Command::NewTab),
                 Focus::Button(Command::Back),
                 Focus::Button(Command::Forward),
                 Focus::Button(Command::Reload),
@@ -347,13 +358,13 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Page;
         let mut visited = vec![state.focus];
-        for _ in 0..6 {
+        for _ in 0..7 {
             key(&mut state, press(true, Key::Tab));
             visited.push(state.focus);
         }
         let mut forwards = Focus::order(&state);
         forwards.reverse();
-        assert_eq!(visited, forwards[..7]);
+        assert_eq!(visited, forwards[..8]);
         // And before the first control comes the page.
         key(&mut state, press(true, Key::Tab));
         assert_eq!(state.focus, Focus::Page);
@@ -419,6 +430,8 @@ mod tests {
         state.can_go_back = false;
         state.can_go_forward = false;
         state.focus = Focus::Tab(0);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Button(Command::NewTab));
         key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::Button(Command::Reload));
         assert!(!Focus::order(&state).contains(&Focus::Button(Command::Back)));
@@ -579,6 +592,7 @@ mod tests {
             Focus::order(&state),
             [
                 Focus::Tab(0),
+                Focus::Button(Command::NewTab),
                 Focus::Site,
                 Focus::Address,
                 Focus::Stop(0),
@@ -653,7 +667,13 @@ mod tests {
         };
         assert_eq!(
             Focus::order(&state),
-            [Focus::Tab(0), Focus::Site, Focus::Address, Focus::Page]
+            [
+                Focus::Tab(0),
+                Focus::Button(Command::NewTab),
+                Focus::Site,
+                Focus::Address,
+                Focus::Page
+            ]
         );
     }
 
@@ -682,6 +702,7 @@ mod tests {
             Focus::order(&state),
             [
                 Focus::Tab(0),
+                Focus::Button(Command::NewTab),
                 Focus::Button(Command::Back),
                 Focus::Button(Command::Forward),
                 Focus::Button(Command::Reload),

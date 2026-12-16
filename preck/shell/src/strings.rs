@@ -38,6 +38,34 @@ pub const PRESS_FOCUSED: &str = "Press the button that has the keyboard";
 pub const SHOW_SITE_INFORMATION: &str = "Show site information";
 pub const TOGGLE_BLOCKING: &str = "Turn blocking off (or on) for this site";
 pub const OPEN_SETTINGS: &str = "Settings";
+// The commands of the tabs (`docs/design/ux/tabs.md`). The label of the first is also the name of
+// the button at the end of the row of tabs.
+pub const NEW_TAB_COMMAND: &str = "Open a new tab";
+pub const CLOSE_TAB_COMMAND: &str = "Close the tab";
+pub const NEXT_TAB_COMMAND: &str = "Go to the next tab";
+pub const PREVIOUS_TAB_COMMAND: &str = "Go to the previous tab";
+pub const REOPEN_TAB_COMMAND: &str = "Reopen the last closed tab";
+pub const MOVE_TAB_LEFT_COMMAND: &str = "Move the tab to the left";
+pub const MOVE_TAB_RIGHT_COMMAND: &str = "Move the tab to the right";
+pub const GO_TO_LAST_TAB_COMMAND: &str = "Go to the last tab";
+/// The name of the button that closes a tab: it is on the tab and not in the tree (the key and
+/// the command close it for an assistive tool).
+pub const CLOSE_TAB_BUTTON: &str = "Close tab";
+
+/// The label of the command that goes to the tab with this number (1 to 8).
+pub fn go_to_tab(number: u8) -> &'static str {
+    match number {
+        1 => "Go to tab 1",
+        2 => "Go to tab 2",
+        3 => "Go to tab 3",
+        4 => "Go to tab 4",
+        5 => "Go to tab 5",
+        6 => "Go to tab 6",
+        7 => "Go to tab 7",
+        8 => "Go to tab 8",
+        _ => "Go to a tab",
+    }
+}
 
 pub const ADDRESS: &str = "Address";
 pub const ADDRESS_PLACEHOLDER: &str = "Type an address, then press Enter";
@@ -302,7 +330,7 @@ pub struct Control {
 }
 
 /// Every control of the window.
-pub const CONTROLS: [Control; 7] = [
+pub const CONTROLS: [Control; 8] = [
     Control {
         name: BACK,
         role: Role::Button,
@@ -313,6 +341,10 @@ pub const CONTROLS: [Control; 7] = [
     },
     Control {
         name: RELOAD,
+        role: Role::Button,
+    },
+    Control {
+        name: NEW_TAB_COMMAND,
         role: Role::Button,
     },
     Control {

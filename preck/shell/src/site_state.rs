@@ -60,12 +60,12 @@ pub struct Open {
     pub list: Option<BlockedList>,
 }
 
-/// The site button and its panel, for the one tab the window has.
+/// What the site button knows of one tab's page: the count and the list of what was blocked, the
+/// panel while it is open, and the two things that depend on the page on screen. A tab that is
+/// not shown keeps its own, and the window takes it back when the tab is shown again
+/// ([`SiteState::swap_page`]).
 #[derive(Debug)]
-pub struct SiteState {
-    settings: Settings,
-    shared: Shared,
-    profile: Option<Profile>,
+pub struct PageSite {
     counter: Counter,
     /// The panel, while it is open.
     panel: Option<Open>,
@@ -78,6 +78,48 @@ pub struct SiteState {
     /// The page on screen is one of the window's own pages for a load that failed (`notice.rs`),
     /// so the connection is [`Connection::Failed`] whatever the address is (rule NP8).
     failed: bool,
+}
+
+impl Default for PageSite {
+    fn default() -> Self {
+        PageSite {
+            counter: Counter::new(),
+            panel: None,
+            stale: false,
+            form: false,
+            failed: false,
+        }
+    }
+}
+
+impl PageSite {
+    /// What the engine said of the tab's page, as it happens: a tab that is not shown is told
+    /// too, so that what it counts is right when it is shown again.
+    pub fn see(&mut self, seen: Seen) {
+        match seen {
+            Seen::NewDocument => {
+                self.counter.new_document();
+                self.stale = false;
+            },
+            Seen::Answered {
+                cause,
+                answer,
+                kind,
+                address,
+            } => self.counter.answered(cause, answer, kind, &address),
+        }
+    }
+}
+
+/// The site button and its panel: the choices of the person, which are the window's, and what is
+/// known of the page of the tab that is shown.
+#[derive(Debug)]
+pub struct SiteState {
+    settings: Settings,
+    shared: Shared,
+    profile: Option<Profile>,
+    /// The page of the tab that is shown.
+    page: PageSite,
 }
 
 impl SiteState {
@@ -98,17 +140,21 @@ impl SiteState {
             shared: Shared::new(&settings.off_sites),
             settings,
             profile,
-            counter: Counter::new(),
-            panel: None,
-            stale: false,
-            form: false,
-            failed: false,
+            page: PageSite::default(),
         }
     }
 
+    /// The page of another tab is shown: what the button knows of the page that was shown is
+    /// taken out and returned, and what the other tab kept is put in its place. The panel does
+    /// not follow a tab that is left (it closes: rule SP3).
+    pub fn swap_page(&mut self, mut other: PageSite) -> PageSite {
+        self.page.panel = None;
+        std::mem::swap(&mut self.page, &mut other);
+        other
+    }
     /// Says whether the page on screen is one of the window's own pages for a load that failed.
     pub fn set_failed(&mut self, failed: bool) {
-        self.failed = failed;
+        self.page.failed = failed;
     }
 
     /// The part of the choices that the engine's thread reads for every request.
@@ -151,29 +197,18 @@ impl SiteState {
 
     /// How many requests were blocked on the page on screen.
     pub fn count(&self) -> u32 {
-        self.counter.count()
+        self.page.counter.count()
     }
 
     /// What the engine said, as it happens.
     pub fn see(&mut self, seen: Seen) {
-        match seen {
-            Seen::NewDocument => {
-                self.counter.new_document();
-                self.stale = false;
-            },
-            Seen::Answered {
-                cause,
-                answer,
-                kind,
-                address,
-            } => self.counter.answered(cause, answer, kind, &address),
-        }
+        self.page.see(seen);
     }
 
     /// The kind of connection of the page at `address`. The engine does not report what it knows
     /// of the encryption yet (section 12), so an `https:` page is [`Tls::Checked`].
     pub fn connection(&self, address: &str) -> Connection {
-        Connection::of(address, Tls::Checked, self.failed)
+        Connection::of(address, Tls::Checked, self.page.failed)
     }
 
     /// Whether blocking is on for the page at `address`: `None` for a page that is not from a
@@ -202,7 +237,8 @@ impl SiteState {
     /// What was blocked on the page, one address for each request, as the report takes it (rule
     /// NR3): the addresses of the list behind "Show", each as often as it was asked for.
     pub fn blocked_addresses(&self) -> Vec<String> {
-        self.counter
+        self.page
+            .counter
             .list()
             .groups
             .into_iter()
@@ -216,27 +252,27 @@ impl SiteState {
         site_button::button(
             self.connection(address),
             self.blocking(address),
-            self.counter.count(),
+            self.page.counter.count(),
         )
     }
 
     /// The line about a page that was loaded under the other setting, if it was (rules SW4, SW5).
     pub fn waiting(&self, address: &str) -> Option<Waiting> {
         let blocking = self.blocking(address)?;
-        self.stale.then_some(Waiting {
+        self.page.stale.then_some(Waiting {
             now_on: blocking.is_on(),
-            form: self.form,
+            form: self.page.form,
         })
     }
 
     /// Whether the panel is open.
     pub fn is_open(&self) -> bool {
-        self.panel.is_some()
+        self.page.panel.is_some()
     }
 
     /// Opens the panel, on its first view (rule SK1 moves the keyboard; the window does that).
     pub fn open_panel(&mut self) {
-        self.panel = Some(Open {
+        self.page.panel = Some(Open {
             view: View::Main,
             open: Vec::new(),
             list: None,
@@ -244,18 +280,18 @@ impl SiteState {
     }
 
     pub fn close_panel(&mut self) {
-        self.panel = None;
+        self.page.panel = None;
     }
 
     /// The panel for the page at `address`, if it is open.
     pub fn panel(&self, address: &str) -> Option<Panel> {
-        let open = self.panel.as_ref()?;
+        let open = self.page.panel.as_ref()?;
         let waiting = self.waiting(address);
         Some(Panel::new(&Facts {
             address,
             connection: self.connection(address),
             blocking: self.blocking(address),
-            count: self.counter.count(),
+            count: self.page.counter.count(),
             waiting,
             view: open.view,
             list: open.list.as_ref(),
@@ -267,7 +303,7 @@ impl SiteState {
     /// panel (section 9.1). Returns the control that gets the keyboard back, if the panel
     /// stayed open.
     pub fn escape(&mut self) -> Option<Control> {
-        match self.panel.as_mut() {
+        match self.page.panel.as_mut() {
             Some(open) if open.view == View::List => {
                 open.view = View::Main;
                 open.list = None;
@@ -275,7 +311,7 @@ impl SiteState {
                 Some(Control::Show)
             },
             _ => {
-                self.panel = None;
+                self.page.panel = None;
                 None
             },
         }
@@ -293,8 +329,8 @@ impl SiteState {
             id: 0,
             window: WindowKind::Ordinary,
             site,
-            loaded_with_blocking: blocking.is_some_and(Blocking::is_on) != self.stale,
-            form: self.form,
+            loaded_with_blocking: blocking.is_some_and(Blocking::is_on) != self.page.stale,
+            form: self.page.form,
             asks: false,
         }];
         let Ok(result) = switch::flip(&mut self.settings, &mut tabs, 0, false) else {
@@ -312,9 +348,9 @@ impl SiteState {
         let now_on = result.first().is_some_and(|flipped| flipped.now.is_on());
         // Rule SN8: turning blocking off clears the count and the list, also if the page is not
         // reloaded.
-        self.counter.blocking(now_on);
-        self.stale = !reloaded;
-        if let Some(open) = self.panel.as_mut() {
+        self.page.counter.blocking(now_on);
+        self.page.stale = !reloaded;
+        if let Some(open) = self.page.panel.as_mut() {
             open.view = View::Main;
             open.list = None;
             open.open.clear();
@@ -335,27 +371,28 @@ impl SiteState {
             Control::Reload => Pressed::Reload,
             Control::StepTwo => Pressed::Report,
             Control::Show | Control::UpdateList => {
-                let list = self.counter.list();
-                if let Some(open) = self.panel.as_mut() {
+                let list = self.page.counter.list();
+                if let Some(open) = self.page.panel.as_mut() {
                     open.view = View::List;
                     open.list = Some(list);
                 }
                 Pressed::Nothing
             },
             Control::Back => {
-                if let Some(open) = self.panel.as_mut() {
+                if let Some(open) = self.page.panel.as_mut() {
                     open.view = View::Main;
                     open.list = None;
                     open.open.clear();
                 }
                 Pressed::Nothing
             },
-            Control::CopyList => match self.panel.as_ref().and_then(|open| open.list.as_ref()) {
+            Control::CopyList => match self.page.panel.as_ref().and_then(|open| open.list.as_ref())
+            {
                 Some(list) => Pressed::Copy(list.as_text()),
                 None => Pressed::Nothing,
             },
             Control::Site(index) => {
-                if let Some(open) = self.panel.as_mut() {
+                if let Some(open) = self.page.panel.as_mut() {
                     match open.open.iter().position(|opened| *opened == index) {
                         Some(at) => {
                             open.open.remove(at);
@@ -506,5 +543,29 @@ mod tests {
         let again = SiteState::new(Blocker::On, Some(profile));
         assert_eq!(again.blocking(PAGE), Some(Blocking::OffHere));
         assert!(again.shared().is_off_for(PAGE));
+    }
+
+    #[test]
+    fn each_tab_keeps_its_own_count_and_the_panel_does_not_follow() {
+        // The tab that is shown has its count; another tab's count is its own, and is told what
+        // its page does while it is behind.
+        let mut state = state();
+        state.see(Seen::NewDocument);
+        state.see(stop("https://ads.example.net/a.js"));
+        state.open_panel();
+        let mut behind = PageSite::default();
+        behind.see(Seen::NewDocument);
+        behind.see(stop("https://ads.example.net/b.js"));
+        behind.see(stop("https://ads.example.net/c.js"));
+        behind.see(stop("https://ads.example.net/e.js"));
+        let first = state.swap_page(behind);
+        assert_eq!(state.count(), 3);
+        assert!(!state.is_open(), "the panel closes when the tab is left");
+        // A tab that is behind goes on counting, and comes back with what it counted.
+        let mut first = first;
+        first.see(stop("https://ads.example.net/d.js"));
+        let second = state.swap_page(first);
+        assert_eq!(state.count(), 2, "the first tab counted a.js and d.js");
+        drop(second);
     }
 }

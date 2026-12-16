@@ -18,6 +18,7 @@
 Window "This address cannot be opened - Preck"
   Tab "Tabs"
     TabItem "This address cannot be opened"
+    Button "Open a new tab"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"

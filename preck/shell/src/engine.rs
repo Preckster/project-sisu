@@ -553,14 +553,52 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-/// Servo, with one page in it.
-pub struct Engine {
-    // The page goes before the engine and the context, so that it is dropped first.
+/// One page of the engine: its view and what its delegate has learnt of it.
+struct View {
     webview: WebView,
+    shared: Rc<Shared>,
+}
+
+impl View {
+    /// What the engine knows about the page now.
+    fn page(&self) -> PageState {
+        PageState {
+            url: self.shared.url.borrow().as_ref().map(Url::to_string),
+            title: self.shared.title.borrow().clone(),
+            loaded: self.shared.status.get() == Some(LoadStatus::Complete),
+            can_go_back: self.webview.can_go_back(),
+            can_go_forward: self.webview.can_go_forward(),
+            changes: self.shared.changes.get(),
+            loads: self.shared.loads.get(),
+            crashed: self.shared.crashed.borrow().clone(),
+            failure: self.shared.failure.borrow().clone(),
+        }
+    }
+
+    /// Whether the page has loaded some content that is still being fetched or run.
+    fn is_loading(&self) -> bool {
+        matches!(
+            self.shared.status.get(),
+            Some(LoadStatus::Started | LoadStatus::HeadParsed)
+        )
+    }
+}
+
+/// Servo, with the pages of the window in it: one for each tab, all drawn into one rendering
+/// context, of which one is shown. Every call that does not name a tab is about the shown one.
+pub struct Engine {
+    // The pages go before the engine and the context, so that they are dropped first.
+    views: Vec<View>,
+    /// The number of the page that is shown.
+    active: usize,
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
-    shared: Rc<Shared>,
     blocker: Option<Hook>,
+    /// What every page is given when it is made: the scale, the zoom, and whether the page of the
+    /// window has the keyboard.
+    scale: Cell<f32>,
+    zoom: Cell<f32>,
+    keyboard: Cell<bool>,
 }
 
 impl Engine {
@@ -616,22 +654,159 @@ impl Engine {
             servo.set_preference(name, PrefValue::Bool(true));
         }
 
-        let shared = Rc::new(Shared::default());
-        shared.requested.borrow_mut().push(url.to_string());
-        let webview = WebViewBuilder::new(&servo, context.clone())
-            .url(url)
-            .hidpi_scale_factor(Scale::new(scale))
-            .delegate(Rc::new(Delegate(shared.clone(), blocker.clone())))
-            .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
-            .build();
-
-        Ok(Engine {
-            webview,
+        let mut engine = Engine {
+            views: Vec::new(),
+            active: 0,
             servo,
             context,
-            shared,
             blocker,
-        })
+            scale: Cell::new(scale),
+            zoom: Cell::new(1.0),
+            keyboard: Cell::new(true),
+        };
+        let first = engine.make_view(url);
+        // The first page is the one that is shown.
+        first.webview.show();
+        engine.views.push(first);
+        Ok(engine)
+    }
+
+    /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
+    fn make_view(&self, url: Url) -> View {
+        let shared = Rc::new(Shared::default());
+        shared.requested.borrow_mut().push(url.to_string());
+        let webview = WebViewBuilder::new(&self.servo, self.context.clone())
+            .url(url)
+            .hidpi_scale_factor(Scale::new(self.scale.get()))
+            .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
+            .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
+            .build();
+        if (self.zoom.get() - 1.0).abs() > f32::EPSILON {
+            webview.set_page_zoom(self.zoom.get());
+        }
+        // A page that is not shown is not in what the engine paints.
+        webview.hide();
+        View { webview, shared }
+    }
+
+    /// The page that is shown.
+    fn view(&self) -> &View {
+        &self.views[self.active]
+    }
+
+    // ---------- the tabs ----------
+
+    /// How many pages the engine has: one for each tab.
+    pub fn tab_count(&self) -> usize {
+        self.views.len()
+    }
+
+    /// Opens a page that loads `url`, after the last, and returns its number. It is not shown
+    /// (see [`Engine::select_tab`]). Every page is made by the same engine, so whatever the
+    /// engine does to keep sites apart (one process for each site, where it does so) is what it
+    /// does for a tab; nothing here chooses.
+    pub fn open_tab(&mut self, url: Url) -> usize {
+        let view = self.make_view(url);
+        self.views.push(view);
+        self.views.len() - 1
+    }
+
+    /// Closes the page with this number. The page that is shown stays shown; if it was this one,
+    /// the page that took its number is, or the last one. The last page cannot be closed (the
+    /// window closes instead): that answers `false`.
+    pub fn close_tab(&mut self, index: usize) -> bool {
+        if self.views.len() < 2 || index >= self.views.len() {
+            return false;
+        }
+        let was_shown = index == self.active;
+        // The page is dropped, which closes it: what it asked and nobody answered is refused.
+        drop(self.views.remove(index));
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.views.len() - 1);
+        if was_shown {
+            self.show_active();
+        }
+        true
+    }
+
+    /// Shows the page with this number, and hides the one that was shown. The page that is shown
+    /// has the keyboard if the page of the window has it, and is drawn again.
+    pub fn select_tab(&mut self, index: usize) {
+        if index >= self.views.len() || index == self.active {
+            return;
+        }
+        let left = self.view();
+        left.webview.set_focused(false);
+        left.webview.hide();
+        // What nobody reads is not built, and what it sent is not kept.
+        left.webview.set_accessibility_active(false);
+        left.shared.tree_updates.take();
+        self.active = index;
+        self.show_active();
+    }
+
+    fn show_active(&self) {
+        let view = self.view();
+        view.webview.show();
+        view.webview.set_focused(self.keyboard.get());
+        view.shared.frame_ready.set(true);
+        view.shared.changed();
+    }
+
+    /// Moves the page with this number to another place in the list. The one that is shown stays
+    /// shown.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.views.len() || to >= self.views.len() || from == to {
+            return;
+        }
+        let shown = self.active;
+        let view = self.views.remove(from);
+        self.views.insert(to, view);
+        self.active = if shown == from {
+            to
+        } else if from < shown && shown <= to {
+            shown - 1
+        } else if to <= shown && shown < from {
+            shown + 1
+        } else {
+            shown
+        };
+    }
+
+    /// What the engine knows about the page with this number.
+    pub fn page_of(&self, index: usize) -> Option<PageState> {
+        self.views.get(index).map(View::page)
+    }
+
+    /// Whether the page with this number is loading something.
+    pub fn is_loading_of(&self, index: usize) -> bool {
+        self.views.get(index).is_some_and(View::is_loading)
+    }
+
+    /// Like [`Engine::take_seen`], for the page with this number.
+    pub fn take_seen_of(&self, index: usize) -> Vec<Seen> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.seen.take())
+            .unwrap_or_default()
+    }
+
+    /// Like [`Engine::take_refused`], for the page with this number.
+    pub fn take_refused_of(&self, index: usize) -> Vec<String> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.refused.take())
+            .unwrap_or_default()
+    }
+
+    /// Like [`Engine::take_permission_asks`], for the page with this number.
+    pub fn take_permission_asks_of(&self, index: usize) -> Vec<PermissionAsk> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.permissions.take())
+            .unwrap_or_default()
     }
 
     /// The content blocker this engine puts every request to, if it has one.
@@ -642,20 +817,24 @@ impl Engine {
     /// What happened since the last call that the site button counts, in order: new documents,
     /// and the blocker's answers to the page's requests.
     pub fn take_seen(&self) -> Vec<Seen> {
-        self.shared.seen.take()
+        self.view().shared.seen.take()
     }
 
     /// The requests of the page for a permission since the last call, in order. Each has to be
     /// answered (`PermissionAsk::allow`, `deny`, `not_now`): the page goes on meanwhile, and a
     /// request that is dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
-        self.shared.permissions.take()
+        self.view().shared.permissions.take()
     }
 
     /// The notifications that pages were allowed to show since the last call, in order (issue
-    /// #333). The window shows them (`notification.rs`).
+    /// #333). The window shows them (`notification.rs`). They are the window's and name their own
+    /// origin, so they are taken from every tab, the ones behind the shown one as well.
     pub fn take_notifications(&self) -> Vec<Incoming> {
-        self.shared.notifications.take()
+        self.views
+            .iter()
+            .flat_map(|view| view.shared.notifications.take())
+            .collect()
     }
 
     /// Takes back what the open page and its frames were told about `kind` (rule PL3): the next
@@ -664,7 +843,7 @@ impl Engine {
     /// nothing is done for it.
     pub fn reset_permission(&self, kind: Kind) {
         if let Some(feature) = engine_feature(kind) {
-            self.webview.reset_permission(feature);
+            self.view().webview.reset_permission(feature);
         }
     }
 
@@ -673,7 +852,7 @@ impl Engine {
     /// `broken::line::cannot_open` says). The tab stayed on its page; the window shows the line
     /// of section 4 of `docs/design/ux/broken-site.md` for each.
     pub fn take_refused(&self) -> Vec<String> {
-        self.shared.refused.take()
+        self.view().shared.refused.take()
     }
 
     /// Lets the engine do the work that is waiting. Call it after every wake-up.
@@ -683,30 +862,17 @@ impl Engine {
 
     /// What the engine knows about the page now.
     pub fn page(&self) -> PageState {
-        PageState {
-            url: self.shared.url.borrow().as_ref().map(Url::to_string),
-            title: self.shared.title.borrow().clone(),
-            loaded: self.shared.status.get() == Some(LoadStatus::Complete),
-            can_go_back: self.webview.can_go_back(),
-            can_go_forward: self.webview.can_go_forward(),
-            changes: self.shared.changes.get(),
-            loads: self.shared.loads.get(),
-            crashed: self.shared.crashed.borrow().clone(),
-            failure: self.shared.failure.borrow().clone(),
-        }
+        self.view().page()
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.
     pub fn is_loading(&self) -> bool {
-        matches!(
-            self.shared.status.get(),
-            Some(LoadStatus::Started | LoadStatus::HeadParsed)
-        )
+        self.view().is_loading()
     }
 
     /// Every address the window has asked the engine to load, in order, the first one included.
     pub fn requested(&self) -> Vec<String> {
-        self.shared.requested.borrow().clone()
+        self.view().shared.requested.borrow().clone()
     }
 
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
@@ -720,28 +886,31 @@ impl Engine {
     pub fn start_page_tree(&self) -> Option<TreeId> {
         self.servo
             .set_preference("accessibility_enabled", PrefValue::Bool(true));
-        self.webview.set_accessibility_active(true)
+        self.view().webview.set_accessibility_active(true)
     }
 
     /// Opens every page larger or smaller by this factor (the setting `accessibility.zoom`).
     pub fn set_zoom(&self, zoom: f32) {
-        self.webview.set_page_zoom(zoom);
+        self.zoom.set(zoom);
+        for view in &self.views {
+            view.webview.set_page_zoom(zoom);
+        }
     }
 
     /// The id of the page's tree, if it is being built.
     pub fn page_tree_id(&self) -> Option<TreeId> {
-        self.webview.accesskit_tree_id()
+        self.view().webview.accesskit_tree_id()
     }
 
     /// The trees the engine has sent since the last call, in the order it sent them.
     pub fn take_tree_updates(&self) -> Vec<TreeUpdate> {
-        self.shared.tree_updates.take()
+        self.view().shared.tree_updates.take()
     }
 
     /// How many tree updates the engine has sent in all. It is 0 for as long as no assistive
     /// tool has asked: the page's tree is not built for nobody.
     pub fn tree_updates_sent(&self) -> u64 {
-        self.shared.tree_updates_sent.get()
+        self.view().shared.tree_updates_sent.get()
     }
 
     /// Passes on to the page what an assistive tool asked of a node of its tree: press it, give
@@ -754,32 +923,44 @@ impl Engine {
     /// a failure belongs to the document that is replaced, so it is forgotten now and not only
     /// when the engine reports that the new load has started.
     pub fn load(&self, url: Url) {
-        self.shared.requested.borrow_mut().push(url.to_string());
-        self.shared.document.set(self.shared.document.get() + 1);
-        *self.shared.failure.borrow_mut() = None;
-        self.webview.load(url);
+        self.view()
+            .shared
+            .requested
+            .borrow_mut()
+            .push(url.to_string());
+        self.view()
+            .shared
+            .document
+            .set(self.view().shared.document.get() + 1);
+        *self.view().shared.failure.borrow_mut() = None;
+        self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
-        if self.webview.can_go_back() {
-            let _ = self.webview.go_back(1);
+        if self.view().webview.can_go_back() {
+            let _ = self.view().webview.go_back(1);
         }
     }
 
     pub fn go_forward(&self) {
-        if self.webview.can_go_forward() {
-            let _ = self.webview.go_forward(1);
+        if self.view().webview.can_go_forward() {
+            let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
-        self.webview.reload();
+        self.view().webview.reload();
     }
 
     /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.
     pub fn resize(&self, size: PhysicalSize<u32>, scale: f32) {
-        self.webview.set_hidpi_scale_factor(Scale::new(scale));
-        self.webview
+        self.scale.set(scale);
+        for view in &self.views {
+            view.webview.set_hidpi_scale_factor(Scale::new(scale));
+        }
+        // The pages share one rendering context, so one resize is the size of all of them.
+        self.view()
+            .webview
             .resize(PhysicalSize::new(size.width.max(1), size.height.max(1)));
     }
 
@@ -787,6 +968,7 @@ impl Engine {
     pub fn mouse_moved(&self, x: f32, y: f32) {
         let event = MouseMoveEvent::new(DevicePoint::new(x, y).into());
         let _ = self
+            .view()
             .webview
             .notify_input_event(InputEvent::MouseMove(event));
     }
@@ -799,6 +981,7 @@ impl Engine {
         };
         let event = MouseButtonEvent::new(action, button.into(), DevicePoint::new(x, y).into());
         let _ = self
+            .view()
             .webview
             .notify_input_event(InputEvent::MouseButton(event));
     }
@@ -818,36 +1001,50 @@ impl Engine {
             mode: WheelMode::DeltaPixel,
         };
         let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
-        let _ = self.webview.notify_input_event(InputEvent::Wheel(event));
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Wheel(event));
     }
 
     /// A key was pressed or released with the keyboard on the page (`keys.rs` decides which keys
     /// come here). The page may use it, or not.
     pub fn key(&self, event: KeyboardEvent) {
-        let _ = self.webview.notify_input_event(InputEvent::Keyboard(event));
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Keyboard(event));
     }
 
     /// The system's input method composed or committed some text for the field of the page that
     /// has the keyboard.
     pub fn ime(&self, event: ImeEvent) {
-        let _ = self.webview.notify_input_event(InputEvent::Ime(event));
+        let _ = self
+            .view()
+            .webview
+            .notify_input_event(InputEvent::Ime(event));
     }
 
     /// Where the field of the page that has the keyboard is, if one does and it takes text.
     pub fn input_area(&self) -> Option<InputArea> {
-        self.shared.input_method.borrow().map(|(_, area)| area)
+        self.view()
+            .shared
+            .input_method
+            .borrow()
+            .map(|(_, area)| area)
     }
 
     /// Whether the page has the keyboard: it is told when the keyboard goes into the window's own
     /// controls and when it comes back, so that a field of the page stops showing its caret while
     /// the person types an address. The engine starts with the keyboard on.
     pub fn set_has_keyboard(&self, has: bool) {
-        self.webview.set_focused(has);
+        self.keyboard.set(has);
+        self.view().webview.set_focused(has);
     }
 
     /// The next picture of the page, if the engine has drawn something new since the last call.
     pub fn take_frame(&self) -> Option<Frame> {
-        if !self.shared.frame_ready.replace(false) {
+        if !self.view().shared.frame_ready.replace(false) {
             return None;
         }
 
@@ -856,7 +1053,7 @@ impl Engine {
             eprintln!("preck-shell: the rendering context is not usable: {error:?}");
             return None;
         }
-        self.webview.paint();
+        self.view().webview.paint();
         let painted = Instant::now();
 
         let size = self.context.size();
@@ -992,12 +1189,26 @@ impl Held {
         new_document: bool,
         asks: Vec<PermissionAsk>,
     ) -> Step {
+        self.step_in(permissions, address, new_document, asks, address.is_some())
+    }
+
+    /// The same, saying whether the tab is in front of the window (rule PG4), which it is not
+    /// only while the window shows a page of its own in the place of the engine's page, or
+    /// another tab is in front.
+    pub fn step_in(
+        &mut self,
+        permissions: &mut Permissions,
+        address: Option<&str>,
+        new_document: bool,
+        asks: Vec<PermissionAsk>,
+        front: bool,
+    ) -> Step {
         let mut replaced = permissions.show(address);
         if new_document {
             let closed = permissions.document_replaced();
             replaced = Some(closed.or(replaced.flatten()));
         }
-        permissions.set_front(address.is_some());
+        permissions.set_front(front);
         if replaced.is_some() {
             self.refuse_all();
         }

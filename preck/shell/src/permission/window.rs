@@ -8,11 +8,12 @@
 //! #322, rules PA8, PU5 and PU6 of `docs/design/ux/permission-prompts.md`).
 //!
 //! [`Permissions`] is the rules of [`World`] with a clock of its own, the question that is open
-//! and the half second that its answers wait, for the one tab that the window has. It knows
+//! and the half second that its answers wait, for each tab that the window has. It knows
 //! neither Iced nor the engine, so that what the window does with it is tested without either
 //! (`cargo test -p preck-shell --no-default-features`). The window hands it clicks, requests and
 //! presses, and does what it answers: allows or refuses what the engine asked, draws the question.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use super::world::TAKE_BACK_WEEKS;
@@ -23,7 +24,8 @@ use super::{
 use crate::settings::profile::{Answer as Line, Context, Lists, Profile, TakenBackNote};
 use crate::settings::window::Loaded;
 
-/// The one tab that the window has.
+/// The first tab that the window has, which has this number (`tab.rs`: the number of the first tab
+/// of a window is 0).
 pub const TAB: TabId = 0;
 
 /// The words of the profile's list for an allowance and for a refusal (the list of settings, the
@@ -37,15 +39,21 @@ fn no_day() -> Date {
     Date::from_ymd(1970, 1, 1)
 }
 
-/// The permission questions of the window.
+/// The permission questions of the window. Every call that does not name a tab is about the tab
+/// that is in front, [`Permissions::select_tab`] changes which that is, and
+/// [`Permissions::in_tab`] does something for another tab without bringing it to the front.
 #[derive(Debug)]
 pub struct Permissions {
     world: World,
     clock: Instant,
-    /// The question that is open, with its half second.
+    /// The tab that the calls are about.
+    tab: TabId,
+    /// The question that is open in that tab, with its half second.
     open: Option<Open>,
     /// The address that the tab shows, if it shows a page of the web.
     address: Option<String>,
+    /// The same two for the tabs that are not in front.
+    parked: BTreeMap<TabId, (Option<Open>, Option<String>)>,
     /// Lines of the profile's list of answers that are not about a kind of this component. They are
     /// written back as they were read.
     others: Vec<Line>,
@@ -71,11 +79,82 @@ impl Permissions {
         Permissions {
             world,
             clock: Instant::now(),
+            tab: TAB,
             open: None,
             address: None,
+            parked: BTreeMap::new(),
             others: Vec::new(),
             minute: 0,
         }
+    }
+
+    // ---------- the tabs ----------
+
+    /// A tab is opened behind the one in front, showing no page of the web yet.
+    pub fn open_tab(&mut self, id: TabId) {
+        self.world.open_tab(id, Page::at("about:blank"), false);
+        self.parked.insert(id, (None, None));
+    }
+
+    /// The tab is closed: its question, what it was allowed for "this time" and what it asked
+    /// go with it (rules PA4 and PQ9). Closing the tab that is in front is for the caller to
+    /// avoid: bring another to the front first.
+    pub fn close_tab(&mut self, id: TabId) {
+        if id == self.tab {
+            return;
+        }
+        self.parked.remove(&id);
+        self.world.close_tab(id);
+    }
+
+    /// The tab with this number is brought to the front: the calls are now about it, its question
+    /// is shown again and its half second starts again (rule PQ10), and the tab that was in
+    /// front is behind (rule PG4).
+    pub fn select_tab(&mut self, id: TabId) {
+        if id == self.tab {
+            return;
+        }
+        self.switch_to(id);
+        self.world.bring_to_front(id);
+        let now = self.now();
+        if let Some(open) = &mut self.open {
+            open.shown_again(now);
+        }
+    }
+
+    /// Makes the calls about this tab, and keeps what the tab that they were about holds.
+    fn switch_to(&mut self, id: TabId) {
+        if id == self.tab {
+            return;
+        }
+        let left = (self.open.take(), self.address.take());
+        self.parked.insert(self.tab, left);
+        let (open, address) = self.parked.remove(&id).unwrap_or((None, None));
+        self.open = open;
+        self.address = address;
+        self.tab = id;
+    }
+
+    /// Does something for a tab that is not in front, as the rules say it is behind (rule PG4:
+    /// a request of such a page is refused quietly), and goes back to the tab that the calls were
+    /// about.
+    pub fn in_tab<R>(&mut self, id: TabId, work: impl FnOnce(&mut Permissions) -> R) -> R {
+        let was = self.tab;
+        self.switch_to(id);
+        let result = work(self);
+        self.switch_to(was);
+        result
+    }
+
+    /// The tab that is in front.
+    pub fn front_tab(&self) -> TabId {
+        self.tab
+    }
+
+    /// What the page of this tab is using now (rule PI3), in the order of [`Kind::ALL`]. Nothing
+    /// reports a use to the window yet, so it is empty in the window until the engine does.
+    pub fn in_use(&self, id: TabId) -> Vec<Kind> {
+        self.world.in_use(id)
     }
 
     /// The clock, in milliseconds since the window started, given to the rules.
@@ -228,10 +307,10 @@ impl Permissions {
         }
         self.address = address.map(str::to_owned);
         let page = Page::at(address.unwrap_or("about:blank"));
-        let host_was = self.world.page_host(TAB);
+        let host_was = self.world.page_host(self.tab);
         self.now();
-        self.world.set_page(TAB, page);
-        if host_was.as_deref() == self.world.page_host(TAB).as_deref() {
+        self.world.set_page(self.tab, page);
+        if host_was.as_deref() == self.world.page_host(self.tab).as_deref() {
             return None;
         }
         Some(self.document_replaced())
@@ -242,13 +321,13 @@ impl Permissions {
     pub fn document_replaced(&mut self) -> Option<Vec<Kind>> {
         self.now();
         self.open = None;
-        self.world.new_document(TAB)
+        self.world.new_document(self.tab)
     }
 
     /// Whether the tab is in front: it is not while the window shows a page of its own in place
     /// of the engine's page (rule PG4).
     pub fn set_front(&mut self, front: bool) {
-        if self.world.set_front(TAB, front) && front {
+        if self.world.set_front(self.tab, front) && front {
             // The question appears again, so its half second starts again (rule PQ10).
             let now = self.now();
             if let Some(open) = &mut self.open {
@@ -259,14 +338,14 @@ impl Permissions {
 
     /// The host of the page that the tab shows, if it has one that the question can name.
     pub fn page_host(&self) -> Option<String> {
-        self.world.page_host(TAB)
+        self.world.page_host(self.tab)
     }
 
     /// A click on the page (rule PG1). A key press on the page counts the same, and the window
     /// does not pass those on yet (section 15 of the specification).
     pub fn click_on_page(&mut self) {
         self.now();
-        self.world.click(TAB);
+        self.world.click(self.tab);
     }
 
     /// A click on the page, as the pointer meets it: whether it closes the question that is open
@@ -277,7 +356,7 @@ impl Permissions {
             .open
             .as_ref()
             .is_some_and(|open| open.click_elsewhere_closes(now));
-        self.world.click(TAB);
+        self.world.click(self.tab);
         if closes { self.dismiss() } else { None }
     }
 
@@ -299,7 +378,7 @@ impl Permissions {
     /// second now.
     pub fn request(&mut self, feature: Feature) -> Outcome {
         let now = self.now();
-        let outcome = self.world.request_feature(TAB, feature);
+        let outcome = self.world.request_feature(self.tab, feature);
         if matches!(outcome, Outcome::Question(_)) {
             self.open = Some(Open::new(now));
         }
@@ -310,7 +389,7 @@ impl Permissions {
     /// the clipboard (issue #334). A question that appears starts its half second now.
     pub fn request_kind(&mut self, kind: Kind) -> Outcome {
         let now = self.now();
-        let outcome = self.world.request(TAB, &[kind]);
+        let outcome = self.world.request(self.tab, &[kind]);
         if matches!(outcome, Outcome::Question(_)) {
             self.open = Some(Open::new(now));
         }
@@ -320,17 +399,17 @@ impl Permissions {
     /// The page was given what it asked for, which is use (rule PU3).
     pub fn used(&mut self, kinds: &[Kind]) {
         self.now();
-        self.world.used(TAB, kinds);
+        self.world.used(self.tab, kinds);
     }
 
     /// The question that is open, with its words.
     pub fn question(&self) -> Option<Question> {
-        self.world.question(TAB)
+        self.world.question(self.tab)
     }
 
     /// The kinds of the question that is open.
     pub fn open_kinds(&self) -> Option<Vec<Kind>> {
-        self.world.open_kinds(TAB).map(<[Kind]>::to_vec)
+        self.world.open_kinds(self.tab).map(<[Kind]>::to_vec)
     }
 
     /// A press on an answer, with the pointer or with a key (rule PQ10): the answer is given, or
@@ -345,7 +424,7 @@ impl Permissions {
         match pressed {
             Pressed::Dropped => (pressed, None),
             Pressed::Answered(answer) => {
-                let closed = self.world.answer(TAB, answer);
+                let closed = self.world.answer(self.tab, answer);
                 self.open = closed
                     .as_ref()
                     .and_then(|closed| closed.next.as_ref().map(|_| Open::new(now)));
@@ -357,7 +436,7 @@ impl Permissions {
     /// The question is closed without an answer (rules PA7, PG6, PG7).
     pub fn dismiss(&mut self) -> Option<Closed> {
         let now = self.now();
-        let closed = self.world.dismiss(TAB);
+        let closed = self.world.dismiss(self.tab);
         self.open = closed
             .as_ref()
             .and_then(|closed| closed.next.as_ref().map(|_| Open::new(now)));
@@ -367,13 +446,13 @@ impl Permissions {
     /// "Remove" in the panel (rule PL3).
     pub fn remove(&mut self, kind: Kind) {
         self.now();
-        self.world.remove(TAB, kind);
+        self.world.remove(self.tab, kind);
     }
 
     /// "Show the question" in the panel (rule PL4). Returns the kinds of the question that opened.
     pub fn show_question(&mut self, kind: Kind) -> Option<Vec<Kind>> {
         let now = self.now();
-        let opened = self.world.show_question(TAB, kind);
+        let opened = self.world.show_question(self.tab, kind);
         if opened.is_some() {
             self.open = Some(Open::new(now));
         }
@@ -382,7 +461,7 @@ impl Permissions {
 
     /// The rows of the panel, for the page that is on screen.
     pub fn rows(&self) -> Vec<RowFacts> {
-        self.world.rows(TAB)
+        self.world.rows(self.tab)
     }
 
     /// How many weeks an allowance that is not used lasts.
@@ -392,17 +471,17 @@ impl Permissions {
 
     /// What the tab remembers for a kind: for the tests of what the window does with it.
     pub fn remembered(&self, kind: Kind) -> Option<Remembered> {
-        self.world.remembered(TAB, kind)
+        self.world.remembered(self.tab, kind)
     }
 
     /// The label beside the site button after a blocked request that followed a click (rule
     /// PA6), and the kinds it is about.
     pub fn blocked_label(&self) -> Option<String> {
-        self.world.blocked_label(TAB)
+        self.world.blocked_label(self.tab)
     }
 
     pub fn blocked_kinds(&self) -> Option<Vec<Kind>> {
-        self.world.blocked_kinds(TAB).map(<[Kind]>::to_vec)
+        self.world.blocked_kinds(self.tab).map(<[Kind]>::to_vec)
     }
 }
 
@@ -660,5 +739,83 @@ mod tests {
         permissions.show(None);
         permissions.click_on_page();
         assert_eq!(permissions.request(Feature::Geolocation), Outcome::NotASite);
+    }
+
+    #[test]
+    fn a_question_goes_with_its_tab_and_is_there_when_the_person_comes_back() {
+        // Rule PQ9: it is shown only while its tab is in front.
+        let mut permissions = on_example("2026-12-12");
+        permissions.open_tab(1);
+        permissions.click_on_page();
+        assert!(matches!(
+            permissions.request(Feature::Geolocation),
+            Outcome::Question(_)
+        ));
+        assert!(permissions.question().is_some());
+        permissions.select_tab(1);
+        assert_eq!(permissions.front_tab(), 1);
+        assert!(
+            permissions.question().is_none(),
+            "the other tab has no question"
+        );
+        permissions.select_tab(TAB);
+        assert_eq!(
+            permissions.open_kinds(),
+            Some(vec![Kind::Location]),
+            "the question is there again"
+        );
+        // Its half second starts again (PQ10): an "Allow" pressed now is dropped.
+        let (pressed, closed) = permissions.press(Answer::Always);
+        assert_eq!(pressed, Pressed::Dropped);
+        assert!(closed.is_none());
+    }
+
+    #[test]
+    fn a_page_behind_another_asks_in_vain_and_is_not_asked_about() {
+        // Rule PG4: a page in a tab behind another cannot open a question.
+        let mut permissions = on_example("2026-12-12");
+        permissions.open_tab(1);
+        let outcome = permissions.in_tab(1, |permissions| {
+            permissions.show(Some("https://example.net/"));
+            permissions.click_on_page();
+            permissions.request(Feature::Geolocation)
+        });
+        assert_eq!(outcome, Outcome::Background);
+        // The calls are about the tab in front again, whose page is the one it was.
+        assert_eq!(permissions.front_tab(), TAB);
+        assert_eq!(permissions.page_host().as_deref(), Some("example.org"));
+        assert!(permissions.question().is_none());
+        // And when it is brought to the front, its page is the one that was shown to it.
+        permissions.select_tab(1);
+        assert_eq!(permissions.page_host().as_deref(), Some("example.net"));
+    }
+
+    #[test]
+    fn allow_this_time_is_for_one_tab_and_ends_when_the_tab_is_closed() {
+        // Rule PA4, with two tabs on the same site.
+        let mut permissions = on_example("2026-12-12");
+        permissions.open_tab(1);
+        permissions.click_on_page();
+        permissions.request(Feature::Geolocation);
+        std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
+        permissions.press(Answer::Once);
+        permissions.click_on_page();
+        assert_eq!(permissions.request(Feature::Geolocation), Outcome::Allowed);
+        permissions.select_tab(1);
+        permissions.show(Some("https://example.org/"));
+        permissions.click_on_page();
+        assert!(
+            matches!(
+                permissions.request(Feature::Geolocation),
+                Outcome::Question(_)
+            ),
+            "the other tab was not allowed"
+        );
+        permissions.select_tab(TAB);
+        permissions.close_tab(1);
+        assert_eq!(permissions.front_tab(), TAB);
+        // The tab in front cannot be closed from here.
+        permissions.close_tab(TAB);
+        assert_eq!(permissions.front_tab(), TAB);
     }
 }
