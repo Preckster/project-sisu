@@ -385,17 +385,76 @@ pub mod wrappers2 {
     /// Makes an object of a class in the current realm. Boa calls the class's `finalize` when it
     /// frees the object. The first argument is null (there is no `GCContext`); the second is the
     /// dying object's address (`ClassData::this`), which is good while the finalizer runs and
-    /// must not be used to make a handle (`stand-in-slice-1.md`, row 10).
+    /// must not be used to make a handle (`stand-in-slice-1.md`, row 10). A null `clasp` is
+    /// SpiderMonkey's plain class: the object is the one that [`JS_NewPlainObject`] makes.
     ///
     /// # Safety
-    /// `clasp` must outlive the object. As on SpiderMonkey, the result must be rooted before
-    /// anything else can allocate.
+    /// `clasp` must be null or outlive the object. As on SpiderMonkey, the result must be rooted
+    /// before anything else can allocate.
     pub unsafe fn JS_NewObject(cx: &mut JSContext, clasp: *const JSClass) -> *mut JSObject {
+        if clasp.is_null() {
+            // SAFETY: as for this function.
+            return unsafe { JS_NewPlainObject(cx) };
+        }
         let ctx = &mut cx.state().ctx;
         let prototype = ctx.intrinsics().constructors().object().prototype();
         let realm = ctx.realm().clone();
         let object = ClassData::object(clasp, realm, prototype);
         object_to_raw(&object)
+    }
+
+    /// Whether `obj` or its prototype chain has the property `name`, in `*foundp`. Returns false,
+    /// with an exception pending, if asking fails (a proxy's trap that throws).
+    ///
+    /// # Safety
+    /// `name` must be a valid C string, `obj` a live object and `foundp` writable.
+    pub unsafe fn JS_HasProperty(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        name: *const c_char,
+        foundp: *mut bool,
+    ) -> bool {
+        let key = property_key(name);
+        // SAFETY: the handle holds a live object.
+        let object = unsafe { object_of(obj) };
+        match object.has_property(key, &mut cx.state().ctx) {
+            Ok(found) => {
+                // SAFETY: the caller promises a writable `foundp`.
+                unsafe { *foundp = found };
+                true
+            },
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
+    }
+
+    /// Whether `obj` has the own property `name`, in `*foundp`. Returns false, with an exception
+    /// pending, if asking fails.
+    ///
+    /// # Safety
+    /// `name` must be a valid C string, `obj` a live object and `foundp` writable.
+    pub unsafe fn JS_HasOwnProperty(
+        cx: &mut JSContext,
+        obj: HandleObject,
+        name: *const c_char,
+        foundp: *mut bool,
+    ) -> bool {
+        let key = property_key(name);
+        // SAFETY: the handle holds a live object.
+        let object = unsafe { object_of(obj) };
+        match object.has_own_property(key, &mut cx.state().ctx) {
+            Ok(found) => {
+                // SAFETY: the caller promises a writable `foundp`.
+                unsafe { *foundp = found };
+                true
+            },
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
     }
 
     /// Reads a property. Returns false, with an exception pending, if reading fails.
