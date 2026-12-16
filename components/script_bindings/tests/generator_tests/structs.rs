@@ -34,11 +34,14 @@ pub(crate) mod types {
     pub(crate) use super::testcallbacks::TestCallbacks;
     pub(crate) use super::testdictionaries::TestDictionaries;
     pub(crate) use super::testenums::TestEnums;
+    pub(crate) use super::testindexed::TestIndexed;
     pub(crate) use super::testlegacyalias::TestLegacyAlias;
     pub(crate) use super::testmaplike::TestMaplike;
     pub(crate) use super::testmemberextras::TestMemberExtras;
+    pub(crate) use super::testnamed::TestNamed;
     pub(crate) use super::testnointerfaceobject::TestNoInterfaceObject;
     pub(crate) use super::testoverloads::TestOverloads;
+    pub(crate) use super::testoverride::TestOverride;
     pub(crate) use super::testpromises::TestPromises;
     pub(crate) use super::testsequences::TestSequences;
     pub(crate) use super::testsetofnames::TestSetOfNames;
@@ -130,11 +133,14 @@ interfaces! {
     testcallbacks::TestCallbacks,
     testdictionaries::TestDictionaries,
     testenums::TestEnums,
+    testindexed::TestIndexed,
     testlegacyalias::TestLegacyAlias,
     testmaplike::TestMaplike,
     testmemberextras::TestMemberExtras,
+    testnamed::TestNamed,
     testnointerfaceobject::TestNoInterfaceObject,
     testoverloads::TestOverloads,
+    testoverride::TestOverride,
     testpromises::TestPromises,
     testsequences::TestSequences,
     testsetofnames::TestSetOfNames,

@@ -51,6 +51,11 @@ from codegen import (
     CGMethodCall,
     CGNamespace,
     CGPerSignatureCall,
+    CGProxyIndexedGetter,
+    CGProxyIndexedSetter,
+    CGProxyNamedDeleter,
+    CGProxyNamedGetter,
+    CGProxyNamedSetter,
     CGSpecializedGetter,
     CGSpecializedMethod,
     CGSpecializedSetter,
@@ -240,8 +245,9 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
             pieces.append(("unforgeable members", issue_name(waits)))
     if descriptor.isMaybeCrossOriginObject():
         pieces.append(("members that other origins reach", "6e"))
-    if descriptor.proxy:
-        pieces.append(("proxy handler", "issue 20"))
+    if descriptor.proxy and descriptor.isMaybeCrossOriginObject():
+        # The traps of a proxy that other origins can reach (`Location`) are the cross-origin ones.
+        pieces.append(("proxy handler", "6e"))
     if interface.maplikeOrSetlikeOrIterable:
         pieces.append(("iterable, maplike or setlike methods", "issue 21"))
     if descriptor.isGlobal():
@@ -473,7 +479,7 @@ ISSUE_FEATURES = {
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
     17: "callbacks",
     19: "buffer sources",
-    20: "proxies or observable arrays",
+    20: "observable arrays",
     21: "iterable, maplike or setlike",
     22: "globals or namespaces",
     LATER_THAN_ALL: "other origins",
@@ -551,16 +557,16 @@ def dictionary_issue(dictionary: Any, provider: DescriptorProvider | None = None
 
 def unforgeable_issue(descriptor: Descriptor) -> int | None:
     """The issue that gives the objects of an interface their `[LegacyUnforgeable]` members, or `None` if issue 16
-    does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's properties to. The other
-    places that the members would go are not issue 16's: the expando object of a proxy (issue 20), the global
-    object, which has its own `Wrap` (issue 22), and what other origins can reach (`Window`, `Location`,
-    `DissimilarOriginWindow`: milestone 6e), which has no holder at all, as `CGPrototypeJSClass` says."""
+    (or, for a proxy, issue 20) does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's
+    properties to, and an interface of proxies (`Document`), whose target is such an ordinary object and holds
+    them, which is where script's own properties go as well. The other places that the members would go are not
+    those issues': the global object, which has its own `Wrap` (issue 22), and what other origins can reach
+    (`Window`, `Location`, `DissimilarOriginWindow`: milestone 6e), which has no holder at all, as
+    `CGPrototypeJSClass` says."""
     if descriptor.interface.hasCrossOriginMembers:
         return LATER_THAN_ALL
     if descriptor.isGlobal():
         return 22
-    if descriptor.proxy:
-        return 20
     return None
 
 
@@ -1085,6 +1091,229 @@ def has_interface_objects(descriptor: Descriptor) -> bool:
     return True
 
 
+def has_proxy_glue(descriptor: Descriptor) -> bool:
+    """Whether the Boa back end writes the traps of an interface: it is a proxy (it declares an indexed or a named
+    getter, setter or deleter, or inherits them) and what its traps need is not other origins' (`Location`, which
+    waits for milestone 6e)."""
+    return bool(descriptor.proxy) and not descriptor.isMaybeCrossOriginObject()
+
+
+TRAP_NAMES = (
+    "get",
+    "set",
+    "has",
+    "get_own_property_descriptor",
+    "define_property",
+    "delete_property",
+    "own_keys",
+    "prevent_extensions",
+)
+
+CONTEXT = "js::dom::interface::Context"
+JS_OBJECT = "js::dom::interface::JsObject"
+JS_VALUE = "js::dom::interface::JsValue"
+JS_RESULT = "js::dom::interface::JsResult"
+JS_STRING = "js::dom::proxy::JsString"
+
+
+class BoaProxy:
+    """The indexed and named properties of an interface (issue 20, decision D6): for each of the getter, setter and
+    deleter that the interface declares, a function over the interface's own operation (the call and the
+    conversions are `CGProxySpecialOperation`'s text, which SpiderMonkey's traps use, less what is the engine's:
+    the unwrapping of the proxy and the name read from the `jsid`), `BindingTables::<D>::PROXY`, the table of them
+    that `js::dom::proxy` reads, and the eight traps, each a call of the library's function of the same name with
+    that table (`BindingTables::<D>::PROXY_TRAPS`, which `CreateInterfaceObjects` makes the handler from).
+
+    What the traps do (the order of keys, `[LegacyOverrideBuiltIns]`, `[LegacyUnenumerableNamedProperties]`, the
+    expando object) is the library's, written once (`preck/js/src/boa/dom/proxy.rs`)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        self.descriptor = descriptor
+
+    def operation(self, operation: Any) -> tuple[str, str]:
+        """The call of a special operation as `CGProxySpecialOperation` writes it (`CGPerSignatureCall`'s own
+        `define`: the classes for the named operations put the `jsid` code in front), and the name of the first
+        argument, which the operation's text reads."""
+        text = CGPerSignatureCall.define(operation)
+        return operation.arguments[0].identifier.name, text
+
+    def function(
+        self,
+        name: str,
+        parameters: list[str],
+        result: str,
+        helper: str,
+        passed: str,
+        closure: str,
+        prelude: str,
+        body: str,
+    ) -> str:
+        """One function of the table: `helper` is the library's wrapper (`generic_proxy_getter` and the like), which
+        unwraps the target, makes the `JSContext` and gives `closure` its arguments. `passed` is what the helper
+        takes besides the context and the target (the value of a setter)."""
+        inner = CGIndenter(CGGeneric(prelude + body), 8).define()
+        extra = "".join(f"    {parameter},\n" for parameter in parameters)
+        return (
+            f"fn {name}<D: DomTypes>(\n"
+            f"    context: &mut {CONTEXT},\n"
+            f"    target: &{JS_OBJECT},\n"
+            f"{extra}"
+            f") -> {JS_RESULT}<{result}> {{\n"
+            f"    {helper}::<{self.descriptor.concreteType}>(context, target, {passed}|{closure}| {{\n"
+            f"{inner}\n"
+            f"    }})\n"
+            f"}}\n"
+        )
+
+    def functions(self) -> list[str]:
+        descriptor = self.descriptor
+        operations = descriptor.operations
+        found = {"jsvalRef": "rval.reborrow()", "successCode": "*found = true;", "pre": ""}
+        functions: list[str] = []
+        value = f"value: &{JS_VALUE}"
+        name = f"name: &{JS_STRING}"
+        # The operations' text reads the index and the name under the names that the WebIDL gives them.
+        name_text = "let {} = DOMString::from(name.to_std_string_lossy());\n"
+        if operations["IndexedGetter"]:
+            argument, call = self.operation(CGProxyIndexedGetter(descriptor, dict(found)))
+            functions.append(
+                self.function(
+                    "proxy_indexed_getter",
+                    ["index: u32"],
+                    f"Option<{JS_VALUE}>",
+                    "generic_proxy_getter",
+                    "",
+                    "cx, this, mut rval, found",
+                    f"let {argument} = index;\n" if argument != "index" else "",
+                    f"{call}\ntrue",
+                )
+            )
+        if operations["IndexedSetter"]:
+            argument, call = self.operation(CGProxyIndexedSetter(descriptor))
+            functions.append(
+                self.function(
+                    "proxy_indexed_setter",
+                    ["index: u32", value],
+                    "()",
+                    "generic_proxy_setter",
+                    "value, ",
+                    "cx, this, value_in",
+                    f"let {argument} = index;\n" if argument != "index" else "",
+                    f"{call.replace('desc.value_', 'value_in.get()')}\ntrue",
+                )
+            )
+        if operations["NamedGetter"]:
+            argument, call = self.operation(CGProxyNamedGetter(descriptor, dict(found)))
+            functions.append(
+                self.function(
+                    "proxy_named_getter",
+                    [name],
+                    f"Option<{JS_VALUE}>",
+                    "generic_proxy_getter",
+                    "",
+                    "cx, this, mut rval, found",
+                    name_text.format(argument),
+                    f"{call}\ntrue",
+                )
+            )
+        if operations["NamedSetter"]:
+            argument, call = self.operation(CGProxyNamedSetter(descriptor))
+            functions.append(
+                self.function(
+                    "proxy_named_setter",
+                    [name, value],
+                    "()",
+                    "generic_proxy_setter",
+                    "value, ",
+                    "cx, this, value_in",
+                    name_text.format(argument),
+                    f"{call.replace('desc.value_', 'value_in.get()')}\ntrue",
+                )
+            )
+        if operations["NamedDeleter"]:
+            argument, call = self.operation(CGProxyNamedDeleter(descriptor))
+            functions.append(
+                self.function(
+                    "proxy_named_deleter",
+                    [name],
+                    "()",
+                    "generic_proxy_deleter",
+                    "",
+                    "cx, this",
+                    name_text.format(argument),
+                    f"{call}\ntrue",
+                )
+            )
+        if operations["IndexedGetter"]:
+            length = "this.Length(cx)" if descriptor.lengthGetterNeedsCx() else "this.Length()"
+            functions.append(
+                f"fn proxy_length<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    target: &{JS_OBJECT},\n"
+                f") -> {JS_RESULT}<u32> {{\n"
+                f"    generic_proxy_length::<{descriptor.concreteType}>(context, target, |cx, this| {length})\n"
+                f"}}\n"
+            )
+        if descriptor.supportsNamedProperties():
+            functions.append(
+                f"fn proxy_supported_names<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    target: &{JS_OBJECT},\n"
+                f") -> {JS_RESULT}<Vec<{JS_STRING}>> {{\n"
+                f"    generic_proxy_names::<{descriptor.concreteType}>(context, target, |cx, this| {{\n"
+                f"        this.SupportedPropertyNames(cx.no_gc())\n"
+                f"    }})\n"
+                f"}}\n"
+            )
+        for trap in TRAP_NAMES:
+            functions.append(
+                f"fn proxy_{trap}<D: DomTypes>(\n"
+                f"    _this: &{JS_VALUE},\n"
+                f"    args: &[{JS_VALUE}],\n"
+                f"    context: &mut {CONTEXT},\n"
+                f") -> {JS_RESULT}<{JS_VALUE}> {{\n"
+                f"    js::dom::proxy::{trap}(args, context, BindingTables::<D>::PROXY)\n"
+                f"}}\n"
+            )
+        return functions
+
+    def tables(self) -> list[str]:
+        """The two associated constants of `BindingTables`: the operations, and the traps."""
+        descriptor = self.descriptor
+        operations = descriptor.operations
+        interface = descriptor.interface
+
+        def entry(field: str, present: bool, function: str) -> str:
+            return f"            {field}: {'Some(' + function + '::<D>)' if present else 'None'},\n"
+
+        operations_text = (
+            entry("indexed_getter", bool(operations["IndexedGetter"]), "proxy_indexed_getter")
+            + entry("indexed_setter", bool(operations["IndexedSetter"]), "proxy_indexed_setter")
+            + entry("named_getter", bool(operations["NamedGetter"]), "proxy_named_getter")
+            + entry("named_setter", bool(operations["NamedSetter"]), "proxy_named_setter")
+            + entry("named_deleter", bool(operations["NamedDeleter"]), "proxy_named_deleter")
+            + entry("length", bool(operations["IndexedGetter"]), "proxy_length")
+            + entry("supported_names", bool(descriptor.supportsNamedProperties()), "proxy_supported_names")
+            + "            unenumerable_named_properties: "
+            + f"{'true' if interface.getExtendedAttribute('LegacyUnenumerableNamedProperties') else 'false'},\n"
+            + "            override_builtins: "
+            + f"{'true' if interface.getExtendedAttribute('LegacyOverrideBuiltIns') else 'false'},\n"
+        )
+        traps_text = "".join(f"            {trap}: proxy_{trap}::<D>,\n" for trap in TRAP_NAMES)
+        return [
+            "    /// The indexed and named properties of the interface, as `js::dom::proxy` reads them (issue 20): the\n"
+            "    /// operations, the length, the supported names, and the two extended attributes that change what the\n"
+            "    /// traps do.\n"
+            "    pub const PROXY: &'static js::dom::proxy::ProxyOperations = &js::dom::proxy::ProxyOperations {\n"
+            f"{operations_text}"
+            "    };\n",
+            "    /// The traps of the proxy (`create_proxy_handler` makes the interface's handler from them in each realm).\n"
+            "    pub const PROXY_TRAPS: &'static js::dom::proxy::ProxyTraps = &js::dom::proxy::ProxyTraps {\n"
+            f"{traps_text}"
+            "    };\n",
+        ]
+
+
 class CGBoaMembers(CGThing):
     """The entry points and the tables of one interface: one `NativeFunctionPointer` for each getter, each setter
     and each operation that step a writes (issue 9); `BindingTables::<D>::MEMBERS`, the table that
@@ -1160,6 +1389,10 @@ class CGBoaMembers(CGThing):
             for method in unforgeable_methods:
                 unforgeable_rows.append(self.method_rows(method, conditions, "UNFORGEABLE_OPERATION", functions))
         groups: list[str] = []
+        proxy = BoaProxy(descriptor) if has_proxy_glue(descriptor) else None
+        if proxy is not None:
+            # The indexed and named properties (issue 20): the operations as functions, and the traps over them.
+            functions.extend(proxy.functions())
         if has_interface_objects(descriptor):
             constants = [m for m in descriptor.interface.members if m.isConst()]
             for group, members in groupby(constants, key=lambda m: member_condition(descriptor, m)):
@@ -1219,6 +1452,8 @@ class CGBoaMembers(CGThing):
             )
         if conditions.lists:
             items.append(conditions.constants())
+        if proxy is not None:
+            items.extend(proxy.tables())
         if not (functions or has_interface_objects(descriptor)):
             return ""
         table = "pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);\n"
@@ -1316,10 +1551,20 @@ class CGBoaCreateInterfaceObjects(CGThing):
             else "&[]"
         )
         holder = ""
+        if has_proxy_glue(descriptor):
+            # The handler of the interface's proxies in this realm: `wrap` makes a proxy around the wrapper of an
+            # object of the interface when the world has one (issue 20).
+            holder += (
+                "    create_proxy_handler(\n"
+                "        cx,\n"
+                f"        PrototypeList::ID::{name},\n"
+                "        BindingTables::<D>::PROXY_TRAPS,\n"
+                "    );\n"
+            )
         if has_entry_points(descriptor) and any(written_unforgeable_members(descriptor)):
             # After the interface's own objects, and so before a wrapper of the interface can exist: the
             # holder is the world's for this interface, and `wrap` copies its properties to each new wrapper.
-            holder = (
+            holder += (
                 "    create_unforgeable_holder(\n"
                 "        cx,\n"
                 "        global,\n"
@@ -1598,10 +1843,12 @@ class BoaBackend(Backend):
 
     def registration_things(self, config: Configuration) -> list[CGThing]:
         # Boa has no static tables to set up and no proxy handlers to register before an interface is defined:
-        # interface objects are made in each realm (D7, issue 10), and issue 20 says what the proxies need.
+        # interface objects are made in each realm (D7, issue 10), and so is the handler of each proxy
+        # (`create_proxy_handler`, issue 20).
         return [
             CGGeneric(
-                "// boa: not yet written: the registration of proxy handlers (issue 20)\n"
+                "// Boa has no handlers to register: each interface that has indexed or named properties makes its\n"
+                "// own in each realm (`create_proxy_handler`, issue 20).\n"
                 "pub fn RegisterProxyHandlers<D: DomTypes>() {}\n\n"
                 "/// Boa has no static data to set up: interface objects are made in each realm (decision D7).\n"
                 "pub fn InitAllStatics<D: DomTypes>() {}\n"

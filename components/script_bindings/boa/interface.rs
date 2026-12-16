@@ -19,12 +19,13 @@
 //! | the resolve hook of the global (`resolve_global`, `enumerate_global`, `may_resolve_global`), `InterfaceObjectMap` made lazily | [`define_exposed_interfaces`] and [`define_all_exposed_interfaces`]: every interface that the global exposes is defined when the realm is made, **eagerly** (D7) |
 //! | `define_guarded_methods`, `define_guarded_properties`, `define_guarded_constants`: `Guard<&[JSFunctionSpec]>` | `js::dom::interface::define_members` and `define_constants`: each member or group has a `condition`, a function that the generator writes over [`Guard`](crate::guard::Guard) |
 //! | `InitLegacyUnforgeablePropertiesOnHolder` and the holder in the prototype object's reserved slot, `CopyLegacyUnforgeablePropertiesToInstance` | [`create_unforgeable_holder`]: the world's holder for the interface, made once for the realm; `js::dom::wrap` copies its properties to each new wrapper (issue 16) |
+//! | `CGDefineProxyHandler`, `RegisterProxyHandlers` and the handler in a static | [`create_proxy_handler`]: the handler of the interface's proxies in the realm, made with the other objects of the interface; `js::dom::wrap` makes the proxy (issue 20) |
 //!
 //! Not matched: the classes (`NonCallbackInterfaceObjectClass`, `InterfaceConstructorBehavior`, `JSClass`, the
 //! `funToString` hook, which gives an interface object the text `function Node() { [native code] }` on
 //! SpiderMonkey; Boa gives a native function its own), the global object (`create_global_object`,
 //! `select_compartment`, issue 22), unscopables and
-//! the aliases on the global (issue 13), and the named properties object of a global (issues 20 and 22).
+//! the aliases on the global (issue 13), and the named properties object of a global (issue 22).
 
 use std::ptr::NonNull;
 
@@ -35,6 +36,7 @@ use js::dom::interface::{
     create_namespace_object, create_unforgeable_holder as create_unforgeable_holder_object,
     prototype_of_new_target,
 };
+use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
 use js::dom::{ContextAccess, world_exposure, world_interface_object, world_prototype};
 use js::interop::{object_to_pointer, pointer_to_object};
 use js::rust::{HandleObject, MutableHandleObject};
@@ -256,6 +258,16 @@ pub fn create_unforgeable_holder(
 ) {
     let global = object_of(global);
     create_unforgeable_holder_object(cx, &global, id as u16, members);
+}
+
+/// Makes the handler of the proxies of the interface `id` in the current realm, from the traps that the generator
+/// writes (`BindingTables::<D>::PROXY_TRAPS`): the interface has indexed or named properties, and the wrapper of
+/// each of its objects that `wrap` makes after this is a proxy that has this handler (`js::dom::proxy`,
+/// issue 20). SpiderMonkey's `CGDefineProxyHandler` and the `RegisterProxyHandlers` that stores it have no
+/// counterpart: nothing is registered before a realm exists, and each realm has handlers of its own. Called by the
+/// interface's `CreateInterfaceObjects`, after `create_interface`, so before a wrapper of the interface can exist.
+pub fn create_proxy_handler(cx: &mut JSContext, id: PrototypeList::ID, traps: &'static ProxyTraps) {
+    create_proxy_handler_object(cx, id as u16, traps);
 }
 
 /// What the object of a callback interface is made from.

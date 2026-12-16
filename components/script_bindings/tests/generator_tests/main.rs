@@ -86,6 +86,10 @@ mod dictionaries;
 // delete or redefine, with interfaces written by hand in the generated text.
 #[cfg(not(feature = "spidermonkey"))]
 mod unforgeable;
+// Indexed and named properties (issue 20): the proxy of an interface with an indexed getter and setter, and of one
+// with a named getter, setter and deleter, written by hand in the generated text over `proxyhandler.rs`.
+#[cfg(not(feature = "spidermonkey"))]
+mod proxies;
 // Promises (issue 18): an interface written by hand in the generated text, with a promise type of the test build
 // and the runtime's job executor and rejection hook (`js::jobs`).
 #[cfg(not(feature = "spidermonkey"))]

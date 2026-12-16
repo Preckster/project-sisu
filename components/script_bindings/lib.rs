@@ -94,7 +94,11 @@ pub mod permanent_root;
 // not yet ported: issue 22
 #[cfg(feature = "spidermonkey")]
 pub mod principals;
-// not yet ported: issue 20
+// The proxies of interfaces with indexed or named properties (milestone 3, issue 20): the five functions that the
+// generated operations are written around; the traps are `js::dom::proxy`'s.
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/proxyhandler.rs"]
+pub mod proxyhandler;
 #[cfg(feature = "spidermonkey")]
 pub mod proxyhandler;
 pub mod realms;

@@ -53,6 +53,7 @@ use boa_gc::{Finalize, Trace};
 
 use super::handle::{Dom, DomRoot};
 use super::live;
+use super::proxy::{make_proxy, proxy_target};
 use super::reflector::{DomObject, HasPrototype, PAGE_WORLD, PrototypeInitializer, ReflectorBase};
 use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
@@ -119,7 +120,7 @@ fn wrapper_in<T: DomObject>(
     given: Option<&JsObject>,
 ) -> NonNull<JSObject> {
     let base: &ReflectorBase = dom.reflector().base();
-    let (number, prototype, holder) = {
+    let (number, prototype, holder, handler) = {
         let host = ctx.realm().host_defined();
         let world = host.get::<WorldData>().expect(
             "the current realm is not a world: `install_world` makes a realm one, before an object is wrapped in it",
@@ -128,6 +129,7 @@ fn wrapper_in<T: DomObject>(
             world.number,
             world.prototype(base.proto_id()),
             world.unforgeable_holder(base.proto_id()),
+            world.proxy_handler(base.proto_id()),
         )
     };
     if let Some(existing) = NonNull::new(base.wrapper(number)) {
@@ -159,11 +161,17 @@ fn wrapper_in<T: DomObject>(
         ctx,
     )
     .build();
-    // The object's own address is the pointer; its data records the world's realm (`object.rs`).
-    let pointer = object_to_raw(&object);
+    // The object's own address is the pointer; its data records the world's realm (`object.rs`). An interface
+    // with indexed or named properties has a proxy around the wrapper (issue 20): script sees the proxy, which
+    // is the pointer, and the wrapper is its target, which holds the DOM object, the unforgeable members and
+    // whatever script puts on the object.
     if let Some(holder) = holder {
         copy_unforgeable_properties(ctx, &holder, &object);
     }
+    let pointer = match handler {
+        Some(handler) => object_to_raw(&make_proxy(ctx, &object, &handler)),
+        None => object_to_raw(&object),
+    };
     base.set_wrapper(number, pointer);
     NonNull::new(pointer).expect("an object's address is not null")
 }
@@ -239,8 +247,19 @@ pub fn wrap_object_with_proto<T: DomObject>(
 /// `T` can be an ancestor of the object's own interface: a `Node` method that is called on the
 /// wrapper of an `Element` gets the element as a `Node`.
 pub fn unwrap_dom<T: DomObject>(object: &JsObject) -> Option<DomRoot<T>> {
-    let base = object.downcast_ref::<WrapperData>()?.base.clone();
+    let base = with_wrapper_data(object, |data| data.base.clone())?;
     downcast_base(base)
+}
+
+/// Reads the data of the wrapper that `object` is, or of the wrapper that is the target of the proxy that it is
+/// (an interface with indexed or named properties, issue 20): no trap runs.
+fn with_wrapper_data<R>(object: &JsObject, read: impl FnOnce(&WrapperData) -> R) -> Option<R> {
+    if let Some(data) = object.downcast_ref::<WrapperData>() {
+        return Some(read(&data));
+    }
+    let target = proxy_target(object)?;
+    let data = target.downcast_ref::<WrapperData>()?;
+    Some(read(&data))
 }
 
 /// The same as [`unwrap_dom`], for a value that script passed.
@@ -249,14 +268,14 @@ pub fn unwrap_dom_value<T: DomObject>(value: &JsValue) -> Option<DomRoot<T>> {
     unwrap_dom(&object)
 }
 
-/// The number of the world that `object` was made a wrapper in, if it is a wrapper.
+/// The number of the world that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_world(object: &JsObject) -> Option<u32> {
-    Some(object.downcast_ref::<WrapperData>()?.world)
+    with_wrapper_data(object, |data| data.world)
 }
 
-/// The realm that `object` was made a wrapper in, if it is a wrapper.
+/// The realm that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_realm(object: &JsObject) -> Option<Realm> {
-    Some(object.downcast_ref::<WrapperData>()?.realm.clone())
+    with_wrapper_data(object, |data| data.realm.clone())
 }
 
 /// A DOM object that has been put into the collector and may not have a wrapper yet. Servo's
