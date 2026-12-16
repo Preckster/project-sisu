@@ -189,3 +189,10 @@ required-features = ["window"]
 [[test]]
 name = "downloads_page"
 required-features = ["window"]
+
+# The page test of the location (issue #372): the engine is given a place, and pages of a server
+# on the loopback address that ask for the position are told it. The same run as
+# `preck-shell --check-location`, which the automated checks run on Linux and on Windows.
+[[test]]
+name = "location_page"
+required-features = ["window"]

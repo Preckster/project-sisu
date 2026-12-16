@@ -428,6 +428,18 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): the
+      # engine runs with no window, a server of its own on the loopback address serves pages that
+      # ask for the position, and the engine is given a place. The program fails unless each page
+      # is told what the place says and nothing else, and unless the engine's own source (its test
+      # position is switched on to show it) is never reached. It is also the run that shows that
+      # the engine starts with no window on this system.
+      - name: The location is told to a page (preck-shell --check-location)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check-location
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-location failed' }
+
       # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
