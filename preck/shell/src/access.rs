@@ -74,6 +74,8 @@ pub const ADDRESS: NodeId = NodeId(13);
 /// SB1): its name, its description and whether its panel is open are all that is said of it. The
 /// words "Not secure" and the number beside its shape are part of it (rule SA3), not nodes.
 pub const SITE_BUTTON: NodeId = NodeId(14);
+/// The button at the end of the row of tabs, which opens a tab: a child of the list of tabs.
+pub const NEW_TAB: NodeId = NodeId(15);
 /// The area of the window where the page is: a group named "Page". The page's own tree hangs
 /// below it, at [`PAGE_GRAFT`], when there is one.
 pub const PAGE: NodeId = NodeId(30);
@@ -345,6 +347,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::Back => Some(BACK),
         Command::Forward => Some(FORWARD),
         Command::Reload => Some(RELOAD),
+        Command::NewTab => Some(NEW_TAB),
         Command::GoToAddress |
         Command::FocusAddress |
         Command::Cancel |
@@ -354,7 +357,15 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::PressFocused |
         Command::ShowSiteInformation |
         Command::ToggleBlocking |
-        Command::OpenSettings => None,
+        Command::OpenSettings |
+        Command::CloseTab |
+        Command::NextTab |
+        Command::PreviousTab |
+        Command::ReopenTab |
+        Command::MoveTabLeft |
+        Command::MoveTabRight |
+        Command::GoToTab(_) |
+        Command::GoToLastTab => None,
     }
 }
 
@@ -362,6 +373,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
 pub fn command_of(node: NodeId) -> Option<Command> {
     BUTTONS
         .into_iter()
+        .chain([Command::NewTab])
         .find(|command| button_node(*command) == Some(node))
 }
 
@@ -516,6 +528,7 @@ impl State {
             Command::Back => self.can_go_back,
             Command::Forward => self.can_go_forward,
             Command::Reload => self.can_reload,
+            Command::NewTab => true,
             Command::GoToAddress |
             Command::FocusAddress |
             Command::Cancel |
@@ -525,7 +538,15 @@ impl State {
             Command::PressFocused |
             Command::ShowSiteInformation |
             Command::ToggleBlocking |
-            Command::OpenSettings => false,
+            Command::OpenSettings |
+            Command::CloseTab |
+            Command::NextTab |
+            Command::PreviousTab |
+            Command::ReopenTab |
+            Command::MoveTabLeft |
+            Command::MoveTabRight |
+            Command::GoToTab(_) |
+            Command::GoToLastTab => false,
         }
     }
 }
@@ -590,26 +611,46 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     // The row of tabs. The name of each tab is the words drawn on it.
     let mut tab_list = Node::new(Role::TabList);
     tab_list.set_label(strings::TABS);
+    // The size of the set is the list's, and the place of each tab in it is the tab's, counted
+    // from zero (the adapters add one), as for the categories of the settings.
+    tab_list.set_size_of_set(state.tabs.len());
     let tab_nodes: Vec<NodeId> = (0..state.tabs.len())
         .map(|index| NodeId(TAB_FIRST + index as u64))
         .collect();
-    tab_list.set_children(tab_nodes.clone());
+    // The button that opens a tab is the last child of the list: it is at the end of the row.
+    tab_list.set_children(
+        tab_nodes
+            .iter()
+            .copied()
+            .chain([NEW_TAB])
+            .collect::<Vec<_>>(),
+    );
     // The row of tabs is where its tabs are, from the first one's left edge to the last one's
-    // right edge; Iced's row has no place of its own to ask for.
+    // right edge, and the button after them; Iced's row has no place of its own to ask for.
     let tab_places: Vec<Rect> = (0..state.tabs.len())
         .filter_map(|index| layout.parts.get(&Part::Tab(index)).copied())
+        .chain(layout.parts.get(&Part::Button(Command::NewTab)).copied())
         .collect();
     if let Some(first) = tab_places.first() {
         tab_list.set_bounds(tab_places.iter().fold(*first, |row, tab| row.union(*tab)));
     }
     nodes.push((TAB_LIST, tab_list));
+    let mut new_tab = Node::new(Role::Button);
+    new_tab.set_label(Command::NewTab.label());
+    set_bounds(&mut new_tab, layout, Part::Button(Command::NewTab));
+    new_tab.add_action(Action::Click);
+    new_tab.add_action(Action::Focus);
+    nodes.push((NEW_TAB, new_tab));
     for (index, (id, label)) in tab_nodes.into_iter().zip(&state.tabs).enumerate() {
         let mut tab = Node::new(role_named(strings::TAB));
         tab.set_label(label.clone());
         tab.set_selected(index == state.active_tab);
+        tab.set_position_in_set(index);
         set_bounds(&mut tab, layout, Part::Tab(index));
-        // A tab can take the keyboard (Tab moves to it), and says so.
+        // A tab can take the keyboard (Tab moves to it), and says so. Choosing it, as a screen
+        // reader does with the SelectionItem pattern, shows it (rule TB6).
         tab.add_action(Action::Focus);
+        tab.add_action(Action::Click);
         nodes.push((id, tab));
     }
 
@@ -1724,13 +1765,28 @@ mod tests {
                 Command::PressFocused,
                 Command::ShowSiteInformation,
                 Command::ToggleBlocking,
-                Command::OpenSettings
+                Command::OpenSettings,
+                Command::CloseTab,
+                Command::NextTab,
+                Command::PreviousTab,
+                Command::ReopenTab,
+                Command::MoveTabLeft,
+                Command::MoveTabRight,
+                Command::GoToTab(1),
+                Command::GoToTab(2),
+                Command::GoToTab(3),
+                Command::GoToTab(4),
+                Command::GoToTab(5),
+                Command::GoToTab(6),
+                Command::GoToTab(7),
+                Command::GoToTab(8),
+                Command::GoToLastTab
             ]
         );
         for command in Command::ALL {
             assert_eq!(
                 button_node(command).is_some(),
-                BUTTONS.contains(&command),
+                BUTTONS.contains(&command) || command == Command::NewTab,
                 "{command:?}"
             );
         }
@@ -2168,6 +2224,7 @@ mod tests {
         let expected = [
             (Focus::Tab(0), "Page one"),
             (Focus::Tab(1), "New tab"),
+            (Focus::Button(Command::NewTab), "Open a new tab"),
             (Focus::Button(Command::Back), "Back"),
             (Focus::Button(Command::Forward), "Forward"),
             (Focus::Button(Command::Reload), "Reload"),

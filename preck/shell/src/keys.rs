@@ -198,8 +198,11 @@ pub fn shortcut(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<S
         keyboard::Key::Named(Named::Escape) => CommandKey::Escape,
         keyboard::Key::Named(Named::Tab) => CommandKey::Tab,
         keyboard::Key::Named(Named::Space) => CommandKey::Space,
+        keyboard::Key::Named(Named::F4) => CommandKey::F4,
         keyboard::Key::Named(Named::F5) => CommandKey::F5,
         keyboard::Key::Named(Named::F6) => CommandKey::F6,
+        keyboard::Key::Named(Named::PageUp) => CommandKey::PageUp,
+        keyboard::Key::Named(Named::PageDown) => CommandKey::PageDown,
         keyboard::Key::Character(text) => {
             let mut letters = text.chars();
             match (letters.next(), letters.next()) {

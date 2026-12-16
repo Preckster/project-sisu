@@ -27,6 +27,7 @@
 Window "Question page - Preck"
   Tab "Tabs"
     TabItem "Question page"
+    Button "Open a new tab"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"

@@ -69,6 +69,33 @@ impl Paint {
         }
     }
 
+    /// A tab of the row: the one that is shown has the face of a panel and the others the face of
+    /// a button, both with the text on them that the palette measures against each. The bar and
+    /// the weight of the text say which is shown as well, so that it is not told by a colour
+    /// alone.
+    pub fn tab(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(if selected {
+                Role::Panel
+            } else {
+                Role::Button
+            }))),
+            border: self.edge(Role::Edge),
+            ..container::Style::default()
+        }
+    }
+
+    /// The bar along the top of the tab that is shown: the colour of the text, which the palette
+    /// measures against the panel it is on. The tabs that are not shown have none, in a space of
+    /// the same height, so that nothing moves.
+    pub fn tab_bar(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: selected.then(|| Background::Color(self.colour(Role::Text))),
+            ..container::Style::default()
+        }
+    }
+
     /// The ring that shows which control has the keyboard. It is there, transparent, when the
     /// control does not have it, so that nothing moves when it does.
     pub fn ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {

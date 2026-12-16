@@ -49,7 +49,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype.** On the `dev` branch today:
 
-- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has one tab, and a page can be typed into, but not tabbed through ([docs/shell.md](docs/shell.md)).
+- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has tabs in a row along the top, and a page can be typed into, but not tabbed through ([docs/shell.md](docs/shell.md)).
 - **A headless program, `preck-headless`,** which loads real pages with no window, writes a screenshot and the page's text, and can be driven over WebDriver ([docs/headless.md](docs/headless.md)).
 - **Six automated checks on every pull request,** among them a build and the tests on Linux and on Windows ([docs/checks.md](docs/checks.md)).
 - **The first steps of the move to Rust:** the groundwork for replacing the JavaScript engine, and text shaping in Rust ([how it is built](#how-it-is-built)).
@@ -180,7 +180,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 
 ## Limitations
 
-- **It is not a browser yet.** The window of ours on `dev` is a first slice: one tab, no typing into pages, no search, no dialogs, and no message of its own when a page fails to load. There are no bookmarks, settings, downloads or ad blocking ([docs/shell.md, What is there and what is not](docs/shell.md#what-is-there-and-what-is-not)).
+- **It is not a browser yet.** The window of ours on `dev` is a first slice: no typing into pages, no search, no dialogs, and no message of its own when a page fails to load. There are no bookmarks, settings, downloads or ad blocking ([docs/shell.md, What is there and what is not](docs/shell.md#what-is-there-and-what-is-not)).
 - **Nobody has used the window on a real screen.** It was tried in a virtual display on Linux, and its self-check runs in the automated checks on Linux and on Windows. A real screen, a graphics card, Wayland, a high-resolution display and Windows by hand are not tested ([docs/shell.md, Where it was tested](docs/shell.md#where-it-was-tested)).
 - **There is nothing to download.** Release 0.1.0 is a tag and a release note. No builds and no installer are published.
 - **It is not all Rust yet.** JavaScript still runs on SpiderMonkey (C++), and fonts on Linux, graphics and media still use C and C++ libraries ([the table below](#the-move-to-rust)).

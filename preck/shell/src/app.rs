@@ -52,7 +52,7 @@ use crate::field::{self, Caret};
 use crate::focus::{self, Focus, QuestionStop};
 use crate::keys::{self, Decision, Owner, PageKeys};
 use crate::loading::{self, Load};
-use crate::notice::{self, LinePressed, Pressed as NoticePressed};
+use crate::notice::{self, LinePressed, PageNotice, Pressed as NoticePressed};
 use crate::notification::Notifications;
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{InputField, PageEvent, PageView};
@@ -73,16 +73,19 @@ use crate::settings::page::{
 use crate::settings::profile::Context as SettingsContext;
 use crate::settings::window::{self as settings_window, Loaded};
 use crate::site::site_key;
-use crate::site_state::{Pressed, Seen, SiteState};
+use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
-use crate::tab::{Content, REPORT_ADDRESS, Tabs};
+use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
+use crate::tab_row::{Drag, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, licences, look, notice_view, notification_view, question_view, report_view,
-    settings_view, site_view, start_view, strings,
+    appearance, check_tabs, licences, look, notice_view, notification_view, question_view,
+    report_view, settings_view, site_view, start_view, strings, tab_view,
 };
+
+mod tabs;
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -115,11 +118,6 @@ const TOOLBAR_ID: &str = "toolbar";
 const PAGE_ID: &str = "page";
 const STATUS_ID: &str = "status";
 
-/// The id of the tab with this number. A button's is its command's name.
-fn tab_id(index: usize) -> widget::Id {
-    widget::Id::from(format!("tab-{index}"))
-}
-
 /// The parts whose place is asked for, each with the id it has in Iced.
 fn surveyed_parts(
     tabs: usize,
@@ -143,8 +141,9 @@ fn surveyed_parts(
     for command in access::BUTTONS {
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
+    parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
     for index in 0..tabs {
-        parts.push((tab_id(index), Part::Tab(index)));
+        parts.push((tab_view::tab_id(index), Part::Tab(index)));
     }
     for index in 0..settings {
         parts.push((settings_view::item_id(index), Part::Settings(index)));
@@ -175,6 +174,8 @@ struct Survey {
     /// How far that part has scrolled: Iced reports the places of what is in it as if it had
     /// not, and draws it moved.
     scroll: f32,
+    /// The same for the row of tabs, which scrolls sideways when they do not fit.
+    tab_scroll: f32,
 }
 
 impl Survey {
@@ -188,12 +189,16 @@ impl Survey {
                     Part::Settings(index) if self.scrolled.contains(index) => self.scroll,
                     _ => 0.0,
                 };
+                let moved_x = match part {
+                    Part::Tab(_) => self.tab_scroll,
+                    _ => 0.0,
+                };
                 self.found.parts.insert(
                     *part,
                     Rect {
-                        x0: f64::from(bounds.x),
+                        x0: f64::from(bounds.x - moved_x),
                         y0: f64::from(bounds.y - moved),
-                        x1: f64::from(bounds.x + bounds.width),
+                        x1: f64::from(bounds.x + bounds.width - moved_x),
                         y1: f64::from(bounds.y + bounds.height - moved),
                     },
                 );
@@ -222,6 +227,9 @@ impl Operation<Surveyed> for Survey {
     ) {
         if id == Some(&widget::Id::new(settings_view::MAIN_ID)) {
             self.scroll = translation.y;
+        }
+        if id == Some(&tab_view::scroll_id()) {
+            self.tab_scroll = translation.x;
         }
     }
 
@@ -404,6 +412,19 @@ fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -
     .then_some(Message::MousePressed)
 }
 
+/// Reads the left button being let go, wherever the pointer is: the drag of a tab ends.
+fn left_release(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    )
+    .then_some(Message::PointerReleased)
+}
+
 /// Reads any press or release of a key or of a mouse button, whatever it was for, so that the
 /// window can look at the address field's caret again: arrow keys, Home, End, Shift with them
 /// and a click all move it, and Iced does not say when.
@@ -571,6 +592,18 @@ enum Message {
     /// (`Ctrl+,`): for the keys that a person gave a command, and for the row of the settings
     /// page that waits for new keys.
     Chord(String),
+    /// The pointer moved over the row of tabs, this far from its left edge.
+    TabsMoved(Point),
+    /// The left button was pressed on a tab: it is shown, and a drag may begin.
+    TabsPressed,
+    /// The middle button was let go over the row of tabs: the tab under it closes.
+    TabsMiddle,
+    /// The left button was let go, wherever the pointer is: a drag of a tab ends.
+    PointerReleased,
+    /// The row of tabs scrolled, this far.
+    TabsScrolled(f32),
+    /// The button on the tab with this number was pressed.
+    CloseTab(usize),
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -579,6 +612,23 @@ enum SettingsInput {
     Key(SettingsKey),
     Text(String),
     Backspace,
+}
+
+/// What the window keeps for a tab that is not shown: what its page counted and was told, its
+/// line, and what it asked and was not answered. The tab that is shown has the same in the
+/// window's own fields; showing another tab swaps them ([`App::take_live`], [`App::put_live`]).
+/// A tab that is not shown goes on being told what its page does (`App::pump_behind`).
+#[derive(Default)]
+struct Parked {
+    site: PageSite,
+    notice: PageNotice,
+    notice_shown: Option<(String, u64)>,
+    load: Load,
+    loaded_at: Option<Instant>,
+    panel_closed_by_page: bool,
+    held: Held,
+    new_document: bool,
+    question_from: Focus,
 }
 
 struct App {
@@ -679,6 +729,20 @@ struct App {
     page_keys: PageKeys,
     /// Whether the engine was last told that the page has the keyboard.
     page_told: bool,
+    /// What the tabs that are not shown keep, by their numbers.
+    parked: HashMap<TabId, Parked>,
+    /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
+    /// middle click and a drag).
+    tabs_pointer: Option<f32>,
+    /// A tab that is pressed, and perhaps being dragged.
+    drag: Option<Drag>,
+    /// How far the row of tabs is scrolled.
+    tab_scroll: f32,
+    /// The addresses of the tabs of last time that are not opened yet, after the first (rule
+    /// TB11), until the engine has started.
+    restore: Vec<String>,
+    /// The addresses of the tabs that were last written for the next start (rule TB11).
+    remembered: Vec<String>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -805,6 +869,12 @@ impl App {
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,
+            parked: HashMap::new(),
+            tabs_pointer: None,
+            drag: None,
+            tab_scroll: 0.0,
+            restore: Vec::new(),
+            remembered: Vec::new(),
             options,
         };
         app.apply_permission_settings();
@@ -823,6 +893,7 @@ impl App {
             Ok(engine) => {
                 app.engine = Some(engine);
                 app.apply_zoom();
+                app.restore_tabs();
             },
             Err(error) => {
                 eprintln!("preck-shell: {error}");
@@ -850,6 +921,17 @@ impl App {
 
     /// Decides which page to open, and sets up the script if there is one.
     fn choose_start_page(&mut self) -> Url {
+        // The page test of the tabs, or its second half (`check_tabs.rs`).
+        if (self.options.check_tabs || self.options.check_tabs_again) &&
+            let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
         if self.options.check {
             match write_test_pages() {
                 Ok((directory, one, two)) => {
@@ -884,20 +966,26 @@ impl App {
                 .eq_ignore_ascii_case(strings::settings::ADDRESS)
         }) {
             self.show_settings(OpenAt::Menu);
-            if let Some(path) = self.options.screenshot.clone() {
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
                 self.script = Some(Script::screenshot_only(path));
             }
             return blank;
         }
-        // The tabs of last time, when the person asked for them (the setting `startup.open`).
+        // The tabs of last time, when the person asked for them (the setting `startup.open`): the
+        // first is this window's first tab, the others are opened after it (rule TB11).
         if self.options.address.is_none() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
             settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
-            let Some(store) = &self.loaded.store &&
-            let Some(last) = store.last_tabs().first().cloned()
+            let Some(store) = &self.loaded.store
         {
-            self.options.address = Some(last);
+            let mut last = store.last_tabs().into_iter();
+            if let Some(first) = last.next() {
+                self.options.address = Some(first);
+                self.restore = last.collect();
+            }
         }
         let Some(typed) = self.options.address.clone() else {
             let page = if self.options.welcome || self.options.check_start_pages {
@@ -911,7 +999,9 @@ impl App {
             tab.address = opened.address;
             if self.options.check_start_pages {
                 self.script = Some(Script::start_pages(self.options.screenshot.clone()));
-            } else if let Some(path) = self.options.screenshot.clone() {
+            } else if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
                 self.script = Some(Script::screenshot_only(path));
             }
             return opened.load.unwrap_or(blank);
@@ -926,7 +1016,9 @@ impl App {
             tab.report = Some(ReportPage::new(facts));
             tab.address = REPORT_ADDRESS.to_owned();
             self.refresh_report_text();
-            if let Some(path) = self.options.screenshot.clone() {
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
                 self.script = Some(Script::screenshot_only(path));
             }
             return blank;
@@ -936,7 +1028,9 @@ impl App {
                 let tab = self.tabs.active_mut();
                 tab.content = Content::Web;
                 tab.address = url.to_string();
-                if let Some(path) = self.options.screenshot.clone() {
+                if let Some(path) = self.options.screenshot.clone() &&
+                    self.script.is_none()
+                {
                     let script = Script::screenshot_only(path);
                     self.script = Some(if self.options.after_notification {
                         script.after_notification()
@@ -956,7 +1050,9 @@ impl App {
                     tab.content = Content::Start(StartPage::NewTab);
                     tab.address = opened.address;
                     self.notice.sent_to(typed);
-                    if let Some(path) = self.options.screenshot.clone() {
+                    if let Some(path) = self.options.screenshot.clone() &&
+                        self.script.is_none()
+                    {
                         self.script = Some(Script::screenshot_only(path));
                     }
                     return blank;
@@ -1054,11 +1150,7 @@ impl App {
         let tab = self.tabs.active();
         let ours = self.ours();
         let report = self.report_screen();
-        let mut tabs: Vec<String> = self
-            .tabs
-            .iter()
-            .map(|tab| tab.label(strings::NO_TITLE))
-            .collect();
+        let mut tabs: Vec<String> = self.tabs.iter().map(|tab| self.tab_name(tab)).collect();
         if let (Some(screen), Some(label)) = (&ours, tabs.get_mut(self.tabs.active_index())) {
             // The heading of a page of ours is the tab's title (NA5).
             label.clone_from(&screen.heading);
@@ -1193,6 +1285,7 @@ impl App {
             // Enter belongs to the address field, which sends the command itself when it has the
             // keyboard. On a button it presses the button, and elsewhere it does nothing.
             Some(Command::GoToAddress) => match self.access_state().focus {
+                Focus::Tab(index) => self.show_tab(index),
                 Focus::Button(command) => self.press(command),
                 Focus::Stop(index) => self.activate(index),
                 Focus::Line(index) => self.line_press(index),
@@ -1249,6 +1342,7 @@ impl App {
                 .map(|(index, _)| index)
                 .collect(),
             scroll: 0.0,
+            tab_scroll: 0.0,
         })
         .map(Message::Surveyed)
     }
@@ -1389,6 +1483,8 @@ impl App {
         }
         let first = updates.iter().any(|update| update.tree_id == id);
         self.access.page_updates += updates.len() as u64;
+        // The node that the tree hangs from comes first, whatever changed it.
+        self.publish_tree(false);
         if self.access.attached {
             bridge::publish_page(updates);
         }
@@ -1595,6 +1691,21 @@ impl App {
                 eprintln!("preck-shell: an assistive tool pressed button {index} of the page");
                 self.notice_press(index)
             },
+            AccessAction::Click
+                if matches!(
+                    access::focus_of(request.target_node, self.tabs.len()),
+                    Some(Focus::Tab(_))
+                ) =>
+            {
+                // A tab is chosen, as a screen reader's user chooses it (rule TB6).
+                match access::focus_of(request.target_node, self.tabs.len()) {
+                    Some(Focus::Tab(index)) => {
+                        eprintln!("preck-shell: an assistive tool chose tab {}", index + 1);
+                        self.show_tab(index)
+                    },
+                    _ => Task::none(),
+                }
+            },
             AccessAction::Click => match access::command_of(request.target_node) {
                 Some(command) if self.access_state().enabled(command) => {
                     eprintln!(
@@ -1695,6 +1806,10 @@ impl App {
         subscriptions.push(event::listen_with(page_key_of));
         subscriptions.push(event::listen_with(page_ime_of));
         subscriptions.push(window::open_events().map(Message::Opened));
+        if self.drag.is_some() {
+            // The button may be let go anywhere: the drag of a tab ends where it is.
+            subscriptions.push(event::listen_with(left_release));
+        }
         if self.load != Load::Idle {
             subscriptions.push(Subscription::run(load_steps));
         }
@@ -1725,6 +1840,8 @@ impl App {
         // The engine is told when the page gains or loses the keyboard, so that a field of the
         // page shows its caret only while the person can type into it.
         self.tell_page_about_the_keyboard();
+        // The tabs that are open are written for the next start, if they changed (rule TB11).
+        self.remember_tabs();
         // The connection of a page of ours is the one of a page that could not be loaded.
         self.site.set_failed(self.ours().is_some());
         self.refresh_shape();
@@ -1773,6 +1890,18 @@ impl App {
             Message::SettingsAct(act) => self.settings_act(act),
             Message::SettingsInput(input) => self.settings_input(input),
             Message::Chord(chord) => self.chord(chord),
+            Message::TabsMoved(point) => self.tabs_moved(point),
+            Message::TabsPressed => self.tabs_pressed(),
+            Message::TabsMiddle => self.tabs_middle(),
+            Message::PointerReleased => {
+                self.drag = None;
+                Task::none()
+            },
+            Message::TabsScrolled(offset) => {
+                self.tab_scroll = offset;
+                Task::none()
+            },
+            Message::CloseTab(index) => self.close_tab(index),
             Message::Pressed(command) => {
                 // A click puts the keyboard on the button, and presses it. A click on another
                 // control closes the panel without taking the keyboard back to its own button
@@ -2036,8 +2165,8 @@ impl App {
         // described are the same thing.
         let state = self.access_state();
 
-        // The row where tabs will go. It is its own part of the layout, so that moving it into the
-        // title bar later is a change to this one row. It shows the one tab there is.
+        // The row of tabs. It is its own part of the layout, so that moving it into the title bar
+        // later is a change to this one row.
         let focus = state.focus;
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
@@ -2045,22 +2174,27 @@ impl App {
         let outside = state.question.is_some().then_some(Message::OutsideQuestion);
         let shape_key = site_view::shape_key(paint, state.site.shape, self.scale);
         let tab_row = watch(
-            row(state
-                .tabs
-                .iter()
-                .enumerate()
-                .map(|(index, label)| -> Element<'_, Message> {
-                    ring(
-                        paint,
-                        container(text(label.clone()).size(look::SMALL_TEXT))
-                            .padding([4.0, look::GAP * 2.0])
-                            .style(paint.panel())
-                            .id(tab_id(index)),
-                        focus == Focus::Tab(index),
-                    )
-                    .into()
-                }))
-            .spacing(look::GAP),
+            tab_view::tab_row(
+                paint,
+                &tab_view::Tabs {
+                    labels: &state.tabs,
+                    shown: state.active_tab,
+                    keyboard: match focus {
+                        Focus::Tab(index) => Some(index),
+                        _ => None,
+                    },
+                    button_keyboard: focus == Focus::Button(Command::NewTab),
+                },
+                &self.tab_geometry(),
+                &tab_view::Handlers {
+                    moved: Message::TabsMoved,
+                    pressed: Message::TabsPressed,
+                    middle: Message::TabsMiddle,
+                    close: Message::CloseTab,
+                    scrolled: Message::TabsScrolled,
+                    open: Message::Pressed(Command::NewTab),
+                },
+            ),
             outside.clone(),
         );
 
@@ -2376,40 +2510,11 @@ impl App {
                 tree: facts.as_ref(),
             });
         }
-        let mut remembered: Option<String> = None;
         let tab = self.tabs.active_mut();
         let url_before = tab.page.url.clone();
-        if page.url != tab.page.url &&
-            let Some(url) = &page.url
-        {
-            let blank = url == "about:blank";
-            if !blank {
-                // A page of the web is on screen, whoever asked for it (the address field, a
-                // link, Forward).
-                tab.content = Content::Web;
-                tab.report = None;
-                tab.address = url.clone();
-                tab.address_edited = false;
-                tab.notice = None;
-                remembered = Some(url.clone());
-            } else if tab.content == Content::Web &&
-                tab.page
-                    .url
-                    .as_deref()
-                    .is_some_and(|before| before != "about:blank")
-            {
-                // Back went to the engine's blank page, which is where the window's own new tab
-                // page stands.
-                tab.content = Content::Start(StartPage::NewTab);
-                tab.address.clear();
-                tab.address_edited = false;
-                tab.notice = None;
-            }
-        }
-        tab.page = page;
-        if let Some(address) = remembered {
-            self.loaded.remember_tab(&address);
-        }
+        tab.adopt(page);
+        // What the tabs that are behind were told, and what they asked.
+        self.pump_behind();
         self.permissions_step(asks);
         for notification in incoming {
             self.notifications.add(notification);
@@ -2427,8 +2532,14 @@ impl App {
         }
         if self.script.is_some() && self.started.elapsed() > CHECK_TIMEOUT {
             let waiting_for = self.script.as_ref().map_or("nothing", Script::waiting_for);
+            let seen = self
+                .script
+                .as_ref()
+                .and_then(Script::tabs_seen)
+                .map(|seen| format!(" ({seen})"))
+                .unwrap_or_default();
             return self.perform(Action::Finish(Err(format!(
-                "timed out after {} s, waiting for {waiting_for}",
+                "timed out after {} s, waiting for {waiting_for}{seen}",
                 CHECK_TIMEOUT.as_secs()
             ))));
         }
@@ -2450,10 +2561,12 @@ impl App {
         let moved = self.focus_new_notice();
         let focus = self.access_state().focus;
         let report = self.report_screen();
+        let tab_facts = self.tab_facts();
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
         script.see_report(report);
+        script.see_tabs(tab_facts, self.tabs.active_index(), self.remembered.clone());
         script.see_notification(self.notifications.shown().is_some());
         script.see_field(&self.tabs.active().address, self.access.caret);
         match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
@@ -2666,6 +2779,7 @@ impl App {
                 }
             },
             Command::PressFocused => match self.access_state().focus {
+                Focus::Tab(index) => return self.show_tab(index),
                 Focus::Button(button) => return self.press(button),
                 Focus::Stop(index) => return self.activate(index),
                 Focus::Line(index) => return self.line_press(index),
@@ -2680,6 +2794,15 @@ impl App {
             },
             Command::ShowSiteInformation => return self.toggle_site_panel(),
             Command::OpenSettings => return self.open_settings(OpenAt::Menu),
+            Command::NewTab |
+            Command::CloseTab |
+            Command::NextTab |
+            Command::PreviousTab |
+            Command::ReopenTab |
+            Command::MoveTabLeft |
+            Command::MoveTabRight |
+            Command::GoToTab(_) |
+            Command::GoToLastTab => return self.run_tab_command(command),
             Command::ToggleBlocking => {
                 if self.site.turn(&self.page_address()) &&
                     let Some(engine) = &self.engine
@@ -2688,6 +2811,10 @@ impl App {
                 }
             },
             Command::Cancel => {
+                // Escape while a tab is dragged puts it back where it was picked up (rule TB7).
+                if let Some(back) = self.cancel_drag() {
+                    return back;
+                }
                 // Escape in the question closes it without an answer (rule PK6); with the
                 // keyboard in the page it is the page's, and the question stays.
                 if matches!(self.access_state().focus, Focus::Question(_)) {
@@ -2763,6 +2890,12 @@ impl App {
     /// The command "Settings": the page is shown, with the keyboard on it.
     fn open_settings(&mut self, at: OpenAt) -> Task<Message> {
         self.site.close_panel();
+        // There is one page of settings in a window: a tab that shows it is brought forward.
+        if let Some(place) = self.settings_tab() &&
+            place != self.tabs.active_index()
+        {
+            return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
+        }
         if self.tabs.active().content != Content::Settings || self.settings.is_none() {
             self.show_settings(at);
         }
@@ -2796,7 +2929,8 @@ impl App {
 
     /// Makes the list of what the page shows again, after anything changed.
     fn refresh_settings(&mut self) {
-        if self.tabs.active().content != Content::Settings {
+        // The page is kept while a tab shows it, whether or not that tab is shown.
+        if self.settings_tab().is_none() {
             self.settings = None;
         }
         self.settings_items = self
@@ -3010,6 +3144,9 @@ impl App {
         // The tabs of last time are kept only while the setting asks for them.
         if !settings_window::opens_last_tabs(profile, &self.context) {
             self.loaded.forget_tabs();
+        } else {
+            // Written again at the next change, now that the setting asks for them.
+            self.remembered.clear();
         }
         self.text_scale = settings_window::text_scale(profile, &self.context);
         self.apply_blocking();
@@ -3123,6 +3260,14 @@ impl App {
             .trim()
             .eq_ignore_ascii_case(strings::settings::ADDRESS)
         {
+            // There is one page of settings in a window: the tab that shows it is brought
+            // forward, and this one shows what it showed before.
+            if let Some(place) = self.settings_tab() &&
+                place != self.tabs.active_index()
+            {
+                self.tabs.active_mut().restore_address();
+                return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
+            }
             self.show_settings(OpenAt::Menu);
             return Task::none();
         }
@@ -3137,8 +3282,9 @@ impl App {
                 tab.address = url.to_string();
                 tab.address_edited = false;
                 tab.content = Content::Web;
-                self.settings = None;
                 tab.report = None;
+                // The page of settings stays where it is if another tab shows it.
+                self.refresh_settings();
                 if let Some(engine) = &self.engine {
                     engine.load(url);
                 }

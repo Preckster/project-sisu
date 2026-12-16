@@ -963,6 +963,19 @@ impl World {
         outcome
     }
 
+    /// What the page of the tab is using now (rule PI3), in the order of [`Kind::ALL`].
+    pub fn in_use(&self, id: TabId) -> Vec<Kind> {
+        self.tabs
+            .get(&id)
+            .map(|tab| {
+                Kind::ALL
+                    .into_iter()
+                    .filter(|kind| tab.in_use.contains(kind))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// "Stop": ends every use in the tab, ends "Allow this time" for what was in use, and makes
     /// a new start wait for a new click (rule PI6).
     pub fn stop(&mut self, id: TabId) -> Vec<Kind> {

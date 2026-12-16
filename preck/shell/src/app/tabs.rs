@@ -1,0 +1,512 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window does with its tabs (`docs/design/ux/tabs.md`, rules TB1 to TB11): opening,
+//! closing, showing, moving, reopening, what each tab keeps while another is shown, and the tabs
+//! of last time.
+//!
+//! The list of tabs ([`crate::tab::Tabs`]), the engine's pages ([`crate::engine::Engine`]) and the
+//! permission questions ([`crate::permission::window::Permissions`]) each have the tabs in the
+//! same order, or name them by the same number, and every change here is made to all three. What
+//! belongs to the tab that is shown lives in the window's own fields; what belongs to a tab that
+//! is behind is in [`Parked`], by the tab's number, and [`App::exchange`] swaps the two when
+//! another tab is shown.
+
+use iced::widget::scrollable::AbsoluteOffset;
+
+use super::*;
+
+impl App {
+    /// Where the tabs of the row are (`tab_row.rs`).
+    pub(super) fn tab_geometry(&self) -> TabRow {
+        let width = self.page_size.map_or_else(
+            || self.options.size.0 as f32 - 2.0 * look::GAP,
+            |size| size.width,
+        );
+        let pad = look::RING_WIDTH + look::RING_GAP;
+        // The button at the end of the row, and the space between it and the tabs.
+        let button = look::TARGET + 2.0 * pad + look::GAP;
+        TabRow {
+            count: self.tabs.len(),
+            room: (width - button).max(0.0),
+            pad,
+            least: look::TAB_MIN_WIDTH,
+            most: look::TAB_MAX_WIDTH,
+        }
+    }
+
+    /// The words of a tab: its title, and what its page is using, if it is using something (rule
+    /// TB10).
+    pub(super) fn tab_name(&self, tab: &Tab) -> String {
+        let label = tab.label(strings::NO_TITLE);
+        let in_use = self.permissions.in_use(tab.id);
+        if in_use.is_empty() {
+            return label;
+        }
+        let kinds: Vec<String> = in_use
+            .iter()
+            .map(|kind| kind.what().to_lowercase())
+            .collect();
+        let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+        strings::permission::tab_in_use(&label, &kinds)
+    }
+
+    /// Takes what belongs to the tab that is shown out of the window's fields and puts `other` in
+    /// their place; answers what was taken out.
+    fn exchange(&mut self, other: Parked) -> Parked {
+        Parked {
+            site: self.site.swap_page(other.site),
+            notice: self.notice.swap_page(other.notice),
+            notice_shown: std::mem::replace(&mut self.notice_shown, other.notice_shown),
+            load: std::mem::replace(&mut self.load, other.load),
+            loaded_at: std::mem::replace(&mut self.loaded_at, other.loaded_at),
+            panel_closed_by_page: std::mem::replace(
+                &mut self.panel_closed_by_page,
+                other.panel_closed_by_page,
+            ),
+            held: std::mem::replace(&mut self.held, other.held),
+            new_document: std::mem::replace(&mut self.new_document, other.new_document),
+            question_from: std::mem::replace(&mut self.question_from, other.question_from),
+        }
+    }
+
+    /// Where the keyboard goes when a tab has just been shown: if it was in the row, it stays
+    /// there, on the tab that is shown; otherwise it is where a new page of that kind puts it.
+    fn focus_after_showing(&self) -> Focus {
+        if matches!(self.focus, Focus::Tab(_)) {
+            return Focus::Tab(self.tabs.active_index());
+        }
+        match self.tabs.active().content {
+            Content::Start(StartPage::NewTab) => Focus::Address,
+            Content::Report => Focus::Stop(0),
+            Content::Start(_) if self.page_stops().is_empty() => Focus::Page,
+            Content::Start(_) => Focus::Stop(0),
+            Content::Web | Content::Settings => Focus::Page,
+        }
+    }
+
+    /// What has to be looked at again when another tab is on screen.
+    fn tab_shown(&mut self) -> Task<Message> {
+        self.refresh_report_text();
+        self.refresh_settings();
+        self.drag = None;
+        // An assistive tool that has asked for the page's tree is given the tree of this page.
+        if self.access.page_tree.is_some() &&
+            let Some(engine) = &self.engine
+        {
+            self.access.page_tree = engine.start_page_tree();
+            self.access.page_sent = false;
+            // The node that the new tree hangs from is handed over before anything of the tree.
+            self.publish_tree(false);
+        }
+        let focus = self.focus_after_showing();
+        let scroll = self.reveal_active();
+        Task::batch([self.set_focus(focus), scroll])
+    }
+
+    /// Scrolls the row, if it has to be, so that the tab that is shown is in sight.
+    fn reveal_active(&mut self) -> Task<Message> {
+        let row = self.tab_geometry();
+        let wanted = row.reveal(self.tabs.active_index(), self.tab_scroll);
+        if (wanted - self.tab_scroll).abs() < 0.5 {
+            return Task::none();
+        }
+        self.tab_scroll = wanted;
+        operation::scroll_to(
+            tab_view::scroll_id(),
+            AbsoluteOffset {
+                x: Some(wanted),
+                y: None,
+            },
+        )
+    }
+
+    /// Shows the tab in this place (rule TB6). What the tab that was shown kept for itself goes
+    /// to [`Parked`], and what this one kept comes back.
+    pub(super) fn show_tab(&mut self, index: usize) -> Task<Message> {
+        if index == self.tabs.active_index() || index >= self.tabs.len() {
+            return Task::none();
+        }
+        let (Some(left), Some(coming)) = (
+            self.tabs.get(self.tabs.active_index()).map(|tab| tab.id),
+            self.tabs.get(index).map(|tab| tab.id),
+        ) else {
+            return Task::none();
+        };
+        let incoming = self.parked.remove(&coming).unwrap_or_default();
+        let outgoing = self.exchange(incoming);
+        self.parked.insert(left, outgoing);
+        self.tabs.select(index);
+        if let Some(engine) = &mut self.engine {
+            engine.select_tab(index);
+        }
+        self.permissions.select_tab(coming);
+        self.tab_shown()
+    }
+
+    /// Opens a tab after the last, and shows it if `show` (rule TB4). `web` is the address that it
+    /// loads; without one it shows the new tab page.
+    pub(super) fn open_tab(&mut self, web: Option<Url>, show: bool) -> Task<Message> {
+        let Some(engine) = &mut self.engine else {
+            return Task::none();
+        };
+        let mut tab = Tab::default();
+        let load = match &web {
+            Some(url) => {
+                tab.content = Content::Web;
+                tab.address = url.to_string();
+                url.clone()
+            },
+            None => {
+                let opened = start_page::open(StartPage::NewTab);
+                tab.content = Content::Start(StartPage::NewTab);
+                tab.address = opened.address;
+                opened
+                    .load
+                    .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"))
+            },
+        };
+        engine.open_tab(load);
+        let place = self.tabs.open(tab);
+        if let Some(id) = self.tabs.get(place).map(|tab| tab.id) {
+            self.permissions.open_tab(id);
+        }
+        if show {
+            self.show_tab(place)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Closes the tab in this place (rule TB5). The last tab closes the window.
+    pub(super) fn close_tab(&mut self, index: usize) -> Task<Message> {
+        if self.tabs.len() < 2 {
+            return exit();
+        }
+        let Some(gone) = self.tabs.get(index).map(|tab| tab.id) else {
+            return Task::none();
+        };
+        let was_shown = index == self.tabs.active_index();
+        let had_settings = self
+            .tabs
+            .get(index)
+            .is_some_and(|tab| tab.content == Content::Settings);
+        if self.tabs.close(index).is_none() {
+            return Task::none();
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.close_tab(index);
+        }
+        if was_shown {
+            // Another tab is shown in its place: what the closed tab kept goes with it (what it
+            // asked and nobody answered is refused, because the questions are dropped), and what
+            // the one that is shown now kept is there again.
+            let coming = self.tabs.active().id;
+            let incoming = self.parked.remove(&coming).unwrap_or_default();
+            drop(self.exchange(incoming));
+            self.permissions.select_tab(coming);
+            self.permissions.close_tab(gone);
+        } else {
+            self.parked.remove(&gone);
+            self.permissions.close_tab(gone);
+        }
+        if had_settings {
+            self.refresh_settings();
+        }
+        if let Focus::Tab(at) = self.focus &&
+            at > index
+        {
+            self.focus = Focus::Tab(at - 1);
+        }
+        if was_shown {
+            self.tab_shown()
+        } else {
+            self.reveal_active()
+        }
+    }
+
+    /// Opens the tab that was closed last, in its place (rule TB8).
+    fn reopen_tab(&mut self) -> Task<Message> {
+        let Some(closed) = self.tabs.take_closed() else {
+            return Task::none();
+        };
+        match closed.content {
+            Content::Web => {
+                let Ok(url) = parse_address(&closed.address) else {
+                    return Task::none();
+                };
+                let shown = self.open_tab(Some(url), true);
+                let moved = self.move_to_place(closed.place);
+                Task::batch([shown, moved])
+            },
+            Content::Settings => {
+                let shown = self.open_tab(None, true);
+                let moved = self.move_to_place(closed.place);
+                Task::batch([shown, moved, self.open_settings(OpenAt::Menu)])
+            },
+            Content::Start(_) | Content::Report => Task::none(),
+        }
+    }
+
+    /// Moves the tab that is shown, which was just opened after the last, to the place it had.
+    fn move_to_place(&mut self, place: usize) -> Task<Message> {
+        let last = self.tabs.len().saturating_sub(1);
+        self.move_tab(self.tabs.active_index(), place.min(last))
+    }
+
+    /// Moves the tab in a place to another place (rule TB7): the list, the engine's pages, and the
+    /// keyboard if it is on the tab. Whatever the tabs keep is theirs by number, and does not move.
+    pub(super) fn move_tab(&mut self, from: usize, to: usize) -> Task<Message> {
+        if !self.tabs.move_tab(from, to) {
+            return Task::none();
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.move_tab(from, to);
+        }
+        if self.focus == Focus::Tab(from) {
+            self.focus = Focus::Tab(to);
+        }
+        self.reveal_active()
+    }
+
+    /// The commands of the tabs, from a key or a button.
+    pub(super) fn run_tab_command(&mut self, command: Command) -> Task<Message> {
+        let active = self.tabs.active_index();
+        match command {
+            Command::NewTab => self.open_tab(None, true),
+            Command::CloseTab => self.close_tab(active),
+            Command::NextTab => self.show_tab(self.tabs.neighbour(1)),
+            Command::PreviousTab => self.show_tab(self.tabs.neighbour(-1)),
+            Command::ReopenTab => self.reopen_tab(),
+            Command::MoveTabLeft => match active.checked_sub(1) {
+                Some(to) => self.move_tab(active, to),
+                None => Task::none(),
+            },
+            Command::MoveTabRight => self.move_tab(active, active + 1),
+            Command::GoToTab(number) => match self.tabs.place_by_number(Some(number)) {
+                Some(place) => self.show_tab(place),
+                None => Task::none(),
+            },
+            Command::GoToLastTab => match self.tabs.place_by_number(None) {
+                Some(place) => self.show_tab(place),
+                None => Task::none(),
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// The place of the tab that shows the settings page, if one does: there is one page of
+    /// settings in a window, and the command that opens it goes to it.
+    pub(super) fn settings_tab(&self) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.content == Content::Settings)
+    }
+
+    // ---------- the pointer on the row ----------
+
+    /// The pointer moved over the row: a tab that is pressed is dragged along it (rule TB7).
+    pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
+        self.tabs_pointer = Some(point.x);
+        let row = self.tab_geometry();
+        let scroll = self.tab_scroll;
+        let Some(drag) = self.drag.as_mut() else {
+            return Task::none();
+        };
+        match drag.pointer(&row, point.x, scroll) {
+            Some((from, to)) => self.move_tab(from, to),
+            None => Task::none(),
+        }
+    }
+
+    /// The left button was pressed on a tab: it is shown, and it can be dragged.
+    pub(super) fn tabs_pressed(&mut self) -> Task<Message> {
+        let Some(x) = self.tabs_pointer else {
+            return Task::none();
+        };
+        let Some(index) = self.tab_geometry().tab_at(x, self.tab_scroll) else {
+            return Task::none();
+        };
+        let shown = self.show_tab(index);
+        self.drag = Some(Drag::begin(index, x));
+        shown
+    }
+
+    /// The middle button was let go over the row: the tab under it closes (rule TB5).
+    pub(super) fn tabs_middle(&mut self) -> Task<Message> {
+        let Some(x) = self.tabs_pointer else {
+            return Task::none();
+        };
+        match self.tab_geometry().tab_at(x, self.tab_scroll) {
+            Some(index) => self.close_tab(index),
+            None => Task::none(),
+        }
+    }
+
+    /// Escape while a tab is dragged puts it back where it was picked up (rule TB7). Says whether
+    /// there was a drag to end.
+    pub(super) fn cancel_drag(&mut self) -> Option<Task<Message>> {
+        let drag = self.drag.take()?;
+        drag.is_moving().then(|| self.move_tab(drag.at, drag.from))
+    }
+
+    // ---------- the tabs that are behind ----------
+
+    /// What the tabs that are not shown are told by their pages: their titles and addresses,
+    /// what was counted for the site button, what the line says, and what they ask of the person
+    /// (refused, because a tab that is behind may not ask: rule PG4).
+    pub(super) fn pump_behind(&mut self) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let shown = self.tabs.active_index();
+        for index in (0..self.tabs.len()).filter(|index| *index != shown) {
+            let Some(page) = engine.page_of(index) else {
+                continue;
+            };
+            let seen = engine.take_seen_of(index);
+            let refused = engine.take_refused_of(index);
+            let asks = engine.take_permission_asks_of(index);
+            let loading = engine.is_loading_of(index);
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            let id = tab.id;
+            let parked = self.parked.entry(id).or_default();
+            for seen in seen {
+                if matches!(seen, Seen::NewDocument) {
+                    parked.notice.document_started(tab.content != Content::Web);
+                    parked.new_document = true;
+                }
+                parked.site.see(seen);
+            }
+            for address in refused {
+                parked.notice.sent_to(address);
+            }
+            tab.adopt(page);
+            let address = tab
+                .page
+                .url
+                .clone()
+                .filter(|url| tab.content == Content::Web && url != "about:blank");
+            let shows_a_page = address.is_some() && tab.page.failure.is_none();
+            let new_document = std::mem::take(&mut parked.new_document);
+            let held = &mut parked.held;
+            self.permissions.in_tab(id, |permissions| {
+                held.step_in(permissions, address.as_deref(), new_document, asks, false)
+            });
+            let before = parked.load;
+            parked.load = before.next(loading, shows_a_page);
+            if before == Load::Loading && parked.load == Load::Loaded {
+                parked.loaded_at = Some(Instant::now());
+            }
+        }
+    }
+
+    // ---------- the tabs of last time (rule TB11) ----------
+
+    /// Opens the tabs that were open last time, after the first, which the window started with.
+    /// The first stays the one that is shown.
+    pub(super) fn restore_tabs(&mut self) {
+        for typed in std::mem::take(&mut self.restore) {
+            if let Ok(url) = parse_address(&typed) {
+                let _ = self.open_tab(Some(url), false);
+            }
+        }
+    }
+
+    /// Writes the addresses of the tabs that show a page of the web, if they changed (rule TB11).
+    /// While the setting does not ask for the tabs of last time nothing of them is kept.
+    pub(super) fn remember_tabs(&mut self) {
+        let addresses: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.content == Content::Web)
+            .filter_map(Tab::closed_address)
+            .collect();
+        if addresses != self.remembered {
+            self.loaded.remember_tabs(&addresses);
+            self.remembered = addresses;
+        }
+    }
+
+    // ---------- the page test of the tabs (`check_tabs.rs`) ----------
+
+    /// What the window says of its tabs, for the page test.
+    pub(super) fn tab_facts(&self) -> Vec<check_tabs::TabFact> {
+        self.tabs
+            .iter()
+            .map(|tab| check_tabs::TabFact {
+                url: tab
+                    .page
+                    .url
+                    .clone()
+                    .filter(|url| tab.content == Content::Web && url != "about:blank"),
+                title: tab.page.title.clone(),
+                loaded: tab.page.loaded,
+            })
+            .collect()
+    }
+
+    /// Writes the three pages of the page test into the folder of the profile, and sets the script
+    /// up. In the first run (`again` is false) the profile is made to ask for the tabs of last
+    /// time, and the first page is the one that the window starts with; in the second, the window
+    /// starts as it does for a person who has asked for them.
+    pub(super) fn start_tabs_check(&mut self, again: bool) -> Result<(), String> {
+        let folder = self
+            .options
+            .profile
+            .clone()
+            .ok_or("the page test of the tabs needs a profile folder")?
+            .join("tab-pages");
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("the folder of the pages could not be made: {error}"))?;
+        let mut addresses = Vec::new();
+        for (name, contents) in check_tabs::PAGES {
+            let path = folder.join(name);
+            std::fs::write(&path, contents)
+                .map_err(|error| format!("{name} could not be written: {error}"))?;
+            let url = Url::from_file_path(&path)
+                .map_err(|()| format!("{name} has no file address"))?
+                .to_string();
+            addresses.push(url);
+        }
+        let pages: [String; 3] = addresses
+            .try_into()
+            .map_err(|_| "there are not three pages".to_owned())?;
+        self.script = Some(Script::tabs(
+            pages.clone(),
+            again,
+            self.options.screenshot.clone(),
+        ));
+        if !again {
+            let profile = crate::settings::profile::change(
+                &self.context,
+                &self.loaded.profile,
+                "startup.open",
+                "last_tabs",
+            )
+            .after;
+            self.loaded.keep(&profile);
+            let [first, ..] = pages;
+            self.options.address = Some(first);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_parked_tab_starts_with_nothing_kept() {
+        let parked = Parked::default();
+        assert_eq!(parked.load, Load::Idle);
+        assert!(parked.held.is_empty());
+        assert!(!parked.new_document);
+    }
+}
