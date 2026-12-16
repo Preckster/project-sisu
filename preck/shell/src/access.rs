@@ -147,7 +147,7 @@ pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
 /// numbered from their own base, and the buttons of the panel are `DOWNLOAD_PANEL_STOP + the
 /// number of the stop`; the buttons of the page are the nodes of [`ours_button_node`], since the
 /// keyboard goes through the stops of a page of the window's own in the same way (`Focus::Stop`).
-pub const DOWNLOADS_BUTTON: NodeId = NodeId(16);
+pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);

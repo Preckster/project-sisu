@@ -1212,9 +1212,11 @@ impl App {
     fn line_host(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Settings | Content::Bookmarks | Content::Report | Content::Downloads => {
-                String::new()
-            },
+            Content::Start(_) |
+            Content::Settings |
+            Content::Bookmarks |
+            Content::Report |
+            Content::Downloads => String::new(),
             Content::Web => tab
                 .page
                 .url
@@ -1230,9 +1232,11 @@ impl App {
     fn page_address(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Settings | Content::Bookmarks | Content::Report | Content::Downloads => {
-                tab.address.clone()
-            },
+            Content::Start(_) |
+            Content::Settings |
+            Content::Bookmarks |
+            Content::Report |
+            Content::Downloads => tab.address.clone(),
             Content::Web => tab
                 .page
                 .url
@@ -2844,7 +2848,11 @@ impl App {
                 requested: &engine.requested(),
                 shown: match self.tabs.active().content {
                     Content::Start(own) => Some(own),
-                    Content::Web | Content::Settings | Content::Bookmarks | Content::Report | Content::Downloads => None,
+                    Content::Web |
+                    Content::Settings |
+                    Content::Bookmarks |
+                    Content::Report |
+                    Content::Downloads => None,
                 },
                 tree_updates: engine.tree_updates_sent(),
                 tree_asked: self.access.page_tree.is_some(),
@@ -3706,7 +3714,11 @@ impl App {
     fn page_stops(&self) -> Vec<Stop> {
         match self.tabs.active().content {
             Content::Start(page) => start_page::stops(page, self.pinned.len()),
-            Content::Web | Content::Settings | Content::Bookmarks | Content::Report | Content::Downloads => Vec::new(),
+            Content::Web |
+            Content::Settings |
+            Content::Bookmarks |
+            Content::Report |
+            Content::Downloads => Vec::new(),
         }
     }
 
