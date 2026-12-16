@@ -325,6 +325,20 @@ fn item(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsV
     })
 }
 
+/// `addName(object, name, value)`: the collection gains a supported name, as when the page adds an element with it.
+fn add_name(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let Some(collection) = unwrap_dom_value::<Collection>(args.get_or_undefined(0)) else {
+        return Err(JsNativeError::typ().with_message("not a Collection").into());
+    };
+    let name = args.get_or_undefined(1).to_string(context)?;
+    let value = args.get_or_undefined(2).to_string(context)?;
+    collection
+        .named
+        .borrow_mut()
+        .push((name.to_std_string_escaped(), value.to_std_string_escaped()));
+    Ok(JsValue::undefined())
+}
+
 /// `length` of the prototype, the getter.
 fn length_getter(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let Some(collection) = unwrap_dom_value::<Collection>(this) else {
@@ -427,6 +441,7 @@ fn set_up_world(context: &mut Context, number: u32) -> JsResult<()> {
         ("makeNames", make_names),
         ("makeBoth", make_both),
         ("makeOverride", make_override),
+        ("addName", add_name),
     ] {
         context.register_global_builtin_callable(
             JsString::from(name),
@@ -699,7 +714,7 @@ fn a_property_of_the_prototype_chain_hides_a_name_unless_the_interface_overrides
 }
 
 #[test]
-fn a_name_wins_over_a_property_of_the_object_itself_with_override_built_ins() {
+fn defining_over_a_supported_name_without_a_named_setter_is_refused_also_with_override_built_ins() {
     all_true(&[
         // Without a named setter, a name that the object supports cannot be defined over (WebIDL's
         // [[DefineOwnProperty]]: "if creating is false and O does not implement an interface with a named
@@ -709,6 +724,81 @@ fn a_name_wins_over_a_property_of_the_object_itself_with_override_built_ins() {
          thrown && o.x === 'name'",
         // A name that is not supported is an ordinary property of the object.
         "const n = makeNames(); n.fresh = 'a'; n.fresh = 'b'; n.fresh === 'b'",
+    ]);
+}
+
+/// The object's own properties come first in WebIDL's named property visibility, before `[LegacyOverrideBuiltIns]`
+/// is looked at: a property that is not configurable on the target (as the unforgeable `location` of `Document` is,
+/// which an element named `location` supports as a name) cannot be hidden by a name of the same key. Here one is
+/// put on the target by hand, for interfaces that override built-ins and for ones that do not.
+#[test]
+fn an_own_property_of_the_object_hides_a_supported_name_also_with_override_built_ins() {
+    for (id, kind) in [
+        (OVERRIDE_ID, "overriding"),
+        (NAMES_ID, "plain"),
+        (BOTH_ID, "both"),
+    ] {
+        in_a_page(move |worlds, cx| {
+            worlds.run(cx, 0, |context| {
+                let object = new_collection(id, &["a"], &[("fixed", "name"), ("other", "o")]);
+                let wrapper = wrap_object(&*object, context);
+                let target = proxy::proxy_target(&wrapper).expect("a proxy");
+                target
+                    .define_property_or_throw(
+                        js_string!("fixed"),
+                        boa_engine::property::PropertyDescriptor::builder()
+                            .value(1)
+                            .writable(false)
+                            .enumerable(true)
+                            .configurable(false),
+                        context,
+                    )
+                    .expect("a new property");
+                context
+                    .register_global_property(js_string!("fixed"), wrapper, Attribute::all())
+                    .expect("a global");
+            });
+            for check in [
+                // The own property wins over the supported name.
+                "fixed.fixed === 1",
+                "fixed.hasOwnProperty('fixed') && 'fixed' in fixed",
+                // The descriptor is the target's, so it is not configurable: the proxy invariant holds.
+                "const d = Object.getOwnPropertyDescriptor(fixed, 'fixed'); d.value === 1 && d.configurable === false && d.writable === false",
+                // The key is listed once.
+                "Reflect.ownKeys(fixed).filter(k => k === 'fixed').length === 1",
+                // The name next to it is still a name.
+                "fixed.other === 'o'",
+                // The name does not reach the property: it is not deleted or defined over.
+                "Reflect.deleteProperty(fixed, 'fixed') === false && fixed.fixed === 1",
+                "Reflect.defineProperty(fixed, 'fixed', { value: 3 }) === false && fixed.fixed === 1",
+            ] {
+                assert!(worlds.check(cx, 0, check), "{kind}: false: {check}");
+            }
+            // Writing: without a named setter the set is refused. With one, WebIDL's [[Set]] calls the setter for
+            // every string key whatever the object has (the spec does not ask about visibility there), so a
+            // property that cannot be written would break the proxy invariant; no interface has both.
+            if id != NAMES_ID {
+                let check = "Reflect.set(fixed, 'fixed', 2) === false && fixed.fixed === 1";
+                assert!(worlds.check(cx, 0, check), "{kind}: false: {check}");
+            }
+        });
+    }
+}
+
+/// An own property that script added while the name was not supported keeps winning once the name is supported
+/// (`addName` models the page adding an element with that name), until script deletes it.
+#[test]
+fn an_own_property_that_script_added_still_hides_a_name_that_becomes_supported() {
+    all_true(&[
+        "const o = makeOverride(); o.fixed = 'own'; addName(o, 'fixed', 'name'); \
+         o.fixed === 'own' && Object.getOwnPropertyDescriptor(o, 'fixed').value === 'own' && o.hasOwnProperty('fixed')",
+        "const o = makeOverride(); o.fixed = 'own'; addName(o, 'fixed', 'name'); \
+         Reflect.ownKeys(o).filter(k => k === 'fixed').length === 1",
+        // Once script takes its property away, the name shows through.
+        "const o = makeOverride(); o.fixed = 'own'; addName(o, 'fixed', 'name'); \
+         delete o.fixed; o.fixed === 'name' && Reflect.ownKeys(o).filter(k => k === 'fixed').length === 1",
+        // A name that was supported first is a name, and script cannot add a property over it.
+        "const o = makeOverride('fixed=name'); o.fixed = 'own'; o.fixed === 'name'",
     ]);
 }
 
