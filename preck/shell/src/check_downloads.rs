@@ -155,6 +155,9 @@ pub enum Expect {
     Finished,
     /// The keyboard is on this control.
     OnAddress,
+    /// The keyboard is on the star of the bookmarks, which stands between the field and the
+    /// downloads button on a page of the web.
+    OnStar,
     OnButton,
     /// The panel is open, with the keyboard on its first button and the row in it (rule DL6).
     PanelOpen,
@@ -224,8 +227,13 @@ pub fn plan(server: &Server) -> Vec<Step> {
         ),
         step(
             key(false, false, Key::Tab),
+            Expect::OnStar,
+            "Tab went from the address field to the star of the bookmarks",
+        ),
+        step(
+            key(false, false, Key::Tab),
             Expect::OnButton,
-            "Tab went from the address field to the downloads button",
+            "Tab went from the star to the downloads button",
         ),
         step(
             key(false, false, Key::Enter),
@@ -302,6 +310,7 @@ pub fn holds(step: &Step, facts: &Facts, folder: &Path) -> bool {
                 file_is_right(folder)
         },
         Expect::OnAddress => facts.focus == Some(Focus::Address),
+        Expect::OnStar => facts.focus == Some(Focus::Star),
         Expect::OnButton => {
             facts.focus == Some(Focus::Downloads) &&
                 !facts.panel_open &&
