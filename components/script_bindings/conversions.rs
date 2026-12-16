@@ -20,18 +20,18 @@ use js::jsapi::{Heap, JSObject};
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{IsWindowProxy, JS_DeprecatedStringHasLatin1Chars};
 use js::jsval::{ObjectValue, StringValue, UndefinedValue};
-// not yet ported: issue 15
+use js::rust::wrappers2::IsArrayObject;
+// SpiderMonkey's: the characters of its strings (the string conversions on Boa are in `mod strings`), and the
+// object behind a wrapper of another compartment (Boa has one wrapper for each world, `js::dom`).
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
-    IsArrayObject, JS_GetLatin1StringCharsAndLength, JS_GetTwoByteStringCharsAndLength,
-    JS_NewStringCopyN, UnwrapObjectDynamic,
+    JS_GetLatin1StringCharsAndLength, JS_GetTwoByteStringCharsAndLength, JS_NewStringCopyN,
+    UnwrapObjectDynamic,
 };
+use js::rust::{HandleId, HandleObject, HandleValue, MutableHandleValue};
 // not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
-use js::rust::{
-    HandleId, ToString, get_object_class, is_dom_class, is_dom_object, maybe_wrap_value,
-};
-use js::rust::{HandleObject, HandleValue, MutableHandleValue};
+use js::rust::{ToString, get_object_class, is_dom_class, is_dom_object, maybe_wrap_value};
 use keyboard_types::Modifiers;
 use num_traits::Float;
 
@@ -429,8 +429,6 @@ where
     }
 }
 
-// not yet ported: issue 20
-#[cfg(feature = "spidermonkey")]
 /// Convert `id` to a `DOMString`. Returns `None` if `id` is not a string or
 /// integer.
 ///
@@ -558,8 +556,6 @@ impl<T: ToJSValConvertible + JSTraceable> ToJSValConvertible for RootedTraceable
     }
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 impl<T> FromJSValConvertible for RootedTraceableBox<Heap<T>>
 where
     T: FromJSValConvertible + js::rust::GCMethods + Copy,
@@ -581,7 +577,7 @@ where
     }
 }
 
-// not yet ported: issue 15
+// SpiderMonkey's, which reads the class of the object; the Boa version is at the end of the file.
 #[cfg(feature = "spidermonkey")]
 /// Returns whether `value` is an array-like object (Array, FileList,
 /// HTMLCollection, HTMLFormControlsCollection, HTMLOptionsCollection,
@@ -837,4 +833,38 @@ where
 {
     let value = js::dom::interface::value_of(v);
     js::dom::unwrap_dom_value::<T>(&value).ok_or(())
+}
+
+/// Get a `*const T` for a DOM object accessible from a `HandleValue`, as [`root_from_handlevalue`] finds it.
+/// The pointer is good for as long as the wrapper is alive: the generated code makes a handle of it at once
+/// (`Dom::from_ref`, for an item of a variadic argument of an interface type), while the arguments hold the
+/// wrapper. Caller is responsible for throwing a JS exception if needed in case of error.
+#[cfg(not(feature = "spidermonkey"))]
+#[allow(clippy::result_unit_err)]
+pub fn native_from_handlevalue<T>(cx: &mut JSContext, v: HandleValue) -> Result<*const T, ()>
+where
+    T: js::dom::DomObject,
+{
+    root_from_handlevalue::<T>(cx, v).map(|root| &*root as *const T)
+}
+
+/// Returns whether `value` is an array-like object (Array, FileList,
+/// HTMLCollection, HTMLFormControlsCollection, HTMLOptionsCollection,
+/// NodeList, DOMTokenList): an array, or the wrapper of one of those interfaces, which its prototype id says.
+/// A value that is not an object is not one.
+#[cfg(not(feature = "spidermonkey"))]
+pub fn is_array_like<D: crate::DomTypes>(cx: &mut JSContext, value: HandleValue) -> bool {
+    let mut is_array = false;
+    assert!(unsafe { IsArrayObject(cx, value, &mut is_array) });
+    if is_array {
+        return true;
+    }
+
+    // TODO: HTMLAllCollection
+    root_from_handlevalue::<D::DOMTokenList>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::FileList>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::HTMLCollection>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::HTMLFormControlsCollection>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::HTMLOptionsCollection>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::NodeList>(cx, value).is_ok()
 }

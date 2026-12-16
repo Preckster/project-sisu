@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What `*mut JSObject` and `*mut JSString` are on Boa.
+//! What `*mut JSObject`, `*mut JSString` and `jsid` are on Boa.
 //!
 //! A `*mut JSObject` is the address of the object itself: the allocation that a `JsObject` is a
 //! counted handle to. It comes from the fork's topic `raw-handles` (decision record 0003,
@@ -28,12 +28,13 @@ use std::ptr::NonNull;
 
 use boa_engine::object::JsObject;
 use boa_engine::prelude::JsData;
+use boa_engine::property::PropertyKey;
 use boa_engine::realm::Realm;
 use boa_engine::value::raw_handles;
 use boa_engine::{Context, JsString, JsValue, Source};
 use boa_gc::{Finalize, Trace};
 
-use super::jsapi::{JSClass, JSObject, JSString};
+use super::jsapi::{JSClass, JSObject, JSString, jsid};
 
 /// The data of an object made with `JS_NewObject`: its class, so that the class's finalizer can
 /// be called when Boa frees the object, the realm that it was made in, and its own address, which
@@ -156,6 +157,52 @@ pub(crate) unsafe fn string_from_raw(string: NonNull<JSString>) -> JsString {
     // so it gives back no count that it never took.
     let borrowed = std::mem::ManuallyDrop::new(unsafe { JsString::from_raw(string.cast()) });
     JsString::clone(&borrowed)
+}
+
+// --- Keys of properties -------------------------------------------------------------------------
+
+/// The `jsid` for a key of Boa's. A string or a symbol in it is a pointer that nothing keeps alive yet (a
+/// string is in the thread's list until the next collection, as after [`string_to_raw`]; a symbol is counted
+/// by whatever held the key): the caller puts the result in a rooting slot, or keeps the key, before anything
+/// else can allocate.
+///
+/// An index above `i32::MAX` becomes a string key, as on SpiderMonkey, where an integer key is an `int32`.
+pub(crate) fn key_to_id(key: &PropertyKey) -> jsid {
+    match key {
+        PropertyKey::Index(index) => match i32::try_from(index.get()) {
+            Ok(index) => jsid::int(index),
+            Err(_) => jsid::string(string_to_raw(JsString::from(index.get().to_string()))),
+        },
+        PropertyKey::String(string) => jsid::string(string_to_raw(string.clone())),
+        PropertyKey::Symbol(symbol) => {
+            jsid::symbol(raw_handles::symbol_as_raw(symbol).as_ptr().cast())
+        },
+    }
+}
+
+/// The key of Boa's for a `jsid`. `None` for the key that is nothing (`void`).
+///
+/// A string that is the decimal form of an array index gives the index, as every string key of Boa's does, so
+/// the two forms of a large index (see [`key_to_id`]) name the same property.
+///
+/// # Safety
+/// A string or a symbol in `id` must be alive.
+pub(crate) unsafe fn id_to_key(id: jsid) -> Option<PropertyKey> {
+    if id.is_int() {
+        Some(PropertyKey::from(id.to_int() as u32))
+    } else if id.is_string() {
+        let string = NonNull::new(id.to_string()).expect("a string key has a string");
+        // SAFETY: the caller promises that the string is alive.
+        Some(PropertyKey::from(unsafe { string_from_raw(string) }))
+    } else if id.is_symbol() {
+        let symbol = NonNull::new(id.to_symbol()).expect("a symbol key has a symbol");
+        // SAFETY: the caller promises that the symbol is alive.
+        Some(PropertyKey::from(unsafe {
+            raw_handles::symbol_ref_from_raw(symbol.cast::<c_void>())
+        }))
+    } else {
+        None
+    }
 }
 
 // --- Realms -------------------------------------------------------------------------------------

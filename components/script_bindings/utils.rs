@@ -50,9 +50,6 @@ use js::rust::HandleId;
 // SpiderMonkey's: it reads the class of the global (see `get_proto_or_iface_array`).
 #[cfg(feature = "spidermonkey")]
 use js::rust::get_object_class;
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
-use js::rust::wrappers2::JS_FreezeObject;
 // SpiderMonkey's: the lazy hooks of a global, and its `JSJitInfo` calls (see `generic_method`).
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
@@ -62,7 +59,7 @@ use js::rust::wrappers2::{
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{CallOriginalPromiseReject, JS_GetPendingException};
 use js::rust::wrappers2::{
-    JS_ClearPendingException, JS_HasOwnProperty, JS_HasProperty, JS_SetProperty,
+    JS_ClearPendingException, JS_FreezeObject, JS_HasOwnProperty, JS_HasProperty, JS_SetProperty,
 };
 // not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
@@ -999,8 +996,6 @@ unsafe fn latin1_bytes_from_id(cx: *mut RawJSContext, id: jsid) -> Result<&'stat
     Ok(unsafe { slice::from_raw_parts(ptr, length) })
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 /// Returns a JSVal representing the frozen JavaScript array
 pub fn to_frozen_array<T: ToJSValConvertible>(
     cx: &mut JSContext,

@@ -13,7 +13,9 @@
 #![allow(non_snake_case)]
 
 use js::context::{JSContext, NoGC};
-use js::jsapi::JSObject;
+use js::gc::RootedVec;
+use js::jsapi::{Heap, JSObject, Value};
+use js::jsval::JSVal;
 use js::rust::{CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle};
 use js::typedarray;
 use js::typedarray::{HeapArrayBuffer, HeapFloat32Array, HeapUint8Array};
@@ -384,6 +386,25 @@ impl TestSequencesMethods<DomTypeHolder> for TestSequences {
         unused()
     }
     fn Describe(&self, _value: HandleValue, _rval: MutableHandle<*mut JSObject>) {
+        unused()
+    }
+    fn Echo(
+        &self,
+        _values: CustomAutoRooterGuard<Vec<JSVal>>,
+        _rval: &mut RootedVec<Box<Heap<Value>>>,
+    ) {
+        unused()
+    }
+    fn Keep(&self, _things: CustomAutoRooterGuard<Vec<*mut JSObject>>) {
+        unused()
+    }
+    fn Continue(&self, _key: HandleValue, _rval: MutableHandle<Value>) {
+        unused()
+    }
+    fn Adopt(&self, _nodes: &[&Node]) -> u32 {
+        unused()
+    }
+    fn Gather(&self, _nodes: Vec<DomRoot<Node>>) -> u32 {
         unused()
     }
 }

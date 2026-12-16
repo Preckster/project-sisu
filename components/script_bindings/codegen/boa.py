@@ -40,6 +40,7 @@ from codegen import (
     CGConstant,
     CGConstructorEnabled,
     CGDefineDOMInterfaceMethod,
+    CGDictionary,
     CGGeneric,
     CGGetConstructorObjectMethod,
     CGGetProtoObjectMethod,
@@ -59,9 +60,9 @@ from codegen import (
     GetConstructorNameForReporting,
     PropertyDefiner,
     convertConstIDLValueToJSVal,
+    innerContainerType,
     methodLength,
     toBindingNamespace,
-    wrapForType,
 )
 from configuration import MakeNativeName, MemberIsLegacyUnforgeable, MethodType
 from rust_text import functions, identifiers
@@ -97,9 +98,25 @@ SINGLE_USE = re.compile(
     r"^[ \t]*(?:pub(?:\([a-z]+\))? )?use (?:[A-Za-z0-9_]+::)+([A-Za-z0-9_]+);[ \t]*\n", re.MULTILINE
 )
 
-# A sequence or a record in a signature: the stand-in has no conversions for them yet (issue 15). The same goes
-# for a buffer source (issue 19) and for a plain object that a union holds (`Heap<*mut JSObject>`, issue 15).
-SEQUENCE = re.compile(r"\b(?:Vec|Record)<|\btypedarray::|\bHeap<\*mut JSObject>")
+# A buffer source in a signature or among the members of a union: the names of `js::typedarray` have nothing
+# behind them yet, so nothing converts one (issue 19).
+BUFFER_SOURCE = re.compile(r"\btypedarray::")
+
+# What a conversion of a union waits for when it names something that is not on Boa: the issue that brings the
+# name. A buffer source is made from an object by `typedarray::Heap...::from` (issue 19), a callback is taken if
+# `IsCallable` says so (issue 17), and a `WindowProxy` is read from a proxy's slot (issue 22). A name that is not
+# here leaves the stub with the label of the kind (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real set.
+UNION_NAME_ISSUES = {
+    "typedarray": 19,
+    "HeapArrayBuffer": 19,
+    "HeapArrayBufferView": 19,
+    "HeapFloat32Array": 19,
+    "HeapFloat64Array": 19,
+    "HeapUint8Array": 19,
+    "HeapUint8ClampedArray": 19,
+    "IsCallable": 17,
+    "windowproxy_from_handlevalue": 22,
+}
 
 # The conversions that are stubbed whatever they name: a callback converts to a JavaScript value through its
 # object's pointer (`self.callback().to_jsval(..)`), and the stand-in has no conversion for a raw pointer.
@@ -131,23 +148,31 @@ def stub_conversions(
     text: str, kind: str, name: str, missing: frozenset[str], forced: dict[str, str] | None = None
 ) -> str:
     """`text` with the body of each conversion function that names something from `missing`, or that converts a
-    sequence or a record (which the stand-in cannot yet: issue 15), replaced by a stub. `forced` names functions
-    that are stubbed whatever they name, with the issue that writes them (the conversions of a dictionary that
-    has a member of a type that a later issue writes)."""
+    buffer source (which nothing can yet: issue 19), replaced by a stub. `forced` names functions that are
+    stubbed whatever they name, with the issue that writes them (the conversions of a dictionary that has a
+    member of a type that a later issue writes).
+
+    A stub of a union names the issue that brings what the function waits for (`UNION_NAME_ISSUES`): since issue
+    15 the conversions of a union are the shared text, and only a member that a later issue converts is left."""
     issue = CONVERSION_ISSUES[kind]
     forced = forced or {}
     names = re.compile(CONVERSION_FUNCTIONS[kind])
-    # A union that has a sequence among its members converts it in `to_jsval` as well, by a method that its
+    # A union that has a buffer source among its members converts it in `to_jsval` as well, by a method that its
     # `match` calls on each member.
-    has_sequence = kind == "union" and SEQUENCE.search(text) is not None
+    has_buffer_source = kind == "union" and BUFFER_SOURCE.search(text) is not None
     # From the end, so that the indices of the functions before it stay right.
     for function, start, end in reversed(functions(text, names)):
         signature = text[text.rfind("fn ", 0, start) : start]
         names_missing = identifiers(text[start : end + 1]) & missing
-        converts_sequence = SEQUENCE.search(signature) or (has_sequence and function == "to_jsval")
+        converts_buffer_source = BUFFER_SOURCE.search(signature) or (has_buffer_source and function == "to_jsval")
         if function in forced:
             stub_issue = forced[function]
-        elif names_missing or converts_sequence or function in ALWAYS_STUBBED.get(kind, ()):
+        elif kind == "union" and (names_missing or converts_buffer_source):
+            waits = [UNION_NAME_ISSUES[name] for name in names_missing if name in UNION_NAME_ISSUES]
+            if converts_buffer_source:
+                waits.append(19)
+            stub_issue = issue_name(max(waits)) if names_missing <= UNION_NAME_ISSUES.keys() else issue
+        elif names_missing or converts_buffer_source or function in ALWAYS_STUBBED.get(kind, ()):
             stub_issue = issue
         else:
             continue
@@ -446,7 +471,6 @@ LATER_THAN_ALL = 99
 # What each issue is about, for the note of an interface that still has members waiting for it.
 ISSUE_FEATURES = {
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
-    15: "sequences, `any`, `object` or unions",
     17: "callbacks",
     19: "buffer sources",
     20: "proxies or observable arrays",
@@ -465,10 +489,21 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
     number, a string, an interface of the DOM, or one of them nullable (and `undefined` for a result)."""
     if allow_undefined and type.isUndefined():
         return None
-    if type.isSequence() or type.isRecord() or type.isObservableArray():
-        return 15
-    if type.isUnion() or type.isAny() or type.isObject():
-        return 15
+    if type.isObservableArray():
+        return 20
+    if type.isSequence() or type.isRecord():
+        # Since issue 15: a sequence is read through the iterator protocol and written as an array, a record
+        # through the own keys of an object; each waits for what its members wait for.
+        return type_issue(innerContainerType(type), provider)
+    if type.isUnion():
+        # Since issue 15: the conversion of a union is the shared text, and a union waits for the latest issue
+        # that one of its members waits for (the conversion of that member is a stub in `GenericUnionTypes.rs`).
+        issues = [type_issue(member, provider, allow_undefined=True) for member in type.unroll().flatMemberTypes]
+        found = [issue for issue in issues if issue is not None]
+        return max(found) if found else None
+    if type.isAny() or type.isObject():
+        # Since issue 15: a handle, or a slot that the owner traces.
+        return None
     if type.isPromise():
         # Since issue 18: the conversion is the embedder's `D::Promise` (`FromJSValConvertible` of its
         # `StackRoot`, which is `Promise.resolve` of the value), the same text on both engines.
@@ -497,18 +532,18 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
         # An interface with no struct of its own that has a prototype id (the iterator interfaces) cannot be
         # unwrapped by id.
         return None if has_identity(interface) else 21
-    return 15
+    # Every type of the 589 files is one of the above. A type that is not says so here, where the back end is
+    # asked about it, and not as a stub with the label of an issue that is done.
+    raise TypeError(f"the Boa back end does not know which issue converts the type {type}")
 
 
 def dictionary_issue(dictionary: Any, provider: DescriptorProvider | None = None) -> int | None:
     """The issue that writes the conversions of a dictionary, or `None` if issue 14 has: the latest issue that a
-    member of it or of an ancestor waits for. A member of type `any` is converted (a `Heap<JSVal>` that the
-    dictionary traces), unlike an argument of that type (issue 15)."""
+    member of it or of an ancestor waits for."""
     issues: list[int | None] = []
     while dictionary is not None:
         for member in dictionary.members:
-            if not member.type.isAny():
-                issues.append(type_issue(member.type, provider))
+            issues.append(type_issue(member.type, provider))
         dictionary = dictionary.parent
     found = [issue for issue in issues if issue is not None]
     return max(found) if found else None
@@ -549,6 +584,11 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     if attr.isStatic() or attr.legacyLenientThis or attr.getExtendedAttribute("PutForwards"):
         issues.append(13)
     if attr.getExtendedAttribute("Replaceable") or attr.getExtendedAttribute("LegacyLenientSetter"):
+        issues.append(13)
+    if attr.slotIndices is not None:
+        # `[Cached]` or `[StoreInSlot]`: the value is kept in a slot of the object, which the getter reads
+        # first. None of the 589 files has one whose type step a converts; the set of the tests has
+        # (`TestSequences.names`, a sequence, which is converted since issue 15).
         issues.append(13)
     if attr.type.isObservableArray():
         issues.append(20)
@@ -805,12 +845,24 @@ class BoaPerSignatureCall(CGPerSignatureCall):
     `Arguments` gives (`args.get(i)`), and the result is converted into `rval`, a handle to a rooted slot."""
 
     ARGUMENT = re.compile(r"HandleValue::from_raw\((args\.get\(\w+\))\)")
+    # A row of handles to DOM objects that the method takes as a row of references (`process_arg`, for a
+    # variadic argument or a sequence of an interface type). SpiderMonkey reads the row as it is; on Boa
+    # `as_ref_slice` gives the references in a vector of their own (`js::dom::RefSlice`), which is borrowed.
+    REF_SLICE = re.compile(r"\b(\w+\.as_ref_slice\(\))")
+    # An item of a variadic argument of an interface type is a `*const T` that `native_from_handlevalue` gave,
+    # read at once to make a handle of it. SpiderMonkey's entry point is an `unsafe fn`; Boa's is not, so the
+    # read is marked. The pointer is good while the wrapper is alive, and the arguments hold the wrapper.
+    VARIADIC_ITEM = "Dom::from_ref(&*slot)"
 
     def wrap_return_value(self) -> str:
-        return wrapForType("rval", result="result", successCode="return true;")
+        # `CGPerSignatureCall` says which variable holds the value: `result`, or `retval` for a result of type
+        # `any` or `object`, which the method writes into a rooted slot that it is given (issue 15).
+        return super().wrap_return_value().replace("MutableHandleValue::from_raw(args.rval())", "rval")
 
     def define(self) -> str:
-        return self.ARGUMENT.sub(r"\1", super().define())
+        text = self.ARGUMENT.sub(r"\1", super().define())
+        text = text.replace(self.VARIADIC_ITEM, "Dom::from_ref(unsafe { &*slot })")
+        return self.REF_SLICE.sub(r"&\1", text)
 
 
 class BoaSetterCall(BoaPerSignatureCall):
@@ -926,6 +978,13 @@ class BoaMethodCall(CGMethodCall):
         return BoaPerSignatureCall.ARGUMENT.sub(r"\1", super().define())
 
 
+def entry_name(method: IDLMethod) -> str:
+    """The name of the Rust function that is the entry point of an operation: the name of the operation, with
+    `_` after one that is a keyword of Rust, as `CGAbstractMethod` names SpiderMonkey's (`IDBCursor.continue` is
+    `continue_`). The name of the property is the operation's own."""
+    return CGDictionary.makeMemberName(method.identifier.name)
+
+
 def arguments_used(method: IDLMethod) -> str:
     """How many arguments the entry point of an operation reads, as Rust: the most that a signature has, or all
     of the call's if a signature ends in a variadic argument."""
@@ -948,14 +1007,13 @@ class CGBoaMethod(CGThing):
 
     def define(self) -> str:
         descriptor, method = self.descriptor, self.method
-        name = method.identifier.name
         native = CGSpecializedMethod.makeNativeName(descriptor, method)
         call = BoaMethodCall(native, descriptor, method).define().lstrip("\n")
         body = f"let argc = args.argc();\n{call}"
         used = arguments_used(method)
         generic = "generic_promise_method" if method.returnsPromise() else "generic_method"
         return (
-            f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+            f"fn {entry_name(method)}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
             f"    {generic}::<{descriptor.concreteType}>(this, args, context, {used}, |cx, this, args, rval| {{\n"
             f"{CGIndenter(CGGeneric(body), 8).define()}\n"
             f"    }})\n"
@@ -1048,7 +1106,7 @@ class CGBoaMembers(CGThing):
             "        js::dom::interface::Member {\n"
             f'            name: "{name}",\n'
             f"            length: {methodLength(method)},\n"
-            f"            function: js::dom::interface::Function::Method({name}::<D>),\n"
+            f"            function: js::dom::interface::Function::Method({entry_name(method)}::<D>),\n"
             f"            attributes: js::dom::interface::Attributes::{attributes},\n"
             f"            condition: {condition},\n"
             "        },\n"

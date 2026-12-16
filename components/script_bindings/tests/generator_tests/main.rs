@@ -90,6 +90,14 @@ mod unforgeable;
 // and the runtime's job executor and rejection hook (`js::jobs`).
 #[cfg(not(feature = "spidermonkey"))]
 mod promises;
+// Sequences, records, `object` and `any` (issue 15): an interface written by hand in the generated text, over the
+// conversions of the library.
+#[cfg(not(feature = "spidermonkey"))]
+mod sequences;
+// Unions (issue 15): the generated unions of the set, one for each rule of the conversion, and an interface and
+// two unions with an interface among their members, written by hand in the generated text.
+#[cfg(not(feature = "spidermonkey"))]
+mod unions;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.
