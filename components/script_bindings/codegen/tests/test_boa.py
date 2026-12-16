@@ -107,6 +107,16 @@ class StubTests(unittest.TestCase):
             text = "fn to_jsval(&self) { find_enum_value(); }"
             self.assertIn(f'"{issue}")', stub_conversions(text, kind, "X", frozenset({"find_enum_value"})))
 
+    def test_a_dictionary_with_a_member_that_a_later_issue_converts_waits_for_that_issue(self) -> None:
+        text = (
+            "pub fn new(cx: &mut JSContext) { done(); }\npub fn to_jsobject(&self) { done(); }\nfn other() { done(); }"
+        )
+        forced = {"new": "issue 15", "to_jsobject": "issue 15"}
+        stubbed = stub_conversions(text, "dictionary", "Options", frozenset(), forced)
+        self.assertIn('"dictionary Options: new", "issue 15")', stubbed)
+        self.assertIn('"dictionary Options: to_jsobject", "issue 15")', stubbed)
+        self.assertEqual(1, stubbed.count("done()"))
+
     def test_a_function_with_generics_is_found(self) -> None:
         text = (
             "pub fn Call_<T: ThisReflector + OwnerWindow<D>>(&self, cx: &mut JSContext, thisObj: &T)"
@@ -124,15 +134,15 @@ class StubTests(unittest.TestCase):
         missing = load_missing_names()
         self.assertGreater(len(missing), 100)
         for name in (
-            "get_dictionary_property",
             "exception_to_promise",
             "RawHandleValue",
             "typedarray",
             "HeapUint8Array",
         ):
             self.assertIn(name, missing)
-        # `find_enum_value` is on Boa since issue 12.
-        for name in ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString", "find_enum_value"):
+        # `find_enum_value` is on Boa since issue 12, the properties of dictionaries since issue 14.
+        on_boa = ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString", "find_enum_value")
+        for name in on_boa + ("get_dictionary_property", "set_dictionary_property", "JS_NewObject"):
             self.assertNotIn(name, missing, "a name that is on Boa")
         for name in missing:
             self.assertTrue(name.isidentifier(), name)

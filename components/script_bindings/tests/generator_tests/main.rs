@@ -76,6 +76,9 @@ mod arguments;
 // the conditions, the exposure, a second world.
 #[cfg(not(feature = "spidermonkey"))]
 mod interface_objects;
+// Dictionaries (issue 14): the generated dictionaries of the set, and an interface written by hand that takes them.
+#[cfg(not(feature = "spidermonkey"))]
+mod dictionaries;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.

@@ -14,7 +14,7 @@ The whole suite, 63,968 tests, was run **twice in one process and twice in sever
 
 ## In short
 
-- **`./mach test-wpt --multiprocess` still starts no content process; `--binary-arg=--multiprocess` does.** Counted in part 1 (0 against 31 ten seconds in) and again in all 38 slice runs in several processes: between 32 and 64 content processes at one moment in each slice, about 31,800 different ones sampled once a second over a whole run, and none in the 38 slice runs in one process. [Below](#does-mach-test-wpt---multiprocess-start-content-processes).
+- **`./mach test-wpt --multiprocess` started no content process when these runs were made; `--binary-arg=--multiprocess` did.** (Fixed afterwards by [#353](https://github.com/Preckster/project-sisu/issues/353): `--multiprocess` now adds `-M` itself, and `test_multiprocess_option.py` counts the content processes of a short run with and without the option. The runs below used `--binary-arg=--multiprocess`, which still works.) Counted in part 1 (0 against 31 ten seconds in) and again in all 38 slice runs in several processes: between 32 and 64 content processes at one moment in each slice, about 31,800 different ones sampled once a second over a whole run, and none in the 38 slice runs in one process. [Below](#does-mach-test-wpt---multiprocess-start-content-processes).
 - **The whole suite is almost the same in both modes.** One process: 40,904 and 40,903 tests passed completely. Several processes: 40,839 and 40,843. That is **60 to 65 fewer (0.1 % of the tests)**, 74 to 79 more timeouts, the same crashes (57 and 56 in both modes), and about 370 fewer subtests passed of 2.07 million. [Below](#the-four-runs).
 - **Six of 95 directories moved:** `IndexedDB`, `_webgl`, `cookiestore` and `css` have fewer tests that pass in several processes, `_mozilla` too by one or two. `fetch` has one more. [Below](#directories-whose-count-differs).
 - **25 tests pass completely in both runs in one process and in neither in several.** They are in a few groups (the cookie store, IndexedDB cursors, three WebGL tests, and 4 single ones). **2 tests go the other way.** [Below](#tests-that-differ-in-both-pairs-of-runs).
@@ -141,7 +141,7 @@ For the orchestrator to turn into tickets; none was created.
 4. **`IndexedDB`: `idbcursor_iterating.any.sharedworker.html` hangs, and the interleaved-cursor tests (8) are slower than their limit**; time the cursor round trips in several processes.
 5. **`_webgl`: three tests time out in several processes** at a query or sync call (`gl-object-get-calls.html`, `occlusion-query.html`, `sync-webgl-specific.html`).
 6. **`fecomponenttransfer-tablevalues-crash.html` crashes in several processes** and passes in one; get the output of the content process that dies (design note G, the dead-process report of #88 should show it).
-7. **`./mach test-wpt --multiprocess` does nothing** (`python/wpt/run.py:112-113`): a fix is to add `-M` to the list whatever it holds, with a test that counts the content processes of a short run (design note G16). Servo's file, so not changed here.
+7. **`./mach test-wpt --multiprocess` does nothing** (`python/wpt/run.py:112-113`): a fix is to add `-M` to the list whatever it holds, with a test that counts the content processes of a short run (design note G16). Servo's file, so not changed here. **Done in [#353](https://github.com/Preckster/project-sisu/issues/353):** `python/wpt/run.py` (the only Servo file changed) adds `-M` unless the list already has `-M` or `--multiprocess`, and [`test_multiprocess_option.py`](test_multiprocess_option.py) runs one short test with `--multiprocess` (at least one content process), without it (none) and with both the option and `--binary-arg=--multiprocess` (one `-M` on the command line). Before the fix the first of these failed with 0 content processes.
 8. **A longer limit for `storage_local_setitem_quotaexceedederr.window.html` in a debug build**, or a look in a release build; it needs about 10 s, which is its limit.
 9. **The sandbox is not covered.** Run the same suite with `--sandbox` (the lockdown of #92), the next comparison of section 6 of the design note.
 
@@ -179,6 +179,7 @@ python3 docs/design/boa-swap/measure/wpt_summary.py --only ids.txt $M/suite/dige
 | [`wpt_digest.py`](wpt_digest.py) | cuts the logs of a run's slices down to one line per test (and its panics), 600 KB for the suite |
 | [`wpt_mode_diff.py`](wpt_mode_diff.py) | four runs against each other: directories, tests that differ in both pairs, noise, panics |
 | [`investigate.sh`](investigate.sh) | the question of whether `--multiprocess` starts content processes |
+| [`test_multiprocess_option.py`](test_multiprocess_option.py) | counts the content processes of a short `./mach test-wpt` run with and without `--multiprocess` (needs a built servoshell, `SERVOSHELL=...`; Linux only) |
 | [`slices.txt`](slices.txt) | the slices of the whole suite |
 | [`suite/`](suite) | the figures of the whole suite: digests, tsv files, comparisons, time of each slice |
 | [`pilot/`](pilot) | part 1: the pilot slice |

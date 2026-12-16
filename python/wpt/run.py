@@ -110,7 +110,10 @@ def run_tests(default_binary_path: str, multiprocess: bool, **kwargs: Any) -> in
 
     prefs = kwargs.pop("prefs")
     if multiprocess:
-        kwargs.setdefault("binary_args", ["-M"])
+        # The runner's parser has already put an empty list under `binary_args`, so `setdefault` alone adds nothing.
+        binary_args = kwargs.setdefault("binary_args", [])
+        if "-M" not in binary_args and "--multiprocess" not in binary_args:
+            binary_args.append("-M")
 
     given_http_proxy_uri = False
     given_https_proxy_uri = False

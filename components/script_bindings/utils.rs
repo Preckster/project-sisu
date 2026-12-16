@@ -61,13 +61,12 @@ use js::rust::wrappers2::{
 // not yet ported: issue 18
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{CallOriginalPromiseReject, JS_GetPendingException};
-use js::rust::wrappers2::{JS_ClearPendingException, JS_SetProperty};
+use js::rust::wrappers2::{
+    JS_ClearPendingException, JS_HasOwnProperty, JS_HasProperty, JS_SetProperty,
+};
 // not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{JS_ForwardGetPropertyTo, JS_HasPropertyById};
-// not yet ported: issue 14
-#[cfg(feature = "spidermonkey")]
-use js::rust::wrappers2::{JS_HasOwnProperty, JS_HasProperty};
 use js::rust::{HandleObject, HandleValue, MutableHandleValue, Runtime};
 use malloc_size_of::MallocSizeOfOps;
 
@@ -81,7 +80,7 @@ use crate::conversions::PrototypeCheck;
 use crate::conversions::private_from_proto_check;
 use crate::error::throw_invalid_this;
 use crate::interfaces::DomHelpers;
-// not yet ported: issue 14
+// not yet ported: issue 10
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_DefineProperty;
 // not yet ported: issue 20
@@ -302,8 +301,6 @@ pub(crate) fn find_enum_value<'a, T>(
     }
 }
 
-// not yet ported: issue 14
-#[cfg(feature = "spidermonkey")]
 /// Get the property with name `property` from `object`.
 /// Returns `Err(())` on JSAPI failure (there is a pending exception), and
 /// `Ok(false)` if there was no property with the given name.
@@ -354,7 +351,7 @@ pub fn set_dictionary_property(
     Ok(())
 }
 
-// not yet ported: issue 14
+// not yet ported: issue 10
 #[cfg(feature = "spidermonkey")]
 /// Define an own enumerable data property with name `property` on `object`.
 /// Returns `Err(())` on JSAPI failure, or null object,
@@ -383,8 +380,6 @@ pub fn define_dictionary_property(
     Ok(())
 }
 
-// not yet ported: issue 14
-#[cfg(feature = "spidermonkey")]
 /// Checks whether `object` has an own property named `property`.
 /// Returns `Err(())` on JSAPI failure (there is a pending exception),
 /// and `Ok(false)` for null objects or when the property is not own.
