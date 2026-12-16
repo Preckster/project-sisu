@@ -53,6 +53,14 @@ Since #297 (issue 3 of [milestone 3](milestone-3.md), [decision record 0006](../
 | `js::rust` | `evaluate_script` and `CompileOptionsWrapper`, which the harness of the test build of `script_bindings` runs script with (#301) |
 | `js::context` | `in_native_function` (not a name of `mozjs`: the step from a native function of Boa to a `JSContext`), and `native_functions_running` for tests |
 
+Since issue 12 of [milestone 3](milestone-3.md) (errors, overloads, optional arguments and enums, [the page](script-bindings-errors.md)), for the error path of the generated glue, tested on both engines in `preck-js-check` (`tests/exception_names.rs`):
+
+| Path | Names |
+| --- | --- |
+| `js::error` | `throw_range_error` |
+| `js::jsapi` | `ExceptionStackBehavior` (both values do the same on Boa: it keeps no stack with an exception) |
+| `js::rust::wrappers2` | `JS_SetPendingException`, `JS_GetPendingException` (an error that the engine made, a `TypeError` of a conversion say, is made an object when it is read, and that object stays pending, so two reads give the same object) |
+
 ## How it is built
 
 Boa's collector needs no registration: a handle outside its heap is a root. So the rooting types of SpiderMonkey are the counted handles (plan, section 3):

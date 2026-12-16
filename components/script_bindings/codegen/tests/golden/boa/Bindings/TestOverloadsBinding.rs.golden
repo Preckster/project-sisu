@@ -10,14 +10,130 @@ pub mod TestOverloads_Binding {
 pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables of the members that need errors, optional arguments, overloads or enums (issue 12)
 // boa: not yet written: interface object and prototype object (issue 10)
+fn send<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestOverloads>(this, args, context, 2, |cx, this, args, rval| {
+        let argc = args.argc();
+        let argcount = cmp::min(argc, 2);
+        match argcount {
+            0 => {
+                let result: () = this.Send();
+
+                (result).to_jsval(cx, rval);
+                return true;
+            }
+            1 => {
+                '_block: {
+                    if args.get(0).get().is_object() {
+                        let arg0: DomRoot<D::Node> = match root_from_handlevalue(cx, args.get(0)) {
+                            Ok(val) => val,
+                            Err(()) => {
+                                break '_block;
+                            }
+                        }
+                        ;
+                        let result: () = this.Send_(&arg0);
+
+                        (result).to_jsval(cx, rval);
+                        return true;
+                    }
+                }
+                let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+                    Ok(ConversionResult::Success(value)) => value,
+                    Ok(ConversionResult::Failure(error)) => {
+                        throw_type_error(cx, error.as_ref());
+                return false;
+
+                    }
+                    _ => {
+                        return false;
+
+                    },
+                }
+                ;
+                let arg1: bool = if args.get(1).is_undefined() {
+                    false
+                } else {
+                    match FromJSValConvertible::from_jsval(cx, args.get(1), ()) {
+                        Ok(ConversionResult::Success(value)) => value,
+                        Ok(ConversionResult::Failure(error)) => {
+                            throw_type_error(cx, error.as_ref());
+                    return false;
+
+                        }
+                        _ => {
+                            return false;
+
+                        },
+                    }
+
+                };
+                let result: () = this.Send__(arg0, arg1);
+
+                (result).to_jsval(cx, rval);
+                return true;
+            }
+            2 => {
+                let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+                    Ok(ConversionResult::Success(value)) => value,
+                    Ok(ConversionResult::Failure(error)) => {
+                        throw_type_error(cx, error.as_ref());
+                return false;
+
+                    }
+                    _ => {
+                        return false;
+
+                    },
+                }
+                ;
+                let arg1: bool = if args.get(1).is_undefined() {
+                    false
+                } else {
+                    match FromJSValConvertible::from_jsval(cx, args.get(1), ()) {
+                        Ok(ConversionResult::Success(value)) => value,
+                        Ok(ConversionResult::Failure(error)) => {
+                            throw_type_error(cx, error.as_ref());
+                    return false;
+
+                        }
+                        _ => {
+                            return false;
+
+                        },
+                    }
+
+                };
+                let result: () = this.Send__(arg0, arg1);
+
+                (result).to_jsval(cx, rval);
+                return true;
+            }
+            _ => {
+                throw_type_error(cx, c"Not enough arguments to \"TestOverloads.send\".");
+                return false;
+            }
+        }
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 impl<D: DomTypes> BindingTables<D> {
     /// The members of the interface's prototype object that step a writes, in the order of
     /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
     pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "send",
+            length: 0,
+            function: js::dom::interface::Function::Method(send::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
     ];
 }
 
