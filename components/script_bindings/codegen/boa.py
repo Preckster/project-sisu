@@ -31,12 +31,17 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
+from itertools import groupby
 from typing import TYPE_CHECKING, Any
 
 from backend import Backend
 from codegen import (
     CGConstant,
+    CGConstructorEnabled,
+    CGDefineDOMInterfaceMethod,
     CGGeneric,
+    CGGetConstructorObjectMethod,
+    CGGetProtoObjectMethod,
     CGImports,
     CGIndenter,
     CGInterfaceTrait,
@@ -49,16 +54,18 @@ from codegen import (
     CGThing,
     CGWrapper,
     FakeArgument,
+    PropertyDefiner,
+    convertConstIDLValueToJSVal,
     methodLength,
     toBindingNamespace,
     wrapForType,
 )
-from configuration import MemberIsLegacyUnforgeable, MethodType
+from configuration import MakeNativeName, MemberIsLegacyUnforgeable, MethodType
 from rust_text import functions, identifiers
 
 if TYPE_CHECKING:
     from configuration import Configuration, Descriptor, DescriptorProvider
-    from WebIDL import IDLAttribute, IDLInterfaceMember, IDLMethod
+    from WebIDL import IDLAttribute, IDLConst, IDLInterfaceMember, IDLMethod
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MISSING_NAMES = os.path.join(HERE, "boa_missing_names.txt")
@@ -176,8 +183,9 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         pieces.extend(members_not_written(descriptor))
         if descriptor.concrete and interface.isIteratorInterface():
             pieces.append(("Wrap", "issue 21"))
-    if interface.hasInterfaceObject() or not (interface.isCallback() or interface.isNamespace()):
-        pieces.append(("interface object and prototype object", "issue 10"))
+    if interface.isIteratorInterface():
+        # The prototype of an iterator interface is the realm's `%IteratorPrototype%`: issue 21 makes the objects.
+        pieces.append(("interface object and prototype object", "issue 21"))
     if interface.ctor() or interface.legacyFactoryFunctions:
         pieces.append(("constructors", "issue 11"))
     if descriptor.hasLegacyUnforgeableMembers and not descriptor.isMaybeCrossOriginObject():
@@ -188,8 +196,8 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         pieces.append(("proxy handler", "issue 20"))
     if interface.maplikeOrSetlikeOrIterable:
         pieces.append(("iterable, maplike or setlike methods", "issue 21"))
-    if descriptor.isGlobal() or interface.isNamespace():
-        pieces.append(("global object or namespace", "issue 22"))
+    if descriptor.isGlobal():
+        pieces.append(("global object", "issue 22"))
     return pieces
 
 
@@ -414,7 +422,6 @@ LATER_THAN_ALL = 99
 
 # What each issue is about, for the note of an interface that still has members waiting for it.
 ISSUE_FEATURES = {
-    10: "conditions",
     12: "errors, optional arguments, overloads or enums",
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
     14: "dictionaries",
@@ -501,8 +508,6 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
         issues.append(16)
     if attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable"):
         issues.append(LATER_THAN_ALL)
-    if not member_trivial_condition(descriptor, attr):
-        issues.append(10)
     if fallible(descriptor, attr, MethodType.Getter) or (
         not attr.readonly and fallible(descriptor, attr, MethodType.Setter)
     ):
@@ -525,8 +530,6 @@ def method_issue(descriptor: Descriptor, method: IDLMethod) -> int | None:
         issues.append(16)
     if method.getExtendedAttribute("CrossOriginCallable"):
         issues.append(LATER_THAN_ALL)
-    if not member_trivial_condition(descriptor, method):
-        issues.append(10)
     if fallible(descriptor, method, MethodType.Normal):
         issues.append(12)
     signatures = method.signatures()
@@ -604,6 +607,14 @@ def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         elif member.isStatic():
             needs.add(13)
     if descriptor.operations["Stringifier"]:
+        needs.add(13)
+    # The aliases on the global and the names in `Symbol.unscopables` are made with the interface objects of the
+    # small members (issue 13).
+    if interface.legacyWindowAliases or any(
+        member.getExtendedAttribute("Unscopable")
+        for member in interface.members
+        if member.isMethod() or member.isAttr()
+    ):
         needs.add(13)
     if not needs:
         return []
@@ -737,12 +748,77 @@ class CGBoaMethod(CGThing):
         )
 
 
+def member_condition(descriptor: Descriptor, member: IDLInterfaceMember) -> list[str] | None:
+    """The `Condition`s (as the text of SpiderMonkey's tables has them) that decide whether a member is defined in
+    a realm, or `None` if the member has none beyond its interface's own."""
+    if member_trivial_condition(descriptor, member):
+        return None
+    return PropertyDefiner.getControllingCondition(member, descriptor)
+
+
+class BoaConditions:
+    """The conditions of the members and constants of one interface. Each different list of `Condition`s is an
+    associated constant of `BindingTables` (what `Guard::new` is given, as in SpiderMonkey's tables) and a function
+    that a row of a table points at: `js::dom::interface::Condition` is a function pointer, and the function asks
+    `Guard::expose`, which is `guard.rs`'s code for `Pref`, `Func`, `SecureContext` and `Exposed`."""
+
+    def __init__(self) -> None:
+        self.lists: list[str] = []
+
+    def reference(self, conditions: list[str] | None) -> str:
+        """The text of the `condition` field for a list of conditions (`None` for no condition)."""
+        if conditions is None:
+            return "None"
+        text = ", ".join(conditions)
+        if text not in self.lists:
+            self.lists.append(text)
+        return f"Some(condition_{self.lists.index(text)}::<D>)"
+
+    def functions(self) -> list[str]:
+        return [
+            f"// Whether what has these conditions is defined in a realm: [{text}].\n"
+            f"fn condition_{index}<D: DomTypes>(cx: &mut JSContext, obj: HandleObject, global: HandleObject) -> bool {{\n"
+            f"    Guard::new(BindingTables::<D>::CONDITIONS_{index}, ()).expose::<D>(cx, obj, global).is_some()\n"
+            f"}}\n"
+            for index, text in enumerate(self.lists)
+        ]
+
+    def constants(self) -> str:
+        return "".join(
+            f"    const CONDITIONS_{index}: &'static [Condition] = &[{text}];\n"
+            for index, text in enumerate(self.lists)
+        )
+
+
+def constant_value(constant: IDLConst) -> str:
+    """A constant's value as `js::dom::interface::ConstantValue` writes it."""
+    text = convertConstIDLValueToJSVal(constant.value)
+    assert text is not None
+    # `convertConstIDLValueToJSVal` names the variants of `ConstantVal`, two of them as the engine-neutral type
+    # has no way to compile (`NullVal`, `BoolVal`): they are written as they are meant.
+    text = text.replace("ConstantVal::NullVal", "ConstantVal::Null").replace("BoolVal(", "Bool(")
+    return text.replace("ConstantVal::", "js::dom::interface::ConstantValue::")
+
+
+def has_interface_objects(descriptor: Descriptor) -> bool:
+    """Whether the Boa back end writes `CreateInterfaceObjects` for an interface: every interface and namespace
+    but an iterator interface (issue 21) and an inline one, and the callback interfaces that have an interface
+    object (the ones with constants)."""
+    interface = descriptor.interface
+    if interface.getExtendedAttribute("Inline") or interface.isIteratorInterface():
+        return False
+    if interface.isCallback():
+        return interface.hasInterfaceObject()
+    return True
+
+
 class CGBoaMembers(CGThing):
-    """The entry points and the table of members of one interface (step a): one `NativeFunctionPointer` for
-    each getter, each setter and each operation that step a writes, and `BindingTables::<D>::MEMBERS`, the
-    table that `js::dom::interface::prototype_object` makes a prototype from. The members are in the order of
-    SpiderMonkey's tables: the operations in the order of the interface, then the attributes (an alias of an
-    attribute is another row for the same functions)."""
+    """The entry points and the tables of one interface: one `NativeFunctionPointer` for each getter, each setter
+    and each operation that step a writes (issue 9); `BindingTables::<D>::MEMBERS`, the table that
+    `js::dom::interface::prototype_object` makes a prototype from, in the order of SpiderMonkey's tables (the
+    operations in the order of the interface, then the attributes; an alias of an attribute is another row for the
+    same functions); `BindingTables::<D>::CONSTANTS`, the constants in groups that share a condition; and the
+    functions that the conditions of rows and groups point at (issue 10)."""
 
     def __init__(self, descriptor: Descriptor) -> None:
         CGThing.__init__(self)
@@ -750,56 +826,201 @@ class CGBoaMembers(CGThing):
 
     def define(self) -> str:
         descriptor = self.descriptor
-        methods, attrs = prototype_members(descriptor)
+        conditions = BoaConditions()
         functions: list[str] = []
         rows: list[str] = []
-        for method in methods:
-            if method_issue(descriptor, method) is not None:
-                continue
-            functions.append(CGBoaMethod(descriptor, method).define())
-            name = method.identifier.name
-            rows.append(
-                "        js::dom::interface::Member {\n"
-                f'            name: "{name}",\n'
-                f"            length: {methodLength(method)},\n"
-                f"            function: js::dom::interface::Function::Method({name}::<D>),\n"
-                "            attributes: js::dom::interface::Attributes::OPERATION,\n"
-                "            condition: None,\n"
-                "        },\n"
-            )
-        for attr in attrs:
-            if attribute_issue(descriptor, attr) is not None:
-                continue
-            internal = descriptor.internalNameFor(attr.identifier.name)
-            functions.append(CGBoaGetter(descriptor, attr).define())
-            setter = "None"
-            if not attr.readonly:
-                functions.append(CGBoaSetter(descriptor, attr).define())
-                setter = f"Some(set_{internal}::<D>)"
-            for name in [attr.identifier.name, *attr.bindingAliases]:
+        if has_entry_points(descriptor):
+            methods, attrs = prototype_members(descriptor)
+            for method in methods:
+                if method_issue(descriptor, method) is not None:
+                    continue
+                functions.append(CGBoaMethod(descriptor, method).define())
+                name = method.identifier.name
+                condition = conditions.reference(member_condition(descriptor, method))
                 rows.append(
                     "        js::dom::interface::Member {\n"
                     f'            name: "{name}",\n'
-                    "            length: 0,\n"
-                    "            function: js::dom::interface::Function::Accessor {\n"
-                    f"                getter: get_{internal}::<D>,\n"
-                    f"                setter: {setter},\n"
-                    "            },\n"
-                    "            attributes: js::dom::interface::Attributes::ATTRIBUTE,\n"
-                    "            condition: None,\n"
+                    f"            length: {methodLength(method)},\n"
+                    f"            function: js::dom::interface::Function::Method({name}::<D>),\n"
+                    "            attributes: js::dom::interface::Attributes::OPERATION,\n"
+                    f"            condition: {condition},\n"
                     "        },\n"
                 )
-        table = (
-            "pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);\n\n"
-            "impl<D: DomTypes> BindingTables<D> {\n"
-            "    /// The members of the interface's prototype object that step a writes, in the order of\n"
-            "    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).\n"
-            "    pub const MEMBERS: &'static [js::dom::interface::Member] = &[\n"
-            f"{''.join(rows)}"
-            "    ];\n"
+            for attr in attrs:
+                if attribute_issue(descriptor, attr) is not None:
+                    continue
+                internal = descriptor.internalNameFor(attr.identifier.name)
+                functions.append(CGBoaGetter(descriptor, attr).define())
+                setter = "None"
+                if not attr.readonly:
+                    functions.append(CGBoaSetter(descriptor, attr).define())
+                    setter = f"Some(set_{internal}::<D>)"
+                condition = conditions.reference(member_condition(descriptor, attr))
+                for name in [attr.identifier.name, *attr.bindingAliases]:
+                    rows.append(
+                        "        js::dom::interface::Member {\n"
+                        f'            name: "{name}",\n'
+                        "            length: 0,\n"
+                        "            function: js::dom::interface::Function::Accessor {\n"
+                        f"                getter: get_{internal}::<D>,\n"
+                        f"                setter: {setter},\n"
+                        "            },\n"
+                        "            attributes: js::dom::interface::Attributes::ATTRIBUTE,\n"
+                        f"            condition: {condition},\n"
+                        "        },\n"
+                    )
+        groups: list[str] = []
+        if has_interface_objects(descriptor):
+            constants = [m for m in descriptor.interface.members if m.isConst()]
+            for group, members in groupby(constants, key=lambda m: member_condition(descriptor, m)):
+                values = "".join(
+                    f'                js::dom::interface::Constant {{ name: "{m.identifier.name}", '
+                    f"value: {constant_value(m)} }},\n"
+                    for m in members
+                )
+                groups.append(
+                    "        js::dom::interface::ConstantGroup {\n"
+                    f"            condition: {conditions.reference(group)},\n"
+                    f"            constants: &[\n{values}            ],\n"
+                    "        },\n"
+                )
+        items = []
+        if rows:
+            items.append(
+                "    /// The members of the interface's prototype object that step a writes, in the order of\n"
+                "    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).\n"
+                "    pub const MEMBERS: &'static [js::dom::interface::Member] = &[\n"
+                f"{''.join(rows)}"
+                "    ];\n"
+            )
+        if groups:
+            items.append(
+                "    /// The constants, in groups that share a condition, as SpiderMonkey's `sConstants`.\n"
+                "    pub const CONSTANTS: &'static [js::dom::interface::ConstantGroup] = &[\n"
+                f"{''.join(groups)}"
+                "    ];\n"
+            )
+        if conditions.lists:
+            items.append(conditions.constants())
+        if not (functions or has_interface_objects(descriptor)):
+            return ""
+        table = "pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);\n"
+        if items:
+            table += "\nimpl<D: DomTypes> BindingTables<D> {\n" + "\n".join(items) + "}\n"
+        return "\n".join([*functions, *conditions.functions(), table])
+
+
+class CGBoaConstructorEnabled(CGConstructorEnabled):
+    """`ConstructorEnabled`, as SpiderMonkey's text has it, with the one difference that Boa's `is_exposed_in` needs
+    the context (it asks the realm's world what it is exposed as)."""
+
+    def define(self) -> str:
+        return super().define().replace("is_exposed_in(aObj, ", "is_exposed_in(cx, aObj, ")
+
+
+class CGBoaCreateInterfaceObjects(CGThing):
+    """`CreateInterfaceObjects`: makes the objects of one interface in the realm of `global`, and that is all that
+    SpiderMonkey's text of that name does, less the classes, the cache in the global's reserved slot and the
+    hooks. The tables are `BindingTables::<D>`'s (`CGBoaMembers`); the parent's prototype object and interface
+    object are made first, by the parent's own `GetProtoObject` and `GetConstructorObject`; what is made, and where
+    it is kept, is `js::dom::interface::create_interface`'s (the world's tables)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+
+    def define(self) -> str:
+        descriptor = self.descriptor
+        interface = descriptor.interface
+        name = interface.identifier.name
+        head = "fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {\n"
+        constants = "BindingTables::<D>::CONSTANTS" if interface.hasConstants() else "&[]"
+        if interface.isNamespace():
+            members = "&[]"
+            return (
+                f"{head}"
+                "    create_namespace_interface_objects(\n"
+                "        cx,\n"
+                "        NamespaceInit {\n"
+                f"            members: {members},\n"
+                f"            constants: {constants},\n"
+                f"            constructor_name: PrototypeList::Constructor::{MakeNativeName(name)},\n"
+                f'            name: "{name}",\n'
+                "        },\n"
+                "        global,\n"
+                "    );\n"
+                "}\n"
+            )
+        if interface.isCallback():
+            return (
+                f"{head}"
+                "    create_callback_interface_objects(\n"
+                "        cx,\n"
+                "        CallbackInit {\n"
+                f"            constants: {constants},\n"
+                f"            constructor_name: PrototypeList::Constructor::{name},\n"
+                f'            name: "{name}",\n'
+                "        },\n"
+                "        global,\n"
+                "    );\n"
+                "}\n"
+            )
+        parent = descriptor.getParentName()
+        body = ""
+        parent_prototype = parent_interface = "None"
+        if parent:
+            namespace = toBindingNamespace(parent)
+            body += (
+                "    rooted!(&in(cx) let mut parent_prototype = ptr::null_mut::<JSObject>());\n"
+                f"    {namespace}::GetProtoObject::<D>(cx, global, parent_prototype.handle_mut());\n"
+            )
+            parent_prototype = "Some(parent_prototype.handle())"
+            if interface.hasInterfaceObject():
+                body += (
+                    "    rooted!(&in(cx) let mut parent_interface = ptr::null_mut::<JSObject>());\n"
+                    f"    {namespace}::GetConstructorObject::<D>(cx, global, parent_interface.handle_mut());\n"
+                )
+                parent_interface = "Some(parent_interface.handle())"
+        base = "Error" if interface.getExtendedAttribute("ExceptionClass") else "Object"
+        ctor = interface.ctor()
+        length = methodLength(ctor) if ctor else 0
+        has_members = has_entry_points(descriptor) and bool(self.members_written())
+        members = "BindingTables::<D>::MEMBERS" if has_members else "&[]"
+        constructor_id = (
+            f"Some(PrototypeList::Constructor::{MakeNativeName(name)})"
+            if interface.hasInterfaceObject() and descriptor.shouldCacheConstructor()
+            else "None"
+        )
+        return (
+            f"{head}"
+            f"{body}"
+            "    create_interface(\n"
+            "        cx,\n"
+            "        global,\n"
+            "        InterfaceInit {\n"
+            f'            name: "{name}",\n'
+            f"            base: js::dom::interface::PrototypeBase::{base},\n"
+            f"            parent_prototype: {parent_prototype},\n"
+            f"            parent_interface: {parent_interface},\n"
+            f"            prototype_id: PrototypeList::ID::{name},\n"
+            f"            constructor_id: {constructor_id},\n"
+            f"            has_interface_object: {'true' if interface.hasInterfaceObject() else 'false'},\n"
+            f"            length: {length},\n"
+            "            constructor: None,\n"
+            f"            members: {members},\n"
+            "            static_members: &[],\n"
+            f"            constants: {constants},\n"
+            "        },\n"
+            "    );\n"
             "}\n"
         )
-        return "\n".join([*functions, table])
+
+    def members_written(self) -> list[IDLInterfaceMember]:
+        """The members that `CGBoaMembers` puts in the table: the operations and attributes that step a writes."""
+        methods, attrs = prototype_members(self.descriptor)
+        return [m for m in methods if method_issue(self.descriptor, m) is None] + [
+            a for a in attrs if attribute_issue(self.descriptor, a) is None
+        ]
 
 
 class CGBoaWrap(CGThing):
@@ -960,10 +1181,9 @@ class BoaBackend(Backend):
         notes = "\n".join(f"// boa: not yet written: {what} ({issue})" for what, issue in glue_not_written(descriptor))
         things: list[CGThing] = [CGGeneric(notes)]
 
-        # Step a (issue 9 of the milestone's document): the entry points of the members and the table that the
-        # prototype object is made from, and `Wrap`.
-        if has_entry_points(descriptor):
-            things.append(CGBoaMembers(descriptor))
+        # Step a (issues 9 and 10 of the milestone's document): the entry points of the members, the tables that the
+        # prototype object and the interface object are made from, `Wrap`, and the objects of the interface.
+        things.append(CGBoaMembers(descriptor))
         if has_boa_wrap(descriptor):
             things.append(CGBoaWrap(descriptor))
             reexports.append("Wrap")
@@ -988,6 +1208,24 @@ class BoaBackend(Backend):
             # A callback interface with constants (`NodeFilter`) ends with their module, whose last line is a
             # comment: without a line after it, the namespace's closing brace is part of the comment.
             things.append(CGGeneric("\n"))
+
+        # The objects of the interface (issue 10): `GetProtoObject`, `GetConstructorObject`, `DefineDOMInterface`
+        # and `ConstructorEnabled` are SpiderMonkey's text, over the world's tables; `CreateInterfaceObjects` is
+        # Boa's.
+        if has_interface_objects(descriptor):
+            interface = descriptor.interface
+            if not interface.isCallback() and not interface.isNamespace():
+                things.append(CGGetProtoObjectMethod(descriptor))
+                reexports.append("GetProtoObject")
+            if interface.hasInterfaceObject():
+                if descriptor.shouldHaveGetConstructorObjectMethod():
+                    things.append(CGGetConstructorObjectMethod(descriptor))
+                    reexports.append("GetConstructorObject")
+                if descriptor.register:
+                    things.append(CGDefineDOMInterfaceMethod(descriptor))
+                    reexports.append("DefineDOMInterface")
+                    things.append(CGBoaConstructorEnabled(descriptor))
+            things.append(CGBoaCreateInterfaceObjects(descriptor))
 
         root: CGThing = CGImports(
             CGList(things, "\n"),
@@ -1019,8 +1257,8 @@ class BoaBackend(Backend):
         return BoaConversions(kind, name, thing, self.missing)
 
     def registration_things(self, config: Configuration) -> list[CGThing]:
-        # Boa has no static tables and no proxy handlers to register before an interface is defined. Issue 10
-        # (interface objects, defined eagerly in each realm) and issue 20 (proxies) say what they need.
+        # Boa has no static tables to set up and no proxy handlers to register before an interface is defined:
+        # interface objects are made in each realm (D7, issue 10), and issue 20 says what the proxies need.
         return [
             CGGeneric(
                 "// boa: not yet written: the registration of proxy handlers (issue 20)\n"
@@ -1031,10 +1269,6 @@ class BoaBackend(Backend):
         ]
 
     def global_root(self, name: str, config: Configuration) -> CGThing | None:
-        if name == "InterfaceObjectMapData":
-            # The map of the names that a global resolves lazily. Boa defines every interface in a realm when
-            # it is made (D7), and has no `DefineDOMInterface` yet, so the map is empty.
-            return CGGeneric("{}\n")
         if name == "UnionTypes":
             from codegen import GlobalGenRoots
 

@@ -57,14 +57,17 @@ mod finalize;
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "boa/finalize.rs"]
 mod finalize;
-mod guard;
+pub mod guard;
 mod import;
 pub mod inheritance;
 // not yet ported: issue 22
 #[cfg(feature = "spidermonkey")]
 mod init;
-// not yet ported: issue 10
 #[cfg(feature = "spidermonkey")]
+pub mod interface;
+// The interface objects and prototype objects of a realm, made eagerly (milestone 3, issue 10).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/interface.rs"]
 pub mod interface;
 pub mod interfaces;
 pub mod iterable;

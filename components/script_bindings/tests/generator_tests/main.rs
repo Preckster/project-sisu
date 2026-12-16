@@ -69,6 +69,10 @@ mod identity;
 // with an interface written by hand in the text that the generator writes.
 #[cfg(not(feature = "spidermonkey"))]
 mod interface;
+// The interface objects and prototype objects (issue 10): the chain of prototypes, the constants, `Symbol.toStringTag`,
+// the conditions, the exposure, a second world.
+#[cfg(not(feature = "spidermonkey"))]
+mod interface_objects;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.
@@ -129,8 +133,9 @@ fn the_harness_starts_a_runtime_with_a_global_and_runs_script() {
         #[cfg(not(feature = "spidermonkey"))]
         assert_eq!(page.world_number(), Some(js::dom::PAGE_WORLD));
         // The interface objects of the set are on the global where the engine defines them (`with_page`): the
-        // generated `DefineDOMInterface` is issue 10 on Boa (the marker in `harness.rs`), so there are none
-        // there yet. An interface that has `LegacyNoInterfaceObject` has none on either engine.
+        // generated `DefineDOMInterface` needs a `DomTypes`, which the test build has on Boa after issue 21 (the
+        // marker in `harness.rs`), so a test defines the interfaces that it needs (`interface_objects.rs`) and
+        // there are none here. An interface that has `LegacyNoInterfaceObject` has none on either engine.
         #[cfg(feature = "spidermonkey")]
         page.check(
             "return typeof EventTarget === 'function' && typeof Node === 'function' &&
