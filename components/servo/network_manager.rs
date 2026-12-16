@@ -170,7 +170,10 @@ impl NetworkManager {
                     let metadata = metadata.metadata();
                     answered = true;
                     let none = HeaderMap::new();
-                    let headers = metadata.headers.as_ref().map_or(&none, |headers| &**headers);
+                    let headers = metadata
+                        .headers
+                        .as_ref()
+                        .map_or(&none, |headers| &**headers);
                     DownloadEvent::Answer(
                         DownloadHead::from_headers(
                             headers,

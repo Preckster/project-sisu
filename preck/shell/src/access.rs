@@ -3194,15 +3194,15 @@ mod tests {
         );
         let text = uia_lines(&open);
         for line in [
-            "Window "Downloads"",
-            "List "Downloads"",
-            "ListItem "download-sample.bin"",
-            "Text "56 B, finished. From 127.0.0.1:8732"",
-            "Button "Open: download-sample.bin"",
-            "Button "Show in folder: download-sample.bin"",
-            "Button "Remove from the list: download-sample.bin"",
-            "Button "Show all downloads"",
-            "Button "Clear the list"",
+            "Window \"Downloads\"",
+            "List \"Downloads\"",
+            "ListItem \"download-sample.bin\"",
+            "Text \"56 B, finished. From 127.0.0.1:8732\"",
+            "Button \"Open: download-sample.bin\"",
+            "Button \"Show in folder: download-sample.bin\"",
+            "Button \"Remove from the list: download-sample.bin\"",
+            "Button \"Show all downloads\"",
+            "Button \"Clear the list\"",
         ] {
             assert!(text.contains(line), "{line} is not in\n{text}");
         }

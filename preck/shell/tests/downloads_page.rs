@@ -173,7 +173,12 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
 }
 
 /// Lets the engine and the window's download code work until `done` is true.
-fn pump(engine: &Engine, manager: &mut Manager, what: &str, mut done: impl FnMut(&Manager) -> bool) {
+fn pump(
+    engine: &Engine,
+    manager: &mut Manager,
+    what: &str,
+    mut done: impl FnMut(&Manager) -> bool,
+) {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(90) {
         engine.spin();
@@ -218,13 +223,21 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     let folder = tempfile::tempdir().expect("a folder for the files");
     let engine = Engine::new(|| {}, PhysicalSize::new(800, 600), 1.0, address("page"))
         .expect("the engine starts");
-    let mut manager = Manager::new(None, Some(folder.path().to_path_buf()), false, Arc::new(|| {}));
+    let mut manager = Manager::new(
+        None,
+        Some(folder.path().to_path_buf()),
+        false,
+        Arc::new(|| {}),
+    );
     assert!(!manager.list.button_shown(), "no button before a download");
 
     // 0. A page that is not a file is a page, and nothing is offered.
     let started = Instant::now();
     while title(&engine).as_deref() != Some("the page") {
-        assert!(started.elapsed() < Duration::from_secs(60), "the page did not load");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the page did not load"
+        );
         engine.spin();
         thread::sleep(Duration::from_millis(10));
     }
@@ -235,15 +248,28 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     pump(&engine, &mut manager, "a download starts", |manager| {
         manager.list.all().any(|row| row.received > 0)
     });
-    assert!(manager.list.button_shown(), "the button is there from the first download");
+    assert!(
+        manager.list.button_shown(),
+        "the button is there from the first download"
+    );
     let first = manager.list.all().next().expect("a row").clone();
     assert_eq!(first.name, "whole.bin");
     assert_eq!(first.state, State::Running);
     assert_eq!(first.total, Some(SIZE as u64));
-    assert!(first.received < SIZE as u64, "progress is shown before the end");
-    assert!(folder.path().join("whole.bin.part").is_file(), "the part file while it arrives");
+    assert!(
+        first.received < SIZE as u64,
+        "progress is shown before the end"
+    );
+    assert!(
+        folder.path().join("whole.bin.part").is_file(),
+        "the part file while it arrives"
+    );
     assert_eq!(first.actions(), vec![Action::Pause, Action::Cancel]);
-    assert_eq!(title(&engine).as_deref(), Some("the page"), "the page stays");
+    assert_eq!(
+        title(&engine).as_deref(),
+        Some("the page"),
+        "the page stays"
+    );
     pump(&engine, &mut manager, "the file arrives", |manager| {
         row(manager, "whole.bin").is_some_and(|row| row.state == State::Finished)
     });
@@ -257,19 +283,31 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
         row(&manager, "whole.bin").map(|row| row.actions()),
         Some(vec![Action::Open, Action::ShowInFolder, Action::Remove])
     );
-    assert_eq!(title(&engine).as_deref(), Some("the page"), "the page still stays");
+    assert_eq!(
+        title(&engine).as_deref(),
+        Some("the page"),
+        "the page still stays"
+    );
 
     // 2. A download that is cancelled stops and leaves nothing.
     engine.load(address("cancel.bin"));
-    pump(&engine, &mut manager, "the second download starts", |manager| {
-        row(manager, "cancel.bin").is_some_and(|row| row.received > 0)
-    });
+    pump(
+        &engine,
+        &mut manager,
+        "the second download starts",
+        |manager| row(manager, "cancel.bin").is_some_and(|row| row.received > 0),
+    );
     let id = row(&manager, "cancel.bin").expect("a row").id;
     manager.press(&engine, id, Action::Cancel);
-    pump(&engine, &mut manager, "the cancelled download is gone from the folder", |manager| {
-        row(manager, "cancel.bin").is_some_and(|row| row.state == State::Cancelled) &&
-            !manager.is_busy()
-    });
+    pump(
+        &engine,
+        &mut manager,
+        "the cancelled download is gone from the folder",
+        |manager| {
+            row(manager, "cancel.bin").is_some_and(|row| row.state == State::Cancelled) &&
+                !manager.is_busy()
+        },
+    );
     assert!(leaves_nothing(folder.path(), "cancel.bin"));
     assert_eq!(
         row(&manager, "cancel.bin").map(|row| row.actions()),
@@ -279,9 +317,12 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
 
     // 3. A paused download goes on from the byte where it stopped and ends with the right bytes.
     engine.load(address("range.bin"));
-    pump(&engine, &mut manager, "the third download starts", |manager| {
-        row(manager, "range.bin").is_some_and(|row| row.received > 100_000)
-    });
+    pump(
+        &engine,
+        &mut manager,
+        "the third download starts",
+        |manager| row(manager, "range.bin").is_some_and(|row| row.received > 100_000),
+    );
     let id = row(&manager, "range.bin").expect("a row").id;
     manager.press(&engine, id, Action::Pause);
     pump(&engine, &mut manager, "the download is paused", |manager| {
@@ -293,7 +334,10 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     let on_disk = std::fs::metadata(folder.path().join("range.bin.part"))
         .expect("the part file is kept")
         .len();
-    assert_eq!(on_disk, paused.received, "what the row says is what is on disk");
+    assert_eq!(
+        on_disk, paused.received,
+        "what the row says is what is on disk"
+    );
     assert!(!folder.path().join("range.bin").exists());
     assert_eq!(paused.actions(), vec![Action::Resume, Action::Cancel]);
     manager.press(&engine, id, Action::Resume);
@@ -308,22 +352,41 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     let ranges = seen.ranges.lock().expect("the list").clone();
     assert_eq!(ranges.len(), 2, "{ranges:?}");
     assert_eq!(ranges[0], "");
-    assert_eq!(ranges[1], format!("bytes={on_disk}-"), "the second request asks for the rest");
+    assert_eq!(
+        ranges[1],
+        format!("bytes={on_disk}-"),
+        "the second request asks for the rest"
+    );
 
     // 4. A download that failed in the middle is asked for again from the start, and ends with
     // the right bytes, under the name that the server gave.
     engine.load(address("flaky"));
-    pump(&engine, &mut manager, "the flaky download fails", |manager| {
-        row(manager, "flaky name.txt").is_some_and(|row| matches!(row.state, State::Failed(_)))
-    });
+    pump(
+        &engine,
+        &mut manager,
+        "the flaky download fails",
+        |manager| {
+            row(manager, "flaky name.txt").is_some_and(|row| matches!(row.state, State::Failed(_)))
+        },
+    );
     let failed = row(&manager, "flaky name.txt").expect("a row").clone();
-    assert_eq!(failed.actions(), vec![Action::Retry, Action::Remove], "no validator: no resume");
+    assert_eq!(
+        failed.actions(),
+        vec![Action::Retry, Action::Remove],
+        "no validator: no resume"
+    );
     assert_eq!(failed.state_words(), "Failed: the connection was cut");
-    assert!(!folder.path().join("flaky name.txt").exists(), "half a file never has the name");
+    assert!(
+        !folder.path().join("flaky name.txt").exists(),
+        "half a file never has the name"
+    );
     manager.press(&engine, failed.id, Action::Retry);
-    pump(&engine, &mut manager, "the retried download ends", |manager| {
-        row(manager, "flaky name.txt").is_some_and(|row| row.state == State::Finished)
-    });
+    pump(
+        &engine,
+        &mut manager,
+        "the retried download ends",
+        |manager| row(manager, "flaky name.txt").is_some_and(|row| row.state == State::Finished),
+    );
     assert_eq!(
         std::fs::read(folder.path().join("flaky name.txt")).expect("the file"),
         file_bytes(0, SIZE),
@@ -342,7 +405,10 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     engine.load(address("other"));
     let started = Instant::now();
     while title(&engine).as_deref() != Some("another page") {
-        assert!(started.elapsed() < Duration::from_secs(60), "the page did not load");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the page did not load"
+        );
         engine.spin();
         thread::sleep(Duration::from_millis(10));
     }

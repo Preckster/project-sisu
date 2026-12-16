@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(entry(State::Running).actions(), vec![Pause, Cancel]);
         assert_eq!(entry(State::Paused).actions(), vec![Resume, Cancel]);
         assert_eq!(entry(State::Finished).actions(), vec![Open, ShowInFolder, Remove]);
-        assert_eq!(entry(State::Cancelled).actions(), vec![Resume, Retry, Remove]);
+        assert_eq!(entry(State::Cancelled).actions(), vec![Retry, Remove]);
         assert_eq!(entry(State::Failed("x".into())).actions(), vec![Resume, Retry, Remove]);
         let mut no_ranges = entry(State::Running);
         no_ranges.accepts_ranges = false;

@@ -19,15 +19,15 @@ use bytes::Bytes;
 use content_security_policy as csp;
 use content_security_policy::Destination;
 use embedder_traits::GenericEmbedderProxy;
-use http::{HeaderMap, StatusCode};
 use http::header::{
     ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
     LAST_MODIFIED,
 };
-use net_traits::request::Request;
-use net_traits::response::Response;
+use http::{HeaderMap, StatusCode};
 use net_traits::FetchTaskTarget;
 use net_traits::http_status::HttpStatus;
+use net_traits::request::Request;
+use net_traits::response::Response;
 
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::methods::CancellationListener;
@@ -241,10 +241,8 @@ impl<T: FetchTaskTarget> FetchTaskTarget for DownloadSplitter<T> {
     }
 
     fn process_response(&mut self, request: &Request, response: &Response) {
-        let (Some(webview_id), true) = (
-            request.target_webview_id,
-            is_download(request, response),
-        ) else {
+        let (Some(webview_id), true) = (request.target_webview_id, is_download(request, response))
+        else {
             self.inner.process_response(request, response);
             return;
         };
