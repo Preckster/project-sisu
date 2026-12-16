@@ -49,6 +49,8 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 | `site.information` | Show site information | None | None | Not listed [1] | Not listed [2] | Note 8. |
 | `site.blocking` | Turn blocking off (or on) for this site | None | None | Not listed [1] | Not listed [2] | Note 8. |
 | `settings.open` | Settings | Ctrl+, | Ctrl+, | Not listed [1] | Not listed [2] | Note 9. |
+| `bookmark.add` | Bookmark this page | Ctrl+D | Ctrl+D | Ctrl+D [1] | Ctrl+D [2] | Note 15. |
+| `bookmark.show` | Bookmarks | Ctrl+Shift+O | Ctrl+Shift+O | Ctrl+Shift+O [1] | Ctrl+Shift+O [2] | Note 15. |
 | `tabs.new` | Open a new tab | Ctrl+T | Ctrl+T | Ctrl+T [1] | Ctrl+T [2] | Note 10. |
 | `tabs.close` | Close the tab | Ctrl+W, Ctrl+F4 | Ctrl+W, Ctrl+F4 | Ctrl+W, Ctrl+F4 [1] | Ctrl+W, Ctrl+F4 [2] | Note 10. |
 | `tabs.next` | Go to the next tab | Ctrl+Tab, Ctrl+Page Down | Ctrl+Tab, Ctrl+Page Down | Ctrl+Page Down, Ctrl+Tab [1] | Ctrl+Tab, Ctrl+Page Down [2] | Note 11. |
@@ -82,6 +84,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 12. **Reopen the last closed tab.** Both browsers list Ctrl+Shift+T. Firefox's page says "Reopens last closed tab or window, in the order closed", and restores the previous session if there is nothing to reopen;[1] Chrome's says "Reopen previously closed tabs in the order they were closed".[2] The shell reopens a closed tab and nothing else, and does nothing when there is none (rule TB8).
 13. **Move the tab.** Both browsers list Ctrl+Shift+Page Up to move the tab left and Ctrl+Shift+Page Down to move it right.[1][2] Neither says it is for people who cannot drag; the shell takes them for that reason too (rule TB7: the success criterion 2.5.7 of WCAG 2.2, "Dragging Movements", asks for another way to do what a drag does). Firefox also moves a tab to the start or the end with Ctrl+Shift+Home and Ctrl+Shift+End, when the tab has the keyboard;[1] the shell does not take them.
 14. **Go to a tab by number.** Chrome lists Ctrl+1 to Ctrl+8 for the tab in that place and Ctrl+9 for the last tab, on Windows and on Linux.[2] Firefox's source gives the same keys with Ctrl on Windows and on Linux in general, and with Alt where the desktop is GNOME (`NUM_SELECT_TAB_MODIFIER` in its `browser-sets.inc.xhtml`), which is why its page, read on Linux, says Alt+1 to 8.[1][3] The shell takes Ctrl for both systems, which is what Chrome has and what Firefox has on Windows. Alt+1 to Alt+9 are not taken by any command, so they stay free (as Ctrl+[ and Ctrl+] do, note 1); if a command takes them later, it is a key in its own row. The first eight tabs have a command each, and the ninth key goes to the last tab, whatever its number.
+15. **Bookmarks (issue #345).** "Bookmark this page" has the key that both pages list for it, Ctrl+D (the row of section 5 for it is gone, as section 6 asks). "Bookmarks", which opens `about:bookmarks`, has Ctrl+Shift+O, the key that opens the Library in Firefox (`bookmarks.md`, source 1) and the Bookmark Manager in Chrome (Chrome's list has "Open the Bookmarks Manager"); the two pages differ in what opens, not in the key. Ctrl+Shift+B (show or hide the bookmarks bar in Chrome) and Ctrl+Shift+D (bookmark every open tab, in both) are not taken: the window has no bar and no tabs to bookmark together yet (`bookmarks.md`, rule BK10).
 
 ## 4. F6 and the order of the keyboard
 
@@ -111,14 +114,13 @@ So F6 pressed twice from the page ends on the page again, with the address field
 
 ## 5. Keys that are not taken yet
 
-The window has no search in the page, no bookmarks, no history and no downloads, so it has no command and no key for them. Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
+The window has no search in the page, no history and no downloads, so it has no command and no key for them. Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
 
 | Action | Firefox | Chrome | Same? |
 | --- | --- | --- | --- |
 | New window | Ctrl+N [1] | Ctrl+N [2] | Yes |
 | New private window | Ctrl+Shift+P [1] | Ctrl+Shift+N (Incognito) [2] | **No.** Ctrl+Shift+N is "Undo Close Window" in Firefox.[1] |
 | Find in the page | Ctrl+F [1] | Ctrl+F, F3 [2] | Yes |
-| Bookmark this page | Ctrl+D [1] | Ctrl+D [2] | Yes |
 | History | Ctrl+H (sidebar) [1] | Ctrl+H (page) [2] | Yes (the keys; what opens differs) |
 | Downloads | Ctrl+J (Windows), Ctrl+Shift+Y (Linux) [1][3] | Ctrl+J [2] | Windows only. On Linux Firefox's key is Ctrl+Shift+Y. |
 | Clear browsing data | Ctrl+Shift+Delete [1] | Ctrl+Shift+Delete [2] | Yes |

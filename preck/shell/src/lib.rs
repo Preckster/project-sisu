@@ -16,6 +16,8 @@
 //! * [`access`] is the accessibility tree: the name and role of every control of the window.
 //! * [`address`] reads what is typed in the address bar.
 //! * [`appearance`] reads what the system says about colours: whether a contrast theme is on.
+//! * [`bookmarks`] is what is kept as bookmarks, the file in the profile, the suggestions of the
+//!   address field and the bookmarks page as a machine that takes keys.
 //! * [`broken`] is what the window says when a site does not work: the line under the toolbar,
 //!   the pages for a load that failed, the two warnings and the report, as data and rules.
 //! * [`check`] is the self-check script behind `preck-shell --check`, and [`check_tabs`] the page
@@ -62,12 +64,15 @@
 //! * [`paint`] gives every widget its style, from the colours of [`look`].
 //! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
+//! * [`bookmarks_view`] draws the bookmarks page, the star in the address field and the
+//!   suggestions under it.
 //! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
 //!   Automation, through AccessKit's adapter).
 
 pub mod access;
 pub mod address;
 pub mod appearance;
+pub mod bookmarks;
 pub mod broken;
 pub mod check;
 pub mod check_tabs;
@@ -100,6 +105,8 @@ pub mod tab_row;
 
 #[cfg(feature = "window")]
 pub mod app;
+#[cfg(feature = "window")]
+pub mod bookmarks_view;
 #[cfg(feature = "window")]
 pub mod bridge;
 #[cfg(feature = "window")]
