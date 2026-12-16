@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The members of an interface on Boa: native functions, the member table and the panic rule
 
 Issue 9 of [milestone 3](milestone-3.md) (step a, the first interface: attributes and operations; decision D5). It is the first generated glue that runs: the shape of the trial's `page.rs`, written by the binding generator instead of by hand. This page says what the Boa back end writes for each member, where the library under it lives, what a Rust panic does at the boundary, and what is left for the later issues.

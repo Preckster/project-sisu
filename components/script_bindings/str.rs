@@ -12,20 +12,25 @@ use std::str::FromStr;
 use std::{fmt, ops, slice, str};
 
 use js::context::JSContext;
-// not yet ported: issue 9
+// SpiderMonkey's: it reads the code units of a string through `JS_GetTwoByteStringCharsAndLength`. Its one caller is `TextEncoderStream` in `script`, which is milestone 4's.
 #[cfg(feature = "spidermonkey")]
 use js::conversions::latin1_to_string;
 use js::gc::{HandleObject, HandleValue};
-// not yet ported: issue 9
+// SpiderMonkey's: a helper of `js_string_to_code_units`, whose one caller is in `script` (milestone 4).
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::JS_DeprecatedStringHasLatin1Chars;
 use js::jsapi::JSString;
-// not yet ported: issue 9
+// SpiderMonkey's: a helper of `js_string_to_code_units`, whose one caller is in `script` (milestone 4).
 #[cfg(feature = "spidermonkey")]
 use js::rust::ToString;
-// not yet ported: issue 9
+// SpiderMonkey's: it reads the code units of a string through `JS_GetTwoByteStringCharsAndLength`. Its one
+// caller is `TextEncoderStream` in `script`, which is milestone 4's.
 #[cfg(feature = "spidermonkey")]
-use js::rust::wrappers2::{JS_GetTwoByteStringCharsAndLength, ToJSON};
+use js::rust::wrappers2::JS_GetTwoByteStringCharsAndLength;
+// SpiderMonkey's: it writes JSON through `ToJSON` and a callback. Its one caller is `Response.json` in
+// `script`, which is milestone 4's.
+#[cfg(feature = "spidermonkey")]
+use js::rust::wrappers2::ToJSON;
 use js::rust::{HandleValue as SafeHandleValue, MutableHandleString as SafeMutableHandleString};
 
 pub use crate::domstring::DOMString;
@@ -171,7 +176,7 @@ pub fn is_token(s: &[u8]) -> bool {
     })
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: it writes JSON through `ToJSON` and a callback. Its one caller is `Response.json` in `script`, which is milestone 4's.
 #[cfg(feature = "spidermonkey")]
 /// Because this converts to a DOMString it becomes UTF-8 encoded which is closer to
 /// the spec definition of <https://infra.spec.whatwg.org/#serialize-a-javascript-value-to-json-bytes>
@@ -231,13 +236,13 @@ pub fn serialize_jsval_to_json_utf8(
         .ok_or_else(|| Error::Type(c"unable to serialize JSON".to_owned()))
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: a helper of `js_string_to_code_units`, whose one caller is in `script` (milestone 4).
 #[cfg(feature = "spidermonkey")]
 fn has_latin1_chars(jsstr: *mut JSString) -> bool {
     unsafe { JS_DeprecatedStringHasLatin1Chars(jsstr) }
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: a helper of `js_string_to_code_units`, whose one caller is in `script` (milestone 4).
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around <https://tc39.es/ecma262/multipage/abstract-operations.html#sec-tostring>
 pub fn to_js_string(
@@ -263,7 +268,7 @@ pub enum ConversionResult {
     String(String),
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: it reads the code units of a string through `JS_GetTwoByteStringCharsAndLength`. Its one caller is `TextEncoderStream` in `script`, which is milestone 4's.
 #[cfg(feature = "spidermonkey")]
 /// <https://webidl.spec.whatwg.org/#js-DOMString>
 /// Implements the js to DOMstring conversion, but using an ad-hoc data structure,

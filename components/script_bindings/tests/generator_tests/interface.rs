@@ -20,6 +20,9 @@
 //!   unrestricted double add(unrestricted double a, unrestricted double b);
 //!   DOMString shout(DOMString text);
 //!   TestMemberExtras? partnerOr(TestMemberExtras? other);
+//!   USVString usvEcho(USVString text);
+//!   ByteString byteEcho(ByteString bytes);
+//!   DOMString emptyOnNull([LegacyNullToEmptyString] DOMString text);
 //!   readonly attribute unsigned long id;
 //!   attribute unrestricted double number;
 //!   attribute boolean flag;
@@ -48,6 +51,7 @@ use script_bindings::conversions::{StringificationBehavior, root_from_handlevalu
 use script_bindings::dom::MutNullableDom;
 use script_bindings::domstring::DOMString;
 use script_bindings::root::{DomRoot, MaybeUnreflectedDom};
+use script_bindings::str::{ByteString, USVString};
 use script_bindings::utils::{generic_getter, generic_method, generic_setter};
 
 use crate::harness::Page;
@@ -96,6 +100,18 @@ impl TestMemberExtras {
 
     fn PartnerOr(&self, other: Option<&TestMemberExtras>) -> Option<DomRoot<TestMemberExtras>> {
         self.partner.get().or_else(|| other.map(DomRoot::from_ref))
+    }
+
+    fn UsvEcho(&self, text: USVString) -> USVString {
+        text
+    }
+
+    fn ByteEcho(&self, bytes: ByteString) -> ByteString {
+        bytes
+    }
+
+    fn EmptyOnNull(&self, text: DOMString) -> DOMString {
+        text
     }
 
     fn Explode(&self) {
@@ -232,6 +248,80 @@ entry_point!(partnerOr, |this, args, context| {
             return false;
         };
         let result: Option<DomRoot<TestMemberExtras>> = this.PartnerOr(arg0.as_deref());
+
+        (result).to_jsval(cx, rval);
+        true
+    })
+});
+
+entry_point!(usvEcho, |this, args, context| {
+    generic_method::<TestMemberExtras>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestMemberExtras.usvEcho\".");
+            return false;
+        }
+        let arg0: USVString = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+                return false;
+            },
+            _ => return false,
+        };
+        let result: USVString = this.UsvEcho(arg0);
+
+        (result).to_jsval(cx, rval);
+        true
+    })
+});
+
+entry_point!(byteEcho, |this, args, context| {
+    generic_method::<TestMemberExtras>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(
+                cx,
+                c"Not enough arguments to \"TestMemberExtras.byteEcho\".",
+            );
+            return false;
+        }
+        let arg0: ByteString = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+                return false;
+            },
+            _ => return false,
+        };
+        let result: ByteString = this.ByteEcho(arg0);
+
+        (result).to_jsval(cx, rval);
+        true
+    })
+});
+
+entry_point!(emptyOnNull, |this, args, context| {
+    generic_method::<TestMemberExtras>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(
+                cx,
+                c"Not enough arguments to \"TestMemberExtras.emptyOnNull\".",
+            );
+            return false;
+        }
+        let arg0: DOMString =
+            match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Empty)
+            {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+                    return false;
+                },
+                _ => return false,
+            };
+        let result: DOMString = this.EmptyOnNull(arg0);
 
         (result).to_jsval(cx, rval);
         true
@@ -412,6 +502,9 @@ const MEMBERS: &[Member] = &[
     operation("add", 2, add),
     operation("shout", 1, shout),
     operation("partnerOr", 1, partnerOr),
+    operation("usvEcho", 1, usvEcho),
+    operation("byteEcho", 1, byteEcho),
+    operation("emptyOnNull", 1, emptyOnNull),
     attribute("id", get_id, None),
     attribute("number", get_number, Some(set_number)),
     attribute("flag", get_flag, Some(set_flag)),
@@ -458,7 +551,7 @@ fn the_table_makes_the_properties_in_the_order_of_the_table() {
     with_the_interface(|page| {
         page.check(
             "return Object.getOwnPropertyNames(proto).join() ===
-                'add,shout,partnerOr,id,number,flag,label,partner';",
+                'add,shout,partnerOr,usvEcho,byteEcho,emptyOnNull,id,number,flag,label,partner';",
         );
         // Each is an own property of the prototype object, not of the instances.
         page.check(
@@ -474,7 +567,8 @@ fn the_properties_have_the_descriptors_of_webidl() {
         // An operation: a writable, enumerable, configurable data property whose function has the name of the
         // operation and the number of its required arguments as its length.
         page.check(
-            "for (const [name, length] of [['add', 2], ['shout', 1], ['partnerOr', 1]]) {
+            "for (const [name, length] of [['add', 2], ['shout', 1], ['partnerOr', 1], ['usvEcho', 1],
+                ['byteEcho', 1], ['emptyOnNull', 1]]) {
                 const d = Object.getOwnPropertyDescriptor(proto, name);
                 if (!(d.writable && d.enumerable && d.configurable && typeof d.value === 'function')) return false;
                 if (d.value.name !== name || d.value.length !== length) return false;
@@ -535,7 +629,14 @@ fn a_getter_or_a_method_on_the_wrong_this_is_a_type_error() {
                     "the setter of {member} on {this}"
                 );
             }
-            for method in ["add", "shout", "partnerOr"] {
+            for method in [
+                "add",
+                "shout",
+                "partnerOr",
+                "usvEcho",
+                "byteEcho",
+                "emptyOnNull",
+            ] {
                 assert!(
                     page.throws("TypeError", &format!("proto.{method}.call({this}, 1, 2);")),
                     "{method} on {this}"
@@ -566,6 +667,60 @@ fn a_result_of_each_type() {
         // An interface, nullable: `null`, and the object that the wrapper stands for.
         page.check("return object.partner === null;");
         page.check("return object.partnerOr(other) === other && object.partnerOr(null) === null;");
+    });
+}
+
+#[test]
+fn the_string_types_other_than_domstring_convert_as_webidl_says() {
+    with_the_interface(|page| {
+        // `USVString`: a string as it is, a lone surrogate (either half) as U+FFFD, a pair kept whole, and any
+        // other value converted as `ToString` does.
+        page.check(
+            "return object.usvEcho('žluťoučký') === 'žluťoučký' && object.usvEcho('') === '' &&
+                object.usvEcho('a\\ud800b') === 'a\\ufffdb' && object.usvEcho('a\\udc00b') === 'a\\ufffdb' &&
+                object.usvEcho('\\ud83d\\ude00') === '\\ud83d\\ude00' && object.usvEcho(12) === '12' &&
+                object.usvEcho(null) === 'null';",
+        );
+        assert!(page.throws("TypeError", "object.usvEcho(Symbol('s'));"));
+
+        // `ByteString`, both ways: a byte above 0x7F goes in as the code unit of that value and comes out as the
+        // same byte, and 0xFF is the last that is allowed.
+        page.check(
+            "return object.byteEcho('\\xe9') === '\\xe9' && object.byteEcho('\\xe9').charCodeAt(0) === 0xe9 &&
+                object.byteEcho('\\xff') === '\\xff' && object.byteEcho('\\x00\\x7f\\x80') === '\\x00\\x7f\\x80' &&
+                object.byteEcho('') === '' && object.byteEcho(12) === '12';",
+        );
+        // A code unit above 0xFF is not a byte, and neither is a lone surrogate: a `TypeError` with the message
+        // that SpiderMonkey's converter has, and no result.
+        for source in [
+            "'\\u0100'",
+            "'ab\\u20ac'",
+            "'\\ud800'",
+            "'\\udc00'",
+            "'\\ud83d\\ude00'",
+        ] {
+            assert!(
+                page.throws("TypeError", &format!("object.byteEcho({source});")),
+                "byteEcho({source})"
+            );
+            page.check(&format!(
+                "try {{ object.byteEcho({source}); }} catch (error) {{
+                    return error instanceof TypeError && error.message === 'Invalid ByteString';
+                }}
+                return false;"
+            ));
+        }
+        assert!(page.throws("TypeError", "object.byteEcho(Symbol('s'));"));
+
+        // `[LegacyNullToEmptyString]` (`StringificationBehavior::Empty`): `null` is the empty string, and only
+        // `null`; the default converts it as `ToString` does.
+        page.check(
+            "return object.emptyOnNull(null) === '' && object.emptyOnNull(undefined) === 'undefined' &&
+                object.emptyOnNull('text') === 'text' && object.emptyOnNull(0) === '0' &&
+                object.emptyOnNull(false) === 'false';",
+        );
+        page.check("return object.shout(null) === 'NULL' && object.label === '';");
+        assert!(page.throws("TypeError", "object.emptyOnNull(Symbol('s'));"));
     });
 }
 

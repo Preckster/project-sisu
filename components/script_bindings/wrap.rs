@@ -4,37 +4,37 @@
 use std::ffi::c_void;
 use std::ptr;
 
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
 use js::gc::{HandleObject, MutableHandleObject};
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use js::glue::SetProxyReservedSlot;
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{JS_SetReservedSlot, JSAutoRealm};
 use js::jsapi::{JSClass, JSObject};
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use js::jsval::PrivateValue;
 use js::jsval::UndefinedValue;
 use js::rust::Handle;
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     JS_InitializePropertiesFromCompatibleNativeObject, JS_WrapObject, NewProxyObject,
 };
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use js::rust::{get_context_realm, get_object_class, get_object_realm};
 
 use crate::conversions::DOM_OBJECT_SLOT;
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use crate::import::module::JS_GetReservedSlot;
-// not yet ported: issue 9
+// not yet ported: issue 20
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_NewObjectWithGivenProto;
 // not yet ported: issue 20
