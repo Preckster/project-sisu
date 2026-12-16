@@ -1,0 +1,180 @@
+diff --git a/components/constellation/constellation_webview.rs b/components/constellation/constellation_webview.rs
+index baaa3e4bb91..dacaf16fe69 100644
+--- a/components/constellation/constellation_webview.rs
++++ b/components/constellation/constellation_webview.rs
+@@ -385,6 +385,9 @@ impl ConstellationWebView {
+     ) {
+         // If there are pending loads, wait for those to complete.
+         if self.has_pending_change() {
++            if !self.screenshot_readiness_requests.is_empty() {
++                eprintln!("SHOT constellation: readiness request held back by a pending change");
++            }
+             return;
+         }
+ 
+@@ -417,6 +420,7 @@ impl ConstellationWebView {
+                         pipeline.webview_id,
+                         pipeline_id,
+                     ));
++                eprintln!("SHOT constellation: asked {pipeline_id:?} for screenshot readiness");
+                 Some((pipeline_id, None))
+             })
+             .collect();
+@@ -434,7 +438,7 @@ impl ConstellationWebView {
+         if self.screenshot_readiness_requests.is_empty() {
+             return;
+         }
+-
++        eprintln!("SHOT constellation: readiness response from {updated_pipeline_id:?}");
+         self.screenshot_readiness_requests
+             .retain_mut(|screenshot_request| {
+                 if screenshot_request.state != ScreenshotRequestState::WaitingOnScript {
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+index 622e6dd5349..b4eb2a0ce41 100644
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -1022,6 +1022,11 @@ impl Painter {
+         webview_renderer
+             .ensure_pipeline_details(pipeline_id)
+             .display_list_epoch = Some(Epoch(epoch.0));
++        eprintln!("SHOT paint: update_epoch {pipeline_id:?} {epoch:?}");
++        if std::env::var_os("SHOT_FIX").is_some() {
++            self.screenshot_taker
++                .prepare_screenshot_requests_for_render(&*self);
++        }
+     }
+ 
+     #[servo_tracing::instrument(skip_all)]
+@@ -1514,6 +1519,7 @@ impl Painter {
+         };
+ 
+         let rect = rect.map(|rect| rect.as_device_rect(webview.device_pixels_per_page_pixel()));
++        eprintln!("SHOT paint: request_screenshot for {webview_id:?}");
+         self.screenshot_taker
+             .request_screenshot(webview_id, rect, callback);
+         self.send_to_constellation(EmbedderToConstellationMessage::RequestScreenshotReadiness(
+diff --git a/components/paint/screenshot.rs b/components/paint/screenshot.rs
+index 72e88d1aa45..a89ccd6f1c2 100644
+--- a/components/paint/screenshot.rs
++++ b/components/paint/screenshot.rs
+@@ -84,6 +84,7 @@ impl ScreenshotTaker {
+         expected_epochs: FxHashMap<PipelineId, Epoch>,
+         renderer: &Painter,
+     ) {
++        eprintln!("SHOT paint: readiness reply {webview_id:?} {expected_epochs:?}");
+         let expected_epochs = Rc::new(expected_epochs);
+ 
+         for screenshot_request in self.requests.borrow_mut().iter_mut() {
+@@ -116,6 +117,14 @@ impl ScreenshotTaker {
+                 continue;
+             };
+ 
++            eprintln!(
++                "SHOT paint: waiting on display lists: expected {:?}, have {:?}",
++                pipelines,
++                pipelines
++                    .keys()
++                    .map(|p| (p, webview.pipelines.get(p).and_then(|x| x.display_list_epoch)))
++                    .collect::<Vec<_>>()
++            );
+             if pipelines.iter().all(|(pipeline_id, expected_epoch)| {
+                 webview
+                     .pipelines
+@@ -152,6 +161,21 @@ impl ScreenshotTaker {
+     }
+ 
+     pub(crate) fn maybe_take_screenshots(&self, renderer: &Painter) {
++        if !self.requests.borrow().is_empty() {
++            eprintln!(
++                "SHOT paint: maybe_take_screenshots: pending frames {}, phases {:?}",
++                renderer.has_pending_frames(),
++                self.requests
++                    .borrow()
++                    .iter()
++                    .map(|r| match r.phase {
++                        ScreenshotRequestPhase::ConstellationRequest => "ConstellationRequest",
++                        ScreenshotRequestPhase::WaitingOnPipelineDisplayLists(_) => "WaitingOnDisplayLists",
++                        ScreenshotRequestPhase::WaitingOnFrame => "WaitingOnFrame",
++                    })
++                    .collect::<Vec<_>>()
++            );
++        }
+         if renderer.has_pending_frames() {
+             return;
+         }
+diff --git a/components/script/dom/window/window.rs b/components/script/dom/window/window.rs
+index b626a113ba8..22eb6271a2b 100644
+--- a/components/script/dom/window/window.rs
++++ b/components/script/dom/window/window.rs
+@@ -2990,14 +2990,17 @@ impl Window {
+         if !pending_request {
+             return;
+         }
++        let why = |reason: &str| {
++            eprintln!("SHOT script: {:?} not ready: {reason}", self.pipeline_id());
++        };
+ 
+         let document = self.Document();
+         if document.ReadyState() != DocumentReadyState::Complete {
+-            return;
++            return why("document not complete");
+         }
+ 
+         if document.render_blocking_element_count() > 0 {
+-            return;
++            return why("render blocking elements");
+         }
+ 
+         // Checks if the html element has reftest-wait attribute present.
+@@ -3007,33 +3010,33 @@ impl Window {
+             elem.has_class(&atom!("reftest-wait"), CaseSensitivity::CaseSensitive) ||
+                 elem.has_class(&Atom::from("test-wait"), CaseSensitivity::CaseSensitive)
+         }) {
+-            return;
++            return why("reftest-wait");
+         }
+ 
+         if self.font_context().web_fonts_still_loading() != 0 {
+-            return;
++            return why("web fonts loading");
+         }
+ 
+         if self.Document().Fonts(cx).waiting_to_fullfill_promise() {
+-            return;
++            return why("fonts promise");
+         }
+ 
+         if !self.pending_layout_images.borrow().is_empty() ||
+             !self.pending_images_for_rasterization.borrow().is_empty()
+         {
+-            return;
++            return why("pending images");
+         }
+ 
+         let document = self.Document();
+         if document.needs_rendering_update(cx.no_gc()) {
+-            return;
++            return why("needs rendering update");
+         }
+ 
+         // When all these conditions are met, notify the Constellation that we are ready to
+         // have our screenshot taken, when the given layout Epoch has been rendered.
+         let epoch = document.current_rendering_epoch();
+         let pipeline_id = self.pipeline_id();
+-        debug!("Ready to take screenshot of {pipeline_id:?} at epoch={epoch:?}");
++        eprintln!("SHOT script: {pipeline_id:?} ready at {epoch:?}");
+ 
+         self.send_to_constellation(
+             ScriptToConstellationMessage::RespondToScreenshotReadinessRequest(
+diff --git a/components/script/event_loop/script_thread.rs b/components/script/event_loop/script_thread.rs
+index 10b955066c1..5c8127f065c 100644
+--- a/components/script/event_loop/script_thread.rs
++++ b/components/script/event_loop/script_thread.rs
+@@ -4690,6 +4690,7 @@ impl ScriptThread {
+         webview_id: WebViewId,
+         pipeline_id: PipelineId,
+     ) {
++        eprintln!("SHOT script: got readiness request for {pipeline_id:?}");
+         let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
+             let _ = self.senders.pipeline_to_constellation_sender.send((
+                 webview_id,

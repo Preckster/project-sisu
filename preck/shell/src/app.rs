@@ -54,6 +54,7 @@ use crate::broken::report::{self as report_rules, Problem, Tick};
 use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
+use crate::download_manager::Manager as Downloads;
 use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
 use crate::field::{self, Caret};
 use crate::focus::{self, Focus, QuestionStop};
@@ -88,11 +89,12 @@ use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Drag, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, licences, look, notice_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, download_view, licences, look, notice_view,
     notification_view, question_view, report_view, settings_view, site_view, start_view, strings,
     tab_view,
 };
 
+mod downloads;
 mod tabs;
 
 /// How long the self-check may take before it counts as failed.
@@ -624,6 +626,14 @@ enum Message {
     TabsScrolled(f32),
     /// The button on the tab with this number was pressed.
     CloseTab(usize),
+    /// The downloads button was pressed: the panel opens, or closes if it was open.
+    DownloadsButton,
+    /// A button of the downloads panel was pressed, by its number among the panel's stops.
+    DownloadsPanelPressed(usize),
+    /// A button of the page of downloads was pressed, by its number among the page's stops.
+    DownloadsPagePressed(usize),
+    /// A click outside the downloads panel, which closes it and does nothing else.
+    CloseDownloads,
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -776,6 +786,13 @@ struct App {
     restore: Vec<String>,
     /// The addresses of the tabs that were last written for the next start (rule TB11).
     remembered: Vec<String>,
+    /// The files that were taken, and the list of them (`download_manager.rs`).
+    downloads: Downloads,
+    /// Whether the panel of the downloads button is open (rule DL6).
+    downloads_open: bool,
+    /// What the last download to end said, for the line at the foot of the page, until the next
+    /// key or click.
+    downloads_said: Option<String>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -851,6 +868,11 @@ impl App {
             site.off_sites(),
         );
         let text_scale = settings_window::text_scale(&loaded.profile, &context);
+        let downloads_folder = options
+            .downloads_folder
+            .clone()
+            .or_else(|| settings_window::downloads_folder(&loaded.profile, &context));
+        let downloads_ask = settings_window::asks_where_to_save(&loaded.profile, &context);
         let bookmarks_store = options.profile.as_deref().map(BookmarkStore::new);
         let bookmarks = bookmarks::open(bookmarks_store.as_ref());
         let mut app = App {
@@ -915,6 +937,14 @@ impl App {
             tab_scroll: 0.0,
             restore: Vec::new(),
             remembered: Vec::new(),
+            downloads: Downloads::new(
+                options.profile.as_deref(),
+                downloads_folder,
+                downloads_ask,
+                Arc::new(wake),
+            ),
+            downloads_open: false,
+            downloads_said: None,
             options,
         };
         app.apply_permission_settings();
@@ -952,6 +982,7 @@ impl App {
             Content::Bookmarks => app.set_focus(Focus::Page),
             // The report page has the keyboard on its first stop (rule NK2).
             Content::Report => app.set_focus(Focus::Stop(0)),
+            Content::Downloads => app.set_focus(Focus::Page),
             _ => Task::none(),
         };
         (
@@ -965,6 +996,17 @@ impl App {
         // The page test of the tabs, or its second half (`check_tabs.rs`).
         if (self.options.check_tabs || self.options.check_tabs_again) &&
             let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of downloads (`check_downloads.rs`).
+        if self.options.check_downloads &&
+            let Err(error) = self.start_downloads_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -1007,6 +1049,24 @@ impl App {
                 .eq_ignore_ascii_case(strings::settings::ADDRESS)
         }) {
             self.show_settings(OpenAt::Menu);
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        // The address of the page of downloads, given at the start: the page is shown, with the
+        // new tab page behind it. Nothing is asked of the engine (rule DL7).
+        if self.options.address.as_deref().is_some_and(|typed| {
+            typed
+                .trim()
+                .eq_ignore_ascii_case(strings::downloads::ADDRESS)
+        }) {
+            let tab = self.tabs.active_mut();
+            tab.return_to = Content::Start(StartPage::NewTab);
+            tab.content = Content::Downloads;
+            tab.address = strings::downloads::ADDRESS.to_string();
             if let Some(path) = self.options.screenshot.clone() &&
                 self.script.is_none()
             {
@@ -1124,7 +1184,9 @@ impl App {
             Content::Settings => strings::window_title(Some(strings::settings::TITLE)),
             Content::Bookmarks => strings::window_title(Some(strings::bookmarks::TITLE)),
             // The heading of the report page is the tab's title (NA5).
-            Content::Report => strings::window_title(Some(&tab.label(strings::NO_TITLE))),
+            Content::Report | Content::Downloads => {
+                strings::window_title(Some(&tab.label(strings::NO_TITLE)))
+            },
             // A page of ours gives the tab its heading as its title (NA5).
             Content::Web => match self.ours() {
                 Some(screen) => strings::window_title(Some(&screen.heading)),
@@ -1150,9 +1212,11 @@ impl App {
     fn line_host(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Settings | Content::Bookmarks | Content::Report => {
-                String::new()
-            },
+            Content::Start(_) |
+            Content::Settings |
+            Content::Bookmarks |
+            Content::Report |
+            Content::Downloads => String::new(),
             Content::Web => tab
                 .page
                 .url
@@ -1168,9 +1232,11 @@ impl App {
     fn page_address(&self) -> String {
         let tab = self.tabs.active();
         match tab.content {
-            Content::Start(_) | Content::Settings | Content::Bookmarks | Content::Report => {
-                tab.address.clone()
-            },
+            Content::Start(_) |
+            Content::Settings |
+            Content::Bookmarks |
+            Content::Report |
+            Content::Downloads => tab.address.clone(),
             Content::Web => tab
                 .page
                 .url
@@ -1191,6 +1257,8 @@ impl App {
             Some(strings::PANEL_CLOSED_PAGE_CHANGED.to_string())
         } else if let Some(notice) = &tab.notice {
             Some(notice.clone())
+        } else if let Some(said) = &self.downloads_said {
+            Some(said.clone())
         } else if tab.content == Content::Web &&
             let Some(said) = self.load.said(&self.page_address())
         {
@@ -1216,7 +1284,8 @@ impl App {
             title: self.title(),
             tabs,
             active_tab: self.tabs.active_index(),
-            can_go_back: tab.page.can_go_back || tab.content == Content::Report,
+            can_go_back: tab.page.can_go_back ||
+                matches!(tab.content, Content::Report | Content::Downloads),
             can_go_forward: tab.page.can_go_forward,
             can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
@@ -1245,10 +1314,15 @@ impl App {
             },
             line: self.notice.row(&self.line_host()),
             notification: self.notifications.shown(),
+            downloads: self.downloads_bar(),
+            downloads_page: self.downloads_screen(),
             page_stops: match (&ours, &report) {
                 (Some(screen), _) => screen.buttons.len(),
                 (None, Some(screen)) => screen.stops.len(),
-                (None, None) => self.page_stops().len(),
+                (None, None) => match self.downloads_screen() {
+                    Some(screen) => screen.stops().len(),
+                    None => self.page_stops().len(),
+                },
             },
             focus: Focus::default(),
             page_tree: self.access.page_tree.map(|id| access::PageTree {
@@ -1393,6 +1467,8 @@ impl App {
                 Focus::Panel(control) => self.panel_press(control),
                 Focus::Blocked => self.blocked_press(),
                 Focus::Notification => self.close_notification(),
+                Focus::Downloads => self.toggle_downloads(),
+                Focus::Download(index) => self.downloads_panel_press(index),
                 Focus::Question(QuestionStop::Answer(answer)) => self.answer_question(answer),
                 _ => Task::none(),
             },
@@ -1428,6 +1504,7 @@ impl App {
         wanted.extend(question_view::wanted(&self.surveyable_state()));
         wanted.extend(notification_view::wanted(&self.surveyable_state()));
         wanted.extend(report_view::wanted(&self.surveyable_state()));
+        wanted.extend(download_view::wanted(&self.surveyable_state()));
         wanted.extend(bookmarks_view::wanted(
             &self.surveyable_state(),
             self.bookmarks_items.len(),
@@ -1678,6 +1755,40 @@ impl App {
                     "preck-shell: an assistive tool pressed the label after a blocked request"
                 );
                 self.blocked_press()
+            },
+            // The downloads button, and the buttons of its panel and of its page: what a press does
+            // is what the pointer and the keyboard do (rules DL5 to DL8).
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if request.target_node == access::DOWNLOADS_BUTTON =>
+            {
+                let open = self.downloads_open;
+                match request.action {
+                    AccessAction::Expand if open => Task::none(),
+                    AccessAction::Collapse if !open => Task::none(),
+                    _ => {
+                        eprintln!("preck-shell: an assistive tool pressed the downloads button");
+                        self.handle(Message::DownloadsButton)
+                    },
+                }
+            },
+            AccessAction::Click
+                if access::download_panel_stop_of(request.target_node).is_some() =>
+            {
+                let index = access::download_panel_stop_of(request.target_node).unwrap_or_default();
+                eprintln!(
+                    "preck-shell: an assistive tool pressed button {index} of the downloads panel"
+                );
+                self.handle(Message::DownloadsPanelPressed(index))
+            },
+            AccessAction::Click
+                if self.tabs.active().content == Content::Downloads &&
+                    access::ours_button_of(request.target_node).is_some() =>
+            {
+                let index = access::ours_button_of(request.target_node).unwrap_or_default();
+                eprintln!(
+                    "preck-shell: an assistive tool pressed button {index} of the downloads page"
+                );
+                self.handle(Message::DownloadsPagePressed(index))
             },
             AccessAction::Click if request.target_node == access::NOTIFICATION_CLOSE => {
                 eprintln!("preck-shell: an assistive tool pressed Close on a notification");
@@ -2051,6 +2162,13 @@ impl App {
                 Task::batch([moved, self.run(command)])
             },
             Message::SiteButton => self.toggle_site_panel(),
+            Message::DownloadsButton => self.toggle_downloads(),
+            Message::DownloadsPanelPressed(index) => self.downloads_panel_press(index),
+            Message::DownloadsPagePressed(index) => {
+                let moved = self.set_focus(Focus::Stop(index));
+                Task::batch([moved, self.downloads_page_press(index)])
+            },
+            Message::CloseDownloads => self.close_downloads_panel(),
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
@@ -2066,6 +2184,7 @@ impl App {
             },
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
+                self.downloads_said = None;
                 self.key(shortcut)
             },
             Message::PageKey(event) => {
@@ -2444,6 +2563,19 @@ impl App {
         ]
         .spacing(look::GAP)
         .align_y(iced::Center);
+        // The downloads button, after the address field, from the first download (rule DL5).
+        let toolbar = match &state.downloads {
+            Some(bar) => toolbar.push(watch(
+                download_view::button_of(
+                    paint,
+                    bar,
+                    matches!(focus, Focus::Downloads),
+                    Message::DownloadsButton,
+                ),
+                outside.clone(),
+            )),
+            None => toolbar,
+        };
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
             .width(Fill)
@@ -2519,8 +2651,37 @@ impl App {
                 ),
                 None => Space::new().into(),
             },
+            // The page of downloads, drawn by the window. The engine is asked for nothing.
+            Content::Downloads => match &state.downloads_page {
+                Some(screen) => {
+                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed)
+                },
+                None => Space::new().into(),
+            },
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
+        if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {
+            // A click outside the panel closes it and does nothing else; the panel hangs below
+            // the toolbar, at the right, under the button that opened it (rule DL6).
+            page = page.push(
+                mouse_area(container(Space::new()).width(Fill).height(Fill))
+                    .on_press(Message::CloseDownloads),
+            );
+            page = page.push(
+                container(download_view::panel(
+                    paint,
+                    screen,
+                    match focus {
+                        Focus::Download(index) => Some(index),
+                        _ => None,
+                    },
+                    Message::DownloadsPanelPressed,
+                ))
+                .padding(look::GAP)
+                .align_right(Fill)
+                .align_top(Fill),
+            );
+        }
         if let Some((rows, highlighted)) = &self.suggestions {
             // The suggestions hang under the address field and do not stop the page (rules G3
             // and BK11); a click on a row opens it.
@@ -2687,7 +2848,11 @@ impl App {
                 requested: &engine.requested(),
                 shown: match self.tabs.active().content {
                     Content::Start(own) => Some(own),
-                    Content::Web | Content::Settings | Content::Bookmarks | Content::Report => None,
+                    Content::Web |
+                    Content::Settings |
+                    Content::Bookmarks |
+                    Content::Report |
+                    Content::Downloads => None,
                 },
                 tree_updates: engine.tree_updates_sent(),
                 tree_asked: self.access.page_tree.is_some(),
@@ -2699,6 +2864,7 @@ impl App {
         tab.adopt(page);
         // What the tabs that are behind were told, and what they asked.
         self.pump_behind();
+        self.pump_downloads();
         self.permissions_step(asks);
         for notification in incoming {
             self.notifications.add(notification);
@@ -2720,6 +2886,7 @@ impl App {
                 .script
                 .as_ref()
                 .and_then(Script::tabs_seen)
+                .or_else(|| self.script.as_ref().and_then(Script::downloads_seen))
                 .map(|seen| format!(" ({seen})"))
                 .unwrap_or_default();
             return self.perform(Action::Finish(Err(format!(
@@ -2746,9 +2913,13 @@ impl App {
         let focus = self.access_state().focus;
         let report = self.report_screen();
         let tab_facts = self.tab_facts();
+        let download_facts = self.script.is_some().then(|| self.downloads_facts());
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
+        if let Some(facts) = download_facts {
+            script.see_downloads(facts);
+        }
         script.see_report(report);
         script.see_tabs(tab_facts, self.tabs.active_index(), self.remembered.clone());
         script.see_notification(self.notifications.shown().is_some());
@@ -2933,6 +3104,9 @@ impl App {
                 if self.tabs.active().content == Content::Report {
                     return self.close_report();
                 }
+                if self.tabs.active().content == Content::Downloads {
+                    return self.close_downloads_page();
+                }
                 if let Some(engine) = &self.engine {
                     engine.go_back();
                 }
@@ -2972,6 +3146,8 @@ impl App {
                 Focus::Panel(control) => return self.panel_press(control),
                 Focus::Blocked => return self.blocked_press(),
                 Focus::Notification => return self.close_notification(),
+                Focus::Downloads => return self.toggle_downloads(),
+                Focus::Download(index) => return self.downloads_panel_press(index),
                 Focus::Question(QuestionStop::Answer(answer)) => {
                     return self.answer_question(answer);
                 },
@@ -2979,6 +3155,7 @@ impl App {
             },
             Command::ShowSiteInformation => return self.toggle_site_panel(),
             Command::OpenSettings => return self.open_settings(OpenAt::Menu),
+            Command::OpenDownloads => return self.open_downloads(),
             Command::BookmarkPage => return self.bookmark_this_page(),
             Command::ShowBookmarks => return self.open_bookmarks(BookmarkOpenAt::Top),
             Command::NewTab |
@@ -3014,6 +3191,11 @@ impl App {
                 // Escape on the card that shows a notification closes it.
                 if self.access_state().focus == Focus::Notification {
                     return self.close_notification();
+                }
+                // Escape in the downloads panel closes it, with the keyboard back on the button
+                // (rule DL6).
+                if self.downloads_open {
+                    return self.close_downloads_panel();
                 }
                 // Escape: from the list of what was blocked to the panel, and from the panel
                 // out of it, with the keyboard on the control it came from (section 9.1).
@@ -3343,6 +3525,14 @@ impl App {
             self.remembered.clear();
         }
         self.text_scale = settings_window::text_scale(profile, &self.context);
+        self.downloads
+            .set_ask(settings_window::asks_where_to_save(profile, &self.context));
+        self.downloads.set_folder(
+            self.options
+                .downloads_folder
+                .clone()
+                .or_else(|| settings_window::downloads_folder(profile, &self.context)),
+        );
         self.apply_blocking();
         self.apply_zoom();
         self.apply_size();
@@ -3475,6 +3665,15 @@ impl App {
             .active()
             .address
             .trim()
+            .eq_ignore_ascii_case(strings::downloads::ADDRESS)
+        {
+            return self.open_downloads();
+        }
+        if self
+            .tabs
+            .active()
+            .address
+            .trim()
             .eq_ignore_ascii_case(strings::settings::ADDRESS)
         {
             // There is one page of settings in a window: the tab that shows it is brought
@@ -3515,12 +3714,19 @@ impl App {
     fn page_stops(&self) -> Vec<Stop> {
         match self.tabs.active().content {
             Content::Start(page) => start_page::stops(page, self.pinned.len()),
-            Content::Web | Content::Settings | Content::Bookmarks | Content::Report => Vec::new(),
+            Content::Web |
+            Content::Settings |
+            Content::Bookmarks |
+            Content::Report |
+            Content::Downloads => Vec::new(),
         }
     }
 
     /// Presses the stop of the window's own page with this number (Space or Enter on it).
     fn activate(&mut self, index: usize) -> Task<Message> {
+        if self.tabs.active().content == Content::Downloads {
+            return self.downloads_page_press(index);
+        }
         if self.tabs.active().content == Content::Report {
             return self.report_press(index);
         }
@@ -3538,17 +3744,26 @@ impl App {
         }
     }
 
-    /// "Continue" on the welcome page: the tab becomes a new tab page. What was chosen cannot be
-    /// done yet, and the window says so. Nothing is loaded.
+    /// "Continue" on the welcome page: the tab becomes a new tab page. Bringing bookmarks in from
+    /// a file (issue #83), if it was chosen, opens the page of bookmarks with the form of import
+    /// open. What cannot be done yet is said in a plain sentence. Nothing is loaded.
     fn proceed(&mut self) -> Task<Message> {
+        let wants_bookmarks = self.choices.is_chosen(Choice::Bookmarks);
         let notice = self.choices.cannot_yet();
         let opened = start_page::open(StartPage::NewTab);
         let tab = self.tabs.active_mut();
         tab.content = Content::Start(StartPage::NewTab);
         tab.address = opened.address;
         tab.address_edited = false;
-        tab.notice = notice;
+        tab.notice = notice.clone();
         self.choices = Choices::default();
+        if wants_bookmarks {
+            let shown = self.open_bookmarks(BookmarkOpenAt::Import);
+            // Showing the page clears the line under the toolbar; what is not possible yet is
+            // still said.
+            self.tabs.active_mut().notice = notice;
+            return shown;
+        }
         self.set_focus(Focus::Address)
     }
 
@@ -4397,6 +4612,9 @@ impl App {
     /// What the page changed: the bookmarks are written when they changed, a page that was
     /// pressed is opened, and the list shows the stop that has the keyboard.
     fn bookmarks_changed(&mut self) -> Task<Message> {
+        // A file that the page asked to read or write (rule BK13) is read or written first, so
+        // that what it brought in is saved with the rest.
+        bookmarks::transfer::run(&mut self.bookmarks, bookmarks::now());
         self.save_bookmarks();
         if let Some(address) = self.bookmarks.take_open() {
             self.tabs.active_mut().address = address;
@@ -4504,6 +4722,8 @@ fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Line(_) |
         Focus::Blocked |
         Focus::Notification |
+        Focus::Downloads |
+        Focus::Download(_) |
         Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
     }
@@ -4511,6 +4731,7 @@ fn focus_task(focus: Focus) -> Task<Message> {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.downloads.stop_all();
         self.print_stats();
     }
 }

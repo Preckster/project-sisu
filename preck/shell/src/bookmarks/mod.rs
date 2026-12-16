@@ -11,10 +11,12 @@
 //! test (`tests/bookmarks_page.rs`) needs neither.
 
 pub mod describe;
+pub mod html;
 pub mod model;
 pub mod page;
 pub mod store;
 pub mod suggest;
+pub mod transfer;
 
 /// The time to write beside a page that is kept or a folder that is made: seconds since 1
 /// January 1970, or 0 if the clock says it is earlier.
