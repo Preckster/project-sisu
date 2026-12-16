@@ -10,6 +10,7 @@ impl crate::DomTypes for DomTypeHolder {
     type Headers = crate::dom::headers::Headers;
     type Node = crate::dom::node::Node;
     type Storage = crate::dom::storage::Storage;
+    type TestArguments = crate::dom::testarguments::TestArguments;
     type TestAttributeExtras = crate::dom::testattributeextras::TestAttributeExtras;
     type TestBuffers = crate::dom::testbuffers::TestBuffers;
     type TestCallbacks = crate::dom::testcallbacks::TestCallbacks;

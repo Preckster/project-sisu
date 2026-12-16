@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from engine_independent import shared_half
 from harness import CODEGEN, SCRIPT_BINDINGS, generate_real_set, generate_small_set
@@ -122,9 +123,16 @@ class StubTests(unittest.TestCase):
     def test_the_list_of_missing_names_is_names(self) -> None:
         missing = load_missing_names()
         self.assertGreater(len(missing), 100)
-        for name in ("find_enum_value", "get_dictionary_property", "RawHandleValue", "typedarray", "HeapUint8Array"):
+        for name in (
+            "get_dictionary_property",
+            "exception_to_promise",
+            "RawHandleValue",
+            "typedarray",
+            "HeapUint8Array",
+        ):
             self.assertIn(name, missing)
-        for name in ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString"):
+        # `find_enum_value` is on Boa since issue 12.
+        for name in ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString", "find_enum_value"):
             self.assertNotIn(name, missing, "a name that is on Boa")
         for name in missing:
             self.assertTrue(name.isidentifier(), name)
@@ -175,6 +183,82 @@ class SmallSetTests(unittest.TestCase):
         self.assertIn("pub unsafe fn Wrap<D: DomTypes>(", event)
         self.assertNotIn("// boa: not yet written: Wrap", event)
         self.assertNotIn("JSClass", event)
+
+
+class EntryPointTests(unittest.TestCase):
+    """What the Boa back end writes since issue 12: `[Throws]` members, optional, default and variadic arguments,
+    overloads, enums, and `[Clamp]` and `[EnforceRange]`."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+
+    def test_an_overloaded_operation_is_one_entry_point_that_chooses_its_signature(self) -> None:
+        text = self.small["Bindings/TestOverloadsBinding.rs"]
+        self.assertEqual(1, text.count("fn send<D: DomTypes>("))
+        self.assertIn("generic_method::<D::TestOverloads>(this, args, context, 2, |cx, this, args, rval| {", text)
+        self.assertIn("let argcount = cmp::min(argc, 2);", text)
+        for call in ("this.Send();", "this.Send_(&arg0);", "this.Send__(arg0, arg1);"):
+            self.assertIn(call, text)
+        # The distinguishing argument is read from the arguments of the call, as every other argument.
+        self.assertIn("if args.get(0).get().is_object() {", text)
+        self.assertNotIn("from_raw", text)
+        self.assertIn('throw_type_error(cx, c"Not enough arguments to \\"TestOverloads.send\\".");', text)
+        self.assertIn('name: "send",\n            length: 0,', text)
+
+    def test_a_throws_member_gives_its_error_to_the_embedder(self) -> None:
+        text = self.small["Bindings/TestArgumentsBinding.rs"]
+        # The operation, the getter and the setter of `[Throws]`.
+        self.assertEqual(3, text.count("<D as DomHelpers<D>>::throw_dom_exception(cx, global, e);"))
+        self.assertIn("let result: Result<(), Error> = this.Fail(cx, arg0);", text)
+        self.assertIn("let result: Result<i32, Error> = this.GetLimit();", text)
+        self.assertIn("let result: Result<(), Error> = this.SetLimit(arg0);", text)
+
+    def test_optional_default_and_variadic_arguments(self) -> None:
+        text = self.small["Bindings/TestArgumentsBinding.rs"]
+        # A variadic operation reads all the arguments of the call; the others as many as they have.
+        self.assertIn(
+            "generic_method::<D::TestArguments>(this, args, context, args.len(), |cx, this, args, rval| {", text
+        )
+        self.assertIn("for variadicArg in 1..argc {", text)
+        self.assertIn("generic_method::<D::TestArguments>(this, args, context, 3, |cx, this, args, rval| {", text)
+        self.assertIn("let arg0: Option<DOMString> = if args.get(0).is_undefined() {\n            None", text)
+        self.assertIn("let arg1: i32 = if args.get(1).is_undefined() {\n            2", text)
+        self.assertIn("ConversionBehavior::Clamp", text)
+        self.assertIn("ConversionBehavior::EnforceRange", text)
+        for name, length in (("fail", 1), ("sum", 1), ("greet", 0), ("scale", 1)):
+            self.assertIn(f'name: "{name}",\n            length: {length},', text)
+
+    def test_an_enum_converts_and_is_not_a_stub(self) -> None:
+        text = self.small["Bindings/TestEnumsBinding.rs"]
+        self.assertNotIn("boa_stub", text)
+        self.assertIn("match find_enum_value(cx, value, pairs) {", text)
+        self.assertIn("fn resolve<D: DomTypes>(", text)
+        self.assertIn("            TestDirection::Auto\n", text)
+        self.assertIn("getter: get_direction::<D>,\n                setter: Some(set_direction::<D>),", text)
+
+    def test_no_stub_or_note_of_the_real_set_waits_for_issue_12(self) -> None:
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 12")', text)
+                self.assertNotIn("(issue 12)", text)
+
+    def test_the_class_of_a_call_is_put_back_after_an_overload_is_written(self) -> None:
+        import codegen
+        from boa import BoaMethodCall, BoaPerSignatureCall
+
+        original = codegen.CGPerSignatureCall
+        seen = []
+
+        def failing(*_: object) -> None:
+            seen.append(codegen.CGPerSignatureCall)
+            raise RuntimeError("the generator failed")
+
+        with mock.patch.object(codegen.CGMethodCall, "__init__", failing), self.assertRaises(RuntimeError):
+            BoaMethodCall("Send", None, None)  # ty: ignore[invalid-argument-type]
+        # The Boa class while the call is made, and SpiderMonkey's again after it, even when it fails.
+        self.assertEqual([BoaPerSignatureCall], seen)
+        self.assertIs(original, codegen.CGPerSignatureCall)
 
 
 def unbalanced(text: str) -> str | None:

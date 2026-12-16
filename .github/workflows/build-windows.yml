@@ -557,6 +557,21 @@ jobs:
             'dump'
           )
 
+          # The page of bookmarks (docs/design/ux/bookmarks.md, issue #345): a window page that the
+          # program draws itself, opened by its address with a profile folder of its own, so that
+          # nothing is kept yet. Its tree is compared with the file, the search field has the
+          # keyboard, and the star in the address field is read as a button.
+          $bookmarksProfile = Join-Path $env:RUNNER_TEMP 'uia-bookmarks-profile'
+          Read-Window 'bookmarks' @('--profile', $bookmarksProfile, 'about:bookmarks') @(
+            'check-tree', 'preck\shell\uia-expected-bookmarks-tree.txt',
+            'expect', 'Document', 'Bookmarks',
+            'expect', 'Edit', 'Search bookmarks',
+            'expect-focused', 'Edit', 'Search bookmarks',
+            'expect', 'Button', 'Bookmark this page',
+            'expect-bounds', 'Document', 'Bookmarks',
+            'dump'
+          )
+
           # The window opened on an address on a port that browsers do not connect to (issue
           # #291, docs/design/ux/broken-site.md section 5): the engine refuses it by itself, with
           # no network involved, so the page "This address cannot be opened" appears whatever

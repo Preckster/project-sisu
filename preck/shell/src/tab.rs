@@ -28,6 +28,10 @@ pub enum Content {
     /// The settings page (`about:settings`), drawn by the window like the pages above
     /// (`settings_view.rs`). The engine is not asked for anything.
     Settings,
+    /// The bookmarks page (`about:bookmarks`, `docs/design/ux/bookmarks.md`, rule BK5), drawn by
+    /// the window like the settings page (`bookmarks_view.rs`). The engine is not asked for
+    /// anything.
+    Bookmarks,
 }
 
 impl Default for Content {
@@ -83,6 +87,7 @@ impl Tab {
                 (!address.is_empty()).then_some(address)
             },
             Content::Settings => Some(crate::strings::settings::ADDRESS.to_string()),
+            Content::Bookmarks => Some(crate::strings::bookmarks::ADDRESS.to_string()),
             Content::Start(_) | Content::Report => None,
         }
     }
@@ -92,6 +97,7 @@ impl Tab {
         match self.content {
             Content::Start(page) => page.tab_label(empty),
             Content::Settings => crate::strings::settings::TITLE.to_string(),
+            Content::Bookmarks => crate::strings::bookmarks::TITLE.to_string(),
             // The heading of the page is the tab's title (NA5).
             Content::Report => match &self.report {
                 Some(report) => report.screen().heading.to_string(),
@@ -146,6 +152,7 @@ impl Tab {
             Content::Report => REPORT_ADDRESS.to_string(),
             // Rule EL9: the address field shows `about:settings` for every category.
             Content::Settings => crate::strings::settings::ADDRESS.to_string(),
+            Content::Bookmarks => crate::strings::bookmarks::ADDRESS.to_string(),
         };
         self.address_edited = false;
         self.notice = None;

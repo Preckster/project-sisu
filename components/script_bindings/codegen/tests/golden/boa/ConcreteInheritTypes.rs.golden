@@ -427,6 +427,64 @@ const _: () = assert!(
     <Storage as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::Storage as u16
 );
 
+    impl TestArguments {
+        fn __assert_parent_type(&self) {
+            use crate::dom::bindings::inheritance::HasParent;
+            // If this type assertion fails, make sure the first field of your
+            // DOM struct is of the correct type -- it must be the parent class.
+            let _: &Reflector<_> = self.as_parent();
+        }
+    }
+    
+impl IDLInterface for TestArguments {
+    #[inline]
+    fn derives(class: &'static DOMClass) -> bool {
+        class.interface_chain[0] == PrototypeList::ID::TestArguments
+    }
+
+    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestArguments;
+
+    const PROTO_FIRST: u16 = 8;
+    const PROTO_LAST: u16 = 8;
+}
+
+// SAFETY: `#[dom_struct]` makes `TestArguments` `#[repr(C)]` with its parent, or the reflector, first; the check above
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `8..=8` are `TestArguments` and
+// every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
+#[allow(unsafe_code)]
+unsafe impl js::dom::DomObject for TestArguments {
+    type ReflectorType = <TestArguments as script_bindings::reflector::DomObject>::ReflectorType;
+
+    #[inline]
+    fn reflector(&self) -> &js::dom::Reflector<Self::ReflectorType> {
+        <TestArguments as script_bindings::reflector::DomObject>::reflector(self)
+    }
+
+    #[inline]
+    fn derives(proto_id: u16) -> bool {
+        (8..=8).contains(&proto_id)
+    }
+}
+
+impl js::dom::HasPrototype for TestArguments {
+    const PROTOTYPE_ID: u16 = PrototypeList::ID::TestArguments as u16;
+}
+
+impl js::dom::PrototypeInitializer for TestArguments {
+    #[inline]
+    fn set_proto_id(&mut self, id: u16) {
+        <TestArguments as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
+            self,
+            PrototypeList::proto_id_to_id(id),
+        );
+    }
+}
+
+// What `#[dom_struct]` wrote for `TestArguments` (`script_bindings::reflector::HasPrototype`) says the same id.
+const _: () = assert!(
+    <TestArguments as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::TestArguments as u16
+);
+
     impl TestAttributeExtras {
         fn __assert_parent_type(&self) {
             use crate::dom::bindings::inheritance::HasParent;
@@ -444,12 +502,12 @@ impl IDLInterface for TestAttributeExtras {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestAttributeExtras;
 
-    const PROTO_FIRST: u16 = 8;
-    const PROTO_LAST: u16 = 8;
+    const PROTO_FIRST: u16 = 9;
+    const PROTO_LAST: u16 = 9;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestAttributeExtras` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `8..=8` are `TestAttributeExtras` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `9..=9` are `TestAttributeExtras` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestAttributeExtras {
@@ -462,7 +520,7 @@ unsafe impl js::dom::DomObject for TestAttributeExtras {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (8..=8).contains(&proto_id)
+        (9..=9).contains(&proto_id)
     }
 }
 
@@ -502,12 +560,12 @@ impl IDLInterface for TestBuffers {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestBuffers;
 
-    const PROTO_FIRST: u16 = 9;
-    const PROTO_LAST: u16 = 9;
+    const PROTO_FIRST: u16 = 10;
+    const PROTO_LAST: u16 = 10;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestBuffers` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `9..=9` are `TestBuffers` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `10..=10` are `TestBuffers` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestBuffers {
@@ -520,7 +578,7 @@ unsafe impl js::dom::DomObject for TestBuffers {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (9..=9).contains(&proto_id)
+        (10..=10).contains(&proto_id)
     }
 }
 
@@ -560,12 +618,12 @@ impl IDLInterface for TestCallbacks {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestCallbacks;
 
-    const PROTO_FIRST: u16 = 10;
-    const PROTO_LAST: u16 = 10;
+    const PROTO_FIRST: u16 = 11;
+    const PROTO_LAST: u16 = 11;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestCallbacks` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `10..=10` are `TestCallbacks` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `11..=11` are `TestCallbacks` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestCallbacks {
@@ -578,7 +636,7 @@ unsafe impl js::dom::DomObject for TestCallbacks {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (10..=10).contains(&proto_id)
+        (11..=11).contains(&proto_id)
     }
 }
 
@@ -618,12 +676,12 @@ impl IDLInterface for TestDictionaries {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestDictionaries;
 
-    const PROTO_FIRST: u16 = 11;
-    const PROTO_LAST: u16 = 11;
+    const PROTO_FIRST: u16 = 12;
+    const PROTO_LAST: u16 = 12;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestDictionaries` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `11..=11` are `TestDictionaries` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `12..=12` are `TestDictionaries` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestDictionaries {
@@ -636,7 +694,7 @@ unsafe impl js::dom::DomObject for TestDictionaries {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (11..=11).contains(&proto_id)
+        (12..=12).contains(&proto_id)
     }
 }
 
@@ -676,12 +734,12 @@ impl IDLInterface for TestEnums {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestEnums;
 
-    const PROTO_FIRST: u16 = 12;
-    const PROTO_LAST: u16 = 12;
+    const PROTO_FIRST: u16 = 13;
+    const PROTO_LAST: u16 = 13;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestEnums` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `12..=12` are `TestEnums` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `13..=13` are `TestEnums` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestEnums {
@@ -694,7 +752,7 @@ unsafe impl js::dom::DomObject for TestEnums {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (12..=12).contains(&proto_id)
+        (13..=13).contains(&proto_id)
     }
 }
 
@@ -734,12 +792,12 @@ impl IDLInterface for TestLegacyAlias {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestLegacyAlias;
 
-    const PROTO_FIRST: u16 = 13;
-    const PROTO_LAST: u16 = 13;
+    const PROTO_FIRST: u16 = 14;
+    const PROTO_LAST: u16 = 14;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestLegacyAlias` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `13..=13` are `TestLegacyAlias` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `14..=14` are `TestLegacyAlias` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestLegacyAlias {
@@ -752,7 +810,7 @@ unsafe impl js::dom::DomObject for TestLegacyAlias {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (13..=13).contains(&proto_id)
+        (14..=14).contains(&proto_id)
     }
 }
 
@@ -792,12 +850,12 @@ impl IDLInterface for TestMaplike {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMaplike;
 
-    const PROTO_FIRST: u16 = 14;
-    const PROTO_LAST: u16 = 14;
+    const PROTO_FIRST: u16 = 15;
+    const PROTO_LAST: u16 = 15;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestMaplike` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `14..=14` are `TestMaplike` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `15..=15` are `TestMaplike` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestMaplike {
@@ -810,7 +868,7 @@ unsafe impl js::dom::DomObject for TestMaplike {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (14..=14).contains(&proto_id)
+        (15..=15).contains(&proto_id)
     }
 }
 
@@ -850,12 +908,12 @@ impl IDLInterface for TestMemberExtras {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMemberExtras;
 
-    const PROTO_FIRST: u16 = 16;
-    const PROTO_LAST: u16 = 16;
+    const PROTO_FIRST: u16 = 17;
+    const PROTO_LAST: u16 = 17;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestMemberExtras` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `16..=16` are `TestMemberExtras` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `17..=17` are `TestMemberExtras` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestMemberExtras {
@@ -868,7 +926,7 @@ unsafe impl js::dom::DomObject for TestMemberExtras {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (16..=16).contains(&proto_id)
+        (17..=17).contains(&proto_id)
     }
 }
 
@@ -908,12 +966,12 @@ impl IDLInterface for TestNoInterfaceObject {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestNoInterfaceObject;
 
-    const PROTO_FIRST: u16 = 17;
-    const PROTO_LAST: u16 = 17;
+    const PROTO_FIRST: u16 = 18;
+    const PROTO_LAST: u16 = 18;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestNoInterfaceObject` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `17..=17` are `TestNoInterfaceObject` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `18..=18` are `TestNoInterfaceObject` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestNoInterfaceObject {
@@ -926,7 +984,7 @@ unsafe impl js::dom::DomObject for TestNoInterfaceObject {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (17..=17).contains(&proto_id)
+        (18..=18).contains(&proto_id)
     }
 }
 
@@ -966,12 +1024,12 @@ impl IDLInterface for TestOverloads {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestOverloads;
 
-    const PROTO_FIRST: u16 = 18;
-    const PROTO_LAST: u16 = 18;
+    const PROTO_FIRST: u16 = 19;
+    const PROTO_LAST: u16 = 19;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestOverloads` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `18..=18` are `TestOverloads` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `19..=19` are `TestOverloads` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestOverloads {
@@ -984,7 +1042,7 @@ unsafe impl js::dom::DomObject for TestOverloads {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (18..=18).contains(&proto_id)
+        (19..=19).contains(&proto_id)
     }
 }
 
@@ -1024,12 +1082,12 @@ impl IDLInterface for TestPromises {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestPromises;
 
-    const PROTO_FIRST: u16 = 19;
-    const PROTO_LAST: u16 = 19;
+    const PROTO_FIRST: u16 = 20;
+    const PROTO_LAST: u16 = 20;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestPromises` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `19..=19` are `TestPromises` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `20..=20` are `TestPromises` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestPromises {
@@ -1042,7 +1100,7 @@ unsafe impl js::dom::DomObject for TestPromises {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (19..=19).contains(&proto_id)
+        (20..=20).contains(&proto_id)
     }
 }
 
@@ -1082,12 +1140,12 @@ impl IDLInterface for TestSequences {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestSequences;
 
-    const PROTO_FIRST: u16 = 20;
-    const PROTO_LAST: u16 = 20;
+    const PROTO_FIRST: u16 = 21;
+    const PROTO_LAST: u16 = 21;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestSequences` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `20..=20` are `TestSequences` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `21..=21` are `TestSequences` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestSequences {
@@ -1100,7 +1158,7 @@ unsafe impl js::dom::DomObject for TestSequences {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (20..=20).contains(&proto_id)
+        (21..=21).contains(&proto_id)
     }
 }
 
@@ -1140,12 +1198,12 @@ impl IDLInterface for TestSetOfNames {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestSetOfNames;
 
-    const PROTO_FIRST: u16 = 21;
-    const PROTO_LAST: u16 = 21;
+    const PROTO_FIRST: u16 = 22;
+    const PROTO_LAST: u16 = 22;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestSetOfNames` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `21..=21` are `TestSetOfNames` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `22..=22` are `TestSetOfNames` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestSetOfNames {
@@ -1158,7 +1216,7 @@ unsafe impl js::dom::DomObject for TestSetOfNames {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (21..=21).contains(&proto_id)
+        (22..=22).contains(&proto_id)
     }
 }
 
@@ -1198,12 +1256,12 @@ impl IDLInterface for TestUnions {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestUnions;
 
-    const PROTO_FIRST: u16 = 23;
-    const PROTO_LAST: u16 = 23;
+    const PROTO_FIRST: u16 = 24;
+    const PROTO_LAST: u16 = 24;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestUnions` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `23..=23` are `TestUnions` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `24..=24` are `TestUnions` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for TestUnions {
@@ -1216,7 +1274,7 @@ unsafe impl js::dom::DomObject for TestUnions {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (23..=23).contains(&proto_id)
+        (24..=24).contains(&proto_id)
     }
 }
 
@@ -1256,12 +1314,12 @@ impl IDLInterface for URL {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::URL;
 
-    const PROTO_FIRST: u16 = 24;
-    const PROTO_LAST: u16 = 24;
+    const PROTO_FIRST: u16 = 25;
+    const PROTO_LAST: u16 = 25;
 }
 
 // SAFETY: `#[dom_struct]` makes `URL` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `24..=24` are `URL` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `25..=25` are `URL` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for URL {
@@ -1274,7 +1332,7 @@ unsafe impl js::dom::DomObject for URL {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (24..=24).contains(&proto_id)
+        (25..=25).contains(&proto_id)
     }
 }
 
@@ -1314,12 +1372,12 @@ impl IDLInterface for Window {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::Window;
 
-    const PROTO_FIRST: u16 = 25;
-    const PROTO_LAST: u16 = 25;
+    const PROTO_FIRST: u16 = 26;
+    const PROTO_LAST: u16 = 26;
 }
 
 // SAFETY: `#[dom_struct]` makes `Window` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `25..=25` are `Window` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `26..=26` are `Window` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl js::dom::DomObject for Window {
@@ -1332,7 +1390,7 @@ unsafe impl js::dom::DomObject for Window {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (25..=25).contains(&proto_id)
+        (26..=26).contains(&proto_id)
     }
 }
 

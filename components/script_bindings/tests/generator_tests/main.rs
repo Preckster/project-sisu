@@ -69,6 +69,9 @@ mod identity;
 // with an interface written by hand in the text that the generator writes.
 #[cfg(not(feature = "spidermonkey"))]
 mod interface;
+// Errors, overloads, optional arguments and enums (issue 12), with interfaces written by hand in the generated text.
+#[cfg(not(feature = "spidermonkey"))]
+mod arguments;
 // The interface objects and prototype objects (issue 10): the chain of prototypes, the constants, `Symbol.toStringTag`,
 // the conditions, the exposure, a second world.
 #[cfg(not(feature = "spidermonkey"))]
