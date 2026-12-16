@@ -589,7 +589,10 @@ fn head_of(head: &servo::DownloadHead) -> Head {
 /// that the connection was cut (rule DL6) and leaves the words to `download_transfer.rs`.
 fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + Send + 'static {
     move |wait| match events.recv_timeout(wait) {
-        Ok(DownloadEvent::Answer(_, status)) => Poll::Event(FileEvent::Answer { status }),
+        Ok(DownloadEvent::Answer(head, status)) => Poll::Event(FileEvent::Answer {
+            status,
+            length: head.length,
+        }),
         Ok(DownloadEvent::Chunk(bytes)) => Poll::Event(FileEvent::Data(bytes.to_vec())),
         Ok(DownloadEvent::Done) => Poll::Event(FileEvent::Done),
         Ok(DownloadEvent::Failed(_)) => Poll::Event(FileEvent::Failed(String::new())),

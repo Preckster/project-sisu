@@ -131,6 +131,7 @@ impl Manager {
             address: entry.url.clone(),
             expect_answer,
             partial,
+            total: entry.total,
         }
     }
 
