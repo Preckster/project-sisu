@@ -17,7 +17,9 @@
 # several, with `run_slice.sh` (which writes `${OUT}/logs/win-VARIANT-MODE-N.*`). A pass that has a
 # status file is not made again, so a stopped run can be started again with the same numbers.
 
+set -o errexit
 set -o nounset
+set -o pipefail
 
 export OUT=${OUT:?OUT is the directory for the results}
 first=${1:?the first pass} last=${2:?the last pass}
