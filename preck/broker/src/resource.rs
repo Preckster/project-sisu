@@ -101,7 +101,10 @@ fn file_request(
     if record.holds_file_page() {
         return Ok(());
     }
-    match addresses(builder).into_iter().find(|url| url.scheme() == "file") {
+    match addresses(builder)
+        .into_iter()
+        .find(|url| url.scheme() == "file")
+    {
         None => Ok(()),
         Some(url) => Err(Refused::new(
             message,
@@ -402,7 +405,7 @@ enum Watching {
     Navigation,
     /// A `no-cors` request: an opaque answer reaches the process only as far as ORB lets it
     /// (check 12).
-    NoCors(OpaqueResponseBlocking),
+    NoCors(Box<OpaqueResponseBlocking>),
 }
 
 /// The network's answer to a navigation names an address: the one that answered (`final_url`) and,
@@ -457,16 +460,16 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
             if builder.mode == RequestMode::Navigate =>
         {
-            let callback = watching(record, callback.clone(), Watching::Navigation)
-                .unwrap_or(callback);
+            let callback =
+                watching(record, callback.clone(), Watching::Navigation).unwrap_or(callback);
             Some(CoreResourceMsg::Fetch(
                 builder,
                 FetchChannels::ResponseMsg(callback),
             ))
         },
         CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
-            let callback = watching(record, callback.clone(), Watching::Navigation)
-                .unwrap_or(callback);
+            let callback =
+                watching(record, callback.clone(), Watching::Navigation).unwrap_or(callback);
             Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
@@ -475,7 +478,7 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             match watching(
                 record,
                 callback.clone(),
-                Watching::NoCors(OpaqueResponseBlocking::default()),
+                Watching::NoCors(Box::default()),
             ) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,

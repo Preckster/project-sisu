@@ -127,7 +127,11 @@ fn mime_of(metadata: &Metadata) -> Option<Mime> {
     if let Some(headers) = &metadata.headers {
         let mut found = None;
         for value in headers.0.get_all(CONTENT_TYPE) {
-            if let Some(mime) = value.to_str().ok().and_then(|text| text.parse::<Mime>().ok()) {
+            if let Some(mime) = value
+                .to_str()
+                .ok()
+                .and_then(|text| text.parse::<Mime>().ok())
+            {
                 found = Some(mime);
             }
         }
@@ -298,7 +302,7 @@ enum Stage {
     Pass,
     /// What arrives is held until 1024 bytes of the body, or its end, have.
     Sniffing {
-        metadata: Metadata,
+        metadata: Box<Metadata>,
         held: Vec<FetchResponseMsg>,
         bytes: Vec<u8>,
     },
@@ -380,7 +384,7 @@ impl OpaqueResponseBlocking {
             Verdict::NeedBytes => {
                 let held = vec![rebuilt(unsafe_.clone())];
                 self.stage = Stage::Sniffing {
-                    metadata: unsafe_,
+                    metadata: Box::new(unsafe_),
                     held,
                     bytes: Vec::new(),
                 };
@@ -468,7 +472,12 @@ mod tests {
 
     #[test]
     fn script_style_and_svg_are_allowed_whatever_they_hold() {
-        for essence in ["text/javascript", "application/javascript", "text/css", "image/svg+xml"] {
+        for essence in [
+            "text/javascript",
+            "application/javascript",
+            "text/css",
+            "image/svg+xml",
+        ] {
             assert_eq!(
                 judged(&metadata(Some(essence), 200, &[]), b"{\"secret\":1}"),
                 Verdict::Allow,
@@ -503,14 +512,22 @@ mod tests {
             Verdict::Block
         );
         assert_eq!(
-            judged(&metadata(Some("text/event-stream"), 200, &[]), b"data: x\n\n"),
+            judged(
+                &metadata(Some("text/event-stream"), 200, &[]),
+                b"data: x\n\n"
+            ),
             Verdict::Block
         );
     }
 
     #[test]
     fn an_image_is_allowed_by_its_bytes_whatever_it_is_called() {
-        for essence in ["image/png", "application/octet-stream", "text/html", "text/plain"] {
+        for essence in [
+            "image/png",
+            "application/octet-stream",
+            "text/html",
+            "text/plain",
+        ] {
             // `text/html` and `text/plain` are not blocked by their name alone when the bytes
             // are an image and the answer is not `nosniff`: ORB sniffs.
             let verdict = judged(&metadata(Some(essence), 200, &[]), PNG);
@@ -540,7 +557,10 @@ mod tests {
         );
         // An image is still an image.
         assert_eq!(
-            judged(&metadata(Some("application/octet-stream"), 200, &nosniff), PNG),
+            judged(
+                &metadata(Some("application/octet-stream"), 200, &nosniff),
+                PNG
+            ),
             Verdict::Allow
         );
     }
@@ -551,16 +571,28 @@ mod tests {
             judged(&metadata(None, 404, &[]), b"not found"),
             Verdict::Block
         );
-        assert_eq!(judged(&metadata(None, 200, &[]), b"anything"), Verdict::Allow);
+        assert_eq!(
+            judged(&metadata(None, 200, &[]), b"anything"),
+            Verdict::Allow
+        );
         assert_eq!(judged(&metadata(None, 404, &[]), PNG), Verdict::Allow);
     }
 
     #[test]
     fn audio_and_video_are_allowed_by_their_bytes_if_the_status_is_200_or_206() {
         let ogg = b"OggS\0\x02\0\0\0\0\0\0\0\0";
-        assert_eq!(judged(&metadata(Some("audio/ogg"), 200, &[]), ogg), Verdict::Allow);
-        assert_eq!(judged(&metadata(Some("audio/ogg"), 206, &[]), ogg), Verdict::Allow);
-        assert_eq!(judged(&metadata(Some("audio/ogg"), 404, &[]), ogg), Verdict::Block);
+        assert_eq!(
+            judged(&metadata(Some("audio/ogg"), 200, &[]), ogg),
+            Verdict::Allow
+        );
+        assert_eq!(
+            judged(&metadata(Some("audio/ogg"), 206, &[]), ogg),
+            Verdict::Allow
+        );
+        assert_eq!(
+            judged(&metadata(Some("audio/ogg"), 404, &[]), ogg),
+            Verdict::Block
+        );
         // Called audio, but not audio.
         assert_eq!(
             judged(&metadata(Some("audio/ogg"), 200, &[]), b"{\"a\":1}"),
@@ -581,7 +613,11 @@ mod tests {
         );
         assert_eq!(
             judge(
-                &metadata(Some("text/html"), 200, &[("x-content-type-options", "nosniff")]),
+                &metadata(
+                    Some("text/html"),
+                    200,
+                    &[("x-content-type-options", "nosniff")]
+                ),
                 &[],
                 false
             ),
@@ -707,7 +743,15 @@ mod tests {
             panic!("{out:?}");
         };
         // Cookies of a same-origin answer are still there: it is the page's own.
-        assert!(metadata.headers.as_ref().unwrap().0.get(SET_COOKIE).is_some());
+        assert!(
+            metadata
+                .headers
+                .as_ref()
+                .unwrap()
+                .0
+                .get(SET_COOKIE)
+                .is_some()
+        );
         assert_eq!(orb.feed(chunk(b"{}")).len(), 1);
     }
 

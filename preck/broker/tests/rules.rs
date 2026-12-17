@@ -836,7 +836,9 @@ fn check_8_a_redirect_is_followed_only_if_the_network_answered_a_navigation_with
     let (forged, _r) = redirect_to(own_page, Some(Ok(target.clone())), RequestMode::Navigate);
     let refused = resource::check(&record, &forged).expect_err("a redirect nothing answered");
     assert!(
-        refused.reason.contains("which no answer of the network led"),
+        refused
+            .reason
+            .contains("which no answer of the network led"),
         "{}",
         refused.reason
     );
@@ -915,7 +917,10 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
     // The same redirect from a page that the constellation put in the process, as a link to
     // the page that the person clicked would be: the network's answer is believed.
     record.hold_url(&url("http://www.own.example/redirect.html"));
-    let (message, _answered) = watched_fetch("http://www.own.example/redirect.html", RequestMode::Navigate);
+    let (message, _answered) = watched_fetch(
+        "http://www.own.example/redirect.html",
+        RequestMode::Navigate,
+    );
     let passed = resource::rule(&record, message).expect("a named navigation is passed on");
     let network = network_side(passed);
     let mut metadata = Metadata::default(url("http://www.own.example/redirect.html"));
@@ -965,8 +970,10 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
 fn check_8_a_redirect_to_a_file_address_gives_no_file_page() {
     let record = holding_one_site();
     record.hold_url(&url("http://www.own.example/redirect.html"));
-    let (message, _answered) =
-        watched_fetch("http://www.own.example/redirect.html", RequestMode::Navigate);
+    let (message, _answered) = watched_fetch(
+        "http://www.own.example/redirect.html",
+        RequestMode::Navigate,
+    );
     let network = network_side(resource::rule(&record, message).expect("passed on"));
     let mut metadata = Metadata::default(url("http://www.own.example/redirect.html"));
     metadata.location_url = Some(Ok(url("file:///etc/hostname")));
@@ -1015,10 +1022,16 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
     // A page of another site that carries the user's cookies (the network chooses them by the
     // address, not by the origin that the request is made for): a no-cors request made for the
     // process's own origin. The network answers with the whole body, as it does.
-    let (message, received) = watched_fetch("https://shop.other.example/account.json", RequestMode::NoCors);
+    let (message, received) = watched_fetch(
+        "https://shop.other.example/account.json",
+        RequestMode::NoCors,
+    );
     let network = network_side(resource::rule(&record, message).expect("passed on"));
     network
-        .send(FetchResponseMsg::ProcessResponse(id, Ok(opaque("application/json", true))))
+        .send(FetchResponseMsg::ProcessResponse(
+            id,
+            Ok(opaque("application/json", true)),
+        ))
         .expect("the answer");
     network
         .send(FetchResponseMsg::ProcessResponseChunk(id, body.into()))
@@ -1048,10 +1061,14 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
 
     // What a page of another site loads: an image goes on, whole, without the cookies that its
     // answer set.
-    let (message, received) = watched_fetch("https://shop.other.example/logo.png", RequestMode::NoCors);
+    let (message, received) =
+        watched_fetch("https://shop.other.example/logo.png", RequestMode::NoCors);
     let network = network_side(resource::rule(&record, message).expect("passed on"));
     network
-        .send(FetchResponseMsg::ProcessResponse(id, Ok(opaque("image/png", true))))
+        .send(FetchResponseMsg::ProcessResponse(
+            id,
+            Ok(opaque("image/png", true)),
+        ))
         .expect("the answer");
     network
         .send(FetchResponseMsg::ProcessResponseChunk(
@@ -1060,7 +1077,10 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
         ))
         .expect("the body");
     network
-        .send(FetchResponseMsg::ProcessResponseChunk(id, vec![0u8; 1100].into()))
+        .send(FetchResponseMsg::ProcessResponseChunk(
+            id,
+            vec![0u8; 1100].into(),
+        ))
         .expect("the body");
     let all: Vec<FetchResponseMsg> = received.try_iter().collect();
     assert_eq!(all.len(), 3, "{all:?}");
@@ -1069,17 +1089,26 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
         panic!("{all:?}");
     };
     assert!(
-        unsafe_.headers.as_ref().expect("headers").0.get(http::header::SET_COOKIE).is_none(),
+        unsafe_
+            .headers
+            .as_ref()
+            .expect("headers")
+            .0
+            .get(http::header::SET_COOKIE)
+            .is_none(),
         "the cookie that the other site set stays in the first process"
     );
 
     // A request of the process's own origin is the page's own: not touched.
-    let (message, received) = watched_fetch("http://www.own.example/data.json", RequestMode::SameOrigin);
+    let (message, received) =
+        watched_fetch("http://www.own.example/data.json", RequestMode::SameOrigin);
     let network = network_side(resource::rule(&record, message).expect("passed on"));
     network
         .send(FetchResponseMsg::ProcessResponse(
             id,
-            Ok(FetchMetadata::Unfiltered(Metadata::default(url("http://www.own.example/data.json")))),
+            Ok(FetchMetadata::Unfiltered(Metadata::default(url(
+                "http://www.own.example/data.json",
+            )))),
         ))
         .expect("the answer");
     network

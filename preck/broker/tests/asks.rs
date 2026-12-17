@@ -417,7 +417,7 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "a redirect that the network did not answer with: a network error that says it was the broker (true)",
             "an opaque JSON page of another site, first: a network error from the broker (true)",
             "an opaque JSON page of another site, then: the end, with an error",
-            "an opaque JSON page of another site, after that: no answer",
+            "an opaque JSON page of another site, after that: closed",
             "an opaque image of another site, first: an answer, with the cookie that the other site set: false",
             "an opaque image of another site, then: a body of 16 bytes",
             "an opaque image of another site, and then: a body of 1100 bytes",

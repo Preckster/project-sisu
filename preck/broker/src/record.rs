@@ -88,7 +88,9 @@ impl Default for Addresses {
 /// fetch and which a redirect may carry over from the address that led to it.
 pub fn navigation_key(url: &ServoUrl) -> String {
     let text = url.as_str();
-    text.split_once('#').map_or(text, |(before, _)| before).to_owned()
+    text.split_once('#')
+        .map_or(text, |(before, _)| before)
+        .to_owned()
 }
 
 /// One message that the first process did not pass on.

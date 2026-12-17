@@ -287,7 +287,9 @@ fn first_part(asks: &Asks) -> Vec<String> {
             "a network error from the broker ({})",
             format!("{error:?}").contains("blocked by the broker")
         ),
-        Ok(FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)) => "the end, with an error".to_owned(),
+        Ok(FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)) => {
+            "the end, with an error".to_owned()
+        },
         Ok(FetchResponseMsg::ProcessResponseChunk(_, chunk)) => {
             format!("a body of {} bytes", chunk.len())
         },
