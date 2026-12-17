@@ -606,9 +606,11 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
     let bank = url("https://shop.other.example/login");
     let elsewhere = url("http://www.own.example/another.html");
 
-    // A page that the process holds but that nobody named an address for, and one that the
-    // process made up a number for: their navigations are refused, so nothing is answered for
-    // them, and the process cannot have the page said to be at another address.
+    // The constellation names the address of the world's page. A page that the process holds but
+    // that nobody named an address for, and one that the process made up a number for, cannot use
+    // that name: their navigations are refused, so nothing is answered for them, and the process
+    // cannot have the page said to be at another address.
+    world.record.name_page(world.page, &own());
     let unnamed = pipeline(1, 2);
     world.record.hold_pipeline(unnamed, world.webview, &own());
     let made_up = pipeline(OWN_NAMESPACE, 7);
@@ -623,7 +625,6 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
     assert!(says_for(&world, world.webview, unnamed, M::SetFinalUrl(bank.clone())).is_err());
 
     // The page that was named: its navigation is passed on once, and the network answers it.
-    world.record.name_page(world.page, &own());
     let (message, _received) = a_navigation_of(&world, world.page, own());
     let passed = preck_broker::resource::rule(&world.record, message).expect("the named page");
     the_network_answers(&world, passed, world.page, &elsewhere, None);
@@ -671,6 +672,20 @@ fn check_16_an_address_that_the_network_gave_one_page_is_not_another_pages() {
     assert!(says_for(&world, world.webview, second, M::SetFinalUrl(bank.clone())).is_err());
     let made_up = pipeline(OWN_NAMESPACE, 7);
     assert!(says_for(&world, world.webview, made_up, M::SetFinalUrl(bank)).is_err());
+}
+
+#[test]
+fn check_16_an_answer_that_leads_to_a_file_or_another_scheme_is_not_a_final_address() {
+    // `ProcessRecord::hold_answer_for_pipeline` notes only `http` and `https` addresses.
+    let world = world();
+    let attacker = url("http://www.own.example/redirect.html");
+    world.record.name_page(world.page, &attacker);
+    let (message, _received) = a_navigation_of(&world, world.page, attacker.clone());
+    let passed = preck_broker::resource::rule(&world.record, message).expect("the named page");
+    let file = url("file:///etc/hostname");
+    the_network_answers(&world, passed, world.page, &attacker, Some(&file));
+    assert_eq!(says(&world, M::SetFinalUrl(attacker)), Ok(()));
+    assert!(says(&world, M::SetFinalUrl(file)).is_err());
 }
 
 /// What the constellation says of its pages, for [`constellation::check_named`].
