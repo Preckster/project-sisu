@@ -91,15 +91,12 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
         let sender = message.1;
         let record = match self.pipelines.get(&sender) {
             Some(pipeline) => pipeline.event_loop.process_record().cloned(),
-            None => {
-                let record = self.event_loops().iter().find_map(|event_loop| {
-                    event_loop
-                        .process_record()
-                        .filter(|record| record.made_and_not_given_away(sender))
-                        .cloned()
-                });
-                record
-            },
+            None => self.event_loops().iter().find_map(|event_loop| {
+                event_loop
+                    .process_record()
+                    .filter(|record| record.made_and_not_given_away(sender))
+                    .cloned()
+            }),
         };
         let Some(record) = record else {
             return Some(message);

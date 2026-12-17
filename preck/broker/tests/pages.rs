@@ -1291,7 +1291,9 @@ fn check_17_a_number_that_the_process_made_is_judged_as_a_page_of_the_web_view_i
     world
         .record
         .hold_pipeline(in_another_window, world.foreign_webview, &own());
-    world.record.hold_pipeline(pipeline(1, 10), world.webview, &own());
+    world
+        .record
+        .hold_pipeline(pipeline(1, 10), world.webview, &own());
     assert_eq!(
         world.record.a_pipeline_of_each_webview(),
         vec![world.page, in_another_window]
