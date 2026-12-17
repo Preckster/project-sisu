@@ -608,7 +608,10 @@ fn a_static_promise_operation_returns_a_promise_and_needs_no_this() {
             later('again').then(v => { viaNothing = typeof v; });",
             "return viaNothing === 'undefined';",
         );
-        assert_eq!(LATER.with(|later| later.borrow().clone()), ["text", "again"]);
+        assert_eq!(
+            LATER.with(|later| later.borrow().clone()),
+            ["text", "again"]
+        );
     });
 }
 

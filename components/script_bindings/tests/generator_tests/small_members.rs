@@ -1304,7 +1304,9 @@ fn a_forwarding_setter_throws_a_type_error_if_the_attribute_does_not_hold_an_obj
         page.check("return target.value === '' && extras.maybe === null;");
         // The same attribute holding the object forwards, so it is the null that was refused.
         MAYBE.with(|maybe| *maybe.borrow_mut() = true);
-        page.check("extras.maybe = 'now'; return extras.maybe === target && target.value === 'now';");
+        page.check(
+            "extras.maybe = 'now'; return extras.maybe === target && target.value === 'now';",
+        );
         assert_eq!(FORWARDED.with(|value| value.borrow().clone()), "now");
     });
 }
