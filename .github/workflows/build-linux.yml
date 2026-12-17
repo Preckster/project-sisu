@@ -424,6 +424,16 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test blocker_page
 
+      # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
+      # site that set a cookie and kept a value in `localStorage` and `sessionStorage` sees none
+      # of them after they are cleared, and a cached resource is asked for again after the cache
+      # is cleared. It needs no display.
+      - name: Clearing cookies, site data and the cache (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test clear_page
+
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server on the loopback address sends files of known bytes slowly, and the engine hands
       # each to the window's download code as it does for the window. A download starts and shows
@@ -456,16 +466,6 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test find_page
-
-      # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
-      # site that set a cookie and kept a value in `localStorage` and `sessionStorage` sees none
-      # of them after they are cleared, and a cached resource is asked for again after the cache
-      # is cleared. It needs no display.
-      - name: Clearing cookies, site data and the cache (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-shell --test clear_page
 
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
       # page that asks for the position once and a page that watches are told, by the engine
