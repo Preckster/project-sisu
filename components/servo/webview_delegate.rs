@@ -1264,6 +1264,7 @@ mod test {
             keeps_connection_open: false,
             redirect_url: None,
             is_already_refused: false,
+            page_url: None,
         };
         let web_resource_response = || {
             WebResourceResponse::new(

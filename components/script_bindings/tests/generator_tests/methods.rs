@@ -29,7 +29,9 @@ use script_bindings::str::{DOMString, USVString};
 use script_bindings::trace::RootedTraceableBox;
 
 use crate::DomTypeHolder;
-use crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallback;
+use crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::{
+    TestCallback, TestCallbackOptions, TestHandlerNonNull, TestResultCallback,
+};
 use crate::dom::bindings::codegen::GenericBindings::TestDictionariesBinding::TestOptions;
 use crate::dom::bindings::codegen::GenericBindings::TestEnumsBinding::TestDirection;
 use crate::dom::bindings::codegen::GenericBindings::{
@@ -262,11 +264,16 @@ impl TestBuffersMethods<DomTypeHolder> for TestBuffers {
 }
 
 impl TestCallbacksMethods<DomTypeHolder> for TestCallbacks {
-    fn Each(&self, _callback: RootedCallback<TestCallback<DomTypeHolder>>) {
+    fn Each(
+        &self,
+        _cx: &mut JSContext,
+        _callback: RootedCallback<TestCallback<DomTypeHolder>>,
+    ) -> Fallible<()> {
         unused()
     }
     fn Observe(
         &self,
+        _cx: &mut JSContext,
         _observer: RootedCallback<
             crate::dom::bindings::codegen::GenericBindings::TestObserverBinding::TestObserver<
                 DomTypeHolder,
@@ -275,18 +282,66 @@ impl TestCallbacksMethods<DomTypeHolder> for TestCallbacks {
     ) {
         unused()
     }
-    fn GetOnmessage(
+    fn Listen(
         &self,
-    ) -> Option<
-        RootedCallback<
-            crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallback<
+        _cx: &mut JSContext,
+        _listener: RootedCallback<
+            crate::dom::bindings::codegen::GenericBindings::TestListenerBinding::TestListener<
                 DomTypeHolder,
             >,
         >,
-    > {
+    ) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Compute(
+        &self,
+        _cx: &mut JSContext,
+        _callback: RootedCallback<TestResultCallback<DomTypeHolder>>,
+    ) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Describe(
+        &self,
+        _cx: &mut JSContext,
+        _listener: RootedCallback<
+            crate::dom::bindings::codegen::GenericBindings::TestListenerBinding::TestListener<
+                DomTypeHolder,
+            >,
+        >,
+    ) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Fire(&self, _cx: &mut JSContext, _event: DOMString) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Configure(&self, _options: &TestCallbackOptions<DomTypeHolder>) {
+        unused()
+    }
+    fn Current(&self, _cx: &mut JSContext) -> Option<RootedCallback<TestCallback<DomTypeHolder>>> {
+        unused()
+    }
+    fn GetOnmessage(
+        &self,
+        _cx: &mut JSContext,
+    ) -> Option<RootedCallback<TestCallback<DomTypeHolder>>> {
         unused()
     }
     fn SetOnmessage(&self, _value: Option<RootedCallback<TestCallback<DomTypeHolder>>>) {
+        unused()
+    }
+    fn GetOnhandler(
+        &self,
+        _cx: &mut JSContext,
+    ) -> Option<RootedCallback<TestHandlerNonNull<DomTypeHolder>>> {
+        unused()
+    }
+    fn SetOnhandler(&self, _value: Option<RootedCallback<TestHandlerNonNull<DomTypeHolder>>>) {
+        unused()
+    }
+    fn Action(&self) -> GenericUnionTypes::TestCallbackOrString<DomTypeHolder> {
+        unused()
+    }
+    fn SetAction(&self, _value: GenericUnionTypes::TestCallbackOrString<DomTypeHolder>) {
         unused()
     }
 }

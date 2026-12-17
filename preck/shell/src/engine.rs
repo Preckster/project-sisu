@@ -344,6 +344,8 @@ impl WebViewDelegate for Delegate {
             *self.0.input_method.borrow_mut() = None;
             // A new document replaces the one on screen (the site button's rule SN3).
             self.0.seen.borrow_mut().push(Seen::NewDocument);
+            // What the old document was told of the place goes with it (rule LQ3).
+            self.0.location.new_document();
         }
         if status == LoadStatus::Complete {
             self.0.loads.set(self.0.loads.get() + 1);

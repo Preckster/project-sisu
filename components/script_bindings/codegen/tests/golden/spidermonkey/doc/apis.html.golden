@@ -59,6 +59,8 @@
 
 <li><a href="#TestLegacyAlias">TestLegacyAlias</a></li>
 
+<li><a href="#TestListener">TestListener</a></li>
+
 <li><a href="#TestMaplike">TestMaplike</a></li>
 
 <li><a href="#TestMaplikeMaplike">TestMaplikeMaplike</a></li>
@@ -365,7 +367,39 @@
 </tr>
 
 <tr>
+  <td>listen()</td>
+</tr>
+
+<tr>
+  <td>compute()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
+  <td>fire()</td>
+</tr>
+
+<tr>
+  <td>configure()</td>
+</tr>
+
+<tr>
+  <td>current()</td>
+</tr>
+
+<tr>
   <td>onmessage</td>
+</tr>
+
+<tr>
+  <td>onhandler</td>
+</tr>
+
+<tr>
+  <td>action</td>
 </tr>
 
 </table>
@@ -464,6 +498,24 @@
 </tr>
 <tr>
   <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestListener">
+<tr>
+<th>TestListener</th>
+</tr>
+<tr>
+  <td>start()</td>
+</tr>
+
+<tr>
+  <td>finish()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>

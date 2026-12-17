@@ -19,6 +19,7 @@ pub mod TestIndexedBinding;
 pub mod TestJsonBinding;
 pub mod TestJsonChildBinding;
 pub mod TestLegacyAliasBinding;
+pub mod TestListenerBinding;
 pub mod TestMaplikeBinding;
 pub mod TestMemberExtrasBinding;
 pub mod TestNamedBinding;

@@ -12,11 +12,11 @@
 
 use super::fixed::{ChecksView, Updates, checks_view};
 use super::keys::Keymap;
-use super::place;
 use super::profile::{Context, Profile, change, choose_mode};
 use super::reset::plan;
 use super::search::{self, Found};
 use super::tree::{Back, Cat, Control, Kind, MODE_SETTINGS, Mode, Thing, shown_things, thing};
+use super::{place, towns};
 use crate::strings::settings as words;
 
 /// A place where Tab stops (rule EO2).
@@ -147,13 +147,20 @@ pub struct AddField {
     pub bad: Option<String>,
 }
 
-/// The field that the button of the place opens (issue #373, rule LP2 of
+/// The field that the button of the place opens (issues #373 and #374, rule LP2 of
 /// `docs/design/location.md`).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PlaceField {
     pub text: String,
-    /// The line under the field when what was typed was refused (`place_bad`, `place_beyond`).
+    /// The line under the field: what was typed was refused (`place_bad`, `place_beyond`), or no
+    /// town of the list begins as it does (`place_none_found`).
     pub bad: Option<String>,
+    /// The towns of the list whose names begin as the text does, the largest first, at most
+    /// [`towns::MOST_SHOWN`], as the list shows them. A name that is typed and not picked
+    /// chooses nothing (rule LP2).
+    pub matches: Vec<String>,
+    /// The one of them that the arrow keys are on, which Enter picks.
+    pub chosen: Option<usize>,
 }
 
 /// A row that waits for new keys (rule EK2).
@@ -557,11 +564,21 @@ impl Page {
         }
     }
 
-    /// The text of the field of the place, which the button of the place opened (rule LP2).
+    /// The text of the field of the place, which the button of the place opened (rule LP2). The
+    /// towns whose names begin as it does are looked for in the list that is in the build, which
+    /// sends nothing anywhere (rule LO2), and when none does and a letter was typed the line says
+    /// so.
     pub fn type_place(&mut self, text: &str) {
         if let Some(field) = &mut self.placing {
             field.text = text.to_owned();
-            field.bad = None;
+            field.matches = towns::list()
+                .find(text, towns::MOST_SHOWN)
+                .into_iter()
+                .map(|town| town.shown().to_owned())
+                .collect();
+            field.chosen = None;
+            field.bad = (field.matches.is_empty() && text.chars().any(char::is_alphabetic))
+                .then(|| crate::strings::location::PLACE_NONE_FOUND.to_owned());
         }
     }
 
@@ -682,6 +699,20 @@ impl Page {
                         (self.inside + 1).min(count - 1)
                     } else {
                         self.inside.saturating_sub(1)
+                    };
+                }
+            },
+            // The towns that the field of the place found: down goes onto the first and then on,
+            // and up goes back, and off the first it leaves them (rule LP2).
+            Stop::Thing(id) if id == place::ID => {
+                if let Some(field) = &mut self.placing {
+                    let count = field.matches.len();
+                    field.chosen = match (field.chosen, down) {
+                        (_, _) if count == 0 => None,
+                        (None, true) => Some(0),
+                        (Some(at), true) => Some((at + 1).min(count - 1)),
+                        (Some(0) | None, false) => None,
+                        (Some(at), false) => Some(at - 1),
                     };
                 }
             },
@@ -1145,27 +1176,71 @@ impl Page {
         self.set_profile(next);
     }
 
-    /// What the field of the place does when it is used (issue #373): coordinates that can be read
-    /// are kept as they are shown (rule LP2), and the line of what is wrong stands under the field
-    /// when they cannot, with what was typed left in it.
+    /// What the field of the place does when it is used (issues #373 and #374): the town that the
+    /// arrow keys are on is picked; otherwise coordinates that can be read are kept as they are
+    /// shown (rule LP2), and what cannot be read is refused whole with its line under the field,
+    /// what was typed left in it. A name that was typed and not picked chooses nothing: with
+    /// towns found, Enter puts the arrow keys on the first of them, and with none found the line
+    /// says so.
     fn keep_place(&mut self) {
         let Some(field) = &mut self.placing else {
             return;
         };
+        if let Some(at) = field.chosen {
+            self.pick_town(at);
+            return;
+        }
         match place::read(&field.text) {
             Ok(kept) => {
                 self.placing = None;
                 let text = kept.text().to_owned();
-                self.change_setting(place::ID, &text, Stop::Thing(place::ID));
-                if self.profile.in_force(&self.context, place::ID) == text {
-                    self.said = vec![words::fill(
-                        crate::strings::location::PLACE_NOW,
-                        &[("place", &text)],
-                    )];
-                }
+                self.keep_place_as(&text);
+            },
+            Err(place::Refusal::NotCoordinates) if !field.matches.is_empty() => {
+                field.chosen = Some(0);
+            },
+            Err(place::Refusal::NotCoordinates) if field.text.chars().any(char::is_alphabetic) => {
+                field.bad = Some(crate::strings::location::PLACE_NONE_FOUND.to_owned());
             },
             Err(refusal) => field.bad = Some(refusal.line().to_owned()),
         }
+    }
+
+    /// The place is kept as `text`, which is a place that `place::is_kept` accepts, and what was
+    /// kept is said without moving the keyboard.
+    fn keep_place_as(&mut self, text: &str) {
+        self.change_setting(place::ID, text, Stop::Thing(place::ID));
+        if self.profile.in_force(&self.context, place::ID) == text {
+            self.said = vec![words::fill(
+                crate::strings::location::PLACE_NOW,
+                &[("place", text)],
+            )];
+        }
+    }
+
+    /// A town of the list that the field found is picked, by Enter or by a click (rule LP2): it
+    /// is kept under the name that the list shows it under.
+    fn pick_town(&mut self, at: usize) {
+        let Some(shown) = self
+            .placing
+            .as_ref()
+            .and_then(|field| field.matches.get(at))
+            .cloned()
+        else {
+            return;
+        };
+        self.placing = None;
+        self.keep_place_as(&shown);
+    }
+
+    /// A click on a town that the field of the place found.
+    pub fn click_town(&mut self, at: usize) {
+        if self.question.is_some() || self.placing.is_none() {
+            return;
+        }
+        self.said.clear();
+        self.set_focus(Stop::Thing(place::ID));
+        self.pick_town(at);
     }
 
     /// What the field of "Add a site" does when Enter is pressed in it (rule EP5): a site name or

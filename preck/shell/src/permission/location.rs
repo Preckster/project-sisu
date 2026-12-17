@@ -75,6 +75,18 @@ impl Place {
         &self.name
     }
 
+    /// The place as the question for the location names it (rule LQ1): a town as the list names
+    /// it, and typed coordinates with their numbers named, since two bare numbers in a sentence
+    /// do not say which is which.
+    pub fn shown(&self) -> String {
+        match (self.given, self.name.split_once(", ")) {
+            (Given::Typed { .. }, Some((latitude, longitude))) => {
+                format!("latitude {latitude}, longitude {longitude}")
+            },
+            _ => self.name.clone(),
+        }
+    }
+
     /// How the place was given.
     pub fn given(&self) -> Given {
         self.given
@@ -246,6 +258,16 @@ mod tests {
     }
 
     // ---------- section 5.3: what a site is told (LT1) ----------
+
+    /// Rule LQ1: the question names a town as the list does, and typed numbers with their names.
+    #[test]
+    fn the_question_names_a_town_as_the_list_does_and_typed_numbers_with_their_names() {
+        assert_eq!(tampere().shown(), "Tampere, Finland");
+        let typed = Place::typed("61.498, 23.761", 61.498, 23.761, 3);
+        assert_eq!(typed.shown(), "latitude 61.498, longitude 23.761");
+        let negative = Place::typed("-12.046, -77.043", -12.046, -77.043, 3);
+        assert_eq!(negative.shown(), "latitude -12.046, longitude -77.043");
+    }
 
     /// Row 1: a town from the list.
     #[test]

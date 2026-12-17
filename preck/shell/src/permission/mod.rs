@@ -39,16 +39,17 @@ pub use world::{
 };
 
 /// The kinds that this build asks about (rule PQ3). The camera and the microphone wait for
-/// capture, which the engine does not ask the window about. So notifications and the clipboard
-/// have a question here (the clipboard since issue #334: the window decides when a page reads
-/// it, `ClipboardGate` in `engine.rs`), and a request for the location is refused without one.
-/// The rules of the others are in `world.rs` and tested there.
+/// capture, which the engine does not ask the window about. So the location, notifications and
+/// the clipboard have a question here, and a request for the camera or the microphone is refused
+/// without one. The rules of the others are in `world.rs` and tested there.
 ///
-/// The location joins this list with its question, and not before (rule LQ4 of
-/// `docs/design/location.md`, issue #375). Since issue #372 the window answers for positions
-/// itself (`LocationGate` in `engine/location.rs`), so the engine's own source, which on Linux
-/// may ask services on the internet, is never reached; but the question that says which place
-/// the page will be told, the label for a place that is missing and the place in Settings are
-/// still to be built. Turning the location on is therefore a change to this list and to the
-/// question (`question.rs`), not to this list alone.
-pub const OFFERED: [Kind; 2] = [Kind::Notifications, Kind::Clipboard];
+/// The clipboard has its question since issue #334: the window decides when a page reads it
+/// (`ClipboardGate` in `engine.rs`). The location has its question since issue #375, when what
+/// it needs was all there (rule LQ4 of `docs/design/location.md`): the window answers for
+/// positions itself (`LocationGate` in `engine/location.rs`, so the engine's own source, which
+/// on Linux may ask services on the internet, is never reached), a place is kept in Settings and
+/// can be picked from a list of towns, and the question has its second line, which says which
+/// place the page will be told (`question.rs`), and its label for a place that is missing (rule
+/// LQ3). Taking a kind into this list is a change to this list and to what the kind needs, not
+/// to this list alone.
+pub const OFFERED: [Kind; 3] = [Kind::Location, Kind::Notifications, Kind::Clipboard];

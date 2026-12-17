@@ -77,6 +77,9 @@ pub enum Action {
     OpenSettingsAtPlace,
     /// Type this text into the field that Settings has open, as a person's keys do.
     TypeText(String),
+    /// The Down arrow on Settings, as a person's key does (the arrow keys of Settings come from
+    /// the window's own reading of the keyboard, not from a command's shortcut).
+    SettingsDown,
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
