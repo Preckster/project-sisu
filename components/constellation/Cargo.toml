@@ -70,4 +70,4 @@ webgpu_traits = { workspace = true, optional = true }
 webxr-api = { workspace = true }
 
 [dev-dependencies]
-fonts = { workspace = true, features = ["harfrust"] }
+fonts = { workspace = true }

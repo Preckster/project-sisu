@@ -250,6 +250,9 @@ pub fn check_client_storage(
         ClientStorageThreadMessage::Estimate { origin, .. } => {
             storage_of(record, "Estimate", origin)
         },
+        // Sent after an authority such as the constellation approves a key for a new connection;
+        // a content process does not approve its own.
+        ClientStorageThreadMessage::NewConnection { .. } => first_process_only("NewConnection"),
         ClientStorageThreadMessage::Exit(_) => first_process_only("Exit"),
     }
 }

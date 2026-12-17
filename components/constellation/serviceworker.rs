@@ -2,10 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 #[cfg(feature = "multiprocess")]
 use ipc_channel::IpcError;
+use net_traits::image_cache::ImageCacheFactory;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::GenericSender;
 #[cfg(feature = "multiprocess")]
@@ -73,12 +75,15 @@ impl ServiceWorkerUnprivilegedContent {
     /// Start the agent-cluster. In a process of its own, the caller waits for the manager with
     /// [`RunningServiceWorkerManager::join`]; until it has ended, the lifeline stays open, so
     /// the constellation can tell that the process is alive.
-    pub fn start<SWF>(self) -> RunningServiceWorkerManager
+    pub fn start<SWF>(
+        self,
+        image_cache_factory: Arc<dyn ImageCacheFactory>,
+    ) -> RunningServiceWorkerManager
     where
         SWF: ServiceWorkerManagerFactory,
     {
         RunningServiceWorkerManager {
-            thread: SWF::create(self.senders, self.origin),
+            thread: SWF::create(self.senders, self.origin, image_cache_factory),
             _lifeline: self.lifeline_sender,
         }
     }

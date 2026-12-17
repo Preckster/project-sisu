@@ -36,8 +36,8 @@ use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use storage_traits::cache_storage::CacheStorageThreadMessage;
 use storage_traits::client_storage::{
-    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap,
-    StorageType,
+    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageKey,
+    StorageProxyMap, StorageType,
 };
 use storage_traits::indexeddb::{
     AsyncOperation, AsyncSchemaOperation, IndexedDBThreadMsg, IndexedDBTxnMode, SyncOperation,
@@ -343,8 +343,8 @@ fn arms_with_an_origin(of: &ImmutableOrigin, bottle: i64) -> Vec<Arm> {
         ),
     ]);
 
-    // Client storage: 4 of its 7 (`CreateDatabase` and `DeleteDatabase` name a bottle only, and
-    // `Exit` is the first process's).
+    // Client storage: 4 of its 8 (`CreateDatabase` and `DeleteDatabase` name a bottle only, and
+    // `NewConnection` and `Exit` are the first process's).
     arms.extend([
         named(
             "client-storage",
@@ -521,6 +521,14 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
         ),
         named(
             "client-storage",
+            "NewConnection",
+            Message::Client(ClientStorageThreadMessage::NewConnection {
+                storage_key: StorageKey::new(own()).expect("a storage key"),
+                client: blocking(),
+            }),
+        ),
+        named(
+            "client-storage",
             "Exit",
             Message::Client(ClientStorageThreadMessage::Exit(sender())),
         ),
@@ -669,8 +677,8 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     record.note_user_action();
 
     let storage = storage_arms_of_the_first_process();
-    // 4 of web storage, 2 of IndexedDB, 1 of client storage, 1 of the Cache API.
-    assert_eq!(storage.len(), 4 + 2 + 1 + 1);
+    // 4 of web storage, 2 of IndexedDB, 2 of client storage, 1 of the Cache API.
+    assert_eq!(storage.len(), 4 + 2 + 2 + 1);
     for (name, message) in &storage {
         let refused = message
             .check(&record)

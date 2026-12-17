@@ -315,6 +315,10 @@ impl WebGLExtensions {
         source_internal_format: TexFormat,
         source_data_type: u32,
     ) -> TexFormat {
+        // HALF_FLOAT_OES is valid only with unsized internal formats.
+        if self.effective_type(source_data_type) == OESTextureHalfFloatConstants::HALF_FLOAT_OES {
+            return source_internal_format;
+        }
         let format = TexFormatType(source_internal_format, source_data_type);
         *(self
             .features
@@ -482,12 +486,16 @@ impl WebGLExtensions {
     }
 
     pub(crate) fn effective_type(&self, type_: u32) -> u32 {
-        if type_ == OESTextureHalfFloatConstants::HALF_FLOAT_OES &&
-            !self.supports_gl_extension("GL_OES_texture_half_float")
-        {
-            return glow::HALF_FLOAT;
+        if type_ != OESTextureHalfFloatConstants::HALF_FLOAT_OES {
+            return type_;
         }
-        type_
+        match self.webgl_version {
+            WebGLVersion::WebGL1 if self.supports_gl_extension("GL_OES_texture_half_float") => {
+                type_
+            },
+            // WebGL 2 runs on GL 3 or GLES 3, whose sized half-float formats take HALF_FLOAT.
+            WebGLVersion::WebGL1 | WebGLVersion::WebGL2 => glow::HALF_FLOAT,
+        }
     }
 
     pub(crate) fn is_gles(&self) -> bool {

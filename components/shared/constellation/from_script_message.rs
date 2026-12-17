@@ -21,6 +21,7 @@ use euclid::default::Size2D as UntypedSize2D;
 use fonts_traits::SystemFontServiceProxySender;
 use http::{HeaderMap, Method};
 use malloc_size_of_derive::MallocSizeOf;
+use net_traits::image_cache::ImageCacheFactory;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
     Destination, InsecureRequestsPolicy, Referrer, RequestBody, UpgradeInsecureNavigations,
@@ -499,6 +500,7 @@ pub trait ServiceWorkerManagerFactory {
     fn create(
         sw_senders: SWManagerSenders,
         origin: ImmutableOrigin,
+        image_cache_factory: Arc<dyn ImageCacheFactory>,
     ) -> Option<std::thread::JoinHandle<()>>;
 }
 

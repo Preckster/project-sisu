@@ -1094,7 +1094,7 @@ impl GlobalScope {
                                 destination.upcast(),
                                 &global,
                                 message.handle(),
-                                Some(origin.ascii_serialization().as_ref()),
+                                Some(origin.ascii_serialization()),
                                 None,
                                 ports,
                             );
@@ -1264,7 +1264,7 @@ impl GlobalScope {
                             message_event_target,
                             self,
                             message_clone.handle(),
-                            Some(origin.ascii_serialization().as_ref()),
+                            Some(origin.ascii_serialization()),
                             None,
                             ports,
                         );
@@ -2342,6 +2342,9 @@ impl GlobalScope {
         if let Some(worker) = self.downcast::<PaintWorkletGlobalScope>() {
             return worker.image_cache();
         }
+        if let Some(worker) = self.downcast::<ServiceWorkerGlobalScope>() {
+            return worker.image_cache();
+        }
         unreachable!();
     }
 
@@ -2711,7 +2714,7 @@ impl GlobalScope {
     ) -> Result<(), JavaScriptEvaluationError> {
         run_a_script::<DomTypeHolder, _, _>(cx, self, |cx| {
             let url = self.api_base_url();
-            let fetch_options = ScriptFetchOptions::default_classic_script();
+            let fetch_options = ScriptFetchOptions::default();
 
             let mut script_options = ScriptOptions::empty();
             script_options.set(ScriptOptions::ReturnsAValue, rval.is_some());
@@ -3261,7 +3264,7 @@ impl GlobalScope {
     pub(crate) fn add_module_to_resolved_module_set(
         &self,
         base_url: &str,
-        specifier: &str,
+        specifier: Cow<'_, str>,
         specifier_url: Option<ServoUrl>,
     ) {
         // Step 1. Let global be settingsObject's global object.
@@ -3271,7 +3274,7 @@ impl GlobalScope {
             // set to serializedBaseURL, specifier set to normalizedSpecifier, and specifier as
             // a URL set to asURL.
             let record =
-                ResolvedModule::new(base_url.to_owned(), specifier.to_owned(), specifier_url);
+                ResolvedModule::new(base_url.to_owned(), specifier.into_owned(), specifier_url);
             // Step 4. Append record to global's resolved module set.
             self.resolved_module_set.borrow_mut().insert(record);
         }
