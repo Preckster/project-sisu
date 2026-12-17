@@ -29,10 +29,10 @@ It is a specification for a browser that has no settings, no profile, no blocker
 | --- | --- |
 | What is it? | A tab, `about:settings`, with a search field at the top, a list of seven categories, and one category shown at a time ([section 3](#3-the-page)). Opening it, or any part of it, sends nothing. |
 | Which categories? | The seven of the UX direction, in its order: General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. There is no account category, nothing asks for anything, and nothing mentions donations ([EL5](#32-the-rules)). |
-| How many settings? | Twenty-six settings and four lists, with nine lines, buttons and pages beside them: thirty-nine things in all. Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
+| How many settings? | Twenty-seven settings and four lists, with nine lines, buttons and pages beside them: forty things in all. Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
 | What does a setting say? | Its name, one sentence about what it does, and its state in words. If the browser sends something because of it, the sentence says what and to whom, in both states ([section 4](#4-every-setting)). |
 | What is the usual value in each mode? | The same in both, except for the three settings that the mode itself sets. The tables of [section 5](#5-the-seven-categories) give both columns for every setting. |
-| What leaves the computer? | Seventeen of the thirty-nine things can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
+| What leaves the computer? | Seventeen of the forty things can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
 | How does the search work? | As the person types, on the computer. Every word typed has to begin a word of the setting: of its name, its sentence, its values, its category, or of a short list of other words such as "third party" and "IP". Any word of a name or a description therefore finds its setting ([section 6](#6-search)). |
 | What if there is no such setting? | The page says so, and for eight subjects it says why: there is no language setting, no telemetry, no account, and so on ([EF7](#61-the-rules)). |
 | How is everything put back? | One button under the list of categories. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, and the three lists. "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
@@ -231,6 +231,8 @@ Privacy and protection
     Block ads and trackers  [switch, `blocking.enabled`]
     Sites where blocking is off  [list, `blocking.off_for_sites`]
     Keep the blocking lists up to date  [switch, `blocking.update_lists`]
+  History
+    Keep a list of the pages I visit  [switch, `history.keep`]
   Clear what has been stored
     Clear data  [action]
   What sites may ask for
@@ -273,7 +275,7 @@ About
 Put all settings back  [button, under the list of categories]
 ```
 
-Thirty-nine things have a place on the page: twenty-six settings, four lists, and nine lines, buttons and pages. The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the thirty-nine that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Forty things have a place on the page: twenty-seven settings, four lists, and nine lines, buttons and pages. The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the forty that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 
@@ -338,7 +340,7 @@ Every thing on the page because of which something leaves the computer, or becau
 | About | Check for updates automatically | The browser sends | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed |
 | About | Report a problem | The browser sends | Nothing when the button is pressed. A report goes out only when you send it, as #77 specifies |
 
-Seventeen of thirty-nine. The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
+Seventeen of forty. The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
 
 ## 5. The seven categories
 
@@ -377,6 +379,7 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 | `blocking.enabled` | Block ads and trackers (switch) | Requests to known advertising and tracking services are not sent, except on the sites listed below. | `on`: On | `on`: On | On: nothing because of the setting; a blocked request is not sent. Off: requests to advertising and tracking services are sent to those services, as in a browser without blocking | [the site button](site-button.md#13-settings-this-specification-needs), section 13, and "Open settings" in its section 5.4. Shown when the browser has a blocker |
 | `blocking.off_for_sites` | Sites where blocking is off (list) | On these sites nothing is blocked, so their advertising and tracking services are contacted; you turned blocking off for them in the panel of the site button. | empty | empty | Nothing to the makers. On the sites of the list, requests to advertising and tracking services are sent to those services | [the site button](site-button.md#71-the-rules), rule SW9 and section 13. Shown when the browser has a blocker |
 | `blocking.update_lists` | Keep the blocking lists up to date (switch) | The note `lists_note` of own requests, three sentences, as it stands there | `off`: Off | `off`: Off | On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing | [own requests](../own-requests.md#91-the-rules), rules UO1 to UO5 and section 10.2. Shown when the browser has a blocker |
+| `history.keep` | Keep a list of the pages I visit (switch) | Keeps the pages you visit in a list on this computer, for the history page and the address field; when it is off no page is added, and the list that is there stays until you delete it. | `on`: On | `on`: On | Nothing | [the history](history.md), rules HI2 and HI3 (issue #358). Shown when the browser keeps a list |
 | clear data | Clear data (button) | Deletes, now, what you choose in the question that opens. |  |  | Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded | [the UX direction](../ux-direction.md#59-settings), section 5.9, "what to clear and when". Shown when at least one of its boxes can be carried out (EP8) |
 | `permissions.location` | Use your location (choice) | Decides whether a site may ask to use your location; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
 | `permissions.camera` | Use your camera (choice) | Decides whether a site may ask to use your camera; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
@@ -1280,7 +1283,10 @@ The braces mark a place for a value.
 | `q_offsites_all_heading` | Remove all {n} sites from "Sites where blocking is off"? | The question before the whole list is emptied |
 | `q_offsites_all_body` | Blocking will be on again on these sites. Pages that are open follow this after they are reloaded. | That question |
 | `lists_failed` | The lists could not be updated since {date}. | Under the date of the lists, after 14 days in which no check ended with the lists that the index names in use, unless it names older ones (EP7; changed with the blocker's lists, #222) |
-| `g_clear` | Clear what has been stored | Privacy and protection, fifth group |
+| `g_history` | History | Privacy and protection, fifth group |
+| `history_keep_name` | Keep a list of the pages I visit | The name of the switch `history.keep` |
+| `history_keep_says` | Keeps the pages you visit in a list on this computer, for the history page and the address field; when it is off no page is added, and the list that is there stays until you delete it. | Its sentence |
+| `g_clear` | Clear what has been stored | Privacy and protection, sixth group |
 | `clear_name` | Clear data | Button |
 | `clear_says` | Deletes, now, what you choose in the question that opens. | The sentence beside the button |
 | `clear_q_heading` | Clear what? | The question that the button opens (EP8) |

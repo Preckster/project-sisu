@@ -51,7 +51,7 @@ pub fn resting_form(address: &str) -> String {
 
 /// Where the first word is found (rule G7): 0 at the start of the host (not counting `www.`), 1
 /// at the start of a word of the title or of a part of the path, 2 anywhere else.
-fn rank(word: &str, title: &str, address: &str) -> u8 {
+pub(crate) fn rank(word: &str, title: &str, address: &str) -> u8 {
     let lower_title = title.to_lowercase();
     let (host, path) = match Url::parse(address) {
         Ok(url) => (
@@ -76,6 +76,14 @@ fn rank(word: &str, title: &str, address: &str) -> u8 {
 /// The rows for what is typed: the bookmarks that have every word of it, a page once, in the
 /// order of rule G7, at most [`MAX_ROWS`]. Typed text with no word gives no rows.
 pub fn suggest(bookmarks: &Bookmarks, typed: &str) -> Vec<Row> {
+    let mut rows = all(bookmarks, typed);
+    rows.truncate(MAX_ROWS);
+    rows
+}
+
+/// Every bookmark that has all the words typed, in the order of rule G7, with no limit: the
+/// address field takes as many as the other kinds of row leave room for (`crate::suggest`).
+pub fn all(bookmarks: &Bookmarks, typed: &str) -> Vec<Row> {
     let words = words_of(typed);
     let Some(first) = words.first() else {
         return Vec::new();
@@ -114,11 +122,7 @@ pub fn suggest(bookmarks: &Bookmarks, typed: &str) -> Vec<Row> {
             .then(b.1.cmp(&a.1))
             .then_with(|| a.2.url.cmp(&b.2.url))
     });
-    found
-        .into_iter()
-        .take(MAX_ROWS)
-        .map(|(_, _, row)| row)
-        .collect()
+    found.into_iter().map(|(_, _, row)| row).collect()
 }
 
 #[cfg(test)]

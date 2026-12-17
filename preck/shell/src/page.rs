@@ -27,6 +27,10 @@ pub struct PageState {
     /// window shows a page of its own in its place (`broken/failure.rs`, section 5 of
     /// `docs/design/ux/broken-site.md`). `None` for a page that loaded.
     pub failure: Option<LoadFailure>,
+    /// Whether the page has the title of one of the engine's pages for a failure and has not
+    /// been read yet to see whether it is one, so that `failure` may still come. The history
+    /// waits for it (rule HI1).
+    pub reading_failure: bool,
 }
 
 /// What the window learns of a failed load from the engine's own page for it, which is all the
