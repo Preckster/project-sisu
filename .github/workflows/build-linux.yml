@@ -373,6 +373,15 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-blocker
 
+      # What the first process checks of what a content process asks for (issue #95,
+      # docs/design/process-broker.md). Its tests start a real content process that asks for
+      # what it was not given.
+      - name: Unit tests of preck-broker (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-broker
+
       # The trial's checks as unit tests (issue #148, docs/design/boa-swap/trial-checks.md): a
       # model of the DOM written with the real macros, run in a Boa context. It builds Boa and
       # Wasmtime, which the build above does not: the feature `boa` is off by default.

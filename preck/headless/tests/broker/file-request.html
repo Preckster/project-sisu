@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A file: request from an http page</title>
+<!-- The smoke test's check of the first process (issue #95): this page, which is an http page,
+     asks for a file: address. The first process does not pass that request on, logs it, and
+     answers with a network error, so that the page goes on. The test reads the text. -->
+<pre id="state">fetch: waiting</pre>
+<script>
+  function show(what) {
+    document.getElementById("state").textContent = "fetch: " + what;
+  }
+  fetch("file:///preck-smoke-no-such-file").then(
+    function () { show("answered"); },
+    function () { show("rejected"); }
+  );
+</script>

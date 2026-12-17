@@ -1,0 +1,56 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the first process checks of what a content process asks for (issue #95, gap G7 of
+//! `docs/design/process-split.md`; the design is `docs/design/process-broker.md`).
+//!
+//! A content process used to hold copies of the same sending ends as every other: to the network,
+//! to storage, to the embedder. What arrived could not be traced to a process, and the first
+//! process believed it: a process could ask for the cookies of any address, the storage of any
+//! origin, any `file:` resource, and the clipboard, whatever page it ran. Now:
+//!
+//! * each content process gets channels of its own ([`gate`], [`admit`]);
+//! * the constellation records what each process holds ([`ProcessRecord`]): the sites of its
+//!   pages, whether one is a `file:` page, when its user last did something to it;
+//! * the rules ([`resource`], [`storage`], [`embedder`]) read the record and refuse the rest.
+//!   A refusal is a line on standard error that begins `preck-broker: content process`, and is
+//!   counted ([`ProcessRecord::refused`]).
+//!
+//! This is a check of what a process claims, not a confinement of the process: a process that
+//! can open and make what it likes can still be a process that asks for what it holds. It is
+//! meant to be read with `docs/design/process-lockdown-linux.md` and the Windows lockdown, which
+//! confine. Nothing here is called a security boundary: the audit of the roadmap has not been
+//! done, and the table of the design lists the message types that are not checked yet.
+
+mod admit;
+mod gate;
+mod record;
+
+pub mod embedder;
+pub mod resource;
+pub mod storage;
+
+pub use crate::admit::{
+    Admitted, AdmittedWorker, admit, admit_resource_threads, admit_storage_threads, admit_with,
+    admit_worker, may_start_worker, worker_origin,
+};
+pub use crate::gate::gate;
+pub use crate::record::{MOST_REFUSALS_LOGGED, ProcessRecord, Refusal, USER_ACTION_WINDOW};
+
+/// A message that a rule did not allow: its name and why, in a sentence that names what was asked
+/// for and what the process holds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Refused {
+    /// The variant of the message.
+    pub message: &'static str,
+    pub reason: String,
+}
+
+impl Refused {
+    pub fn new(message: &'static str, reason: String) -> Refused {
+        Refused { message, reason }
+    }
+}

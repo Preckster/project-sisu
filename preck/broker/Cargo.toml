@@ -1,0 +1,52 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-broker"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
+description = "What the first process checks of what a content process asks for: the process's own channels, the sites it holds, and the rules that refuse the rest (gap G7 of docs/design/process-split.md)."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_broker"
+path = "src/lib.rs"
+
+# The content process of the tests (issue #95). It stands in for a content process that has gone
+# wrong: it is given the channels that the first process gives a content process, and asks for
+# what it was not given. It is started the way the engine starts servoshell.
+[[bin]]
+name = "preck-broker-test-child"
+path = "test-support/asking_child.rs"
+test = false
+
+[dependencies]
+crossbeam-channel = { workspace = true }
+embedder_traits = { workspace = true }
+ipc-channel = { workspace = true }
+net_traits = { workspace = true }
+preck-process = { workspace = true }
+profile_traits = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+# The channels are made as channels between processes only with this feature (`use_ipc`).
+servo-base = { workspace = true, features = ["multiprocess"] }
+servo-config = { workspace = true }
+servo-url = { workspace = true }
+storage_traits = { workspace = true }
+
+[dev-dependencies]
+cookie = { workspace = true }
+http = { workspace = true }
+hyper_serde = { workspace = true }
+servo-default-resources = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true
