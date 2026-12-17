@@ -7920,14 +7920,17 @@ dependencies = [
  "serde",
  "servo-base",
  "servo-config",
+ "servo-constellation-traits",
  "servo-default-resources",
  "servo-embedder-traits",
  "servo-hyper-serde",
  "servo-net-traits",
+ "servo-paint-api",
  "servo-profile-traits",
  "servo-storage-traits",
  "servo-url",
  "uuid",
+ "webrender_api",
 ]
 
 [[package]]

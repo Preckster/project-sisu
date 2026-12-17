@@ -227,6 +227,35 @@ impl CrossProcessPaintApi {
         CrossProcessPaintApi(callback)
     }
 
+    /// As [`new`](CrossProcessPaintApi::new) with the callback that [`PaintProxy`] makes, for one
+    /// content process: `rule` sees each message first, on the router thread of the first
+    /// process, and returns it if it may go on to `Paint`. A rule that returns `None` has dealt
+    /// with the message itself (`docs/design/process-broker.md`).
+    pub fn new_checked(
+        sender: Sender<Result<PaintMessage, SendError>>,
+        waker: Box<dyn EventLoopWaker>,
+        mut rule: impl FnMut(PaintMessage) -> Option<PaintMessage> + Send + 'static,
+    ) -> Self {
+        let callback = GenericCallback::new(move |message: Result<PaintMessage, SendError>| {
+            let message = match message {
+                Ok(message) => message,
+                Err(error) => {
+                    warn!("Script to Paint message error: {error}");
+                    return;
+                },
+            };
+            let Some(message) = rule(message) else {
+                return;
+            };
+            if let Err(error) = sender.send(Ok(message)) {
+                warn!("Failed to send response ({error:?}).");
+            }
+            waker.wake();
+        })
+        .expect("Failed to create callback");
+        CrossProcessPaintApi(callback)
+    }
+
     /// Create a new [`CrossProcessPaintApi`] struct that does not have a listener on the other
     /// end to use for unit testing.
     pub fn dummy() -> Self {

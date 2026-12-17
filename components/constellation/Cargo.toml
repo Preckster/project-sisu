@@ -20,7 +20,12 @@ devtools = ["dep:devtools_traits", "script_traits/devtools"]
 gamepad = ["embedder_traits/gamepad"]
 tracing = ["dep:tracing", "servo-canvas/tracing"]
 multiprocess = ["dep:preck-process", "dep:preck-broker"]
-webgpu = ["dep:webgpu", "dep:webgpu_traits", "script_traits/webgpu"]
+webgpu = [
+    "dep:webgpu",
+    "dep:webgpu_traits",
+    "script_traits/webgpu",
+    "preck-broker?/webgpu",
+]
 webgl = []
 
 [lints]

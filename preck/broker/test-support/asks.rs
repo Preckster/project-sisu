@@ -13,7 +13,10 @@
 use embedder_traits::ScriptToEmbedderChan;
 use ipc_channel::ipc::{IpcReceiver, IpcSender};
 use net_traits::ResourceThreads;
+use paint_api::CrossProcessPaintApi;
 use serde::{Deserialize, Serialize};
+use servo_base::id::{PipelineId, WebViewId};
+use servo_constellation_traits::ScriptToConstellationSender;
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
 
@@ -51,6 +54,15 @@ pub struct Asks {
     pub resource_threads: ResourceThreads,
     pub storage_threads: StorageThreads,
     pub script_to_embedder_sender: ScriptToEmbedderChan,
+    /// Its own way to the constellation and to painting (issue #396).
+    pub script_to_constellation_sender: ScriptToConstellationSender,
+    pub cross_process_paint_api: CrossProcessPaintApi,
+    /// The page that the constellation put into it, and its web view; and a page and a web view
+    /// that are another process's.
+    pub webview_id: WebViewId,
+    pub page: PipelineId,
+    pub foreign_webview_id: WebViewId,
+    pub foreign_page: PipelineId,
     /// The lines that say what the content process was answered, once for each of two parts.
     pub report: IpcSender<Vec<String>>,
     /// The test tells the content process to go on to the second part, after it has given the

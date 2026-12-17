@@ -84,6 +84,10 @@
 //!
 //! See <https://github.com/servo/servo/issues/14704>
 
+#[cfg(feature = "multiprocess")]
+#[path = "process_pages.rs"]
+mod process_pages;
+
 use std::borrow::ToOwned;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
@@ -1750,6 +1754,13 @@ where
         &mut self,
         message: (WebViewId, PipelineId, ScriptToConstellationMessage),
     ) {
+        // What the message names of other pages is checked against what the constellation knows
+        // (docs/design/process-broker.md, issue #396): the gate of the process has checked what
+        // its record can say.
+        #[cfg(feature = "multiprocess")]
+        let Some(message) = self.named_pages_are_the_senders(message) else {
+            return;
+        };
         let (webview_id, source_pipeline_id, content) = message;
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 

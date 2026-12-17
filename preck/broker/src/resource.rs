@@ -20,6 +20,7 @@ use net_traits::{
     ResourceFetchTiming, ResourceTimingType,
 };
 use servo_base::generic_channel::{GenericCallback, SendError};
+use servo_base::id::PipelineId;
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Refused;
@@ -402,7 +403,7 @@ pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
 enum Watching {
     /// A navigation: the address of each answer, and the one that a redirect leads to, are the
     /// network's word, and are put in the record (check 8).
-    Navigation,
+    Navigation(Option<PipelineId>),
     /// A `no-cors` request: an opaque answer reaches the process only as far as ORB lets it
     /// (check 12).
     NoCors(Box<OpaqueResponseBlocking>),
@@ -413,10 +414,16 @@ enum Watching {
 /// leads to (`location_url`). The process holds the site of each from the moment the answer is on
 /// its way, and may follow the redirect to the second. The network is where this is read, not the
 /// process: a process that says it was sent somewhere has not been.
-fn note_answer(record: &ProcessRecord, response: &FetchResponseMsg) {
+fn note_answer(record: &ProcessRecord, pipeline: Option<PipelineId>, response: &FetchResponseMsg) {
     if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = response {
         let metadata = metadata.metadata();
         record.hold_answer(&metadata.final_url);
+        if let Some(pipeline) = pipeline {
+            record.hold_answer_for_pipeline(pipeline, &metadata.final_url);
+            if let Some(Ok(location)) = &metadata.location_url {
+                record.hold_answer_for_pipeline(pipeline, location);
+            }
+        }
         if let Some(Ok(location)) = &metadata.location_url {
             record.hold_answer(location);
         }
@@ -435,8 +442,8 @@ fn watching(
             return;
         };
         match &mut watching {
-            Watching::Navigation => {
-                note_answer(&record, &response);
+            Watching::Navigation(pipeline) => {
+                note_answer(&record, *pipeline, &response);
                 let _ = target.send(response);
             },
             Watching::NoCors(blocking) => {
@@ -460,16 +467,18 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
             if builder.mode == RequestMode::Navigate =>
         {
-            let callback =
-                watching(record, callback.clone(), Watching::Navigation).unwrap_or(callback);
+            let pipeline = builder.pipeline_id;
+            let callback = watching(record, callback.clone(), Watching::Navigation(pipeline))
+                .unwrap_or(callback);
             Some(CoreResourceMsg::Fetch(
                 builder,
                 FetchChannels::ResponseMsg(callback),
             ))
         },
         CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
-            let callback =
-                watching(record, callback.clone(), Watching::Navigation).unwrap_or(callback);
+            let pipeline = builder.pipeline_id;
+            let callback = watching(record, callback.clone(), Watching::Navigation(pipeline))
+                .unwrap_or(callback);
             Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
