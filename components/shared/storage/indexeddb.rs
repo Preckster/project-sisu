@@ -249,6 +249,47 @@ impl IndexedDBKeyRange {
         }
         None
     }
+
+    /// This range with its lower bound raised to `key` if `key` is above it. The bound is open when
+    /// `open` is set. A range that already starts above `key` is returned as it is.
+    pub fn with_lower_bound_at_least(mut self, key: &IndexedDBKeyType, open: bool) -> Self {
+        match self.lower.as_ref().map(|lower| key.partial_cmp(lower)) {
+            None | Some(Some(Ordering::Greater)) => {
+                self.lower = Some(key.clone());
+                self.lower_open = open;
+            },
+            Some(Some(Ordering::Equal)) => self.lower_open |= open,
+            Some(Some(Ordering::Less) | None) => {},
+        }
+        self
+    }
+
+    /// This range with its upper bound lowered to `key` if `key` is below it. The bound is open when
+    /// `open` is set. A range that already ends below `key` is returned as it is.
+    pub fn with_upper_bound_at_most(mut self, key: &IndexedDBKeyType, open: bool) -> Self {
+        match self.upper.as_ref().map(|upper| key.partial_cmp(upper)) {
+            None | Some(Some(Ordering::Less)) => {
+                self.upper = Some(key.clone());
+                self.upper_open = open;
+            },
+            Some(Some(Ordering::Equal)) => self.upper_open |= open,
+            Some(Some(Ordering::Greater) | None) => {},
+        }
+        self
+    }
+}
+
+/// How many records of a key range an iteration of a cursor can use, and from which end of the range
+/// they are taken. Without it the storage thread sends every record of the range, which for a cursor
+/// that steps through a store costs more with each step, and much more when the thread is in another
+/// process.
+#[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct IterationLimit {
+    /// The most records to send.
+    pub count: u32,
+    /// Take the last `count` records of the range (the ones a cursor that moves down needs), not the
+    /// first. The records are sent in ascending order of key either way.
+    pub from_end: bool,
 }
 
 /// <https://w3c.github.io/IndexedDB/#record-snapshot>
@@ -312,6 +353,8 @@ pub enum AsyncReadOnlyOperation {
     Iterate {
         callback: GenericCallback<BackendResult<Vec<IndexedDBRecord>>>,
         key_range: IndexedDBKeyRange,
+        /// At most this many records, or all of them (what an iteration of an index needs).
+        limit: Option<IterationLimit>,
     },
 }
 
