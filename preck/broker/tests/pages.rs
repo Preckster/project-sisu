@@ -550,9 +550,7 @@ fn the_network_answers(
         .expect("the first process is listening");
     // The answer is passed on by a router thread of the first process: wait for it to be noted.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !world.record.may_be_final_url_of(pipeline, at) &&
-        std::time::Instant::now() < deadline
-    {
+    while !world.record.may_be_final_url_of(pipeline, at) && std::time::Instant::now() < deadline {
         thread::sleep(std::time::Duration::from_millis(20));
     }
 }
@@ -661,11 +659,7 @@ fn check_16_an_address_that_the_network_gave_one_page_is_not_another_pages() {
     the_network_answers(&world, passed, world.page, &attacker, Some(&bank));
     // The network said that this page redirects to the bank: the process may follow it, and say
     // that the page is there.
-    assert!(
-        world
-            .record
-            .is_answered_with(world.page, &attacker, &bank)
-    );
+    assert!(world.record.is_answered_with(world.page, &attacker, &bank));
     assert_eq!(says(&world, M::SetFinalUrl(bank.clone())), Ok(()));
     // ... and no other page of the process may say that it is at the bank: not the page that
     // the process holds, and not the one that it made a number for.
@@ -939,7 +933,10 @@ fn check_13_a_page_asks_about_its_parent_in_another_process_as_one_of_its_own() 
     let parent = world.foreign_page;
     let asked = |webview: WebViewId, sender: PipelineId, named: PipelineId| {
         let (reply, _) = channel().expect("a channel");
-        constellation::rule(&world.record, (webview, sender, M::GetBrowsingContextInfo(named, reply)))
+        constellation::rule(
+            &world.record,
+            (webview, sender, M::GetBrowsingContextInfo(named, reply)),
+        )
     };
     let (_, sender, _) = asked(world.webview, parent, parent).expect("passed on");
     assert_eq!(sender, world.page, "it is sent for the page of the process");
@@ -1051,7 +1048,10 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
     // A web view, and nothing else of it.
     let delta = webrender_api::units::LayoutVector2D::zero();
     assert_eq!(
-        painting(&world, PaintMessage::ScrollViewportByDelta(world.webview, delta)),
+        painting(
+            &world,
+            PaintMessage::ScrollViewportByDelta(world.webview, delta)
+        ),
         Ok(())
     );
     assert!(
@@ -1154,7 +1154,10 @@ fn check_13_a_number_that_the_constellation_put_into_another_process_is_no_longe
     world.record.give_away_pipeline(made);
     for (name, message) in messages(made) {
         let said = says_for(&world, world.webview, made, message);
-        assert!(said.is_err(), "{name} for a page of another process: {said:?}");
+        assert!(
+            said.is_err(),
+            "{name} for a page of another process: {said:?}"
+        );
     }
     assert!(
         painting(&world, update()).is_err(),
@@ -1246,7 +1249,10 @@ fn check_17_a_page_that_is_closed_or_that_nobody_put_anywhere_names_no_other_pag
     world.record.give_away_pipeline(made);
     for (name, message) in asks() {
         let said = says_for(&world, world.webview, made, message);
-        assert!(said.is_err(), "{name} for a page of another process: {said:?}");
+        assert!(
+            said.is_err(),
+            "{name} for a page of another process: {said:?}"
+        );
     }
 
     // The constellation: it does not know the page that sent the message. The named page being
@@ -1277,7 +1283,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     let bank = url("https://www.bank.example/login");
     world.record.hold_url(&bank);
     let state = HistoryStateId::new();
-    let fragment = NavigationHistoryBehavior::Push;
+    let fragment = || NavigationHistoryBehavior::Push;
     let login = url("http://login.own.example/");
     let other_scheme = url("https://www.own.example/page.html");
     let later = url("http://www.own.example/other#x");
@@ -1294,23 +1300,32 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             let said = says(&world, message);
             assert!(said.is_err(), "{name} address: {said:?}");
         }
-        let said = says(&world, M::NavigatedToFragment(address.clone(), fragment));
+        let said = says(&world, M::NavigatedToFragment(address.clone(), fragment()));
         assert!(said.is_err(), "{name} address, a fragment: {said:?}");
     }
 
     // Its own origin: any address; a fragment of the address that it was at, and no other.
-    assert_eq!(says(&world, M::PushHistoryState(state, later.clone())), Ok(()));
+    assert_eq!(
+        says(&world, M::PushHistoryState(state, later.clone())),
+        Ok(())
+    );
     assert_eq!(
         says(&world, M::ReplaceHistoryState(state, later.clone())),
         Ok(())
     );
     assert_eq!(
-        says(&world, M::NavigatedToFragment(url("http://www.own.example/page.html#top"), fragment)),
+        says(
+            &world,
+            M::NavigatedToFragment(url("http://www.own.example/page.html#top"), fragment())
+        ),
         Ok(())
     );
     assert!(
-        says(&world, M::NavigatedToFragment(url("http://www.own.example/else.html#top"), fragment))
-            .is_err(),
+        says(
+            &world,
+            M::NavigatedToFragment(url("http://www.own.example/else.html#top"), fragment())
+        )
+        .is_err(),
         "a fragment of an address that the page was not at"
     );
     // ... until it has changed its history entry (the rule passed it on, so the page is there).
@@ -1318,18 +1333,27 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     let pushed = url("http://www.own.example/pushed.html");
     let passed = constellation::rule(
         &world_rule,
-        (world.webview, world.page, M::PushHistoryState(state, pushed.clone())),
+        (
+            world.webview,
+            world.page,
+            M::PushHistoryState(state, pushed.clone()),
+        ),
     );
     assert!(passed.is_some());
     assert_eq!(
-        says(&world, M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment)),
+        says(
+            &world,
+            M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment())
+        ),
         Ok(())
     );
 
     // A page that was redirected is at the address that the network's answer named, and at that
     // origin it may change its history entry.
     let redirected = url("http://www.own.example/final.html");
-    world.record.hold_answer_for_pipeline(world.page, &redirected);
+    world
+        .record
+        .hold_answer_for_pipeline(world.page, &redirected);
     assert_eq!(
         says(&world, M::ReplaceHistoryState(state, redirected.clone())),
         Ok(())
