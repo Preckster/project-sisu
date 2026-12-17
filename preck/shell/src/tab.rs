@@ -453,6 +453,23 @@ mod tests {
     use crate::page::{LoadFailure, LoadFailureKind};
 
     #[test]
+    fn a_page_of_the_window_in_front_leaves_the_document_behind_it_the_new_tab_page_does_not() {
+        // Rules PQ9 and PA4 with LQ3 of `docs/design/location.md`: what a page was allowed "this
+        // time" goes on while Settings (and the like) stands in front of it.
+        for content in [
+            Content::Settings,
+            Content::Report,
+            Content::Downloads,
+            Content::Bookmarks,
+            Content::History,
+        ] {
+            assert!(content.leaves_the_page_behind(), "{content:?}");
+        }
+        assert!(!Content::Web.leaves_the_page_behind());
+        assert!(!Content::Start(StartPage::NewTab).leaves_the_page_behind());
+    }
+
+    #[test]
     fn there_is_one_active_tab_from_the_start() {
         let mut tabs = Tabs::default();
         assert_eq!(tabs.len(), 1);
