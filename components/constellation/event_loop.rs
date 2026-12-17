@@ -318,6 +318,19 @@ impl EventLoop {
         self.process_record.as_ref()
     }
 
+    /// The constellation puts the page of `pipeline` at `url` into this event loop, and **names**
+    /// that address for it: the process may fetch it as a navigation, once, and no other address
+    /// (docs/design/process-broker.md, check 8). This must happen before the pipeline is sent to
+    /// the process, so that the page's own request for itself is already allowed.
+    pub(crate) fn name_page(&self, pipeline: PipelineId, url: &ServoUrl) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_page(pipeline, url);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, url);
+    }
+
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
     /// site of that origin (docs/design/process-broker.md, check 10). A refusal is logged on its
     /// record. A thread of the first process has no record, and may.

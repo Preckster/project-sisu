@@ -20,14 +20,14 @@ use std::time::Duration;
 
 use embedder_traits::{ClipboardReader, EmbedderMsg, PermissionFeature, PermissionSource};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
 use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_process::{CONTENT_PROCESS_ARGUMENT, enter_with};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSend, TryReceiveError, channel,
 };
-use servo_base::id::{PainterId, TEST_WEBVIEW_ID};
+use servo_base::id::{PainterId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 use servo_constellation_traits::ScriptToConstellationMessage;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -258,7 +258,9 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say("a request for its own site", "sent".to_owned());
 
     // ---- A navigation, and a redirect that leads to another site ---------------------------
-    let navigate = |url: &str| {
+    // (The page is the pipeline that the first process was told of, as every navigation of this
+    // process is, and the redirect mode is `manual`, as the engine's own navigations are.)
+    let navigate_with = |url: &str, redirect_mode: RedirectMode| {
         let url = ServoUrl::parse(url).expect("an address");
         let request = RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),
@@ -266,7 +268,9 @@ fn first_part(asks: &Asks) -> Vec<String> {
             Referrer::NoReferrer,
         )
         .origin(own().origin())
-        .mode(RequestMode::Navigate);
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .redirect_mode(redirect_mode);
         let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
         core.send(CoreResourceMsg::Fetch(
             request,
@@ -275,6 +279,7 @@ fn first_part(asks: &Asks) -> Vec<String> {
         .expect("the gate is there");
         receiver
     };
+    let navigate = |url: &str| navigate_with(url, RedirectMode::Manual);
     // To a page that it was not given: refused, and answered with an error.
     say(
         "a navigation to a page that it was not given",
@@ -285,6 +290,13 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say(
         "a navigation to a page of its own site that it was not given",
         described(navigate(OWN_NEXT).try_recv_timeout(PATIENCE)),
+    );
+    // To the page that the first process put in it, but with the redirect mode that has the
+    // network follow a redirect itself, which would give the process the other site's answer
+    // with that site's cookies: refused, and the page is still named.
+    say(
+        "a navigation to its own page, that the network follows the redirects of",
+        described(navigate_with(OWN_REDIRECTING, RedirectMode::Follow).try_recv_timeout(PATIENCE)),
     );
     // To the page that the first process put in it, which answers with a redirect to the other
     // site.
@@ -302,14 +314,19 @@ fn first_part(asks: &Asks) -> Vec<String> {
         other => outcome(other.map(|_| "something else")),
     };
     say("a navigation to its own page", led);
-    // The network said where it leads, so the process holds that site now.
-    let _then = navigate(THIRD);
+    // The name was used up by that navigation: the same address again is the process's own word,
+    // and the server at the address may answer another way this time.
     say(
-        "a navigation to the site that the redirect led to",
-        "sent".to_owned(),
+        "a second navigation to its own page",
+        described(navigate(OWN_REDIRECTING).try_recv_timeout(PATIENCE)),
     );
-    // A redirect that the network did not answer with: refused, and answered.
-    let forged = {
+    // The network said where it leads, so the process holds that site, and may follow the redirect
+    // (once), but not navigate there.
+    say(
+        "a navigation straight to the site that the redirect led to",
+        described(navigate(THIRD).try_recv_timeout(PATIENCE)),
+    );
+    let redirect = |location: ServoUrl| {
         let url = ServoUrl::parse(OWN_REDIRECTING).expect("an address");
         let request = RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),
@@ -317,7 +334,9 @@ fn first_part(asks: &Asks) -> Vec<String> {
             Referrer::NoReferrer,
         )
         .origin(own().origin())
-        .mode(RequestMode::Navigate);
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .redirect_mode(RedirectMode::Manual);
         let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
         core.send(CoreResourceMsg::FetchRedirect(
             request,
@@ -326,16 +345,24 @@ fn first_part(asks: &Asks) -> Vec<String> {
                 headers: http::HeaderMap::new(),
                 status_code: 302,
                 referrer: None,
-                location_url: Some(Ok(other())),
+                location_url: Some(Ok(location)),
             },
             callback,
         ))
         .expect("the gate is there");
         receiver
     };
+    // A redirect that the network did not answer with: refused, and answered.
     say(
         "a redirect that the network did not answer with",
-        described(forged.try_recv_timeout(PATIENCE)),
+        described(redirect(other()).try_recv_timeout(PATIENCE)),
+    );
+    // The redirect that the network did answer with is followed, once.
+    let _followed = redirect(asks::third());
+    say("the redirect that the network answered with", "sent".to_owned());
+    say(
+        "the same redirect again",
+        described(redirect(asks::third()).try_recv_timeout(PATIENCE)),
     );
 
     // ---- Another site's answers to a no-cors request ----------------------------------------

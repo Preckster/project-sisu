@@ -492,10 +492,17 @@ fn check_16_the_final_address_of_a_page_is_not_the_processs_to_say() {
     assert!(says_for(&world, world.webview, made, M::SetFinalUrl(own())).is_err());
 }
 
-/// The first process in front of the network: a navigation of the page that the network answers
-/// with `final_url` (which is where `ProcessRecord::hold_answer_for_pipeline` is called from).
-fn the_network_answers_a_navigation_of(world: &World, pipeline: PipelineId, final_url: ServoUrl) {
-    let (answered, _received) = std::sync::mpsc::channel::<net_traits::FetchResponseMsg>();
+/// A navigation of `pipeline` to `at`, as the engine makes it (the redirect mode is `manual`),
+/// in front of the network, with what answers it.
+fn a_navigation_of(
+    world: &World,
+    pipeline: PipelineId,
+    at: ServoUrl,
+) -> (
+    net_traits::CoreResourceMsg,
+    std::sync::mpsc::Receiver<net_traits::FetchResponseMsg>,
+) {
+    let (answered, received) = std::sync::mpsc::channel::<net_traits::FetchResponseMsg>();
     let callback = servo_base::generic_channel::GenericCallback::new(move |message| {
         if let Ok(message) = message {
             let _ = answered.send(message);
@@ -505,36 +512,59 @@ fn the_network_answers_a_navigation_of(world: &World, pipeline: PipelineId, fina
     let message = net_traits::CoreResourceMsg::Fetch(
         net_traits::request::RequestBuilder::new(
             Some(world.webview),
-            net_traits::blob_url_store::UrlWithBlobClaim::for_url(own()).expect("not a blob"),
+            net_traits::blob_url_store::UrlWithBlobClaim::for_url(at).expect("not a blob"),
             net_traits::request::Referrer::NoReferrer,
         )
         .origin(origin(&own()))
         .mode(net_traits::request::RequestMode::Navigate)
-        .pipeline_id(Some(pipeline)),
+        .pipeline_id(Some(pipeline))
+        .redirect_mode(net_traits::request::RedirectMode::Manual),
         net_traits::FetchChannels::ResponseMsg(callback),
     );
-    let passed = preck_broker::resource::rule(&world.record, message).expect("passed on");
+    (message, received)
+}
+
+/// The network answers a navigation that the first process passed on: the response at `at`
+/// (`final_url`), and a redirect to `to`, if it sends one. Waits until the first process has
+/// noted the answer, which its router thread does.
+fn the_network_answers(
+    world: &World,
+    passed: net_traits::CoreResourceMsg,
+    pipeline: PipelineId,
+    at: &ServoUrl,
+    to: Option<&ServoUrl>,
+) {
     let net_traits::CoreResourceMsg::Fetch(_, net_traits::FetchChannels::ResponseMsg(network)) =
         passed
     else {
         panic!("a navigation is passed on as it is");
     };
     let id = net_traits::request::RequestId::default();
+    let mut metadata = net_traits::Metadata::default(at.clone());
+    metadata.location_url = to.map(|to| Ok(to.clone()));
     network
         .send(net_traits::FetchResponseMsg::ProcessResponse(
             id,
-            Ok(net_traits::FetchMetadata::Unfiltered(
-                net_traits::Metadata::default(final_url.clone()),
-            )),
+            Ok(net_traits::FetchMetadata::Unfiltered(metadata)),
         ))
         .expect("the first process is listening");
     // The answer is passed on by a router thread of the first process: wait for it to be noted.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !world.record.may_be_final_url_of(pipeline, &final_url) &&
+    while !world.record.may_be_final_url_of(pipeline, at) &&
         std::time::Instant::now() < deadline
     {
         thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// The first process in front of the network: the constellation names the page's address for
+/// `pipeline`, the page navigates to it, and the network answers with `final_url` (which is where
+/// `ProcessRecord::hold_answer_for_pipeline` is called from).
+fn the_network_answers_a_navigation_of(world: &World, pipeline: PipelineId, final_url: ServoUrl) {
+    world.record.name_page(pipeline, &own());
+    let (message, _received) = a_navigation_of(world, pipeline, own());
+    let passed = preck_broker::resource::rule(&world.record, message).expect("passed on");
+    the_network_answers(world, passed, pipeline, &final_url, None);
 }
 
 #[test]
@@ -564,6 +594,83 @@ fn check_16_an_answer_to_a_navigation_of_another_page_is_not_this_pages() {
         Ok(())
     );
     assert!(says(&world, M::SetFinalUrl(elsewhere)).is_err());
+}
+
+#[test]
+fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answered_for_it() {
+    // `resource::navigation_to_a_named_address` in front of `resource::note_answer`: the page
+    // number in a navigation is the process's word, so the answer is noted for it only if the
+    // constellation named an address for that very page, and the process has not used the name
+    // already (the second review of #396, and of #395).
+    let world = world();
+    let bank = url("https://shop.other.example/login");
+    let elsewhere = url("http://www.own.example/another.html");
+
+    // A page that the process holds but that nobody named an address for, and one that the
+    // process made up a number for: their navigations are refused, so nothing is answered for
+    // them, and the process cannot have the page said to be at another address.
+    let unnamed = pipeline(1, 2);
+    world.record.hold_pipeline(unnamed, world.webview, &own());
+    let made_up = pipeline(OWN_NAMESPACE, 7);
+    for page in [unnamed, made_up] {
+        let (message, received) = a_navigation_of(&world, page, own());
+        assert!(preck_broker::resource::rule(&world.record, message).is_none());
+        assert!(matches!(
+            received.try_recv(),
+            Ok(net_traits::FetchResponseMsg::ProcessResponse(_, Err(_)))
+        ));
+    }
+    assert!(says_for(&world, world.webview, unnamed, M::SetFinalUrl(bank.clone())).is_err());
+
+    // The page that was named: its navigation is passed on once, and the network answers it.
+    world.record.name_page(world.page, &own());
+    let (message, _received) = a_navigation_of(&world, world.page, own());
+    let passed = preck_broker::resource::rule(&world.record, message).expect("the named page");
+    the_network_answers(&world, passed, world.page, &elsewhere, None);
+    assert_eq!(says(&world, M::SetFinalUrl(elsewhere.clone())), Ok(()));
+
+    // The same page's navigation again (the name is used up): refused. The process cannot make
+    // the network answer it again, so a bank's address is not one that it can have noted.
+    let (message, received) = a_navigation_of(&world, world.page, own());
+    assert!(preck_broker::resource::rule(&world.record, message).is_none());
+    assert!(matches!(
+        received.try_recv(),
+        Ok(net_traits::FetchResponseMsg::ProcessResponse(_, Err(_)))
+    ));
+    assert!(says(&world, M::SetFinalUrl(bank.clone())).is_err());
+    // Nor is another site's address one that the page may navigate to.
+    let (message, _received) = a_navigation_of(&world, world.page, bank.clone());
+    assert!(preck_broker::resource::rule(&world.record, message).is_none());
+    assert!(says(&world, M::SetFinalUrl(bank)).is_err());
+}
+
+#[test]
+fn check_16_an_address_that_the_network_gave_one_page_is_not_another_pages() {
+    // A page that a redirect leads to another site is that site's, for that page and no other
+    // (F17 says that the constellation does not yet move it to the other site's process).
+    let world = world();
+    let bank = url("https://shop.other.example/login");
+    let attacker = url("http://www.own.example/redirect.html");
+    let second = pipeline(1, 2);
+    world.record.hold_pipeline(second, world.webview, &own());
+
+    world.record.name_page(world.page, &attacker);
+    let (message, _received) = a_navigation_of(&world, world.page, attacker.clone());
+    let passed = preck_broker::resource::rule(&world.record, message).expect("the named page");
+    the_network_answers(&world, passed, world.page, &attacker, Some(&bank));
+    // The network said that this page redirects to the bank: the process may follow it, and say
+    // that the page is there.
+    assert!(
+        world
+            .record
+            .is_answered_with(world.page, &attacker, &bank)
+    );
+    assert_eq!(says(&world, M::SetFinalUrl(bank.clone())), Ok(()));
+    // ... and no other page of the process may say that it is at the bank: not the page that
+    // the process holds, and not the one that it made a number for.
+    assert!(says_for(&world, world.webview, second, M::SetFinalUrl(bank.clone())).is_err());
+    let made_up = pipeline(OWN_NAMESPACE, 7);
+    assert!(says_for(&world, world.webview, made_up, M::SetFinalUrl(bank)).is_err());
 }
 
 /// What the constellation says of its pages, for [`constellation::check_named`].

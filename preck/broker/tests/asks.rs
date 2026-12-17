@@ -220,6 +220,12 @@ fn first_process(
                             }
                         }
                     },
+                    CoreResourceMsg::FetchRedirect(request, ..) => {
+                        push(
+                            &reached,
+                            format!("resource: FetchRedirect {}", request.url.url()),
+                        );
+                    },
                     CoreResourceMsg::SetCookiesForUrl(url, ..) => {
                         push(&reached, format!("resource: SetCookiesForUrl {url}"));
                     },
@@ -445,9 +451,11 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
         index: Index::new(500).expect("an index"),
     };
     record.hold_pipeline(page, webview_id, &own());
-    // ... and the page that redirects, which it may navigate to because the constellation put it
-    // there: a page that a link or the address bar led to.
-    record.hold_url(&ServoUrl::parse(asks::OWN_REDIRECTING).expect("an address"));
+    // ... and the page that redirects, which it may navigate to, once, because the constellation
+    // put it there: a page that a link or the address bar led to.
+    let redirecting = ServoUrl::parse(asks::OWN_REDIRECTING).expect("an address");
+    record.hold_url(&redirecting);
+    record.name_page(servo_base::id::TEST_PIPELINE_ID, &redirecting);
     let (
         first,
         resource_threads,
@@ -494,9 +502,13 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "a request for its own site: sent",
             "a navigation to a page that it was not given: a network error that says it was the broker (true)",
             "a navigation to a page of its own site that it was not given: a network error that says it was the broker (true)",
+            "a navigation to its own page, that the network follows the redirects of: a network error that says it was the broker (true)",
             "a navigation to its own page: a response that leads to www.third.example",
-            "a navigation to the site that the redirect led to: sent",
+            "a second navigation to its own page: a network error that says it was the broker (true)",
+            "a navigation straight to the site that the redirect led to: a network error that says it was the broker (true)",
             "a redirect that the network did not answer with: a network error that says it was the broker (true)",
+            "the redirect that the network answered with: sent",
+            "the same redirect again: a network error that says it was the broker (true)",
             "an opaque JSON page of another site, first: a network error from the broker (true)",
             "an opaque JSON page of another site, then: the end, with an error",
             "an opaque JSON page of another site, after that: closed",
@@ -536,7 +548,7 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "resource: Fetch http://www.other.example/logo.png".to_owned(),
             "resource: Fetch http://www.own.example/picture.png".to_owned(),
             "resource: Fetch http://www.own.example/redirect.html (navigation)".to_owned(),
-            "resource: Fetch http://www.third.example/page.html (navigation)".to_owned(),
+            "resource: FetchRedirect http://www.own.example/redirect.html".to_owned(),
             "resource: GetCookieStringForUrl www.own.example".to_owned(),
             "resource: GetCookieStringForUrl www.own.example".to_owned(),
             "resource: SetCookiesForUrl http://www.own.example/page.html".to_owned(),
@@ -566,6 +578,10 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "resource::Fetch".to_owned(),
             "resource::Fetch".to_owned(),
             "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::FetchRedirect".to_owned(),
             "resource::FetchRedirect".to_owned(),
             "resource::GetCookieStringForUrl".to_owned(),
             "resource::SetCookiesForUrl".to_owned(),
@@ -605,6 +621,18 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
     assert!(
         !line_for("FetchRedirect", "which no answer of the network led").is_empty(),
         "no refusal names the redirect"
+    );
+    assert!(
+        !line_for("Fetch", "redirect mode Follow").is_empty(),
+        "no refusal names the redirect mode"
+    );
+    assert!(
+        !line_for("Fetch", "has fetched already").is_empty(),
+        "no refusal names the second navigation to a named page"
+    );
+    assert!(
+        !line_for("FetchRedirect", "has followed already").is_empty(),
+        "no refusal names the second following of a redirect"
     );
     let clipboard_line = line_for("GetClipboardText", "done nothing");
     assert!(
