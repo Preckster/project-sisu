@@ -23,7 +23,7 @@
 //! Every test runs on a thread of its own that ends in order and fails if a DOM object is still alive, with or
 //! without `gc-stress`.
 
-#![allow(non_snake_case, unused_variables, clippy::let_unit_value)]
+#![allow(non_snake_case, unused_variables, clippy::let_unit_value, clippy::needless_return)]
 
 use std::cell::RefCell;
 use std::ptr;

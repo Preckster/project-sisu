@@ -952,7 +952,9 @@ class SmallMemberTests(unittest.TestCase):
         text = self.small["Bindings/TestAttributeExtrasBinding.rs"]
         self.assertIn('js::dom::interface::replace_property(cx, this, "length", args.get(0))', text)
         lenient = text[text.index("fn set_lenient<D") : text.index("fn get_lax<D")]
-        self.assertIn("generic_setter::<D::TestAttributeExtras>(this, args, context, |cx, this, args| {\n        true\n", lenient)
+        self.assertIn(
+            "generic_setter::<D::TestAttributeExtras>(this, args, context, |cx, this, args| {\n        true\n", lenient
+        )
         self.assertNotIn("this.SetLenient", text)
 
     def test_a_lenient_this_uses_the_lenient_entry_points_and_nothing_else_does(self) -> None:
@@ -974,7 +976,9 @@ class SmallMemberTests(unittest.TestCase):
         stringifier = re.search(r"^fn __stringifier<D: DomTypes>\(.*?\n}\n", text, re.DOTALL | re.MULTILINE)
         assert stringifier is not None
         stringifier = stringifier.group(0)
-        self.assertIn("generic_method::<D::TestMemberExtras>(this, args, context, 0, |cx, this, args, rval| {", stringifier)
+        self.assertIn(
+            "generic_method::<D::TestMemberExtras>(this, args, context, 0, |cx, this, args, rval| {", stringifier
+        )
         self.assertIn("let result: DOMString = this.Value();", stringifier)
 
     def test_the_default_to_json_collects_each_attribute_if_it_is_exposed(self) -> None:
@@ -984,12 +988,16 @@ class SmallMemberTests(unittest.TestCase):
             re.findall(r'define_json_attribute\(cx, result, "(\w+)"', text),
             ["value", "size"],
         )
-        self.assertEqual(text.count("json_attribute_exposed::<D, _>(cx, this, &[Condition::Exposed(Globals::WINDOW)])"), 2)
+        self.assertEqual(
+            text.count("json_attribute_exposed::<D, _>(cx, this, &[Condition::Exposed(Globals::WINDOW)])"), 2
+        )
         self.assertIn("rval.set(ObjectValue(*result));", text)
 
     def test_the_default_to_json_of_a_descendant_collects_its_ancestors_first(self) -> None:
         text = self.small["Bindings/TestJsonChildBinding.rs"]
-        parent = text.index("TestJson_Binding::CollectJSONAttributes::<D>(cx, this.upcast::<D::TestJson>(), result.handle())")
+        parent = text.index(
+            "TestJson_Binding::CollectJSONAttributes::<D>(cx, this.upcast::<D::TestJson>(), result.handle())"
+        )
         own = text.index("if !CollectJSONAttributes::<D>(cx, this, result.handle())")
         self.assertLess(parent, own)
         self.assertEqual(re.findall(r'define_json_attribute\(cx, result, "(\w+)"', text), ["flag"])

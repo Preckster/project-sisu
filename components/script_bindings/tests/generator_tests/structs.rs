@@ -81,6 +81,7 @@ macro_rules! interfaces {
     };
     (@struct $name:ident) => {
         #[dom_struct]
+        #[allow(clippy::upper_case_acronyms)]
         pub(crate) struct $name {
             reflector_: Reflector,
         }
@@ -97,6 +98,7 @@ macro_rules! interfaces {
     };
     (@struct $name:ident : $parent:ident) => {
         #[dom_struct]
+        #[allow(clippy::upper_case_acronyms)]
         pub(crate) struct $name {
             parent: $parent,
         }

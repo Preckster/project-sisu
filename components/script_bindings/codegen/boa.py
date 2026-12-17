@@ -1242,7 +1242,11 @@ class CGBoaStaticMethod(CGThing):
     def define(self) -> str:
         descriptor, method = self.descriptor, self.method
         native = CGSpecializedMethod.makeNativeName(descriptor, method)
-        call = BoaMethodCall(native, descriptor, method, args_pre=[global_argument(descriptor)], static=True).define().lstrip("\n")
+        call = (
+            BoaMethodCall(native, descriptor, method, args_pre=[global_argument(descriptor)], static=True)
+            .define()
+            .lstrip("\n")
+        )
         body = f"{global_for_static_members(descriptor)}let argc = args.argc();\n{call}"
         used = arguments_used(method)
         generic = "generic_static_promise_method" if method.returnsPromise() else "generic_static_method"
@@ -1328,9 +1332,7 @@ class CGBoaDefaultToJSON(CGThing):
             namespace = "" if member is descriptor else f"{toBindingNamespace(member.name)}::"
             this = "this" if member is descriptor else f"this.upcast::<D::{member.name}>()"
             collects += (
-                f"if !{namespace}CollectJSONAttributes::<D>(cx, {this}, result.handle()) {{\n"
-                "    return false;\n"
-                "}\n"
+                f"if !{namespace}CollectJSONAttributes::<D>(cx, {this}, result.handle()) {{\n    return false;\n}}\n"
             )
         body = (
             "rooted!(&in(cx) let result = js::dom::interface::json_object(cx));\n"
@@ -1872,9 +1874,7 @@ class CGBoaMembers(CGThing):
         descriptor = self.descriptor
         static = attr.isStatic()
         internal = attr.identifier.name if static else descriptor.internalNameFor(attr.identifier.name)
-        functions.append(
-            (CGBoaStaticGetter(descriptor, attr) if static else CGBoaGetter(descriptor, attr)).define()
-        )
+        functions.append((CGBoaStaticGetter(descriptor, attr) if static else CGBoaGetter(descriptor, attr)).define())
         setter = "None"
         if has_setter(attr):
             functions.append(
