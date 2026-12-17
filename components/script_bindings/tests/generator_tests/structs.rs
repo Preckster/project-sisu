@@ -34,7 +34,10 @@ pub(crate) mod types {
     pub(crate) use super::testcallbacks::TestCallbacks;
     pub(crate) use super::testdictionaries::TestDictionaries;
     pub(crate) use super::testenums::TestEnums;
+    pub(crate) use super::testforward::TestForward;
     pub(crate) use super::testindexed::TestIndexed;
+    pub(crate) use super::testjson::TestJson;
+    pub(crate) use super::testjsonchild::TestJsonChild;
     pub(crate) use super::testlegacyalias::TestLegacyAlias;
     pub(crate) use super::testmaplike::TestMaplike;
     pub(crate) use super::testmemberextras::TestMemberExtras;
@@ -134,7 +137,10 @@ interfaces! {
     testcallbacks::TestCallbacks,
     testdictionaries::TestDictionaries,
     testenums::TestEnums,
+    testforward::TestForward,
     testindexed::TestIndexed,
+    testjson::TestJson,
+    testjsonchild::TestJsonChild: TestJson,
     testlegacyalias::TestLegacyAlias,
     testmaplike::TestMaplike,
     testmemberextras::TestMemberExtras,

@@ -8,7 +8,6 @@ pub use self::TestLegacyAlias_Binding::{Wrap, TestLegacyAliasMethods, GetProtoOb
 pub mod TestLegacyAlias_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables of the members that need stringifiers, `toJSON`, static members or the small extended attributes (issue 13)
 fn get_name<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -75,7 +74,7 @@ pub fn ConstructorEnabled<D: DomTypes>
 }
 
 fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
-    create_interface(
+    let objects = create_interface(
         cx,
         global,
         InterfaceInit {
@@ -94,6 +93,14 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             constants: &[],
         },
     );
+    if is_exposed_in(cx, global, Globals::WINDOW) {
+        define_legacy_window_aliases(
+            cx,
+            global,
+            &objects,
+            &["TestAlias"],
+        );
+    }
 }
 } // mod TestLegacyAlias_Binding
 

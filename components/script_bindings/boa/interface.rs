@@ -24,17 +24,18 @@
 //! Not matched: the classes (`NonCallbackInterfaceObjectClass`, `InterfaceConstructorBehavior`, `JSClass`, the
 //! `funToString` hook, which gives an interface object the text `function Node() { [native code] }` on
 //! SpiderMonkey; Boa gives a native function its own), the global object (`create_global_object`,
-//! `select_compartment`, issue 22), unscopables and
-//! the aliases on the global (issue 13), and the named properties object of a global (issue 22).
+//! `select_compartment`, issue 22), and the named properties object of a global (issue 22).
 
 use std::ptr::NonNull;
 
 use js::context::JSContext;
 use js::dom::interface::{
-    ConstantGroup, FactoryFunction, InterfaceSpec, JsObject, JsValue, Member, NativeFn,
-    PrototypeBase, create_callback_interface_object, create_interface as create_interface_objects,
-    create_namespace_object, create_unforgeable_holder as create_unforgeable_holder_object,
-    prototype_of_new_target,
+    ConstantGroup, FactoryFunction, InterfaceObjects, InterfaceSpec, JsObject, JsValue, Member,
+    NativeFn, PrototypeBase, create_callback_interface_object,
+    create_interface as create_interface_objects, create_namespace_object,
+    create_unforgeable_holder as create_unforgeable_holder_object,
+    define_legacy_window_aliases as define_legacy_window_aliases_of,
+    define_unscopables as define_unscopables_of, prototype_of_new_target,
 };
 use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
 use js::dom::{ContextAccess, world_exposure, world_interface_object, world_prototype};
@@ -218,8 +219,14 @@ pub struct InterfaceInit<'a> {
 }
 
 /// Makes the prototype object and the interface object of an interface in the realm of `global` and defines the
-/// interface object on it. See [`js::dom::interface::create_interface`] for what they have.
-pub fn create_interface(cx: &mut JSContext, global: HandleObject, init: InterfaceInit<'_>) {
+/// interface object on it. See [`js::dom::interface::create_interface`] for what they have. The objects are
+/// returned for what is done to them after: `Symbol.unscopables` ([`define_unscopables`]) and the aliases of the
+/// interface on the global ([`define_legacy_window_aliases`]), which issue 13 writes.
+pub fn create_interface(
+    cx: &mut JSContext,
+    global: HandleObject,
+    init: InterfaceInit<'_>,
+) -> InterfaceObjects {
     let global = object_of(global);
     let parent_prototype = init.parent_prototype.map(object_of);
     let parent_interface = init.parent_interface.map(object_of);
@@ -241,7 +248,27 @@ pub fn create_interface(cx: &mut JSContext, global: HandleObject, init: Interfac
             constructor: init.constructor,
             factory_functions: init.factory_functions,
         },
-    );
+    )
+}
+
+/// `Symbol.unscopables` of the prototype object of an interface, which has the names of its members that have
+/// `[Unscopable]` (SpiderMonkey's `unscopable_names`, which `create_interface_prototype_object` makes the object
+/// of). Called by the interface's `CreateInterfaceObjects`, after `create_interface`.
+pub fn define_unscopables(cx: &mut JSContext, objects: &InterfaceObjects, names: &[&str]) {
+    define_unscopables_of(cx, objects, names);
+}
+
+/// The names of the interface's `[LegacyWindowAlias]`: more properties of `global` that are its interface object
+/// (SpiderMonkey's `legacy_window_alias_names`). Called by `CreateInterfaceObjects` after `create_interface`,
+/// where the global is one that a window is exposed on (`is_exposed_in(cx, global, Globals::WINDOW)`).
+pub fn define_legacy_window_aliases(
+    cx: &mut JSContext,
+    global: HandleObject,
+    objects: &InterfaceObjects,
+    aliases: &[&str],
+) {
+    let global = object_of(global);
+    define_legacy_window_aliases_of(cx, &global, objects, aliases);
 }
 
 /// Makes the holder of the `[LegacyUnforgeable]` members of the interface `id` in the realm of `global`, from the

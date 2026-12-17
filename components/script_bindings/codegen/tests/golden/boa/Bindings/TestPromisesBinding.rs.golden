@@ -105,6 +105,39 @@ fn get_ready<D: DomTypes>(
     })
 }
 
+fn later<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_static_promise_method(this, args, context, 1, |cx, args, rval| {
+        let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+        let global = global.downcast::<D::Window>().unwrap();
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestPromises.later\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = <D::TestPromises>::Later(cx, &global, arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 impl<D: DomTypes> BindingTables<D> {
@@ -143,6 +176,18 @@ impl<D: DomTypes> BindingTables<D> {
             condition: None,
         },
     ];
+
+    /// The static operations, then the static attributes: properties of the interface object, as
+    /// SpiderMonkey's `static_methods` and `static_attrs`.
+    pub const STATIC_MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "later",
+            length: 1,
+            function: js::dom::interface::Function::Method(later::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+    ];
 }
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
@@ -164,6 +209,7 @@ pub trait TestPromisesMethods<D: DomTypes> {
     fn Read(&self, r#size: &D::Promise) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
     fn Ready(&self, r#cx: &mut JSContext) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
     fn Measure(&self, r#cx: &mut JSContext, r#size: i32) -> Fallible<<D::Promise as PromiseHelpers<D>>::StackRoot>;
+    fn Later(r#cx: &mut JSContext, r#global: &D::Window, r#text: DOMString) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
 }
 pub fn GetProtoObject<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
@@ -197,7 +243,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             constructor: None,
             factory_functions: &[],
             members: BindingTables::<D>::MEMBERS,
-            static_members: &[],
+            static_members: BindingTables::<D>::STATIC_MEMBERS,
             constants: &[],
         },
     );

@@ -9,6 +9,7 @@
 [Exposed=Window]
 interface TestAttributeExtras {
   [PutForwards=nodeValue] readonly attribute Node child;
+  [PutForwards=value] readonly attribute TestForward target;
   [Replaceable] readonly attribute long length;
   [LegacyLenientSetter] readonly attribute DOMString lenient;
   [LegacyLenientThis] attribute DOMString lax;

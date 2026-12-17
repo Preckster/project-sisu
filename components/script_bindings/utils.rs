@@ -759,9 +759,8 @@ pub(crate) unsafe extern "C" fn generic_setter<D: DomTypes, Policy: CallPolicy>(
     }
 }
 
-// Static members are issue 13's: this reads the `JSJitInfo`, and Boa's static entry points will turn an exception
-// into a rejection with `exception_to_promise` of `boa/utils.rs`.
-// not yet ported: issue 13
+// SpiderMonkey's: it reads the `JSJitInfo` of the callee. Boa's static entry points have no `JSJitInfo` and turn an
+// exception into a rejection with `exception_to_promise`, in `boa/utils.rs` (`generic_static_promise_method`).
 #[cfg(feature = "spidermonkey")]
 /// <https://searchfox.org/mozilla-central/rev/7279a1df13a819be254fd4649e07c4ff93e4bd45/dom/bindings/BindingUtils.cpp#3300>
 /// # Safety

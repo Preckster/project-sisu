@@ -49,7 +49,13 @@
 
 <li><a href="#TestEnums">TestEnums</a></li>
 
+<li><a href="#TestForward">TestForward</a></li>
+
 <li><a href="#TestIndexed">TestIndexed</a></li>
+
+<li><a href="#TestJson">TestJson</a></li>
+
+<li><a href="#TestJsonChild">TestJsonChild</a></li>
 
 <li><a href="#TestLegacyAlias">TestLegacyAlias</a></li>
 
@@ -281,6 +287,10 @@
 </tr>
 
 <tr>
+  <td>target</td>
+</tr>
+
+<tr>
   <td>length</td>
 </tr>
 
@@ -382,6 +392,16 @@
 
 </table>
 
+<table id="TestForward">
+<tr>
+<th>TestForward</th>
+</tr>
+<tr>
+  <td>value</td>
+</tr>
+
+</table>
+
 <table id="TestIndexed">
 <tr>
 <th>TestIndexed</th>
@@ -396,6 +416,38 @@
 
 <tr>
   <td>describe()</td>
+</tr>
+
+</table>
+
+<table id="TestJson">
+<tr>
+<th>TestJson</th>
+</tr>
+<tr>
+  <td>toJSON()</td>
+</tr>
+
+<tr>
+  <td>kind</td>
+</tr>
+
+<tr>
+  <td>id</td>
+</tr>
+
+</table>
+
+<table id="TestJsonChild">
+<tr>
+<th>TestJsonChild</th>
+</tr>
+<tr>
+  <td>toJSON()</td>
+</tr>
+
+<tr>
+  <td>flag</td>
 </tr>
 
 </table>
@@ -592,6 +644,10 @@
   <td>measure()</td>
 </tr>
 
+<tr>
+  <td>later()</td>
+</tr>
+
 </table>
 
 <table id="TestSequences">
@@ -756,6 +812,10 @@
 
 <tr>
   <td>scheme</td>
+</tr>
+
+<tr>
+  <td>lastError</td>
 </tr>
 
 <tr>
