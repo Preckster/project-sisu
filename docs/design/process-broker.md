@@ -170,7 +170,7 @@ Each check must fail its own test when it alone is taken out. One piece was take
 | Check 10: `worker_origin` always allows | `check_10_a_shared_worker_of_an_origin_…` | passes: it is not a message of the channels that the child has |
 | A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | `a_worker_process_is_refused_the_cookies_…`, `check_1_a_content_process_cannot_read_…` (through its channel), `a_worker_manager_holds_the_site_of_its_origin_…` (unit test) | passes: it does not use `admit_worker` |
 
-With nothing removed all pass: 27 unit tests (12 in `src/record.rs`, 15 in `src/orb.rs`), 3 in `arms.rs`, 1 in `asks.rs`, 23 in `rules.rs`. (Before #395: 8, 3, 1, 15; at the first round of #395: 24, 3, 1, 19.)
+With nothing removed all pass: 29 unit tests (12 in `src/record.rs`, 17 in `src/orb.rs`), 3 in `arms.rs`, 1 in `asks.rs`, 25 in `rules.rs`. (Before #395: 8, 3, 1, 15; at the first round of #395: 24, 3, 1, 19.)
 
 ### 4.2 One arm at a time
 
