@@ -183,6 +183,13 @@ required-features = ["window"]
 name = "find_page"
 required-features = ["window"]
 
+# The page test of clearing cookies, site data and the cache (issue #358): a site no longer sees
+# its cookie or its storage after `Engine::clear_cookies_and_site_data`, and a cached resource is
+# asked for again after `Engine::clear_cache`.
+[[test]]
+name = "clear_page"
+required-features = ["window"]
+
 # The page test of downloads (issue #348): a server of its own sends files slowly; a download
 # starts and shows progress, one is cancelled, one is paused and resumed, one that failed in the
 # middle is started again, and each file ends with the bytes the server sent.

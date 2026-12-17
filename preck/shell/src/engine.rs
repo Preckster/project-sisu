@@ -47,6 +47,7 @@ use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Rou
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
+mod clear;
 mod find;
 mod location;
 mod zoom;

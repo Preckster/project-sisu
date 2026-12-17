@@ -88,6 +88,10 @@ pub struct Entry {
     pub referrer: Option<String>,
     /// Asked for with `GET`, so that it can be asked for again.
     pub repeatable: bool,
+    /// When the row was added, in seconds since 1 January 1970; 0 for a row that was kept before
+    /// the time was written down (rule CL2 of `docs/design/ux/history.md`).
+    #[serde(default)]
+    pub started: u64,
 }
 
 impl Entry {
@@ -217,6 +221,7 @@ impl Entry {
             validator: head.validator.clone(),
             referrer: head.referrer.clone(),
             repeatable: head.repeatable,
+            started: 0,
         }
     }
 }
@@ -641,6 +646,7 @@ mod tests {
             validator: Some("\"v1\"".to_string()),
             referrer: None,
             repeatable: true,
+            started: 0,
         }
     }
 

@@ -1,0 +1,56 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the engine does for clearing browsing data (`docs/design/ux/history.md`, rules CL1 and
+//! CL2): the cookies, the storage that pages keep, and the cache of the network layer. It uses
+//! what Servo's embedding API offers (`SiteDataManager`, `NetworkManager`) and nothing of the
+//! engine is changed: the calls wait for the threads that own the stores, so that when they
+//! return the data is gone and the next request is made without it.
+
+use servo::{SiteData, StorageType};
+
+use super::Engine;
+
+/// The storage that pages keep besides cookies: what the engine can list and clear.
+const STORAGE: StorageType = StorageType::Local.union(StorageType::Session);
+
+impl Engine {
+    /// Clears the cookies and the site data of every site (rule CL2): all the cookies, and the
+    /// `localStorage` and `sessionStorage` of every site that the engine lists. The engine does
+    /// not say when any of it was made, so nothing is cleared for a time only. Returns the number
+    /// of sites whose storage was cleared.
+    ///
+    /// A page that is open keeps what it has read until it is loaded again (rule CL4).
+    pub fn clear_cookies_and_site_data(&self) -> usize {
+        let manager = self.servo.site_data_manager();
+        manager.clear_cookies(None);
+        let names: Vec<String> = manager
+            .site_data(STORAGE)
+            .iter()
+            .map(SiteData::name)
+            .collect();
+        if !names.is_empty() {
+            let sites: Vec<&str> = names.iter().map(String::as_str).collect();
+            manager.clear_site_data(&sites, STORAGE);
+        }
+        names.len()
+    }
+
+    /// The sites that have cookies or storage now, by name: what is left to clear.
+    pub fn sites_with_data(&self) -> Vec<String> {
+        self.servo
+            .site_data_manager()
+            .site_data(StorageType::all())
+            .iter()
+            .map(SiteData::name)
+            .collect()
+    }
+
+    /// Clears the cache of the network layer (rule CL2).
+    pub fn clear_cache(&self) {
+        self.servo.network_manager().clear_cache();
+    }
+}

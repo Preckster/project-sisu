@@ -232,6 +232,15 @@ impl Manager {
         self.list.save();
     }
 
+    /// Clears the rows that started in the time the form chose (rule CL2 of
+    /// `docs/design/ux/history.md`); the files stay, and so does a download that is running.
+    pub fn clear_since(&mut self, since: Option<u64>) {
+        if self.list.clear_since(since) > 0 {
+            self.changed = true;
+        }
+        self.list.save();
+    }
+
     /// Gives the row a name that nothing and no other row has (rule DL2), when its own is taken:
     /// before a file is asked for from the start, so that no two rows write one `.part`.
     fn take_a_free_name(&mut self, id: u64, entry: &Entry) {

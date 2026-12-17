@@ -39,6 +39,7 @@ pub const SHOWN: &[&str] = &[
     "blocking.off_for_sites",
     "blocking.update_lists",
     "history.keep",
+    "clear data",
     "search.engine",
     "appearance.text_size",
     "keys.changed",
@@ -50,6 +51,10 @@ pub const SHOWN: &[&str] = &[
 
 /// The button of About that opens the page of licences and notices.
 pub const LICENCES: &str = "licences";
+
+/// The button of Privacy and protection that clears what has been stored: it opens the history
+/// page with the form that clears browsing data (rule CL1 of `docs/design/ux/history.md`).
+pub const CLEAR_DATA: &str = "clear data";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
