@@ -24,6 +24,12 @@ impl App {
     /// chosen in Settings reaches it when Back shows the page again.
     pub(super) fn apply_place(&mut self) {
         let place = settings_window::place(&self.loaded.profile, &self.context);
+        // The question for the location names the place as it is kept (rule LQ1).
+        self.permissions.set_place(
+            place
+                .as_ref()
+                .map(crate::permission::location::Place::shown),
+        );
         if let Some(engine) = &self.engine {
             engine.set_place(place);
         }
@@ -90,8 +96,10 @@ impl App {
     }
 
     /// In the page test of the place, every request of a page for the location is allowed, as the
-    /// person would allow it: the location is not offered to the person yet (rule LQ4), so the
-    /// test is the one that answers. Nothing is changed anywhere else.
+    /// person would allow it: that test is about the place in Settings, and its page asks as it
+    /// loads, with no click, which the question would refuse quietly (rule PG3). The question for
+    /// the location, with its second line and its label, has a page test of its own
+    /// (`tests/location_question_page.rs`). Nothing is changed anywhere else.
     pub(super) fn allow_location_for_the_check(
         &mut self,
         asks: Vec<PermissionAsk>,

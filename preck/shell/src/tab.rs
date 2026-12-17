@@ -48,6 +48,23 @@ impl Default for Content {
     }
 }
 
+impl Content {
+    /// Whether this is a page of the window's own that stands in front of the engine's page and
+    /// leaves it behind, as it was, with the same document: Settings, the report, the downloads,
+    /// the bookmarks and the history. The new tab page is not one: the engine's page behind it is
+    /// the blank page.
+    pub fn leaves_the_page_behind(self) -> bool {
+        matches!(
+            self,
+            Content::Settings |
+                Content::Report |
+                Content::Downloads |
+                Content::Bookmarks |
+                Content::History
+        )
+    }
+}
+
 /// The number of a tab: it never changes while the tab lives, and is never given to another tab
 /// of the window, so a place in the row is not a name for it.
 pub type TabId = u32;

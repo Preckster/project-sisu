@@ -34,6 +34,12 @@ pub const Q_SENTENCE_NOTIFICATIONS: &str = "{host} wants to show you notificatio
 pub const Q_SENTENCE_CLIPBOARD: &str = "{host} wants to read your clipboard.";
 pub const Q_MORE_NOTIFICATIONS: &str = "They can appear while you are looking at another tab.";
 pub const Q_MORE_CLIPBOARD: &str = "The clipboard holds what you last copied, in any program.";
+/// The second line of the question for the location when a place is chosen (rule LQ1 of
+/// `docs/design/location.md`); `{place}` is the place as it is kept.
+pub const Q_MORE_LOCATION_PLACE: &str =
+    "It will be told the place you chose: {place}. You can change the place in Settings.";
+/// The same when no place is chosen (rule LQ2).
+pub const Q_MORE_LOCATION_NONE: &str = "You have not chosen a place yet. If you allow this, it will be told that your location is not known, until you choose a place in Settings.";
 pub const Q_TAKEN_BACK: &str =
     "You allowed this before. It was taken back after {weeks} weeks without use.";
 pub const Q_PRIVATE: &str =
@@ -50,6 +56,9 @@ pub const BLOCKED_LABEL: &str = "{what} blocked";
 /// The description of the label that stands beside the site button after a blocked request (rule
 /// PS6, table of section 12).
 pub const OPENS_SITE_INFORMATION: &str = "Opens Site information.";
+/// The description of the label "No place chosen", which stands in the same place (rule LQ3 of
+/// `docs/design/location.md`).
+pub const OPENS_SETTINGS_AT_PLACE: &str = "Opens Settings at the place.";
 /// Said of a row that is in use now, and the button of that row. Only the tests of the rules reach
 /// them: no use is reported to the window yet, so no row says it (rule PX5).
 pub const STATE_IN_USE: &str = "in use now";
@@ -124,6 +133,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("q_sentence_camera_microphone", Q_SENTENCE_CAMERA_MICROPHONE),
     ("q_sentence_notifications", Q_SENTENCE_NOTIFICATIONS),
     ("q_sentence_clipboard", Q_SENTENCE_CLIPBOARD),
+    ("q_more_location_place", Q_MORE_LOCATION_PLACE),
+    ("q_more_location_none", Q_MORE_LOCATION_NONE),
     ("q_more_notifications", Q_MORE_NOTIFICATIONS),
     ("q_more_clipboard", Q_MORE_CLIPBOARD),
     ("q_taken_back", Q_TAKEN_BACK),
