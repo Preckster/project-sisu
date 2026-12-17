@@ -193,6 +193,96 @@ impl<D: DomTypes> BindingTables<D> {
     ),
 };
 }
+unsafe extern "C" fn get_maybe<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: JSJitGetterCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestAttributeExtras);
+        let result: Option<DomRoot<D::TestForward>> = this.GetMaybe();
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+unsafe extern "C" fn set_maybe<D: DomTypes>
+(cx: *mut RawJSContext, obj: RawHandleObject, this: *mut libc::c_void, args: JSJitSetterCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        rooted!(&in(cx) let mut v = UndefinedValue());
+        if !JS_GetProperty(cx, HandleObject::from_raw(obj), c"maybe", v.handle_mut()) {
+            return false;
+        }
+        if !v.is_object() {
+            throw_type_error(cx, c"Value.maybe is not an object.");
+            return false;
+        }
+        rooted!(&in(cx) let target_obj = v.to_object());
+        JS_SetProperty(cx, target_obj.handle(), c"value".as_ptr(), HandleValue::from_raw(args.get(0)))
+
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const maybe_getterinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        getter: Some(get_maybe::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestAttributeExtras as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Getter as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_UNKNOWN as u8,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+impl<D: DomTypes> BindingTables<D> {
+    const maybe_setterinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        setter: Some(set_maybe::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestAttributeExtras as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Setter as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_UNDEFINED as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
 unsafe extern "C" fn get_length<D: DomTypes>
 (cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: JSJitGetterCallArgs) -> bool{
     let mut result = false;
@@ -512,6 +602,7 @@ DOMClass {
 pub trait TestAttributeExtrasMethods<D: DomTypes> {
     fn Child(&self, ) -> DomRoot<D::Node>;
     fn Target(&self, ) -> DomRoot<D::TestForward>;
+    fn GetMaybe(&self, ) -> Option<DomRoot<D::TestForward>>;
     fn Length(&self, ) -> i32;
     fn Lenient(&self, ) -> DOMString;
     fn Lax(&self, ) -> DOMString;
@@ -547,6 +638,22 @@ impl<D: DomTypes> BindingTables<D> {
                             },
                             setter: JSPropertySpec_Accessor {
                                 native: JSNativeWrapper { op: Some(generic_setter::<D, call_policies::Normal>), info: Self::target_setterinfo },
+                            }
+                        }
+                    }
+                }
+,
+    JSPropertySpec {
+                    name: JSPropertySpec_Name { string_: c"maybe".as_ptr() },
+                    attributes_: (JSPROP_ENUMERATE),
+                    kind_: (JSPropertySpec_Kind::NativeAccessor),
+                    u: JSPropertySpec_AccessorsOrValue {
+                        accessors: JSPropertySpec_AccessorsOrValue_Accessors {
+                            getter: JSPropertySpec_Accessor {
+                                native: JSNativeWrapper { op: Some(generic_getter::<D, call_policies::Normal, false>), info: Self::maybe_getterinfo },
+                            },
+                            setter: JSPropertySpec_Accessor {
+                                native: JSNativeWrapper { op: Some(generic_setter::<D, call_policies::Normal>), info: Self::maybe_setterinfo },
                             }
                         }
                     }

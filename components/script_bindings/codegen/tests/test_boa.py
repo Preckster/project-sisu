@@ -942,6 +942,11 @@ class SmallMemberTests(unittest.TestCase):
         text = self.small["Bindings/TestAttributeExtrasBinding.rs"]
         self.assertIn('js::dom::interface::forward_put(cx, this, "child", "nodeValue", args.get(0))', text)
         self.assertIn('js::dom::interface::forward_put(cx, this, "target", "value", args.get(0))', text)
+        # A forwarding attribute that is nullable is written the same way: the check that what it holds is an
+        # object is `forward_put`'s, so the getter may answer null.
+        self.assertIn('js::dom::interface::forward_put(cx, this, "maybe", "value", args.get(0))', text)
+        self.assertIn("setter: Some(set_maybe::<D>),", text)
+        self.assertIn("let result: Option<DomRoot<D::TestForward>> = this.GetMaybe();", text)
         # The setter is in the table, so a read only attribute has one.
         self.assertIn("setter: Some(set_child::<D>),", text)
         self.assertIn("setter: Some(set_target::<D>),", text)
@@ -962,7 +967,7 @@ class SmallMemberTests(unittest.TestCase):
         self.assertIn("generic_lenient_getter::<D::TestAttributeExtras>(this, args, context, |cx, this, rval| {", text)
         self.assertIn("generic_lenient_setter::<D::TestAttributeExtras>(this, args, context, |cx, this, args| {", text)
         self.assertEqual(text.count("generic_lenient_"), 2)
-        self.assertEqual(self.table(text, "MEMBERS"), ["child", "target", "length", "lenient", "lax"])
+        self.assertEqual(self.table(text, "MEMBERS"), ["child", "target", "maybe", "length", "lenient", "lax"])
 
     def test_the_stringifier_is_the_last_operation_and_is_named_to_string(self) -> None:
         text = self.small["Bindings/TestMemberExtrasBinding.rs"]
@@ -1016,9 +1021,20 @@ class SmallMemberTests(unittest.TestCase):
     def test_unscopable_names_are_defined_on_the_prototype_after_the_interface_is_made(self) -> None:
         text = self.small["Bindings/TestMemberExtrasBinding.rs"]
         self.assertIn("let objects = create_interface(", text)
-        self.assertIn('define_unscopables(cx, &objects, &["clear"]);', text)
+        self.assertIn('define_unscopables(cx, &objects, &["size", "clear"]);', text)
         # An interface without any makes no call.
         self.assertNotIn("define_unscopables", self.small["Bindings/TestAttributeExtrasBinding.rs"])
+        # The attribute is in the list as well as the operation, in the order of the members.
+        names = re.search(r"define_unscopables\(cx, &objects, &\[(.*?)\]\);", text)
+        assert names is not None
+        self.assertEqual(re.findall(r'"(\w+)"', names.group(1)), ["size", "clear"])
+        # In the real set `slot` of `Element` and `fullscreen` of `Document` are attributes that have it.
+        for interface, attribute in (("Element", "slot"), ("Document", "fullscreen")):
+            names = re.search(
+                r"define_unscopables\(cx, &objects, &\[(.*?)\]\);", self.real[f"Bindings/{interface}Binding.rs"]
+            )
+            assert names is not None, interface
+            self.assertIn(attribute, re.findall(r'"(\w+)"', names.group(1)), interface)
         # In the real set the four of `ChildNode` are on `DocumentType` and the others that have them.
         self.assertIn(
             'define_unscopables(cx, &objects, &["before", "after", "replaceWith", "remove"]);',

@@ -194,6 +194,9 @@ impl TestAttributeExtrasMethods<DomTypeHolder> for TestAttributeExtras {
     fn Target(&self) -> DomRoot<TestForward> {
         unused()
     }
+    fn GetMaybe(&self) -> Option<DomRoot<TestForward>> {
+        unused()
+    }
     fn Length(&self) -> i32 {
         unused()
     }

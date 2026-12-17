@@ -19,8 +19,15 @@
 //!   Promise<DOMString> read(Promise<long> size);
 //!   readonly attribute Promise<boolean> ready;
 //!   [Throws] Promise<long> measure(long size);
+//!   static Promise<undefined> later(DOMString text);  // with `cx` (`Bindings.conf`)
 //! };
 //! ```
+//!
+//! The static operation `later` is written by hand too, without the two lines of the global that the golden
+//! has (the test build has no `D::Window` of its own to give it): what it checks is the entry point
+//! `generic_static_promise_method`, whose failure is a rejection and not an exception. The test calls it from
+//! a plain object that has it as a method, because it does not use `this`; the interface object that a static
+//! member is a property of is checked with `URL` in `small_members.rs`.
 //!
 //! [`Promise`] is the test build's `D::Promise`, as `script`'s is on SpiderMonkey: a promise object of the engine,
 //! made with `NewPromiseObject` and settled with `ResolvePromise` and `RejectPromise`, and a `Promise<T>` argument
@@ -59,12 +66,16 @@ use js::jsapi::{Heap, JSObject, PromiseState};
 use js::jsval::{JSVal, ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::{HandleValue, MutableHandleValue};
+use script_bindings::conversions::StringificationBehavior;
+use script_bindings::domstring::DOMString;
 use script_bindings::error::{Error, Fallible};
 use script_bindings::js::{
     CallOriginalPromiseResolve, GetPromiseState, NewPromiseObject, RejectPromise, ResolvePromise,
 };
 use script_bindings::root::MaybeUnreflectedDom;
-use script_bindings::utils::{generic_promise_getter, generic_promise_method};
+use script_bindings::utils::{
+    generic_promise_getter, generic_promise_method, generic_static_promise_method,
+};
 
 use crate::arguments::throw_dom_exception;
 use crate::harness::Page;
@@ -165,6 +176,8 @@ script_bindings::bridge!(unsafe TestPromises);
 std::thread_local! {
     /// The promises that `flush` returned, which the test settles.
     static FLUSHES: RefCell<Vec<PromiseRoot>> = const { RefCell::new(Vec::new()) };
+    /// The texts that `later` was given, oldest first.
+    static LATER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The promises that `flush` returned since the last time this was asked, oldest first.
@@ -211,6 +224,14 @@ impl TestPromises {
             promise.settle(cx, &(size * 2), false);
         }
         Ok(promise)
+    }
+
+    /// The static operation: a promise fulfilled with `undefined`, and the text it was given put away.
+    fn Later(cx: &mut JSContext, text: DOMString) -> PromiseRoot {
+        LATER.with(|later| later.borrow_mut().push(text.to_string()));
+        let promise = Promise::new_pending(cx);
+        promise.settle(cx, &(), false);
+        promise
     }
 }
 
@@ -301,6 +322,38 @@ const fn operation(name: &'static str, length: u32, function: NativeFn) -> Membe
     }
 }
 
+/// The static operation, as the generator writes it less the global that the golden makes first.
+fn later(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    generic_static_promise_method(this, args, context, 1, |cx, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestPromises.later\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(
+            cx,
+            args.get(0),
+            StringificationBehavior::Default,
+        ) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+                return false;
+            },
+            _ => {
+                return false;
+            },
+        };
+        let result: PromiseRoot = TestPromises::Later(cx, arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+/// The table of the static operations, which the interface object has: the operations, then the attributes.
+const STATIC_PROMISES: &[Member] = &[operation("later", 1, later)];
+
 /// The table, as the generator writes it: the operations, then the attribute.
 const PROMISES: &[Member] = &[
     operation("flush", 0, flush),
@@ -333,9 +386,11 @@ fn with_the_interface(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
             }))
             .into_root();
             let wrapper = wrap_object(&*promises, realm);
+            let statics = prototype_object(realm, &global, None, STATIC_PROMISES);
             let objects = [
                 ("promises", object_to_pointer(realm, &wrapper)),
                 ("promisesProto", object_to_pointer(realm, &prototype)),
+                ("promisesStatic", object_to_pointer(realm, &statics)),
             ];
             (promises, objects)
         });
@@ -531,6 +586,61 @@ fn a_wrong_this_is_a_rejected_promise_and_not_an_exception() {
         }
         // No promise was made for them.
         assert!(take_flushes().is_empty());
+    });
+}
+
+// --- A static operation ------------------------------------------------------------------------
+
+#[test]
+fn a_static_promise_operation_returns_a_promise_and_needs_no_this() {
+    with_the_interface(|page| {
+        // The promise is the realm's own, fulfilled with `undefined`, and the argument got to the method.
+        after_the_jobs(
+            page,
+            "globalThis.settled = 'pending'; promisesStatic.later('text').then(v => { settled = v; });",
+            "return settled === undefined;",
+        );
+        assert_eq!(LATER.with(|later| later.borrow().clone()), ["text"]);
+        // It does not use `this`: taken off the object, it is the same call.
+        after_the_jobs(
+            page,
+            "const later = promisesStatic.later; globalThis.viaNothing = 'pending';
+            later('again').then(v => { viaNothing = typeof v; });",
+            "return viaNothing === 'undefined';",
+        );
+        assert_eq!(LATER.with(|later| later.borrow().clone()), ["text", "again"]);
+    });
+}
+
+#[test]
+fn a_failure_of_a_static_promise_operation_is_a_rejected_promise_and_not_an_exception() {
+    with_the_interface(|page| {
+        // Too few arguments: the glue's own error is the reason.
+        rejects(
+            page,
+            "promisesStatic.later()",
+            "reason instanceof TypeError && reason.message === 'Not enough arguments to \"TestPromises.later\".'",
+        );
+        // An argument that does not convert (a symbol is not a string), and one whose conversion throws.
+        rejects(
+            page,
+            "promisesStatic.later(Symbol('s'))",
+            "reason instanceof TypeError",
+        );
+        rejects(
+            page,
+            "promisesStatic.later({ toString() { throw new SyntaxError('no text'); } })",
+            "reason instanceof SyntaxError && reason.message === 'no text'",
+        );
+        // The body did not run for any of them.
+        assert!(LATER.with(|later| later.borrow().is_empty()));
+        // Nothing stays pending, and the next call is fulfilled.
+        after_the_jobs(
+            page,
+            "globalThis.settled = 'pending'; promisesStatic.later('ok').then(v => { settled = v; });",
+            "return settled === undefined;",
+        );
+        assert_eq!(LATER.with(|later| later.borrow().clone()), ["ok"]);
     });
 }
 

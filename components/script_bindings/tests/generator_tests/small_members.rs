@@ -79,6 +79,8 @@ thread_local! {
     static CLEARED: RefCell<bool> = const { RefCell::new(false) };
     /// What the setter of `lax` was given last.
     static LAX: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Whether `TestAttributeExtras::GetMaybe` answers the target (true) or null (false).
+    static MAYBE: RefCell<bool> = const { RefCell::new(false) };
     /// The `URL.lastError` of the page.
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
     /// The object that `TestAttributeExtras::Target` answers with: a root with a wrapper, put away at the end
@@ -105,6 +107,12 @@ impl TestAttributeExtras {
 
     fn Length(&self) -> i32 {
         3
+    }
+
+    fn GetMaybe(&self) -> Option<DomRoot<TestForward>> {
+        MAYBE
+            .with(|maybe| *maybe.borrow())
+            .then(|| TARGET.with(|target| target.borrow().clone().expect("a target")))
     }
 
     fn Lenient(&self) -> DOMString {
@@ -301,6 +309,21 @@ mod test_attribute_extras {
         })
     }
 
+    fn get_maybe(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        generic_getter::<TestAttributeExtras>(this, args, context, |cx, this, rval| {
+            let result: Option<DomRoot<TestForward>> = this.GetMaybe();
+
+            (result).to_jsval(cx, rval);
+            return true;
+        })
+    }
+
+    fn set_maybe(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        generic_setter::<TestAttributeExtras>(this, args, context, |cx, this, args| {
+            js::dom::interface::forward_put(cx, this, "maybe", "value", args.get(0))
+        })
+    }
+
     fn get_length(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         generic_getter::<TestAttributeExtras>(this, args, context, |cx, this, rval| {
             let result: i32 = this.Length();
@@ -354,6 +377,16 @@ mod test_attribute_extras {
             function: Function::Accessor {
                 getter: get_target,
                 setter: Some(set_target),
+            },
+            attributes: Attributes::ATTRIBUTE,
+            condition: None,
+        },
+        Member {
+            name: "maybe",
+            length: 0,
+            function: Function::Accessor {
+                getter: get_maybe,
+                setter: Some(set_maybe),
             },
             attributes: Attributes::ATTRIBUTE,
             condition: None,
@@ -608,7 +641,7 @@ mod test_member_extras {
                 constants: &[],
             },
         );
-        define_unscopables(cx, &objects, &["clear"]);
+        define_unscopables(cx, &objects, &["size", "clear"]);
     }
 }
 
@@ -1210,6 +1243,7 @@ fn with_the_interfaces(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
         VALUE.with(|value| *value.borrow_mut() = String::from("stringified"));
         CLEARED.with(|cleared| *cleared.borrow_mut() = false);
         LAX.with(|value| *value.borrow_mut() = String::from("lax"));
+        MAYBE.with(|value| *value.borrow_mut() = false);
         LAST_ERROR.with(|value| value.borrow_mut().clear());
         page_with_the_interfaces(page);
         test(page);
@@ -1249,6 +1283,29 @@ fn a_forwarding_setter_writes_through_to_the_attribute_of_the_object_it_names() 
         );
         // The wrapper itself gains no property for it: the object is the one that is written.
         page.check("return !Object.hasOwn(extras, 'target');");
+    });
+}
+
+#[test]
+fn a_forwarding_setter_throws_a_type_error_if_the_attribute_does_not_hold_an_object() {
+    with_the_interfaces(|page| {
+        // `maybe` is nullable and holds null: there is no object to forward to, so the assignment is a
+        // `TypeError` (WebIDL: "if Q is not an Object, then throw a TypeError") and writes nothing.
+        page.check("return extras.maybe === null;");
+        page.check(
+            "try { extras.maybe = 'lost'; return false; }
+            catch (e) { return e instanceof TypeError && e.message === 'Value.maybe is not an object.'; }",
+        );
+        page.check(
+            "try { (function () { 'use strict'; extras.maybe = 'lost'; })(); return false; }
+            catch (e) { return e instanceof TypeError; }",
+        );
+        assert_eq!(FORWARDED.with(|value| value.borrow().clone()), "");
+        page.check("return target.value === '' && extras.maybe === null;");
+        // The same attribute holding the object forwards, so it is the null that was refused.
+        MAYBE.with(|maybe| *maybe.borrow_mut() = true);
+        page.check("extras.maybe = 'now'; return extras.maybe === target && target.value === 'now';");
+        assert_eq!(FORWARDED.with(|value| value.borrow().clone()), "now");
     });
 }
 
@@ -1411,24 +1468,26 @@ fn symbol_unscopables_has_the_names() {
             return d.writable === false && d.enumerable === false && d.configurable === true &&
                 Object.getPrototypeOf(d.value) === null;",
         );
-        // The object has exactly the names of the `[Unscopable]` members, each `true`, as data properties that
-        // script can write, enumerate and configure.
+        // The object has exactly the names of the `[Unscopable]` members, an attribute (`size`) and an operation
+        // (`clear`), in the order of the members, each `true`, as data properties that script can write,
+        // enumerate and configure.
         page.check(
             "const u = TestMemberExtras.prototype[Symbol.unscopables];
             const d = Object.getOwnPropertyDescriptor(u, 'clear');
-            return Object.getOwnPropertyNames(u).join() === 'clear' && u.clear === true &&
+            return Object.getOwnPropertyNames(u).join() === 'size,clear' && u.clear === true && u.size === true &&
                 d.writable === true && d.enumerable === true && d.configurable === true;",
         );
         // An interface that has none has no such property, and an ordinary member is not in the object.
         page.check(
             "return !Object.hasOwn(TestAttributeExtras.prototype, Symbol.unscopables) &&
-                !('size' in TestMemberExtras.prototype[Symbol.unscopables]);",
+                !('value' in TestMemberExtras.prototype[Symbol.unscopables]);",
         );
-        // What the name is for: `with` does not see the member, and sees the others.
+        // What the name is for: `with` does not see the members, the attribute and the operation, and sees the
+        // others.
         page.check(
             "let seen;
-            with (members) { seen = [typeof clear, typeof size]; }
-            return seen.join() === 'undefined,number';",
+            with (members) { seen = [typeof clear, typeof size, typeof value]; }
+            return seen.join() === 'undefined,undefined,string';",
         );
         assert!(!CLEARED.with(|cleared| *cleared.borrow()));
     });

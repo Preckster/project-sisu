@@ -247,7 +247,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             constants: &[],
         },
     );
-    define_unscopables(cx, &objects, &["clear"]);
+    define_unscopables(cx, &objects, &["size", "clear"]);
 }
 } // mod TestMemberExtras_Binding
 

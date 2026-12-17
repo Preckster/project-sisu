@@ -56,6 +56,29 @@ fn set_target<D: DomTypes>(
     })
 }
 
+fn get_maybe<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::TestAttributeExtras>(this, args, context, |cx, this, rval| {
+        let result: Option<DomRoot<D::TestForward>> = this.GetMaybe();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn set_maybe<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_setter::<D::TestAttributeExtras>(this, args, context, |cx, this, args| {
+        js::dom::interface::forward_put(cx, this, "maybe", "value", args.get(0))
+    })
+}
+
 fn get_length<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -167,6 +190,16 @@ impl<D: DomTypes> BindingTables<D> {
             condition: None,
         },
         js::dom::interface::Member {
+            name: "maybe",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_maybe::<D>,
+                setter: Some(set_maybe::<D>),
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+        js::dom::interface::Member {
             name: "length",
             length: 0,
             function: js::dom::interface::Function::Accessor {
@@ -216,6 +249,7 @@ pub unsafe fn Wrap<D: DomTypes>(
 pub trait TestAttributeExtrasMethods<D: DomTypes> {
     fn Child(&self, ) -> DomRoot<D::Node>;
     fn Target(&self, ) -> DomRoot<D::TestForward>;
+    fn GetMaybe(&self, ) -> Option<DomRoot<D::TestForward>>;
     fn Length(&self, ) -> i32;
     fn Lenient(&self, ) -> DOMString;
     fn Lax(&self, ) -> DOMString;
