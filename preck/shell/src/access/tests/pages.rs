@@ -104,3 +104,65 @@ fn the_star_is_named_for_what_it_does_and_is_off_for_a_page_that_cannot_be_kept(
     assert!(star.is_disabled());
     assert_eq!(star.description(), Some(strings::bookmarks::STAR_NONE));
 }
+
+/// The nodes that carry an automation id, as the name and the id each says.
+fn automation_ids(update: &TreeUpdate) -> Vec<(Role, String, String)> {
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            node.author_id().map(|id| {
+                (
+                    node.role(),
+                    node.label().unwrap_or_default().to_owned(),
+                    id.to_owned(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The window marks the head of each of its own pages with an automation id made of the page's
+/// address, so that the Windows run knows an own page without a list of names (issue #386).
+#[test]
+fn each_page_of_the_windows_own_has_one_document_that_says_which_page_it_is() {
+    let cases = [
+        (settings_state(), "Settings", "own-page:about:settings"),
+        (bookmarks_state(), "Bookmarks", "own-page:about:bookmarks"),
+        (history_state(), "History", "own-page:about:history"),
+    ];
+    for (state, name, id) in cases {
+        let update = build(&state, &Layout::default());
+        assert_eq!(
+            automation_ids(&update),
+            [(Role::Document, name.to_owned(), id.to_owned())],
+            "{name}"
+        );
+        // It is a child of the group `Page`, where the check looks for it.
+        let (_, page) = update.nodes.iter().find(|(id, _)| *id == PAGE).unwrap();
+        let document = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some(id))
+            .map(|(id, _)| *id)
+            .unwrap();
+        assert!(page.children().contains(&document), "{name}");
+    }
+}
+
+/// A page of the web is drawn by the engine, and the window sets no automation id on anything
+/// of it or beside it, however the page is titled.
+#[test]
+fn a_page_of_the_web_titled_like_one_of_the_windows_own_has_no_such_id() {
+    for title in ["Settings", "Bookmarks", "History"] {
+        let state = State {
+            title: format!("{title} - Preck"),
+            tabs: vec![title.to_owned()],
+            address: "https://www.example.org/".to_owned(),
+            page_tree: page_tree(true, true),
+            ..plain_state()
+        };
+        let update = build(&state, &Layout::default());
+        assert_eq!(automation_ids(&update), [], "{title}");
+    }
+}
