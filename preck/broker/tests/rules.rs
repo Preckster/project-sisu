@@ -153,6 +153,7 @@ fn client_of(origin: Origin) -> RequestClient {
         upgrade_insecure_navigations_set: HashSet::new(),
         has_trustworthy_ancestor_origin: false,
         network_partition_key: None,
+        top_level_url: None,
     }
 }
 

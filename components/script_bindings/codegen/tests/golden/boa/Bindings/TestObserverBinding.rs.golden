@@ -14,20 +14,59 @@ pub struct TestObserver<D: DomTypes> {
 impl<D: DomTypes> TestObserver<D> {
 
     pub unsafe fn new(cx: &JSContext, aCallback: *mut JSObject) -> RootedCallback<TestObserver<D>> {
-    js::boa_stub!("callback interface TestObserver: new", "issue 17")
-}
+        let obj = TestObserver {     parent: CallbackInterface::new_with_exterior_root() };
+        create_callback_rooted(cx, obj, aCallback)
+
+    }
 
     pub fn Handle_<T: ThisReflector + OwnerWindow<D>>(&self, cx: &mut JSContext, thisObj: &T, message: DOMString, aExceptionHandling: ExceptionHandling) -> Fallible<()> {
-    js::boa_stub!("callback interface TestObserver: Handle_", "issue 17")
-}
+        let owner_window = thisObj.owner_window();
+        call_setup(cx, self, owner_window.as_deref(), aExceptionHandling, |cx| {
+            rooted!(&in(cx) let mut thisValue: JSVal);
+            let wrap_result = wrap_call_this_value(cx, thisObj, thisValue.handle_mut());
+            if !wrap_result {
+                return Err(JSFailed);
+            }
+            unsafe { self.Handle(cx, thisValue.handle(), message) }})
+    }
 
     pub fn Handle__<>(&self, cx: &mut JSContext, message: DOMString, aExceptionHandling: ExceptionHandling) -> Fallible<()> {
-    js::boa_stub!("callback interface TestObserver: Handle__", "issue 17")
-}
+        call_setup(cx, self, None, aExceptionHandling, |cx| {
+            unsafe { self.Handle(cx, HandleValue::undefined(), message) }})
+    }
 
     unsafe fn Handle<>(&self, cx: &mut JSContext, aThisObj: HandleValue, message: DOMString) -> Fallible<()> {
-    js::boa_stub!("callback interface TestObserver: Handle", "issue 17")
-}
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        rooted!(&in(cx) let mut argv = vec![]);
+        argv.extend((0..1).map(|_| JSVal::default()));
+
+        let argc = 1;
+
+
+        (message).to_jsval(cx, argv.handle_mut_at(0));
+
+        let isCallable = IsCallable(self.callback());
+        rooted!(&in(cx) let callable =
+            if isCallable {
+                ObjectValue(self.callback())
+            } else {
+                self.parent.get_callable_property(cx, c"handle")?
+            });
+        rooted!(&in(cx) let rootedThis = if isCallable { aThisObj.get() } else { ObjectValue(self.callback()) });
+        let ok = Call(
+            cx, rootedThis.handle(), callable.handle(),
+            &HandleValueArray {
+                length_: argc as ::libc::size_t,
+                elements_: std::ops::Deref::deref(&argv).as_ptr()
+            }, rval.handle_mut());
+        maybe_resume_unwind();
+        if !ok {
+            return Err(JSFailed);
+        }
+
+        Ok(())
+
+    }
 }
 
 impl<'a, D: DomTypes> From<&'a CallbackObject<D>> for TestObserver<D> {
@@ -55,8 +94,8 @@ impl<D: DomTypes> CallbackContainer for TestObserver<D> {
 
 impl<D: DomTypes> ToJSValConvertible for TestObserver<D> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
-    js::boa_stub!("callback interface TestObserver: to_jsval", "issue 17")
-}
+        self.callback().to_jsval(cx, rval);
+    }
 }
 
 

@@ -100,6 +100,25 @@ pub fn JS_ClearPendingException(cx: &mut JSContext) {
     unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) }
 }
 
+/// Wrapper around [`js::rust::wrappers2::Call`]: calls `fun` with `thisv` and the values of `args`, and stores the
+/// result in `rval`. Returns false, with the exception pending, if it throws or is not callable.
+///
+/// # Safety
+/// `args` must hold `length_` values that are rooted for as long as the call lasts: a `HandleValueArray` cannot say
+/// so, which is why this is not a safe function. The generated callbacks call `Call` itself (`import.rs`); this
+/// is for the code of the crate that is not generated.
+#[allow(non_snake_case)]
+#[inline]
+pub unsafe fn Call(
+    cx: &mut JSContext,
+    thisv: HandleValue,
+    fun: HandleValue,
+    args: &js::jsapi::HandleValueArray,
+    rval: MutableHandleValue,
+) -> bool {
+    unsafe { js::rust::wrappers2::Call(cx, thisv, fun, args, rval) }
+}
+
 /// Safe wrapper around [`js::rust::wrappers2::CallOriginalPromiseReject`]: a new promise of the current realm,
 /// rejected with `value` (`Promise.reject` with the realm's original `Promise`), or null with an exception
 /// pending.

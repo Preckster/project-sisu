@@ -18,6 +18,10 @@ pub use super::buffers::jsapi::{
     JS_GetTypedArrayLength, JS_GetTypedArraySharedness, JS_IsArrayBufferViewObject,
     JS_IsTypedArrayObject,
 };
+// Calling a callback (milestone 3, issue 17).
+pub use super::callbacks::jsapi::{
+    HandleValueArray, HideScriptedCaller, IsCallable, UnhideScriptedCaller,
+};
 pub use super::context::RawJSContext as JSContext;
 pub use super::gc::Heap;
 pub use super::jsval::Value;
