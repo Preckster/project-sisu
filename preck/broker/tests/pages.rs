@@ -290,6 +290,23 @@ fn check_14_a_page_that_a_message_gives_as_the_senders_own_is_the_senders() {
         "a message that says it comes from another site's origin"
     );
 
+    // A message that the process forwards to a service worker: from its own page, in the name of
+    // an origin of a site that it holds, for a scope of one.
+    let forward = |page, from: &ServoUrl, scope: ServoUrl| {
+        M::ForwardDOMMessage(
+            servo_constellation_traits::DOMMessage {
+                origin: origin(from),
+                pipeline_id: page,
+                data: Default::default(),
+            },
+            scope,
+        )
+    };
+    assert_eq!(says(&world, forward(world.page, &own(), own())), Ok(()));
+    assert!(says(&world, forward(foreign, &own(), own())).is_err());
+    assert!(says(&world, forward(world.page, &other(), own())).is_err());
+    assert!(says(&world, forward(world.page, &own(), other())).is_err());
+
     let auxiliary = |opener, webview| {
         M::CreateAuxiliaryWebView(
             servo_constellation_traits::AuxiliaryWebViewCreationRequest {
@@ -761,6 +778,26 @@ fn a_refused_query_is_answered_and_not_waited_for() {
     assert_eq!(world.record.refused(), 1);
 }
 
+#[test]
+fn check_13_a_page_asks_about_its_parent_in_another_process_as_one_of_its_own() {
+    // `constellation::rule` (`about_a_page_of_another_process`): the page of an iframe of another
+    // site asks about its parent, in another process, and speaks for the parent in one. The
+    // message is passed on as one of the process's own page of the same web view, so that the
+    // constellation looks for the parent in that page's browsing context group; and a web view
+    // that the process holds no page of does not get this.
+    let world = world();
+    let parent = world.foreign_page;
+    let asked = |webview: WebViewId, sender: PipelineId, named: PipelineId| {
+        let (reply, _) = channel().expect("a channel");
+        constellation::rule(&world.record, (webview, sender, M::GetBrowsingContextInfo(named, reply)))
+    };
+    let (_, sender, _) = asked(world.webview, parent, parent).expect("passed on");
+    assert_eq!(sender, world.page, "it is sent for the page of the process");
+    // Only a query is made one, and only for a web view that the process holds.
+    assert!(asked(world.foreign_webview, parent, parent).is_none());
+    assert!(asked(world.webview, parent, pipeline(1, 501)).is_none());
+}
+
 fn painting(world: &World, message: PaintMessage) -> Result<(), String> {
     paint::check(&world.record, &message)
         .map_err(|refused| format!("{}: {}", refused.message, refused.reason))
@@ -857,6 +894,20 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
         painting(
             &world,
             PaintMessage::GenerateImageKeysForPipeline(world.foreign_webview, world.page)
+        )
+        .is_err()
+    );
+
+    // A web view, and nothing else of it.
+    let delta = webrender_api::units::LayoutVector2D::zero();
+    assert_eq!(
+        painting(&world, PaintMessage::ScrollViewportByDelta(world.webview, delta)),
+        Ok(())
+    );
+    assert!(
+        painting(
+            &world,
+            PaintMessage::ScrollViewportByDelta(world.foreign_webview, delta)
         )
         .is_err()
     );

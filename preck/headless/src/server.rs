@@ -36,6 +36,9 @@ const SHARED_WORKER_SCRIPT: &str = include_str!("../tests/broker/shared-worker.j
 /// The page of the check of opaque response blocking (issue #395), and what it loads from another
 /// name of this server.
 const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
+/// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
+const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
+const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -259,6 +262,20 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             CROSS_SITE_PAGE.as_bytes(),
+        ),
+        "/windows.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WINDOWS_PAGE.as_bytes(),
+        ),
+        "/windows-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WINDOWS_CHILD.as_bytes(),
         ),
         "/cross-site/pixel.png" => respond(
             &mut stream,

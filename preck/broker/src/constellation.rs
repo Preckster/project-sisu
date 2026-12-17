@@ -545,8 +545,27 @@ pub fn answer_refusal(message: ScriptToConstellationMessage) {
     }
 }
 
+/// What a page asks of the constellation about its **parent**, which may be in another process
+/// (an iframe of another site), is sent for the parent's own pipeline: the page names the
+/// parent and speaks for it in one. That is not a page that the process holds, and the
+/// constellation's check of the pages that a message names (check 17) would look for the group
+/// of the parent's process. Such a message is made one of the process's own page of the same web
+/// view, so that both are asked of what the process really holds: the web view must be one that
+/// the process holds, and the page that is asked about must be in its group.
+fn about_a_page_of_another_process(record: &ProcessRecord, message: &mut Message) {
+    let (webview, pipeline, content) = message;
+    if let ScriptToConstellationMessage::GetBrowsingContextInfo(named, _) = content &&
+        named == pipeline &&
+        !record.holds_pipeline(*pipeline) &&
+        let Some(held) = record.a_pipeline_of(*webview)
+    {
+        *pipeline = held;
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
-pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<Message> {
+pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
+    about_a_page_of_another_process(record, &mut message);
     match check(record, &message) {
         Ok(()) => Some(message),
         Err(refused) => {

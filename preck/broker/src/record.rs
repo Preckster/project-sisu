@@ -382,6 +382,18 @@ impl ProcessRecord {
             (held.own_namespace == Some(namespace) && Self::knows_webview(&held, webview))
     }
 
+    /// A page that the constellation put into the process, in `webview`, if there is one: the
+    /// page that a message is for when the process asks about a page of another process that it
+    /// can reach (its parent), see `constellation::rule`.
+    pub fn a_pipeline_of(&self, webview: WebViewId) -> Option<PipelineId> {
+        let held = self.held();
+        held.pipelines
+            .iter()
+            .filter(|(_, info)| info.webview_id == webview)
+            .map(|(id, _)| *id)
+            .min()
+    }
+
     /// Whether `pipeline` is one that the process holds, or made, whatever its web view.
     pub fn holds_pipeline(&self, pipeline: PipelineId) -> bool {
         let held = self.held();
