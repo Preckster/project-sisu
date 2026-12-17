@@ -709,6 +709,9 @@ impl Pages for Known {
     fn is_top_level_page(&self, _: PipelineId) -> Option<bool> {
         Some(self.top_level)
     }
+    fn knows_page(&self, _: PipelineId) -> bool {
+        true
+    }
 }
 
 /// What the constellation knows of nothing: every page has closed.
@@ -726,6 +729,31 @@ impl Pages for Closed {
     }
     fn is_top_level_page(&self, _: PipelineId) -> Option<bool> {
         None
+    }
+    fn knows_page(&self, _: PipelineId) -> bool {
+        true
+    }
+}
+
+/// What the constellation knows of a page that is not one of its own: the sender is no page that it
+/// has, and it knows of none.
+struct Stranger;
+
+impl Pages for Stranger {
+    fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        None
+    }
+    fn iframe_in_process_of(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        None
+    }
+    fn is_top_level_page(&self, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn knows_page(&self, _: PipelineId) -> bool {
+        false
     }
 }
 
@@ -1077,6 +1105,242 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
                 world.page,
                 AnimationState::NoAnimationsPresent
             )
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn check_13_a_number_that_the_constellation_put_into_another_process_is_no_longer_the_makers() {
+    // `ProcessRecord::give_away_pipeline`, `made_by_process`. The process made the number for an
+    // iframe of its page; the constellation put the iframe's page where its site is, which is
+    // another process. The process may not speak for the page from then on.
+    let world = world();
+    let epoch = Epoch(1);
+    let made = PipelineId::new();
+    let numbered = WebRenderPipelineId::from(made);
+    let messages = |made: PipelineId| -> Vec<(&'static str, M)> {
+        vec![
+            ("TitleChanged", M::TitleChanged(made, "a".into())),
+            ("PipelineExited", M::PipelineExited),
+            ("DiscardDocument", M::DiscardDocument),
+            (
+                "ReplaceHistoryState",
+                M::ReplaceHistoryState(HistoryStateId::new(), own()),
+            ),
+        ]
+    };
+    let update = || PaintMessage::UpdateEpoch {
+        webview_id: world.webview,
+        pipeline_id: made,
+        epoch,
+    };
+
+    // Until the constellation has put it anywhere, the iframe's page speaks through its parent.
+    for (name, message) in messages(made) {
+        let said = says_for(&world, world.webview, made, message);
+        // The history message is for an address that the page was at: it is not, for a page that
+        // the constellation has not put anywhere.
+        if name != "ReplaceHistoryState" {
+            assert_eq!(said, Ok(()), "{name} for a number that it made");
+        }
+    }
+    assert_eq!(painting(&world, update()), Ok(()));
+
+    // A page that the constellation put into this very process is not affected.
+    world.record.give_away_pipeline(world.page);
+    assert_eq!(says(&world, M::PipelineExited), Ok(()));
+
+    world.record.give_away_pipeline(made);
+    for (name, message) in messages(made) {
+        let said = says_for(&world, world.webview, made, message);
+        assert!(said.is_err(), "{name} for a page of another process: {said:?}");
+    }
+    assert!(
+        painting(&world, update()).is_err(),
+        "painting: a page of another process"
+    );
+    assert!(
+        painting(
+            &world,
+            PaintMessage::SendInitialTransaction(world.webview, numbered)
+        )
+        .is_err(),
+        "painting, by WebRender's numbers"
+    );
+
+    // A new iframe's page is a number that the process has just made: not one that it gave away.
+    assert!(
+        says(
+            &world,
+            M::ScriptNewIFrame(iframe_load(
+                world.page,
+                world.webview,
+                made,
+                context(OWN_NAMESPACE, 40),
+                url("about:blank")
+            ))
+        )
+        .is_err()
+    );
+    // Another number of the process's own namespace is still its own.
+    let another = PipelineId::new();
+    assert_eq!(
+        says_for(&world, world.webview, another, M::ActivateDocument),
+        Ok(())
+    );
+}
+
+#[test]
+fn check_17_a_page_that_is_closed_or_that_nobody_put_anywhere_names_no_other_page() {
+    // `constellation::check` (a page of the process that is closed), `check_named` (a page that
+    // the constellation does not know), `ProcessRecord::holds_live_pipeline`.
+    let world = world();
+    let outside = world.foreign_page;
+    let (origin_sender, _origin_receiver) =
+        channel::<Option<servo_url::OriginSnapshot>>().expect("a channel");
+    let (info_sender, _info_receiver) =
+        channel::<Option<(BrowsingContextId, Option<PipelineId>)>>().expect("a channel");
+    let asks = || -> Vec<(&'static str, M)> {
+        vec![
+            (
+                "GetDocumentOrigin",
+                M::GetDocumentOrigin(outside, origin_sender.clone()),
+            ),
+            (
+                "GetBrowsingContextInfo",
+                M::GetBrowsingContextInfo(outside, info_sender.clone()),
+            ),
+            (
+                "FocusRemoteBrowsingContext",
+                M::FocusRemoteBrowsingContext(
+                    context(1, 20),
+                    servo_constellation_traits::RemoteFocusOperation::Viewport,
+                ),
+            ),
+        ]
+    };
+
+    // The gate: a page that the constellation put into the process, and a number that the process
+    // made for an iframe that the constellation has not heard of yet (its messages come first).
+    for (name, message) in asks() {
+        assert_eq!(says(&world, message), Ok(()), "{name} for its own page");
+    }
+    let made = PipelineId::new();
+    for (name, message) in asks() {
+        assert_eq!(
+            says_for(&world, world.webview, made, message),
+            Ok(()),
+            "{name} for an iframe that the process made"
+        );
+    }
+    // A page that the constellation closed names nobody; and a message that names nobody is not
+    // looked at.
+    world.record.release_pipeline(world.page);
+    for (name, message) in asks() {
+        let said = says(&world, message);
+        assert!(said.is_err(), "{name} for a closed page: {said:?}");
+    }
+    assert_eq!(says(&world, M::PipelineExited), Ok(()));
+    // A number given away is another process's.
+    world.record.give_away_pipeline(made);
+    for (name, message) in asks() {
+        let said = says_for(&world, world.webview, made, message);
+        assert!(said.is_err(), "{name} for a page of another process: {said:?}");
+    }
+
+    // The constellation: it does not know the page that sent the message. The named page being
+    // unknown has no effect (`Closed`); the sender being unknown is a refusal.
+    let message = |content| (world.webview, world.page, content);
+    for (name, content) in asks() {
+        assert!(
+            constellation::check_named(&Closed, &message(content)).is_ok(),
+            "{name}, a page that has closed"
+        );
+    }
+    for (name, content) in asks() {
+        assert!(
+            constellation::check_named(&Stranger, &message(content)).is_err(),
+            "{name}, a sender that the constellation does not know"
+        );
+    }
+    // What names no page is not refused for it.
+    assert!(constellation::check_named(&Stranger, &message(M::PipelineExited)).is_ok());
+}
+
+#[test]
+fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at() {
+    // `ProcessRecord::may_change_history_to`, `may_navigate_to_fragment_of`. A process that holds
+    // the bank's site (by a redirect, or because it holds a bank page) may not have its own page
+    // say that it is at the bank's address, or at another origin of its own site.
+    let world = world();
+    let bank = url("https://www.bank.example/login");
+    world.record.hold_url(&bank);
+    let state = HistoryStateId::new();
+    let fragment = NavigationHistoryBehavior::Push;
+    let login = url("http://login.own.example/");
+    let other_scheme = url("https://www.own.example/page.html");
+    let later = url("http://www.own.example/other#x");
+
+    for (name, address) in [
+        ("the bank's", bank.clone()),
+        ("another origin of its own site", login.clone()),
+        ("another scheme of its own origin", other_scheme.clone()),
+    ] {
+        for message in [
+            M::PushHistoryState(state, address.clone()),
+            M::ReplaceHistoryState(state, address.clone()),
+        ] {
+            let said = says(&world, message);
+            assert!(said.is_err(), "{name} address: {said:?}");
+        }
+        let said = says(&world, M::NavigatedToFragment(address.clone(), fragment));
+        assert!(said.is_err(), "{name} address, a fragment: {said:?}");
+    }
+
+    // Its own origin: any address; a fragment of the address that it was at, and no other.
+    assert_eq!(says(&world, M::PushHistoryState(state, later.clone())), Ok(()));
+    assert_eq!(
+        says(&world, M::ReplaceHistoryState(state, later.clone())),
+        Ok(())
+    );
+    assert_eq!(
+        says(&world, M::NavigatedToFragment(url("http://www.own.example/page.html#top"), fragment)),
+        Ok(())
+    );
+    assert!(
+        says(&world, M::NavigatedToFragment(url("http://www.own.example/else.html#top"), fragment))
+            .is_err(),
+        "a fragment of an address that the page was not at"
+    );
+    // ... until it has changed its history entry (the rule passed it on, so the page is there).
+    let world_rule = std::sync::Arc::clone(&world.record);
+    let pushed = url("http://www.own.example/pushed.html");
+    let passed = constellation::rule(
+        &world_rule,
+        (world.webview, world.page, M::PushHistoryState(state, pushed.clone())),
+    );
+    assert!(passed.is_some());
+    assert_eq!(
+        says(&world, M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment)),
+        Ok(())
+    );
+
+    // A page that was redirected is at the address that the network's answer named, and at that
+    // origin it may change its history entry.
+    let redirected = url("http://www.own.example/final.html");
+    world.record.hold_answer_for_pipeline(world.page, &redirected);
+    assert_eq!(
+        says(&world, M::ReplaceHistoryState(state, redirected.clone())),
+        Ok(())
+    );
+    // A page that nothing is known of (a number made and not put anywhere) has no address.
+    assert!(
+        says_for(
+            &world,
+            world.webview,
+            PipelineId::new(),
+            M::PushHistoryState(state, own())
         )
         .is_err()
     );

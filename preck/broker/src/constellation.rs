@@ -94,6 +94,25 @@ fn address_of_a_held_site(
     ))
 }
 
+/// The address of a history entry that a page makes: of the origin that the page is at (the HTML
+/// standard asks no more of it, and no less), not of a site that the process happens to hold.
+fn history_address(
+    record: &ProcessRecord,
+    message: &'static str,
+    pipeline: PipelineId,
+    url: &ServoUrl,
+) -> Result<(), Refused> {
+    if record.may_change_history_to(pipeline, url) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it gave {url} as an address of {pipeline:?}, which is not of an origin that the page was at"
+        ),
+    ))
+}
+
 fn origin_of_a_held_site(
     record: &ProcessRecord,
     message: &'static str,
@@ -183,7 +202,8 @@ fn iframe(
 ///
 /// * 13: the pipeline and the web view that the message is sent for are the process's;
 /// * 14: a pipeline or web view that the message gives as the sender's own, is;
-/// * 15: an address or an origin that it names is of a site that the process holds;
+/// * 15: an address or an origin that it names is of a site that the process holds, and the
+///   address of a history entry is of an origin that the page was at;
 /// * 16: the final address of a page (`SetFinalUrl`) is one that the page was put at, or that the
 ///   network's answer to its navigation named (F10).
 ///
@@ -205,6 +225,24 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
             variant_name(content),
             format!(
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
+            ),
+        ));
+    }
+
+    // A message that names another page (check 17 is the constellation's) is sent by a page that
+    // is there: one that the constellation put into this process and has not closed, or an iframe
+    // that the process has made a number for and the constellation has not heard of yet (its
+    // messages come before the constellation has put it anywhere). The page of a number that was
+    // closed is gone, and a page that is not one of the process's has no word about others.
+    if !placeholder &&
+        !named(content).is_empty() &&
+        !record.holds_live_pipeline(pipeline) &&
+        !record.made_and_not_given_away(pipeline)
+    {
+        return Err(Refused::new(
+            variant_name(content),
+            format!(
+                "it asked about other pages for {pipeline:?}, which is a page that the first process has closed or put in another process"
             ),
         ));
     }
@@ -298,11 +336,19 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
 
         // An address or an origin of a site that the process holds.
         M::NavigatedToFragment(url, _) => {
-            address_of_a_held_site(record, "NavigatedToFragment", url)
+            if record.may_navigate_to_fragment_of(pipeline, url) {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "NavigatedToFragment",
+                format!(
+                    "it said that {pipeline:?} navigated to {url}, which is not an address that the page was at, but for its fragment"
+                ),
+            ))
         },
-        M::PushHistoryState(_, url) => address_of_a_held_site(record, "PushHistoryState", url),
+        M::PushHistoryState(_, url) => history_address(record, "PushHistoryState", pipeline, url),
         M::ReplaceHistoryState(_, url) => {
-            address_of_a_held_site(record, "ReplaceHistoryState", url)
+            history_address(record, "ReplaceHistoryState", pipeline, url)
         },
         M::BroadcastStorageEvent(_, url, ..) => {
             address_of_a_held_site(record, "BroadcastStorageEvent", url)
@@ -461,13 +507,29 @@ pub trait Pages {
     fn iframe_in_process_of(&self, source: PipelineId, context: BrowsingContextId) -> Option<bool>;
     /// Whether `source` is the page of the top-level browsing context of its web view.
     fn is_top_level_page(&self, source: PipelineId) -> Option<bool>;
+    /// Whether the constellation knows the page `pipeline` (it has not closed it, and it has put
+    /// it somewhere). A message that names other pages is sent by a page that it knows.
+    fn knows_page(&self, pipeline: PipelineId) -> bool;
 }
 
 /// The constellation's half of the checks (check 17): the pages that the message names are ones
 /// that the sender may name.
 pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused> {
     let (_, source, content) = message;
-    for named in named(content) {
+    let names = named(content);
+    // Fail closed: the sender of a message that names other pages is a page that the constellation
+    // knows. (For a page that it does not know, `None` below would be read as "no effect", and the
+    // handlers that do not use the sender would run for any page of any group.) Only a page that
+    // is *named* may be unknown, and then the message has no effect.
+    if !names.is_empty() && !pages.knows_page(*source) {
+        return Err(Refused::new(
+            variant_name(content),
+            format!(
+                "it named other pages for {source:?}, a page that the first process has not put anywhere, or has closed"
+            ),
+        ));
+    }
+    for named in names {
         let (allowed, what) = match named {
             Named::Pipeline(pipeline) => (
                 pages.pipeline_in_group(*source, pipeline),
@@ -565,9 +627,18 @@ fn about_a_page_of_another_process(record: &ProcessRecord, message: &mut Message
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
+    use ScriptToConstellationMessage as M;
     about_a_page_of_another_process(record, &mut message);
     match check(record, &message) {
-        Ok(()) => Some(message),
+        Ok(()) => {
+            // The page is at the address of its history entry from now on.
+            if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
+                &message
+            {
+                record.note_history_address(*pipeline, url);
+            }
+            Some(message)
+        },
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason);
             answer_refusal(message.2);

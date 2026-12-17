@@ -15,6 +15,7 @@ use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
 
 use crate::Constellation;
+use crate::event_loop::EventLoop;
 
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Constellation<STF, SWF> {
     fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool> {
@@ -42,9 +43,24 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Const
         let source = self.pipelines.get(&source)?;
         Some(source.browsing_context_id == BrowsingContextId::from(source.webview_id))
     }
+
+    fn knows_page(&self, pipeline: PipelineId) -> bool {
+        self.pipelines.contains_key(&pipeline)
+    }
 }
 
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<STF, SWF> {
+    /// The constellation puts the page `pipeline` into `event_loop`. If another process made the
+    /// number (an iframe of another site that its parent made a number for), the number is that
+    /// process's no longer: it may not speak for the page.
+    pub(crate) fn pipeline_is_of_one_process(&self, pipeline: PipelineId, event_loop: &EventLoop) {
+        for other in self.event_loops() {
+            if other.id() != event_loop.id() {
+                other.give_away_pipeline(pipeline);
+            }
+        }
+    }
+
     /// Whether the web view of the page `source` is in the browsing context group of `other`. The
     /// web view is the constellation's own record of the page, not the one that a message names.
     fn same_group(&self, source: PipelineId, other: WebViewId) -> Option<bool> {
@@ -59,12 +75,22 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
     /// process, or one that names a page that is no longer there, is not looked at. A message
     /// that is refused is recorded on the process's record and answered, as the gate's refusals
     /// are, and `None` is returned.
+    ///
+    /// The sender is a page that the constellation knows. If it does not (a page that was closed,
+    /// or a number that a process made for an iframe and the constellation never put anywhere),
+    /// the message is still of a content process when the number is one that some process made
+    /// itself: it is refused if it names other pages (fail closed, check 17).
     pub(crate) fn named_pages_are_the_senders(&self, message: Message) -> Option<Message> {
-        let Some(record) = self
-            .pipelines
-            .get(&message.1)
-            .and_then(|pipeline| pipeline.event_loop.process_record())
-        else {
+        let record = match self.pipelines.get(&message.1) {
+            Some(pipeline) => pipeline.event_loop.process_record().cloned(),
+            None => self.event_loops().iter().find_map(|event_loop| {
+                event_loop
+                    .process_record()
+                    .filter(|record| record.made_and_not_given_away(message.1))
+                    .cloned()
+            }),
+        };
+        let Some(record) = record else {
             return Some(message);
         };
         match check_named(self, &message) {

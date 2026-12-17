@@ -302,6 +302,17 @@ impl EventLoop {
         let _ = (pipeline, webview_id, url);
     }
 
+    /// The constellation put `pipeline` into another event loop: if this process made the number
+    /// itself, it may no longer speak for it.
+    pub(crate) fn give_away_pipeline(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.give_away_pipeline(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
     /// The constellation closed `pipeline`, which was in this event loop.
     pub(crate) fn release_pipeline(&self, pipeline: PipelineId) {
         #[cfg(feature = "multiprocess")]
