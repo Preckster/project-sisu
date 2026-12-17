@@ -350,7 +350,7 @@ fn a_view_is_the_view_a_buffer_is_the_buffer_and_every_other_value_is_the_string
             assert!(HeapBufferSource::<ArrayBufferU8>::new(buffer.handle()).detach_buffer(cx));
         });
         converts! { page,
-            "gone", ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(buffer) => buffer.len() == 0;
+            "gone", ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(buffer) => buffer.is_empty();
         }
         // A union that holds a buffer keeps it alive, and writes it as the same object.
         let union: ArrayBufferViewOrArrayBufferOrString =

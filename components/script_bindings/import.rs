@@ -218,7 +218,8 @@ pub(crate) mod module {
         CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
         create_callback_interface_objects, create_interface, create_namespace_interface_objects,
         create_proxy_handler, create_unforgeable_holder, define_dom_interface,
-        get_per_interface_object_handle, is_exposed_in,
+        define_legacy_window_aliases, define_unscopables, get_per_interface_object_handle,
+        is_exposed_in,
     };
     // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]
@@ -234,7 +235,9 @@ pub(crate) mod module {
     };
     pub(crate) use crate::root::{DomSlice, MaybeUnreflectedDom, Root};
     pub(crate) use crate::utils::{
-        generic_constructor, generic_getter, generic_method, generic_promise_getter,
-        generic_promise_method, generic_setter,
+        generic_constructor, generic_getter, generic_lenient_getter, generic_lenient_setter,
+        generic_method, generic_promise_getter, generic_promise_method, generic_setter,
+        generic_static_getter, generic_static_method, generic_static_promise_method,
+        generic_static_setter, json_attribute_exposed,
     };
 }

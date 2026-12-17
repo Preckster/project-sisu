@@ -12,7 +12,6 @@ pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_
 pub(crate) use crate::import::module::*;
 pub(crate) use crate::record::Record;
 
-// boa: not yet written: entry points and member tables of the members that need stringifiers, `toJSON`, static members or the small extended attributes (issue 13)
 fn sizes<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -247,6 +246,19 @@ fn gather<D: DomTypes>(
     })
 }
 
+fn get_names<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::TestSequences>(this, args, context, |cx, this, rval| {
+        let result: Vec<DOMString> = this.Names();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 impl<D: DomTypes> BindingTables<D> {
@@ -307,6 +319,16 @@ impl<D: DomTypes> BindingTables<D> {
             length: 1,
             function: js::dom::interface::Function::Method(gather::<D>),
             attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "names",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_names::<D>,
+                setter: None,
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
             condition: None,
         },
     ];

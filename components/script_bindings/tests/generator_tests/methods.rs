@@ -47,7 +47,10 @@ use crate::dom::bindings::codegen::GenericBindings::{
     TestCallbacksBinding::TestCallbacks_Binding::TestCallbacksMethods,
     TestDictionariesBinding::TestDictionaries_Binding::TestDictionariesMethods,
     TestEnumsBinding::TestEnums_Binding::TestEnumsMethods,
+    TestForwardBinding::TestForward_Binding::TestForwardMethods,
     TestIndexedBinding::TestIndexed_Binding::TestIndexedMethods,
+    TestJsonBinding::TestJson_Binding::TestJsonMethods,
+    TestJsonChildBinding::TestJsonChild_Binding::TestJsonChildMethods,
     TestLegacyAliasBinding::TestLegacyAlias_Binding::TestLegacyAliasMethods,
     TestMaplikeBinding::TestMaplike_Binding::TestMaplikeMethods,
     TestMemberExtrasBinding::TestMemberExtras_Binding::TestMemberExtrasMethods,
@@ -188,6 +191,12 @@ impl StorageMethods<DomTypeHolder> for Storage {
 
 impl TestAttributeExtrasMethods<DomTypeHolder> for TestAttributeExtras {
     fn Child(&self) -> DomRoot<Node> {
+        unused()
+    }
+    fn Target(&self) -> DomRoot<TestForward> {
+        unused()
+    }
+    fn GetMaybe(&self) -> Option<DomRoot<TestForward>> {
         unused()
     }
     fn Length(&self) -> i32 {
@@ -395,6 +404,15 @@ impl TestEnumsMethods<DomTypeHolder> for TestEnums {
     }
 }
 
+impl TestForwardMethods<DomTypeHolder> for TestForward {
+    fn Value(&self) -> DOMString {
+        unused()
+    }
+    fn SetValue(&self, _value: DOMString) {
+        unused()
+    }
+}
+
 impl TestIndexedMethods<DomTypeHolder> for TestIndexed {
     fn Length(&self) -> u32 {
         unused()
@@ -448,6 +466,21 @@ impl TestOverrideMethods<DomTypeHolder> for TestOverride {
         unused()
     }
     fn NamedGetter(&self, _name: DOMString) -> Option<DOMString> {
+        unused()
+    }
+}
+
+impl TestJsonMethods<DomTypeHolder> for TestJson {
+    fn Kind(&self) -> DOMString {
+        unused()
+    }
+    fn Id(&self) -> i32 {
+        unused()
+    }
+}
+
+impl TestJsonChildMethods<DomTypeHolder> for TestJsonChild {
+    fn Flag(&self) -> bool {
         unused()
     }
 }
@@ -548,6 +581,13 @@ impl TestPromisesMethods<DomTypeHolder> for TestPromises {
     ) -> Fallible<<Promise as PromiseHelpers<DomTypeHolder>>::StackRoot> {
         unused()
     }
+    fn Later(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _text: DOMString,
+    ) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+        unused()
+    }
 }
 
 impl TestSequencesMethods<DomTypeHolder> for TestSequences {
@@ -644,6 +684,12 @@ impl URLMethods<DomTypeHolder> for URL {
         unused()
     }
     fn Scheme(_global: &Window) -> DOMString {
+        unused()
+    }
+    fn LastError(_global: &Window) -> DOMString {
+        unused()
+    }
+    fn SetLastError(_global: &Window, _value: DOMString) {
         unused()
     }
     fn Href(&self) -> USVString {

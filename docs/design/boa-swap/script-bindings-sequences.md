@@ -40,7 +40,7 @@ Among the 589 files only `TestBinding.passVariadicInterface` has such an argumen
 
 A sequence, a record or a union waits for what its members wait for (`type_issue`): a sequence of callbacks for issue 17. The stub of a union names the issue that brings the name it lacks (`UNION_NAME_ISSUES` in `codegen/boa.py`): `IsCallable` for issue 17, `windowproxy_from_handlevalue` for issue 22. Since issue 19 the buffer sources are written ([`script-bindings-buffer-sources.md`](script-bindings-buffer-sources.md)). No stub, note or marker names issue 15, and a test fails if one does.
 
-An attribute that is kept in a slot of its object (`[Cached]`, `[StoreInSlot]`) is not written: the getter must read the slot first, and the slot is one of the small extended attributes of issue 13. None of the 589 files has such an attribute with a type that is converted today; the test set has one (`TestSequences.names`).
+An attribute that is kept in a slot of its object (`[Cached]`, `[StoreInSlot]`) is written as an ordinary attribute since issue 13 ([`small-members.md`](small-members.md)): the getter of Boa does not read a slot (only an observable array has one), so each read calls the Rust method. None of the 589 files has such an attribute (two in `Notification.webidl` are commented out); the test set has one (`TestSequences.names`). The day a real one is added and returns an object, it needs the slot, or `a.x === a.x` is false.
 
 ## The order of a union
 

@@ -26,8 +26,8 @@ impl IDLInterface for TestMaplike {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMaplike;
 
-    const PROTO_FIRST: u16 = 17;
-    const PROTO_LAST: u16 = 17;
+    const PROTO_FIRST: u16 = 20;
+    const PROTO_LAST: u16 = 20;
 }
 
 
