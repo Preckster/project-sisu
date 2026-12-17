@@ -599,7 +599,7 @@ fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refuse
     // whose client says `Origin::Client`, so it is refused in both shapes, whatever the request
     // says its own origin is (and the same request with an origin as the client's is passed).
     for (shape, builder) in [
-        ("origin of the request is the client's", no_client.clone()),
+        ("origin of the request is the client's", no_client),
         ("origin of the request is its own", request_for(&own())),
     ] {
         let refused = resource::check(&record, &fetch(builder.client(client_of(Origin::Client))))
@@ -1015,7 +1015,7 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
     assert_eq!(
         receiver
             .try_recv_timeout(Duration::from_secs(10))
-        .unwrap_or_else(|_| panic!("no answer")),
+            .unwrap_or_else(|_| panic!("no answer")),
         PermissionAnswer::NotNow
     );
     let refusals = record.refusals();

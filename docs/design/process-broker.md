@@ -93,8 +93,8 @@ Each check must fail its own test when it alone is taken out. One piece was take
 | Check 4: `file_request` always allows | `check_4_a_file_request_from_a_page_…` | fails |
 | Check 5: `clipboard_read` always allows | `check_5_the_clipboard_is_read_only_after_a_user_action`, `check_11_…` (its last part asks for a page's read with no user action) | fails |
 | Check 11: `document_that_asks` always allows | `check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permission` | fails: the child's read and request in another site's name get through |
-| Check 11, only the read of the clipboard (the `RequestPermission` arm of `check` is `Ok(())`) | `check_11_…` | fails (the child's request in another site's name is answered `Allow`) |
-| Check 11, only the permission (the `Page` arm of `GetClipboardText` is `Ok(())`) | `check_11_…` | fails (the child's read in another site's name gets the text) |
+| Check 11, the permission only (the `RequestPermission` arm of `check` is `Ok(())`) | `check_11_…` | fails (the child's request in another site's name is answered `Allow`) |
+| Check 11, the clipboard only (the `Page` arm of `GetClipboardText` is `Ok(())`) | `check_11_…` | fails (the child's read in another site's name gets the text) |
 | Check 11, the form of the text: `holds_site_of_serialised_origin` does not compare the text with the serialisation | `check_11_…`, `an_origin_as_text_is_held_through_its_site_and_only_in_its_own_form` | passes: the child sends origins as the web writes them |
 | Check 6, the network's `first_process_only` always allows | `check_6_what_only_the_first_process_sends_…`, `check_6_every_arm_that_only_the_first_process_sends_…` | fails |
 | Check 6, the storage's `first_process_only` always allows | the same two | passes: the child sends none of them |
@@ -110,7 +110,7 @@ Each check must fail its own test when it alone is taken out. One piece was take
 | The answer to a navigation is not watched (`observe_navigation`) | passes: the rules do not see it | fails: the process's navigation to the site that the redirect led to is refused |
 | A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | `a_worker_process_is_refused_the_cookies_…`, `check_1_a_content_process_cannot_read_…` (through its channel), `a_worker_manager_holds_the_site_of_its_origin_…` (unit test) | passes: it does not use `admit_worker` |
 
-With nothing removed all pass: 7 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 14 in `rules.rs`.
+With nothing removed all pass: 8 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 15 in `rules.rs`.
 
 ### 4.2 One arm at a time
 
