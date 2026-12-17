@@ -10,7 +10,7 @@
 
 use super::tree::{Back, Cat, Control, Kind, Thing, Usual};
 
-pub static THINGS: [Thing; 42] = [
+pub static THINGS: [Thing; 43] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -394,6 +394,35 @@ pub static THINGS: [Thing; 42] = [
         back: Back::Checks,
         hidden: false,
         check: true,
+    },
+    Thing {
+        id: "history.keep",
+        cat: Cat::Privacy,
+        group: "History",
+        kind: Kind::Setting,
+        control: Control::Switch,
+        name: "Keep a list of the pages I visit",
+        says: "Keeps the pages you visit in a list on this computer, for the history page and the address field; when it is off no page is added, and the list that is there stays until you delete it.",
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[("on", "On"), ("off", "Off")],
+        usual: Usual::Same("on"),
+        no_usual: false,
+        free: false,
+        leaves: "Nothing",
+        sent: false,
+        words: &[
+            "history",
+            "browsing history",
+            "visited",
+            "remember",
+            "record",
+            "forget",
+        ],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
     },
     Thing {
         id: "clear data",

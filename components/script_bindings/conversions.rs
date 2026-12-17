@@ -10,7 +10,7 @@ use js::context::JSContext;
 use js::conversions::jsstr_to_string;
 use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
 use js::error::throw_type_error;
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (reserved slots and the family of a proxy handler); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 use js::glue::{
     GetProxyHandlerExtra, GetProxyReservedSlot, IsProxyHandlerFamily, IsWrapper, JS_GetReservedSlot,
@@ -29,7 +29,7 @@ use js::rust::wrappers2::{
     UnwrapObjectDynamic,
 };
 use js::rust::{HandleId, HandleObject, HandleValue, MutableHandleValue};
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (the class of an object and whether it is a DOM object); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 use js::rust::{ToString, get_object_class, is_dom_class, is_dom_object, maybe_wrap_value};
 use keyboard_types::Modifiers;
@@ -268,7 +268,7 @@ pub unsafe fn get_dom_class(obj: *mut JSObject) -> Result<&'static DOMClass, ()>
     Err(())
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (whether an object is a DOM proxy); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 /// Returns whether `obj` is a DOM object implemented as a proxy.
 ///

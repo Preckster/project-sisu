@@ -49,6 +49,8 @@
 
 <li><a href="#TestEnums">TestEnums</a></li>
 
+<li><a href="#TestIndexed">TestIndexed</a></li>
+
 <li><a href="#TestLegacyAlias">TestLegacyAlias</a></li>
 
 <li><a href="#TestMaplike">TestMaplike</a></li>
@@ -57,11 +59,15 @@
 
 <li><a href="#TestMemberExtras">TestMemberExtras</a></li>
 
+<li><a href="#TestNamed">TestNamed</a></li>
+
 <li><a href="#TestNoInterfaceObject">TestNoInterfaceObject</a></li>
 
 <li><a href="#TestObserver">TestObserver</a></li>
 
 <li><a href="#TestOverloads">TestOverloads</a></li>
+
+<li><a href="#TestOverride">TestOverride</a></li>
 
 <li><a href="#TestPromises">TestPromises</a></li>
 
@@ -354,6 +360,24 @@
 
 </table>
 
+<table id="TestIndexed">
+<tr>
+<th>TestIndexed</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>item()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
 <table id="TestLegacyAlias">
 <tr>
 <th>TestLegacyAlias</th>
@@ -446,6 +470,20 @@
 
 </table>
 
+<table id="TestNamed">
+<tr>
+<th>TestNamed</th>
+</tr>
+<tr>
+  <td>namedItem()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
 <table id="TestNoInterfaceObject">
 <tr>
 <th>TestNoInterfaceObject</th>
@@ -472,6 +510,20 @@
 </tr>
 <tr>
   <td>send()</td>
+</tr>
+
+</table>
+
+<table id="TestOverride">
+<tr>
+<th>TestOverride</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>

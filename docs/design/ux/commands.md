@@ -51,6 +51,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 | `settings.open` | Settings | Ctrl+, | Ctrl+, | Not listed [1] | Not listed [2] | Note 9. |
 | `bookmark.add` | Bookmark this page | Ctrl+D | Ctrl+D | Ctrl+D [1] | Ctrl+D [2] | Note 15. |
 | `bookmark.show` | Bookmarks | Ctrl+Shift+O | Ctrl+Shift+O | Ctrl+Shift+O [1] | Ctrl+Shift+O [2] | Note 15. |
+| `history.show` | History | Ctrl+H | Ctrl+H | Ctrl+H [1] | Ctrl+H [2] | Note 17. |
 | `tabs.new` | Open a new tab | Ctrl+T | Ctrl+T | Ctrl+T [1] | Ctrl+T [2] | Note 10. |
 | `tabs.close` | Close the tab | Ctrl+W, Ctrl+F4 | Ctrl+W, Ctrl+F4 | Ctrl+W, Ctrl+F4 [1] | Ctrl+W, Ctrl+F4 [2] | Note 10. |
 | `tabs.next` | Go to the next tab | Ctrl+Tab, Ctrl+Page Down | Ctrl+Tab, Ctrl+Page Down | Ctrl+Page Down, Ctrl+Tab [1] | Ctrl+Tab, Ctrl+Page Down [2] | Note 11. |
@@ -96,6 +97,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 16. **Downloads (issue #348).** Chrome lists Ctrl+J for its page of downloads on Windows and on Linux.[2] Firefox's page, read as Windows, lists Ctrl+J, and read as Linux, Ctrl+Shift+Y.[1][3] The shell takes Ctrl+J for both systems, which is what Chrome has and what Firefox has on Windows; Ctrl+Shift+Y is not taken by any command. The downloads button and the "Show all downloads" button of its panel send the same command, so a button cannot do what its key does not (section 1). The page it opens is `about:downloads` (`downloads.md`, rule DL7).
 17. **Find in the page (issue #365, `find-and-zoom.md`).** Ctrl+F opens the find bar in both browsers. Chrome also opens it with F3, which the shell does not take for that, since in Firefox F3 is "Find Again".[1][2] Next and previous are Ctrl+G and Ctrl+Shift+G in both, and F3 and Shift+F3 in Firefox;[1] the shell takes all four, so that the person who knows either has their key. Chrome's page does not list F3 for the next match, and Firefox's page lists it for the next one; where they differ, both are kept, since neither key is used for anything else. Escape closes the bar in Firefox when the bar has the keyboard;[1] in the shell that is the key of the bar's field, and the command "Close find bar" is the button's and has no key. On the settings page Ctrl+F still goes to that page's own search field, as the page's specification says; `find.open` does nothing there.
 18. **Zoom (issue #365).** Both browsers list Ctrl and +, Ctrl and -, and Ctrl and 0.[1][2] On a keyboard where a plus needs Shift, Ctrl+Plus is pressed with Shift too, and its key may be the one that types an equals sign: the shell does not count Shift for the plus and the equals sign (`keys::shortcut`), and has Ctrl+= as the second key of "Zoom in", which both browsers also accept on such a keyboard. The table writes the keys as `Ctrl+Plus` and `Ctrl+Minus`, because it joins keys with a plus. The wheel with Ctrl held is zoom too, and is not a command (`find-and-zoom.md`, rule PZ1).
+19. **History (issue #358).** Both pages list Ctrl+H for the history: Firefox opens it in a sidebar and Chrome in a tab.[1][2] The shell takes Ctrl+H for both systems and opens a tab, `about:history` (`history.md`, rule HI4), which the address field opens too when `about:history` is typed. There is one history page in a window: the command brings forward the tab that shows it.
 
 ## 4. F6 and the order of the keyboard
 
@@ -125,13 +127,12 @@ So F6 pressed twice from the page ends on the page again, with the address field
 
 ## 5. Keys that are not taken yet
 
-The window has no history, so it has no command and no key for it (bookmarks, downloads, find and zoom have them: Ctrl+D and Ctrl+Shift+O, note 15; Ctrl+J, note 16; Ctrl+F, F3 and Ctrl+G, note 17; Ctrl+plus, Ctrl+minus and Ctrl+0, note 18). Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
+The window has no way to clear browsing data, so it has no command and no key for it (bookmarks, downloads, find, zoom and history have them: Ctrl+D and Ctrl+Shift+O, note 15; Ctrl+J, note 16; Ctrl+F, F3 and Ctrl+G, note 17; Ctrl+plus, Ctrl+minus and Ctrl+0, note 18; Ctrl+H, note 19). Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
 
 | Action | Firefox | Chrome | Same? |
 | --- | --- | --- | --- |
 | New window | Ctrl+N [1] | Ctrl+N [2] | Yes |
 | New private window | Ctrl+Shift+P [1] | Ctrl+Shift+N (Incognito) [2] | **No.** Ctrl+Shift+N is "Undo Close Window" in Firefox.[1] |
-| History | Ctrl+H (sidebar) [1] | Ctrl+H (page) [2] | Yes (the keys; what opens differs) |
 | Clear browsing data | Ctrl+Shift+Delete [1] | Ctrl+Shift+Delete [2] | Yes |
 | Full screen | F11 [1] | F11 [2] | Yes |
 | Reload, ignoring the cache | Ctrl+F5, Ctrl+Shift+R [1] | Shift+F5, Ctrl+Shift+R [2] | Only Ctrl+Shift+R. Chrome's page gives Ctrl+F5 another meaning ("Move cursor to the address bar").[2] |

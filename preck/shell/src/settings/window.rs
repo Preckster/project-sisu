@@ -38,6 +38,7 @@ pub const SHOWN: &[&str] = &[
     "blocking.enabled",
     "blocking.off_for_sites",
     "blocking.update_lists",
+    "history.keep",
     "search.engine",
     "appearance.text_size",
     "keys.changed",
@@ -255,6 +256,12 @@ pub fn blocking_on(profile: &Profile, context: &Context) -> bool {
 /// Whether the browser opens the tabs of last time (the setting `startup.open`).
 pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "startup.open") == "last_tabs"
+}
+
+/// Whether the browser adds the pages that are visited to the history (the switch
+/// `history.keep`, rule HI3 of `docs/design/ux/history.md`).
+pub fn keeps_history(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "history.keep") != "off"
 }
 
 /// Whether each download waits for the person to choose Save (the switch `downloads.ask`).

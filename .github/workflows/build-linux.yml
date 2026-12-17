@@ -227,12 +227,16 @@ jobs:
       # way: showing it, with its list read from the profile folder, asks the engine for nothing and
       # must not need the network either.
       # The page of bookmarks (issue #345) is opened in the same way, with a new profile folder.
+      # The page of history (issue #358) is opened in the same way, with a profile folder that
+      # already holds two pages that were visited, so that its list is read from the folder.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue report licences settings bookmarks tabs tabs-again downloads; do
+          mkdir -p "$RUNNER_TEMP/preck-history-profile"
+          printf '{"form":1,"pages":[{"url":"https://example.org/a","title":"A page","visits":[1800000000]},{"url":"https://example.org/b","title":"Another","visits":[1800000100,1800000200]}]}' > "$RUNNER_TEMP/preck-history-profile/history.json"
+          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again downloads; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -241,6 +245,7 @@ jobs:
               licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               settings) args="--profile $RUNNER_TEMP/preck-settings-profile about:settings --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               bookmarks) args="--profile $RUNNER_TEMP/preck-bookmarks-profile about:bookmarks --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              history) args="--profile $RUNNER_TEMP/preck-history-profile about:history --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               downloads) args="--profile $RUNNER_TEMP/preck-downloads-strace-profile about:downloads --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;

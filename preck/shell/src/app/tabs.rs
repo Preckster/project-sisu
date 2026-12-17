@@ -85,7 +85,7 @@ impl App {
             Content::Start(_) if self.page_stops().is_empty() => Focus::Page,
             Content::Start(_) => Focus::Stop(0),
             Content::Downloads => Focus::Page,
-            Content::Web | Content::Settings | Content::Bookmarks => Focus::Page,
+            Content::Web | Content::Settings | Content::Bookmarks | Content::History => Focus::Page,
         }
     }
 
@@ -256,6 +256,11 @@ impl App {
                 let moved = self.move_to_place(closed.place);
                 Task::batch([shown, moved, self.open_bookmarks(BookmarkOpenAt::Top)])
             },
+            Content::History => {
+                let shown = self.open_tab(None, true);
+                let moved = self.move_to_place(closed.place);
+                Task::batch([shown, moved, self.open_history()])
+            },
             Content::Start(_) | Content::Report | Content::Downloads => Task::none(),
         }
     }
@@ -372,6 +377,7 @@ impl App {
             return;
         };
         let shown = self.tabs.active_index();
+        let mut visited = Vec::new();
         for index in (0..self.tabs.len()).filter(|index| *index != shown) {
             let Some(page) = engine.page_of(index) else {
                 continue;
@@ -396,6 +402,8 @@ impl App {
                 parked.notice.sent_to(address);
             }
             tab.adopt(page);
+            // A page that finished loading in a tab that is behind is a visit as well (rule HI1).
+            visited.extend(tab.take_visited());
             let address = tab
                 .page
                 .url
@@ -413,6 +421,7 @@ impl App {
                 parked.loaded_at = Some(Instant::now());
             }
         }
+        self.note_visits(visited);
     }
 
     // ---------- the tabs of last time (rule TB11) ----------

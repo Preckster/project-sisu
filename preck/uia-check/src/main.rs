@@ -25,8 +25,8 @@
 //!   differs. Positions and sizes are not compared. The elements that Windows itself adds (the
 //!   title bar and the system menu, which name no UI framework) are left out. What is below the
 //!   group `Page` is the page's own tree, and is left out too (issue #119), except the window's
-//!   own pages of settings and bookmarks, documents named "Settings" (issue #285) and
-//!   "Bookmarks" (issue #345). A tree that is
+//!   own pages of settings, bookmarks and history, documents named "Settings" (issue #285),
+//!   "Bookmarks" (issue #345) and "History" (issue #358). A tree that is
 //!   still being built is read again for up to ten seconds before it is judged.
 //! - `forbid TEXT`: fail if the name, value or text of any element (Windows' own included)
 //!   holds TEXT. It is the hook for the census rule of issue #72: no password characters and
