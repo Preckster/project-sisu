@@ -19,6 +19,7 @@
 //! | an object, `null` and `undefined` are the dictionary | `(TestUnionOptions or long)` |
 //! | an object is the record | `(record<DOMString, long> or DOMString)` |
 //! | an object is itself | `(object or DOMString)` |
+//! | a view is the view, a buffer the buffer, the rest the string (issue 19) | `(ArrayBufferView or ArrayBuffer or DOMString)` |
 //! | a boolean is the boolean, a number is the number, the rest is the string | `(boolean or DOMString or double)` |
 //! | with no string, the rest converts to the number | `(long or boolean)` |
 //! | with no string and no number, the rest converts to the boolean | `(sequence<long> or boolean)` |
@@ -39,8 +40,7 @@
 //! };
 //! ```
 //!
-//! The two rules that are not here wait for the members that they name: a callback function (issue 17) and a
-//! buffer source (issue 19).
+//! The rule that is not here waits for the members that it names: a callback function (issue 17).
 //!
 //! Every test runs on a thread of its own that ends in order and fails if a DOM object is still alive, with or
 //! without `gc-stress`.
@@ -64,12 +64,15 @@ use js::interop::object_to_pointer;
 use js::jsval::UndefinedValue;
 use js::rooted;
 use js::rust::{HandleValue, MutableHandleValue};
+use js::typedarray::ArrayBufferU8;
+use script_bindings::buffer_source::HeapBufferSource;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::TestUnionRulesBinding::TestUnionOptions;
 use script_bindings::codegen::GenericUnionTypes::{
-    self, BooleanOrDouble, BooleanOrStringOrDouble, LongOrBoolean, LongSequenceOrBoolean,
-    LongSequenceOrString, ObjectOrString, StringLongRecordOrString, StringOrLong,
-    StringSequenceOrStringStringRecord, StringStringOrLongRecordOrBoolean, TestUnionOptionsOrLong,
+    self, ArrayBufferViewOrArrayBufferOrString, BooleanOrDouble, BooleanOrStringOrDouble,
+    LongOrBoolean, LongSequenceOrBoolean, LongSequenceOrString, ObjectOrString,
+    StringLongRecordOrString, StringOrLong, StringSequenceOrStringStringRecord,
+    StringStringOrLongRecordOrBoolean, TestUnionOptionsOrLong,
 };
 use script_bindings::conversions::{StringificationBehavior, root_from_handlevalue};
 use script_bindings::dom::MutNullableDom;
@@ -316,6 +319,49 @@ fn an_object_is_itself_and_the_union_keeps_it_alive() {
             "5", ObjectOrString::String(text) => text == "5";
             "null", ObjectOrString::String(text) => text == "null";
         }
+    });
+}
+
+#[test]
+fn a_view_is_the_view_a_buffer_is_the_buffer_and_every_other_value_is_the_string() {
+    with_page(|page| {
+        converts! { page,
+            "new Uint8Array([1, 2])", ArrayBufferViewOrArrayBufferOrString::ArrayBufferView(view) => view.len() == 2;
+            // The length of a view of any kind is in bytes.
+            "new Float64Array(3)", ArrayBufferViewOrArrayBufferOrString::ArrayBufferView(view) => view.len() == 24;
+            "new DataView(new ArrayBuffer(4), 1, 2)",
+                ArrayBufferViewOrArrayBufferOrString::ArrayBufferView(view) => view.len() == 2;
+            "new ArrayBuffer(5)", ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(buffer) => buffer.len() == 5;
+            "'text'", ArrayBufferViewOrArrayBufferOrString::String(text) => text == "text";
+            "5", ArrayBufferViewOrArrayBufferOrString::String(text) => text == "5";
+            "null", ArrayBufferViewOrArrayBufferOrString::String(text) => text == "null";
+            "({})", ArrayBufferViewOrArrayBufferOrString::String(text) => text == "[object Object]";
+            "[1, 2]", ArrayBufferViewOrArrayBufferOrString::String(text) => text == "1,2";
+            // A `SharedArrayBuffer` is not an `ArrayBuffer`, and none of the buffer sources here is `[AllowShared]`.
+            "new SharedArrayBuffer(2)", ArrayBufferViewOrArrayBufferOrString::String(text) => text == "[object SharedArrayBuffer]";
+            "new Uint8Array(new SharedArrayBuffer(2))",
+                ArrayBufferViewOrArrayBufferOrString::String(text) => text == "0,0";
+        }
+        // A buffer that was detached is a buffer, with no bytes (Boa has no `ArrayBuffer.prototype.transfer` yet,
+        // so Rust detaches it).
+        page.with_value("globalThis.gone = new ArrayBuffer(5); gone", |cx, value| {
+            rooted!(&in(cx) let buffer = value.to_object());
+            assert!(HeapBufferSource::<ArrayBufferU8>::new(buffer.handle()).detach_buffer(cx));
+        });
+        converts! { page,
+            "gone", ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(buffer) => buffer.len() == 0;
+        }
+        // A union that holds a buffer keeps it alive, and writes it as the same object.
+        let union: ArrayBufferViewOrArrayBufferOrString =
+            value_of(page, "globalThis.thing = new Uint8Array([7, 8]); thing");
+        page.check(
+            "delete globalThis.thing;
+            for (let i = 0; i < 1000; i++) { ({ garbage: [i] }); }
+            return true;",
+        );
+        page.define_value("back", |cx, rval| union.to_jsval(cx, rval));
+        page.check("return back instanceof Uint8Array && back.join() === '7,8';");
+        drop(union);
     });
 }
 

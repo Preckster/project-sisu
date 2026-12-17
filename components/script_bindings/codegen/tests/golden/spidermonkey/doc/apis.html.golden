@@ -311,6 +311,26 @@
 </tr>
 
 <tr>
+  <td>byteLength()</td>
+</tr>
+
+<tr>
+  <td>transfer()</td>
+</tr>
+
+<tr>
+  <td>keep()</td>
+</tr>
+
+<tr>
+  <td>kept()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
   <td>samples</td>
 </tr>
 

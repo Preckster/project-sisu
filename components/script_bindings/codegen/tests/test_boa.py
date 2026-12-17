@@ -113,10 +113,10 @@ class StubTests(unittest.TestCase):
         text = (
             "pub fn new(cx: &mut JSContext) { done(); }\npub fn to_jsobject(&self) { done(); }\nfn other() { done(); }"
         )
-        forced = {"new": "issue 19", "to_jsobject": "issue 19"}
+        forced = {"new": "issue 17", "to_jsobject": "issue 17"}
         stubbed = stub_conversions(text, "dictionary", "Options", frozenset(), forced)
-        self.assertIn('"dictionary Options: new", "issue 19")', stubbed)
-        self.assertIn('"dictionary Options: to_jsobject", "issue 19")', stubbed)
+        self.assertIn('"dictionary Options: new", "issue 17")', stubbed)
+        self.assertIn('"dictionary Options: to_jsobject", "issue 17")', stubbed)
         self.assertEqual(1, stubbed.count("done()"))
 
     def test_a_function_with_generics_is_found(self) -> None:
@@ -138,8 +138,7 @@ class StubTests(unittest.TestCase):
         for name in (
             "exception_to_promise",
             "RawHandleValue",
-            "typedarray",
-            "HeapUint8Array",
+            "IsCallable",
         ):
             self.assertIn(name, missing)
         # `find_enum_value` is on Boa since issue 12, the properties of dictionaries since issue 14.
@@ -148,6 +147,9 @@ class StubTests(unittest.TestCase):
             self.assertNotIn(name, missing, "a name that is on Boa")
         # Since issue 15: what sequences, records and rows of DOM objects use.
         for name in ("CustomAutoRooterGuard", "jsid", "PropertyDescriptor", "is_array_like", "native_from_handlevalue"):
+            self.assertNotIn(name, missing, "a name that is on Boa")
+        # Since issue 19: `js::typedarray` and the typed arrays that `import.rs` names.
+        for name in ("typedarray", "HeapArrayBuffer", "HeapArrayBufferView", "HeapFloat32Array", "HeapUint8Array"):
             self.assertNotIn(name, missing, "a name that is on Boa")
         for name in missing:
             self.assertTrue(name.isidentifier(), name)
@@ -392,7 +394,7 @@ class EntryPointTests(unittest.TestCase):
         # Every conversion is SpiderMonkey's text: what differs between the files is not in them.
         pattern = re.compile(r"^impl(?:<D: DomTypes>)? (?:\w+ for )?\w+(?:<D>)? \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
         conversions = pattern.findall(boa)
-        self.assertEqual(len(conversions), 3 * 13)
+        self.assertEqual(len(conversions), 3 * 15)
         self.assertEqual(conversions, pattern.findall(spidermonkey))
         # The order of the standard: the members that take an object, inside one test of the value.
         both = boa[boa.index("impl FromJSValConvertible for StringSequenceOrStringStringRecord {") :]
@@ -411,17 +413,20 @@ class EntryPointTests(unittest.TestCase):
             "unsafe fn TryConvertToWindowProxy(cx: &mut JSContext) { windowproxy_from_handlevalue(1); }\n"
             "unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }\n"
         )
-        missing = frozenset({"typedarray", "HeapArrayBuffer", "IsCallable", "windowproxy_from_handlevalue"})
+        missing = frozenset({"IsCallable", "windowproxy_from_handlevalue"})
         stubbed = stub_conversions(text, "union", "X", missing)
-        self.assertIn('"union X: TryConvertToArrayBuffer", "issue 19")', stubbed)
         self.assertIn('"union X: TryConvertToFunction", "issue 17")', stubbed)
         self.assertIn('"union X: TryConvertToWindowProxy", "issue 22")', stubbed)
-        # A union with a buffer source converts it in `to_jsval` too, by a method that nothing has yet.
-        self.assertIn('"union X: to_jsval", "issue 19")', stubbed)
+        # Since issue 19 a buffer source is `js::typedarray`'s: the conversion of it is the shared text, and so is
+        # `to_jsval` of a union that has one.
+        self.assertIn(
+            "unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext) { typedarray::HeapArrayBuffer::from(1); }", stubbed
+        )
+        self.assertIn("fn to_jsval(&self) { done(); }", stubbed)
         self.assertIn("unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }", stubbed)
-        # Without a buffer source, `to_jsval` is the shared text.
-        other = stub_conversions(text.replace("typedarray::", ""), "union", "X", missing - {"typedarray"})
-        self.assertIn("fn to_jsval(&self) { done(); }", other)
+        # A name that is not on the list of the issues leaves the label of the kind.
+        other = stub_conversions(text, "union", "X", frozenset({"typedarray"}))
+        self.assertIn('"union X: TryConvertToArrayBuffer", "issue 15")', other)
 
     def test_no_stub_note_or_marker_waits_for_issue_15(self) -> None:
         for path, text in generate_real_set("boa").items():
@@ -430,6 +435,38 @@ class EntryPointTests(unittest.TestCase):
                 self.assertNotIn("(issue 15)", text)
         printed = run_stub_count({}, SCRIPT_BINDINGS)
         self.assertNotIn("issue 15", printed)
+
+    def test_no_stub_note_or_marker_waits_for_issue_19(self) -> None:
+        # Since issue 19 the buffer sources are `js::typedarray`'s: no conversion of one is a stub, no member that
+        # takes or gives one is a note, and `buffer_source.rs` is in the build.
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 19")', text)
+                self.assertNotIn("(issue 19)", text)
+        printed = run_stub_count({}, SCRIPT_BINDINGS)
+        self.assertNotIn("issue 19", printed)
+
+    def test_the_entry_points_of_the_buffer_sources_are_written(self) -> None:
+        boa = generate_small_set("boa")["Bindings/TestBuffersBinding.rs"]
+        for name in ("take", "fill", "bytes", "get_samples"):
+            self.assertIn(f"fn {name}<D: DomTypes>(", boa)
+        # An argument is made by `typedarray::X::from` and rooted for the call, as SpiderMonkey's text has it.
+        self.assertIn("typedarray::ArrayBuffer::from(args.get(0).get().to_object())", boa)
+        self.assertIn("typedarray::ArrayBufferView::from(args.get(0).get().to_object())", boa)
+        self.assertIn("auto_root!(&in(cx) let arg0 = arg0);", boa)
+        # A result is a rooted box of the heap type.
+        self.assertIn("let result: RootedTraceableBox<HeapArrayBuffer> = this.Take(cx, arg0);", boa)
+        spidermonkey = generate_small_set("spidermonkey")["Bindings/TestBuffersBinding.rs"]
+        self.assertIn(
+            "typedarray::ArrayBuffer::from(HandleValue::from_raw(args.get(0)).get().to_object())", spidermonkey
+        )
+
+    def test_a_union_with_a_buffer_source_has_its_conversions(self) -> None:
+        unions = generate_small_set("boa")["GenericUnionTypes.rs"]
+        self.assertIn("pub enum ArrayBufferViewOrArrayBuffer", unions)
+        self.assertNotIn('boa_stub!("union ArrayBufferViewOrArrayBuffer', unions)
+        for name in ("TryConvertToArrayBufferView", "TryConvertToArrayBuffer"):
+            self.assertIn(f"unsafe fn {name}(", unions)
 
     def test_the_class_of_a_call_is_put_back_after_an_overload_is_written(self) -> None:
         import codegen

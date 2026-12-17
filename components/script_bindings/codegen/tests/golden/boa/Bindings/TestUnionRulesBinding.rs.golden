@@ -25,6 +25,8 @@ pub type TestSequenceOfUnions = Vec<GenericUnionTypes::StringOrLong>;
 
 pub use self::GenericUnionTypes::StringStringOrLongRecordOrBoolean as TestRecordOfUnionsOrBoolean;
 
+pub use self::GenericUnionTypes::ArrayBufferViewOrArrayBufferOrString as TestBufferOrString;
+
 #[derive(JSTraceable, Default)]
 pub struct TestUnionOptions {
     pub count: i32,

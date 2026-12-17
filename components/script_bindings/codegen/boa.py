@@ -108,22 +108,11 @@ SINGLE_USE = re.compile(
     r"^[ \t]*(?:pub(?:\([a-z]+\))? )?use (?:[A-Za-z0-9_]+::)+([A-Za-z0-9_]+);[ \t]*\n", re.MULTILINE
 )
 
-# A buffer source in a signature or among the members of a union: the names of `js::typedarray` have nothing
-# behind them yet, so nothing converts one (issue 19).
-BUFFER_SOURCE = re.compile(r"\btypedarray::")
-
 # What a conversion of a union waits for when it names something that is not on Boa: the issue that brings the
-# name. A buffer source is made from an object by `typedarray::Heap...::from` (issue 19), a callback is taken if
-# `IsCallable` says so (issue 17), and a `WindowProxy` is read from a proxy's slot (issue 22). A name that is not
-# here leaves the stub with the label of the kind (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real set.
+# name. A callback is taken if `IsCallable` says so (issue 17), and a `WindowProxy` is read from a proxy's slot
+# (issue 22); the buffer sources are `js::typedarray`'s since issue 19. A name that is not here leaves the stub
+# with the label of the kind (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real set.
 UNION_NAME_ISSUES = {
-    "typedarray": 19,
-    "HeapArrayBuffer": 19,
-    "HeapArrayBufferView": 19,
-    "HeapFloat32Array": 19,
-    "HeapFloat64Array": 19,
-    "HeapUint8Array": 19,
-    "HeapUint8ClampedArray": 19,
     "IsCallable": 17,
     "windowproxy_from_handlevalue": 22,
 }
@@ -157,32 +146,25 @@ def drop_missing_imports(text: str, missing: frozenset[str]) -> str:
 def stub_conversions(
     text: str, kind: str, name: str, missing: frozenset[str], forced: dict[str, str] | None = None
 ) -> str:
-    """`text` with the body of each conversion function that names something from `missing`, or that converts a
-    buffer source (which nothing can yet: issue 19), replaced by a stub. `forced` names functions that are
-    stubbed whatever they name, with the issue that writes them (the conversions of a dictionary that has a
-    member of a type that a later issue writes).
+    """`text` with the body of each conversion function that names something from `missing` replaced by a stub.
+    `forced` names functions that are stubbed whatever they name, with the issue that writes them (the
+    conversions of a dictionary that has a member of a type that a later issue writes).
 
     A stub of a union names the issue that brings what the function waits for (`UNION_NAME_ISSUES`): since issue
-    15 the conversions of a union are the shared text, and only a member that a later issue converts is left."""
+    15 the conversions of a union are the shared text, and only a member that a later issue converts is left.
+    The buffer sources are not one of them since issue 19: `js::typedarray` is the stand-in's."""
     issue = CONVERSION_ISSUES[kind]
     forced = forced or {}
     names = re.compile(CONVERSION_FUNCTIONS[kind])
-    # A union that has a buffer source among its members converts it in `to_jsval` as well, by a method that its
-    # `match` calls on each member.
-    has_buffer_source = kind == "union" and BUFFER_SOURCE.search(text) is not None
     # From the end, so that the indices of the functions before it stay right.
     for function, start, end in reversed(functions(text, names)):
-        signature = text[text.rfind("fn ", 0, start) : start]
         names_missing = identifiers(text[start : end + 1]) & missing
-        converts_buffer_source = BUFFER_SOURCE.search(signature) or (has_buffer_source and function == "to_jsval")
         if function in forced:
             stub_issue = forced[function]
-        elif kind == "union" and (names_missing or converts_buffer_source):
+        elif kind == "union" and names_missing:
             waits = [UNION_NAME_ISSUES[name] for name in names_missing if name in UNION_NAME_ISSUES]
-            if converts_buffer_source:
-                waits.append(19)
             stub_issue = issue_name(max(waits)) if names_missing <= UNION_NAME_ISSUES.keys() else issue
-        elif names_missing or converts_buffer_source or function in ALWAYS_STUBBED.get(kind, ()):
+        elif names_missing or function in ALWAYS_STUBBED.get(kind, ()):
             stub_issue = issue
         else:
             continue
@@ -483,7 +465,6 @@ LATER_THAN_ALL = 99
 ISSUE_FEATURES = {
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
     17: "callbacks",
-    19: "buffer sources",
     21: "iterable, maplike or setlike",
     22: "globals or namespaces",
     LATER_THAN_ALL: "other origins",
@@ -525,7 +506,9 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
     if type.isDictionary():
         return dictionary_issue(type.unroll().inner, provider)
     if type.isSpiderMonkeyInterface() or type.isBufferSource():
-        return 19
+        # Since issue 19: `js::typedarray` is the stand-in's, over Boa's array buffers, and the conversions are
+        # the shared text. A union with a buffer source among its members waits for what its others wait for.
+        return None
     if type.isEnum() or (type.isPrimitive() and not type.isUndefined()):
         # An enum, and an integer with `[Clamp]` or `[EnforceRange]` too, since issue 12.
         return None

@@ -38,7 +38,7 @@ Among the 589 files only `TestBinding.passVariadicInterface` has such an argumen
 
 ### What still waits
 
-A sequence, a record or a union waits for what its members wait for (`type_issue`): a sequence of callbacks for issue 17, a union with a buffer source for issue 19. The stub of a union names the issue that brings the name it lacks (`UNION_NAME_ISSUES` in `codegen/boa.py`): `typedarray` and the `Heap…Array` types for issue 19, `IsCallable` for issue 17, `windowproxy_from_handlevalue` for issue 22. No stub, note or marker names issue 15, and a test fails if one does.
+A sequence, a record or a union waits for what its members wait for (`type_issue`): a sequence of callbacks for issue 17. The stub of a union names the issue that brings the name it lacks (`UNION_NAME_ISSUES` in `codegen/boa.py`): `IsCallable` for issue 17, `windowproxy_from_handlevalue` for issue 22. Since issue 19 the buffer sources are written ([`script-bindings-buffer-sources.md`](script-bindings-buffer-sources.md)). No stub, note or marker names issue 15, and a test fails if one does.
 
 An attribute that is kept in a slot of its object (`[Cached]`, `[StoreInSlot]`) is not written: the getter must read the slot first, and the slot is one of the small extended attributes of issue 13. None of the 589 files has such an attribute with a type that is converted today; the test set has one (`TestSequences.names`).
 

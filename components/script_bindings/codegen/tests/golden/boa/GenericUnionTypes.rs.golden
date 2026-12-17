@@ -4,6 +4,155 @@ pub(crate) use crate::codegen::DomTypes::DomTypes;
 pub(crate) use crate::codegen::GenericBindings::TestUnionRulesBinding::TestUnionOptions;
 pub(crate) use crate::import::base::*;
 pub(crate) use crate::record::Record;
+pub(crate) use js::typedarray;
+
+
+#[derive(JSTraceable)]
+pub enum ArrayBufferViewOrArrayBuffer {
+    ArrayBufferView(RootedTraceableBox<typedarray::HeapArrayBufferView>),
+    ArrayBuffer(RootedTraceableBox<typedarray::HeapArrayBuffer>),
+}
+
+impl ToJSValConvertible for ArrayBufferViewOrArrayBuffer {
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        match *self {
+            ArrayBufferViewOrArrayBuffer::ArrayBufferView(ref inner) => inner.to_jsval(cx, rval),
+            ArrayBufferViewOrArrayBuffer::ArrayBuffer(ref inner) => inner.to_jsval(cx, rval),
+        }
+    }
+}
+
+
+
+impl FromJSValConvertible for ArrayBufferViewOrArrayBuffer {
+    type Config = ();
+    fn from_jsval(cx: &mut JSContext, value: HandleValue, _option: ())
+                         -> Result<ConversionResult<ArrayBufferViewOrArrayBuffer>, ()> {
+        if value.get().is_object() {
+            match unsafe { ArrayBufferViewOrArrayBuffer::TryConvertToArrayBufferView(cx, value) } {
+                Err(_) => return Err(()),
+                Ok(Some(value)) => return Ok(ConversionResult::Success(ArrayBufferViewOrArrayBuffer::ArrayBufferView(value))),
+                Ok(None) => (),
+            }
+            match unsafe { ArrayBufferViewOrArrayBuffer::TryConvertToArrayBuffer(cx, value) } {
+                Err(_) => return Err(()),
+                Ok(Some(value)) => return Ok(ConversionResult::Success(ArrayBufferViewOrArrayBuffer::ArrayBuffer(value))),
+                Ok(None) => (),
+            }
+
+        }
+
+        Ok(ConversionResult::Failure(c"argument could not be converted to any of: ArrayBufferView, ArrayBuffer".into()))
+    }
+}
+
+impl ArrayBufferViewOrArrayBuffer {
+    unsafe fn TryConvertToArrayBufferView(cx: &mut JSContext, value: HandleValue) -> Result<Option<RootedTraceableBox<typedarray::HeapArrayBufferView>>, ()> {
+        Ok(Some(match typedarray::HeapArrayBufferView::from(value.get().to_object()).map(RootedTraceableBox::new) {
+            Ok(val) => val,
+            Err(()) => {
+                return Ok(None);
+            }
+        }
+        ))
+    }
+
+    unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext, value: HandleValue) -> Result<Option<RootedTraceableBox<typedarray::HeapArrayBuffer>>, ()> {
+        Ok(Some(match typedarray::HeapArrayBuffer::from(value.get().to_object()).map(RootedTraceableBox::new) {
+            Ok(val) => val,
+            Err(()) => {
+                return Ok(None);
+            }
+        }
+        ))
+    }
+}
+
+
+
+#[derive(JSTraceable)]
+pub enum ArrayBufferViewOrArrayBufferOrString {
+    ArrayBufferView(RootedTraceableBox<typedarray::HeapArrayBufferView>),
+    ArrayBuffer(RootedTraceableBox<typedarray::HeapArrayBuffer>),
+    String(DOMString),
+}
+
+impl ToJSValConvertible for ArrayBufferViewOrArrayBufferOrString {
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        match *self {
+            ArrayBufferViewOrArrayBufferOrString::ArrayBufferView(ref inner) => inner.to_jsval(cx, rval),
+            ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(ref inner) => inner.to_jsval(cx, rval),
+            ArrayBufferViewOrArrayBufferOrString::String(ref inner) => inner.to_jsval(cx, rval),
+        }
+    }
+}
+
+
+
+impl FromJSValConvertible for ArrayBufferViewOrArrayBufferOrString {
+    type Config = ();
+    fn from_jsval(cx: &mut JSContext, value: HandleValue, _option: ())
+                         -> Result<ConversionResult<ArrayBufferViewOrArrayBufferOrString>, ()> {
+        if value.get().is_object() {
+            match unsafe { ArrayBufferViewOrArrayBufferOrString::TryConvertToArrayBufferView(cx, value) } {
+                Err(_) => return Err(()),
+                Ok(Some(value)) => return Ok(ConversionResult::Success(ArrayBufferViewOrArrayBufferOrString::ArrayBufferView(value))),
+                Ok(None) => (),
+            }
+            match unsafe { ArrayBufferViewOrArrayBufferOrString::TryConvertToArrayBuffer(cx, value) } {
+                Err(_) => return Err(()),
+                Ok(Some(value)) => return Ok(ConversionResult::Success(ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(value))),
+                Ok(None) => (),
+            }
+
+        }
+
+        match unsafe { ArrayBufferViewOrArrayBufferOrString::TryConvertToString(cx, value) } {
+            Err(_) => return Err(()),
+            Ok(Some(value)) => return Ok(ConversionResult::Success(ArrayBufferViewOrArrayBufferOrString::String(value))),
+            Ok(None) => (),
+        }
+
+
+        Ok(ConversionResult::Failure(c"argument could not be converted to any of: ArrayBufferView, ArrayBuffer".into()))
+    }
+}
+
+impl ArrayBufferViewOrArrayBufferOrString {
+    unsafe fn TryConvertToArrayBufferView(cx: &mut JSContext, value: HandleValue) -> Result<Option<RootedTraceableBox<typedarray::HeapArrayBufferView>>, ()> {
+        Ok(Some(match typedarray::HeapArrayBufferView::from(value.get().to_object()).map(RootedTraceableBox::new) {
+            Ok(val) => val,
+            Err(()) => {
+                return Ok(None);
+            }
+        }
+        ))
+    }
+
+    unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext, value: HandleValue) -> Result<Option<RootedTraceableBox<typedarray::HeapArrayBuffer>>, ()> {
+        Ok(Some(match typedarray::HeapArrayBuffer::from(value.get().to_object()).map(RootedTraceableBox::new) {
+            Ok(val) => val,
+            Err(()) => {
+                return Ok(None);
+            }
+        }
+        ))
+    }
+
+    unsafe fn TryConvertToString(cx: &mut JSContext, value: HandleValue) -> Result<Option<DOMString>, ()> {
+        Ok(Some(match FromJSValConvertible::from_jsval(cx, value, StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                return Ok(None);
+            }
+            _ => {
+                return Err(());
+            },
+        }
+        ))
+    }
+}
+
 
 
 #[derive(JSTraceable)]

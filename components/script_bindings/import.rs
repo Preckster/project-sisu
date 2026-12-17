@@ -165,13 +165,13 @@ pub(crate) mod base {
         CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle, MutableHandleObject,
         MutableHandleValue,
     };
-
-    // The names of the buffer sources, with nothing behind them until issue 19.
-    pub(crate) use crate::buffer_source::typedarray;
-    pub(crate) use crate::buffer_source::typedarray::{
+    pub(crate) use js::typedarray;
+    pub(crate) use js::typedarray::{
         HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
         HeapUint8ClampedArray,
     };
+
+    // The buffer sources are `js::typedarray`'s, as on SpiderMonkey (issue 19).
     pub(crate) use crate::callback::{
         CallbackContainer, CallbackFunction, CallbackInterface, CallbackObject, ExceptionHandling,
         HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback,
