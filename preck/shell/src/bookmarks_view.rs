@@ -184,7 +184,7 @@ pub fn star<'a, M: Clone + 'a>(
 pub fn suggestions<'a, M: Clone + 'a>(
     paint: Paint,
     highlighted: Option<usize>,
-    rows: &'a [crate::bookmarks::suggest::Row],
+    rows: &'a [crate::suggest::Row],
     choose: fn(usize) -> M,
 ) -> Element<'a, M> {
     let mut column = column![].spacing(0);
@@ -203,7 +203,7 @@ pub fn suggestions<'a, M: Clone + 'a>(
         if entry.not_secure {
             line = line.push(text(words::NOT_SECURE).size(look::SMALL_TEXT));
         }
-        line = line.push(text(words::KIND_BOOKMARK).size(look::SMALL_TEXT));
+        line = line.push(text(entry.kind.words()).size(look::SMALL_TEXT));
         column = column.push(
             container(
                 mouse_area(

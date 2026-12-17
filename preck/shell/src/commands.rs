@@ -53,6 +53,9 @@ pub enum Command {
     BookmarkPage,
     /// Open the bookmarks page (`about:bookmarks`) in this tab (rule BK5).
     ShowBookmarks,
+    /// Open the history page (`about:history`) in this tab (`docs/design/ux/history.md`, rule
+    /// HI4).
+    ShowHistory,
     /// Open a new tab, after the last, and show it (`docs/design/ux/tabs.md`, rule TB4).
     NewTab,
     /// Close the tab that is shown (rule TB5).
@@ -110,6 +113,7 @@ pub enum Key {
     F6,
     PageUp,
     PageDown,
+    Delete,
 }
 
 /// A key with the modifiers that must be held down with it, and only those: Ctrl+L is not
@@ -188,6 +192,9 @@ const NO_KEYS: [Shortcut; 0] = [];
 const BOOKMARK_KEYS: [Shortcut; 1] = [ctrl(Key::Char('d'))];
 /// Ctrl+Shift+O, which opens the place where bookmarks are managed in both.
 const SHOW_BOOKMARKS_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('o'))];
+/// Ctrl+H, which opens the history in both Firefox and Chrome (`docs/design/ux/commands.md`,
+/// note 19).
+const SHOW_HISTORY_KEYS: [Shortcut; 1] = [ctrl(Key::Char('h'))];
 // The keys of the tabs are the ones that Firefox and Chrome both list for Windows (and Chrome
 // for Linux): `docs/design/ux/commands.md`, section 2, and the notes there.
 const NEW_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('t'))];
@@ -229,7 +236,7 @@ pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 39] = [
+    pub const ALL: [Command; 40] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -245,6 +252,7 @@ impl Command {
         Command::OpenSettings,
         Command::BookmarkPage,
         Command::ShowBookmarks,
+        Command::ShowHistory,
         Command::NewTab,
         Command::CloseTab,
         Command::NextTab,
@@ -289,6 +297,7 @@ impl Command {
             Command::OpenSettings => "settings.open",
             Command::BookmarkPage => "bookmark.add",
             Command::ShowBookmarks => "bookmark.show",
+            Command::ShowHistory => "history.show",
             Command::NewTab => "tabs.new",
             Command::CloseTab => "tabs.close",
             Command::NextTab => "tabs.next",
@@ -336,6 +345,7 @@ impl Command {
             Command::OpenSettings => strings::OPEN_SETTINGS,
             Command::BookmarkPage => strings::bookmarks::BOOKMARK_PAGE,
             Command::ShowBookmarks => strings::bookmarks::SHOW_BOOKMARKS,
+            Command::ShowHistory => strings::history::SHOW_HISTORY,
             Command::NewTab => strings::NEW_TAB_COMMAND,
             Command::CloseTab => strings::CLOSE_TAB_COMMAND,
             Command::NextTab => strings::NEXT_TAB_COMMAND,
@@ -373,6 +383,7 @@ impl Command {
             Command::OpenSettings => &SETTINGS_KEYS,
             Command::BookmarkPage => &BOOKMARK_KEYS,
             Command::ShowBookmarks => &SHOW_BOOKMARKS_KEYS,
+            Command::ShowHistory => &SHOW_HISTORY_KEYS,
             Command::NewTab => &NEW_TAB_KEYS,
             Command::CloseTab => &CLOSE_TAB_KEYS,
             Command::NextTab => &NEXT_TAB_KEYS,
@@ -430,6 +441,7 @@ impl Command {
             Command::OpenSettings |
             Command::BookmarkPage |
             Command::ShowBookmarks |
+            Command::ShowHistory |
             Command::NewTab |
             Command::CloseTab |
             Command::NextTab |
@@ -481,6 +493,7 @@ impl Shortcut {
             Key::F6 => "F6".to_string(),
             Key::PageUp => "Page Up".to_string(),
             Key::PageDown => "Page Down".to_string(),
+            Key::Delete => "Delete".to_string(),
         };
         let mut text = String::new();
         if self.ctrl {
@@ -538,6 +551,7 @@ mod tests {
             "F6" => Key::F6,
             "Page Up" => Key::PageUp,
             "Page Down" => Key::PageDown,
+            "Delete" => Key::Delete,
             "," => Key::Char(','),
             "Plus" => Key::Char('+'),
             "Minus" => Key::Char('-'),

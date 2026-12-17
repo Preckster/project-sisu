@@ -617,6 +617,20 @@ jobs:
             'dump'
           )
 
+          # The page of history (docs/design/ux/history.md, issue #358): a window page that the
+          # program draws itself, opened by its address with a profile folder of its own, so that
+          # no list is kept yet. Its tree is compared with the file and the search field has the
+          # keyboard.
+          $historyProfile = Join-Path $env:RUNNER_TEMP 'uia-history-profile'
+          Read-Window 'history' @('--profile', $historyProfile, 'about:history') @(
+            'check-tree', 'preck\shell\uia-expected-history-tree.txt',
+            'expect', 'Document', 'History',
+            'expect', 'Edit', 'Search history',
+            'expect-focused', 'Edit', 'Search history',
+            'expect-bounds', 'Document', 'History',
+            'dump'
+          )
+
           # The find bar and the zoom indicator (docs/design/ux/find-and-zoom.md, issue #365): a
           # page of a small server on the loopback address with a word in it three times, and a
           # profile whose zoom.json has that host at 150%. The indicator "Zoom 150%" must be
