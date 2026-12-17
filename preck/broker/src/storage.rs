@@ -1,0 +1,357 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The rules that the first process applies to what a content process asks storage for: the
+//! origin of every question, and the bottles of the client-storage thread.
+//!
+//! Each `check` has no wildcard arm, as in `resource.rs`.
+
+use std::sync::Arc;
+use std::thread;
+
+use servo_base::generic_channel::{self, GenericSender};
+use servo_url::ImmutableOrigin;
+use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::client_storage::{
+    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
+};
+use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
+use storage_traits::webstorage_thread::WebStorageThreadMsg;
+
+use crate::Refused;
+use crate::record::ProcessRecord;
+
+pub const WEB_STORAGE: &str = "web-storage";
+pub const INDEXED_DB: &str = "indexed-db";
+pub const CLIENT_STORAGE: &str = "client-storage";
+pub const CACHE_STORAGE: &str = "cache-storage";
+
+/// **Check 2, storage.** A process may ask for the storage of an origin only if it holds the
+/// origin's site. An opaque origin names no site.
+fn storage_of(
+    record: &ProcessRecord,
+    message: &'static str,
+    origin: &ImmutableOrigin,
+) -> Result<(), Refused> {
+    if record.holds_site_of_origin(origin) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for the storage of {}, whose site it does not hold (it holds {:?})",
+            origin.ascii_serialization(),
+            record.sites()
+        ),
+    ))
+}
+
+/// **Check 3, bottles.** The client-storage thread names what it stores by a number, a bottle. A
+/// process may name a bottle only if the first process gave it that one, when it asked for the
+/// bottle of an origin that it holds.
+fn bottle_of(record: &ProcessRecord, message: &'static str, bottle_id: i64) -> Result<(), Refused> {
+    if record.holds_bottle(bottle_id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named storage bottle {bottle_id}, which the first process did not give it"),
+    ))
+}
+
+/// **Check 6, what is not a content process's to send.**
+fn first_process_only(message: &'static str) -> Result<(), Refused> {
+    Err(Refused::new(
+        message,
+        "only the first process sends this message".to_owned(),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Web storage: `localStorage` and `sessionStorage`.
+
+pub fn check_web_storage(
+    record: &ProcessRecord,
+    message: &WebStorageThreadMsg,
+) -> Result<(), Refused> {
+    match message {
+        WebStorageThreadMsg::Length(_, _, _, origin) => storage_of(record, "Length", origin),
+        WebStorageThreadMsg::Key(_, _, _, origin, _) => storage_of(record, "Key", origin),
+        WebStorageThreadMsg::Keys(_, _, _, origin) => storage_of(record, "Keys", origin),
+        WebStorageThreadMsg::GetItem(_, _, _, origin, _) => storage_of(record, "GetItem", origin),
+        WebStorageThreadMsg::SetItem(_, _, _, origin, _, _) => {
+            storage_of(record, "SetItem", origin)
+        },
+        WebStorageThreadMsg::RemoveItem(_, _, _, origin, _) => {
+            storage_of(record, "RemoveItem", origin)
+        },
+        WebStorageThreadMsg::Clear(_, _, _, origin) => storage_of(record, "Clear", origin),
+
+        WebStorageThreadMsg::ListOrigins(..) => first_process_only("ListOrigins"),
+        WebStorageThreadMsg::ClearDataForSites(..) => first_process_only("ClearDataForSites"),
+        WebStorageThreadMsg::Exit(_) => first_process_only("Exit"),
+        WebStorageThreadMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
+
+        // Names two web views, not an origin. Not checked: see the table.
+        WebStorageThreadMsg::Clone { .. } => Ok(()),
+    }
+}
+
+/// Answer a web-storage message that was not passed on, as a storage that is empty and cannot be
+/// written would.
+pub fn answer_web_storage_refusal(message: WebStorageThreadMsg) {
+    match message {
+        WebStorageThreadMsg::Length(reply, ..) => {
+            let _ = reply.send(0);
+        },
+        WebStorageThreadMsg::Key(reply, ..) => {
+            let _ = reply.send(None);
+        },
+        WebStorageThreadMsg::Keys(reply, ..) => {
+            let _ = reply.send(Vec::new());
+        },
+        WebStorageThreadMsg::GetItem(reply, ..) => {
+            let _ = reply.send(None);
+        },
+        WebStorageThreadMsg::SetItem(reply, ..) => {
+            let _ = reply.send(Err(()));
+        },
+        WebStorageThreadMsg::RemoveItem(reply, ..) => {
+            let _ = reply.send(None);
+        },
+        WebStorageThreadMsg::Clear(reply, ..) => {
+            let _ = reply.send(false);
+        },
+        _ => {},
+    }
+}
+
+pub fn web_storage_rule(
+    record: &Arc<ProcessRecord>,
+    message: WebStorageThreadMsg,
+) -> Option<WebStorageThreadMsg> {
+    match check_web_storage(record, &message) {
+        Ok(()) => Some(message),
+        Err(refused) => {
+            record.refuse(WEB_STORAGE, refused.message, refused.reason);
+            answer_web_storage_refusal(message);
+            None
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// IndexedDB.
+
+fn check_sync_operation(record: &ProcessRecord, operation: &SyncOperation) -> Result<(), Refused> {
+    match operation {
+        SyncOperation::GetDatabases(_, origin) => storage_of(record, "GetDatabases", origin),
+        SyncOperation::UpgradeVersion(_, origin, ..) => {
+            storage_of(record, "UpgradeVersion", origin)
+        },
+        SyncOperation::GetObjectStore(_, origin, ..) => {
+            storage_of(record, "GetObjectStore", origin)
+        },
+        SyncOperation::Commit(_, origin, ..) => storage_of(record, "Commit", origin),
+        SyncOperation::Abort(_, origin, ..) => storage_of(record, "Abort", origin),
+        SyncOperation::UpgradeTransactionFinished { origin, .. } => {
+            storage_of(record, "UpgradeTransactionFinished", origin)
+        },
+        SyncOperation::RequestHandled { origin, .. } => {
+            storage_of(record, "RequestHandled", origin)
+        },
+        SyncOperation::CreateTransaction { origin, .. } => {
+            storage_of(record, "CreateTransaction", origin)
+        },
+        SyncOperation::TxnMaybeCommit { origin, .. } => {
+            storage_of(record, "TxnMaybeCommit", origin)
+        },
+        SyncOperation::TransactionFinished { origin, .. } => {
+            storage_of(record, "TransactionFinished", origin)
+        },
+        SyncOperation::CloseDatabase(origin, ..) => storage_of(record, "CloseDatabase", origin),
+        SyncOperation::OpenDatabase(_, origin, _, _, _, proxy) => {
+            storage_of(record, "OpenDatabase", origin)?;
+            bottle_of(record, "OpenDatabase", proxy.bottle_id)
+        },
+        SyncOperation::DeleteDatabase(_, origin, _, proxy, _) => {
+            storage_of(record, "DeleteDatabase", origin)?;
+            bottle_of(record, "DeleteDatabase", proxy.bottle_id)
+        },
+        SyncOperation::Version(_, origin, _) => storage_of(record, "Version", origin),
+        SyncOperation::AbortPendingUpgrades {
+            origin, proxy_map, ..
+        } => {
+            storage_of(record, "AbortPendingUpgrades", origin)?;
+            bottle_of(record, "AbortPendingUpgrades", proxy_map.bottle_id)
+        },
+        SyncOperation::NotifyEndOfVersionChange { origin, .. } => {
+            storage_of(record, "NotifyEndOfVersionChange", origin)
+        },
+        SyncOperation::Exit(_) => first_process_only("Exit"),
+    }
+}
+
+pub fn check_indexed_db(
+    record: &ProcessRecord,
+    message: &IndexedDBThreadMsg,
+) -> Result<(), Refused> {
+    match message {
+        IndexedDBThreadMsg::Sync(operation) => check_sync_operation(record, operation),
+        IndexedDBThreadMsg::Async(origin, ..) => storage_of(record, "Async", origin),
+        IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } => {
+            storage_of(record, "AsyncSchemaOperation", origin)
+        },
+        IndexedDBThreadMsg::EngineTxnBatchComplete { origin, .. } => {
+            storage_of(record, "EngineTxnBatchComplete", origin)
+        },
+        IndexedDBThreadMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
+    }
+}
+
+pub fn indexed_db_rule(
+    record: &Arc<ProcessRecord>,
+    message: IndexedDBThreadMsg,
+) -> Option<IndexedDBThreadMsg> {
+    match check_indexed_db(record, &message) {
+        Ok(()) => Some(message),
+        // Dropped: the reply channel in the message closes, and what waits for it sees that.
+        Err(refused) => {
+            record.refuse(INDEXED_DB, refused.message, refused.reason);
+            None
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Client storage: the thread that hands out bottles.
+
+pub fn check_client_storage(
+    record: &ProcessRecord,
+    message: &ClientStorageThreadMessage,
+) -> Result<(), Refused> {
+    match message {
+        ClientStorageThreadMessage::ObtainBottleMap { origin, .. } => {
+            storage_of(record, "ObtainBottleMap", origin)
+        },
+        ClientStorageThreadMessage::CreateDatabase { bottle_id, .. } => {
+            bottle_of(record, "CreateDatabase", *bottle_id)
+        },
+        ClientStorageThreadMessage::DeleteDatabase { bottle_id, .. } => {
+            bottle_of(record, "DeleteDatabase", *bottle_id)
+        },
+        ClientStorageThreadMessage::Persisted { origin, .. } => {
+            storage_of(record, "Persisted", origin)
+        },
+        ClientStorageThreadMessage::Persist { origin, .. } => storage_of(record, "Persist", origin),
+        ClientStorageThreadMessage::Estimate { origin, .. } => {
+            storage_of(record, "Estimate", origin)
+        },
+        ClientStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+    }
+}
+
+/// Make the reply to a request for a bottle go through the first process once more, so that what
+/// the client-storage thread answers is made safe to hand over. The answer holds a sender to the
+/// client-storage thread itself, which the process would then use without any gate (and so ask for
+/// the bottle of any origin); it is swapped for the sender of this process's gate. And the bottle
+/// is the one that the process may name from now on.
+fn interpose(
+    record: &Arc<ProcessRecord>,
+    reply: GenericSender<Result<StorageProxyMap, String>>,
+) -> GenericSender<Result<StorageProxyMap, String>> {
+    let (sender, receiver) = generic_channel::channel::<Result<StorageProxyMap, String>>()
+        .expect("a channel for the answer about a bottle");
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name("Gate:bottle".to_owned())
+        .spawn(move || match receiver.recv() {
+            Ok(Ok(mut map)) => {
+                // The process is gone: nothing is handed over.
+                let Some(gate) = record.client_storage_gate() else {
+                    return;
+                };
+                record.grant_bottle(map.bottle_id);
+                map.handle = ClientStorageThreadHandle::new(gate);
+                let _ = reply.send(Ok(map));
+            },
+            Ok(Err(error)) => {
+                let _ = reply.send(Err(error));
+            },
+            Err(_) => {},
+        })
+        .expect("a thread for the answer about a bottle");
+    sender
+}
+
+pub fn client_storage_rule(
+    record: &Arc<ProcessRecord>,
+    message: ClientStorageThreadMessage,
+) -> Option<ClientStorageThreadMessage> {
+    match check_client_storage(record, &message) {
+        Ok(()) => match message {
+            ClientStorageThreadMessage::ObtainBottleMap {
+                storage_type,
+                webview,
+                storage_identifier,
+                origin,
+                sender,
+            } => Some(ClientStorageThreadMessage::ObtainBottleMap {
+                storage_type,
+                webview,
+                storage_identifier,
+                origin,
+                sender: interpose(record, sender),
+            }),
+            message => Some(message),
+        },
+        Err(refused) => {
+            record.refuse(CLIENT_STORAGE, refused.message, refused.reason);
+            None
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Cache API.
+
+pub fn check_cache_storage(
+    record: &ProcessRecord,
+    message: &CacheStorageThreadMessage,
+) -> Result<(), Refused> {
+    match message {
+        CacheStorageThreadMessage::HasCache { proxy, origin, .. } => {
+            storage_of(record, "HasCache", origin)?;
+            bottle_of(record, "HasCache", proxy.bottle_id)
+        },
+        CacheStorageThreadMessage::OpenCache { proxy, origin, .. } => {
+            storage_of(record, "OpenCache", origin)?;
+            bottle_of(record, "OpenCache", proxy.bottle_id)
+        },
+        CacheStorageThreadMessage::Keys { origin, .. } => storage_of(record, "Keys", origin),
+        CacheStorageThreadMessage::DeleteCache { proxy, origin, .. } => {
+            storage_of(record, "DeleteCache", origin)?;
+            bottle_of(record, "DeleteCache", proxy.bottle_id)
+        },
+        CacheStorageThreadMessage::CacheNames { origin, .. } => {
+            storage_of(record, "CacheNames", origin)
+        },
+        CacheStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+    }
+}
+
+pub fn cache_storage_rule(
+    record: &Arc<ProcessRecord>,
+    message: CacheStorageThreadMessage,
+) -> Option<CacheStorageThreadMessage> {
+    match check_cache_storage(record, &message) {
+        Ok(()) => Some(message),
+        Err(refused) => {
+            record.refuse(CACHE_STORAGE, refused.message, refused.reason);
+            None
+        },
+    }
+}

@@ -1,0 +1,53 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the test content process and the test that starts it have in common: the payload, and the
+//! sites and origins that the content process asks about.
+
+// The program and the test each use only part of this file.
+#![allow(dead_code)]
+
+use embedder_traits::ScriptToEmbedderChan;
+use ipc_channel::ipc::{IpcReceiver, IpcSender};
+use net_traits::ResourceThreads;
+use serde::{Deserialize, Serialize};
+use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
+
+/// The site that the first process holds for the content process of the tests.
+pub const OWN: &str = "http://www.own.example/page.html";
+/// A site that it does not hold.
+pub const OTHER: &str = "http://www.other.example/page.html";
+/// A page of its own site that answers with a redirect to [`THIRD`].
+pub const OWN_REDIRECTING: &str = "http://www.own.example/redirect.html";
+/// The site that the redirect leads to. The process holds it only once the network has said so.
+pub const THIRD: &str = "http://www.third.example/page.html";
+
+pub fn own() -> ServoUrl {
+    ServoUrl::parse(OWN).expect("an address")
+}
+
+pub fn other() -> ServoUrl {
+    ServoUrl::parse(OTHER).expect("an address")
+}
+
+pub fn third() -> ServoUrl {
+    ServoUrl::parse(THIRD).expect("an address")
+}
+
+/// What the content process is given: what the engine gives a content process, and two channels
+/// of the test's own with which it reports and is told to go on.
+#[derive(Serialize, Deserialize)]
+pub struct Asks {
+    pub resource_threads: ResourceThreads,
+    pub storage_threads: StorageThreads,
+    pub script_to_embedder_sender: ScriptToEmbedderChan,
+    /// The lines that say what the content process was answered, once for each of two parts.
+    pub report: IpcSender<Vec<String>>,
+    /// The test tells the content process to go on to the second part, after it has given the
+    /// process a user action.
+    pub go: IpcReceiver<()>,
+}
