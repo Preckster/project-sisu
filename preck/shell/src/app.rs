@@ -3176,6 +3176,7 @@ impl App {
             Action::Key(shortcut) => self.key(shortcut),
             Action::OpenSettingsAtPlace => self.open_settings(OpenAt::Place),
             Action::TypeText(typed) => self.settings_text(&typed),
+            Action::SettingsDown => self.settings_input(SettingsInput::Key(SettingsKey::Down)),
             // A text for the report's description, put in as an assistive tool does it: the
             // request names the node of the stop that holds the field (`SetValue`).
             Action::ReportDescribe(value) => match self.report_stop_index(ReportStop::Describe) {
@@ -3538,6 +3539,7 @@ impl App {
             SettingsAct::Category(cat) => page.show_category(cat),
             SettingsAct::Choose(id, value) => page.choose(id, &value),
             SettingsAct::InList(id, button) => page.click_list_button(id, button),
+            SettingsAct::Town(at) => page.click_town(at),
         }
         let moved = self.set_focus(Focus::Page);
         Task::batch([moved, self.settings_changed()])

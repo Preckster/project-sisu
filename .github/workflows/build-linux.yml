@@ -201,9 +201,12 @@ jobs:
       # watches the position. Settings is opened at the place in the tab of the page, a latitude
       # beyond 90 is refused, coordinates are kept as three decimals (in the profile, in its file
       # and in the engine), the page, which Settings is in front of, is told nothing meanwhile,
-      # and Back shows the page, which is then told the place. It is not put under `strace`: its
-      # server is a connection to the loopback address (the run of --check-location, which is, is
-      # the proof that answering a position sends nothing).
+      # then the beginning of a town's name is typed, the town is listed and picked from the list
+      # that is in the build (issue #374), and Back shows the page, which is then told the town's
+      # point. It is not put under `strace` here: its
+      # server is a connection to the loopback address (the next steps put it, and
+      # --check-location, under `strace` and read the trace, which is the proof that answering a
+      # position and choosing a town send nothing).
       - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
@@ -313,6 +316,32 @@ jobs:
           fi
           if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
             echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
+            exit 1
+          fi
+
+      # Test LT2 of docs/design/location.md for the list of towns (issue #374): the run of the step
+      # "The place is chosen in Settings and a page that watches is told" (--check-place) types the
+      # beginning of a town's name into the field of Settings and picks the town, and the page that
+      # asks is then told its point. Here the same run is put under `strace`, from the start to the
+      # end, so that the first key typed in the field and every key after it are in the trace. The
+      # trace must hold the loopback server (the page itself) and no other internet address, and no
+      # connection to D-Bus.
+      - name: Choosing a town sends nothing (preck-shell --check-place, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          profile="$RUNNER_TEMP/preck-place-strace-profile"
+          trace="$RUNNER_TEMP/preck-shell-place.strace"
+          xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-place --profile "$profile"
+          echo "place: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the page itself was fetched from the loopback server.
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::choosing a town made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::choosing a town connected to D-Bus"
             exit 1
           fi
 

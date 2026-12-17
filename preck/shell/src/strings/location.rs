@@ -4,12 +4,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The words of the place in Settings (issue #373). The first nine are the strings of section 6.2
-//! of `docs/design/location.md`, under the names it gives them (in capitals), and the settings
-//! specification repeats them (`docs/design/ux/settings.md`, section 12.1). The last three are
-//! this build's own: the list of towns is not in the build yet (issue #374), so the field cannot be
-//! called "Town, or coordinates" (`place_field`) and the line under it cannot say that no town of
-//! the name is in the list (`place_none_found`); those two come with the list.
+//! The words of the place in Settings (issues #373 and #374). Most are strings of section 6.2 of
+//! `docs/design/location.md`, under the names it gives them (in capitals), and the settings
+//! specification repeats them (`docs/design/ux/settings.md`, section 12.1). The last four are
+//! this build's own: the buttons of the field and what is said after the place was kept or
+//! removed.
 //!
 //! The braces mark a place for a value; `crate::strings::settings::fill` puts it in.
 
@@ -37,9 +36,12 @@ pub const NO_PLACE_LABEL: &str = "No place chosen";
 /// opens Settings at the place (issue #375).
 pub const NO_PLACE_BUTTON: &str = "Choose a place";
 
-/// The name of the field, for as long as the list of towns is not in the build: `place_field`
-/// ("Town, or coordinates") would say what cannot be done yet.
-pub const PLACE_FIELD: &str = "Coordinates, such as 61.498, 23.761";
+/// `place_field`: Settings, the name of the field, now that the list of towns is in the build
+/// (issue #374).
+pub const PLACE_FIELD: &str = "Town, or coordinates";
+
+/// `place_none_found`: under the field, when nothing in the list fits what was typed.
+pub const PLACE_NONE_FOUND: &str = "No town of that name is in the list. You can type coordinates instead. For example: 61.498, 23.761";
 
 /// The button when a place is chosen: it opens the field.
 pub const PLACE_CHANGE: &str = "Change the place";
@@ -59,12 +61,11 @@ mod tests {
 
     /// The example under the field has to be one that can be typed as it stands (section 6.2).
     #[test]
-    fn the_example_in_the_lines_and_in_the_field_is_a_place_that_can_be_typed() {
-        for line in [PLACE_BAD, PLACE_FIELD] {
+    fn the_example_in_the_lines_under_the_field_is_a_place_that_can_be_typed() {
+        for line in [PLACE_BAD, PLACE_NONE_FOUND] {
             let example = line
                 .split_once("For example: ")
                 .map(|(_, example)| example)
-                .or_else(|| line.split_once("such as ").map(|(_, example)| example))
                 .expect("an example");
             let kept = crate::settings::place::read(example).expect("the example can be typed");
             assert_eq!(kept.text(), example, "{line}");
@@ -84,6 +85,7 @@ mod tests {
             NO_PLACE_LABEL,
             NO_PLACE_BUTTON,
             PLACE_FIELD,
+            PLACE_NONE_FOUND,
             PLACE_CHANGE,
             PLACE_USE,
             PLACE_NOW,
