@@ -10,7 +10,7 @@
 
 use super::tree::{Back, Cat, Control, Kind, Thing, Usual};
 
-pub static THINGS: [Thing; 41] = [
+pub static THINGS: [Thing; 42] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -453,6 +453,39 @@ pub static THINGS: [Thing; 41] = [
             "permission",
             "permissions",
             "allow",
+        ],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "location.place",
+        cat: Cat::Privacy,
+        group: "What sites may ask for",
+        kind: Kind::Setting,
+        control: Control::Place,
+        name: "Your place",
+        says: "What sites that you allow are told when they ask for your location. Nothing is sent to find it.",
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[],
+        usual: Usual::None,
+        no_usual: false,
+        free: true,
+        leaves: "Nothing is sent to find your location. A site you allow is told where the place is, and nothing else.",
+        sent: false,
+        words: &[
+            "location",
+            "gps",
+            "position",
+            "geolocation",
+            "where i am",
+            "coordinates",
+            "latitude",
+            "longitude",
+            "town",
+            "city",
         ],
         back: Back::Usual,
         hidden: false,

@@ -18,6 +18,7 @@
 use std::path::PathBuf;
 
 use crate::check_downloads::{self, Facts as DownloadFacts};
+use crate::check_place::{self, Facts as PlaceFacts};
 use crate::check_tabs::{self, TabFact};
 use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
@@ -71,6 +72,11 @@ pub enum Action {
     AccessFocusLink(String),
     /// An assistive tool presses the link of the page's tree with this name.
     AccessPressLink(String),
+    /// Open Settings at the place, in the tab that shows the page, as the button beside the site
+    /// button will (rule LQ3 of `docs/design/location.md`).
+    OpenSettingsAtPlace,
+    /// Type this text into the field that Settings has open, as a person's keys do.
+    TypeText(String),
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -417,6 +423,12 @@ enum Stage {
         step: usize,
         asked: bool,
     },
+    /// The page test of the place in Settings (`check_place.rs`): this step is next, or was asked
+    /// when the window had been drawn `asked_at` times and has not yet shown what it should.
+    Place {
+        step: usize,
+        asked_at: Option<u64>,
+    },
 }
 
 /// How many times the window must have been drawn, after the last step, before the screenshot
@@ -456,6 +468,9 @@ pub struct Script {
     /// files go to, and what the window said of downloads when it last looked.
     download_plan: Option<(check_downloads::Server, PathBuf)>,
     downloads: DownloadFacts,
+    /// What the window says of the place in Settings, while the page test of it runs
+    /// (`check_place.rs`).
+    place: Option<PlaceFacts>,
     /// What the window says of its tabs, which is shown, and the addresses written for the next
     /// start, as it last saw them.
     tabs: Vec<TabFact>,
@@ -487,6 +502,7 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -514,6 +530,7 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -544,6 +561,7 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -585,6 +603,7 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -650,6 +669,61 @@ impl Script {
         self.stage = Stage::Downloads {
             step: step + 1,
             asked: false,
+        };
+        None
+    }
+
+    /// Tells the script what the window says of the place in Settings. Call it before
+    /// [`Script::poll`].
+    pub fn see_place(&mut self, facts: PlaceFacts) {
+        self.place = Some(facts);
+    }
+
+    /// What the window said of the place when the page test last looked, for the message of a
+    /// step that never came true.
+    pub fn place_seen(&self) -> Option<String> {
+        self.place.as_ref().map(check_place::found)
+    }
+
+    /// The page test of the place in Settings (`check_place.rs`): the window is on the page of
+    /// the server, which watches the position.
+    pub fn place_in_settings(screenshot: Option<PathBuf>) -> Self {
+        Script {
+            stage: Stage::Place {
+                step: 0,
+                asked_at: None,
+            },
+            place: Some(PlaceFacts::default()),
+            ..Script::screenshot_only_with(screenshot)
+        }
+    }
+
+    /// One step of the page test of the place: it is asked, and then waits until the window shows
+    /// what it should ([`check_place::holds`]). After the last, the window settles for its
+    /// screenshot, as the other checks do.
+    fn place_step(&mut self, step: usize, asked_at: Option<u64>, redraws: u64) -> Option<Action> {
+        let plan = check_place::plan();
+        let Some(current) = plan.get(step) else {
+            return self.settle(redraws);
+        };
+        if asked_at.is_none() {
+            self.stage = Stage::Place {
+                step,
+                asked_at: Some(redraws),
+            };
+            if let Some(action) = current.ask.clone() {
+                return Some(action);
+            }
+        }
+        let waited = redraws.saturating_sub(asked_at.unwrap_or(redraws));
+        let facts = self.place.clone()?;
+        if !check_place::holds(current, &facts, waited) {
+            return None;
+        }
+        self.report.push(current.said.to_owned());
+        self.stage = Stage::Place {
+            step: step + 1,
+            asked_at: None,
         };
         None
     }
@@ -743,6 +817,7 @@ impl Script {
             Stage::Downloads { .. } | Stage::DownloadsShot { .. } => {
                 "downloads to show what the last step did to them"
             },
+            Stage::Place { .. } => "the place in Settings to show what the last step did to it",
             Stage::Done => "nothing",
         }
     }
@@ -1261,6 +1336,7 @@ impl Script {
             Stage::Shot | Stage::Done => None,
             Stage::Tabs { step, asked } => self.tabs_step(step, asked, redraws),
             Stage::Downloads { step, asked } => self.downloads_step(step, asked, redraws),
+            Stage::Place { step, asked_at } => self.place_step(step, asked_at, redraws),
         }
     }
 

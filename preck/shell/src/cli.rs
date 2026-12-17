@@ -57,6 +57,12 @@ Options:
                        for the position are told the place and nothing else. Prints one line
                        per step. Exit code 0 only if every step did what it should. Runs
                        alone.
+  --check-place        Run the page test of the place in Settings, in the window: a small server
+                       on the loopback address sends a page that watches the position; the
+                       window opens Settings at the place, refuses a latitude beyond 90, keeps
+                       coordinates as three decimals, and the page, told nothing while Settings
+                       is in front of it, is told the place when Back shows it again. Needs
+                       --profile DIR. Exit code 0 only if every step did what it should.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
@@ -134,6 +140,8 @@ pub struct Options {
     pub check_downloads: bool,
     /// Run the page test of the location on the engine, with no window (`check_location.rs`).
     pub check_location: bool,
+    /// Run the page test of the place in Settings in the window (`check_place.rs`).
+    pub check_place: bool,
 }
 
 impl Default for Options {
@@ -157,6 +165,7 @@ impl Default for Options {
             downloads_folder: None,
             check_downloads: false,
             check_location: false,
+            check_place: false,
         }
     }
 }
@@ -183,6 +192,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-tabs-again" => options.check_tabs_again = true,
             "--check-downloads" => options.check_downloads = true,
             "--check-location" => options.check_location = true,
+            "--check-place" => options.check_place = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -300,6 +310,30 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 "--check-downloads keeps its list in a profile and its files in a folder: give \
                  --profile DIR and --downloads-folder DIR"
                     .to_string(),
+            );
+        }
+    }
+    if options.check_place {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.check_tabs ||
+            options.check_tabs_again ||
+            options.check_downloads ||
+            options.check_location ||
+            options.licences;
+        if others {
+            return Err(
+                "--check-place opens its own page, and runs alone: leave the address, --check, \
+                 --welcome, --check-start-pages, --check-tabs, --check-downloads, \
+                 --check-location and --licences out"
+                    .to_string(),
+            );
+        }
+        if options.profile.is_none() {
+            return Err(
+                "--check-place keeps the place in a profile: give --profile DIR".to_string(),
             );
         }
     }
@@ -459,6 +493,31 @@ mod tests {
         assert!(!Options::default().check_location);
         for other in ["--check", "--welcome", "--stats", "a.org"] {
             assert!(parse_all(&["--check-location", other]).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_page_test_of_the_place_needs_a_profile_and_runs_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--check-place", "--profile", "folder"]) else {
+            panic!("--check-place with a profile is a run");
+        };
+        assert!(options.check_place);
+        assert!(!Options::default().check_place);
+        assert!(parse_all(&["--check-place"]).is_err(), "no profile");
+        for other in [
+            "--check",
+            "--welcome",
+            "--check-start-pages",
+            "--check-tabs",
+            "--check-downloads",
+            "--check-location",
+            "--licences",
+            "a.org",
+        ] {
+            assert!(
+                parse_all(&["--check-place", "--profile", "folder", other]).is_err(),
+                "{other}"
+            );
         }
     }
 

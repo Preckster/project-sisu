@@ -42,6 +42,7 @@ pub const SHOWN: &[&str] = &[
     "appearance.text_size",
     "keys.changed",
     "accessibility.zoom",
+    "location.place",
     "the version",
     "updates.automatic",
     "licences",
@@ -270,6 +271,12 @@ pub fn downloads_folder(profile: &Profile, _context: &Context) -> Option<std::pa
         .or_else(|| profile.own.get("downloads.folder"))?;
     let chosen = chosen.trim();
     (!chosen.is_empty()).then(|| std::path::PathBuf::from(chosen))
+}
+
+/// The place that sites that are allowed to know the location are told, if the profile holds one
+/// that can be read (the setting `location.place`; rule LP1 of `docs/design/location.md`).
+pub fn place(profile: &Profile, context: &Context) -> Option<crate::permission::location::Place> {
+    super::place::place_of(profile, context)
 }
 
 #[cfg(test)]

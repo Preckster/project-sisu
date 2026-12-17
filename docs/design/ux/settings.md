@@ -29,10 +29,10 @@ It is a specification for a browser that has no settings, no profile, no blocker
 | --- | --- |
 | What is it? | A tab, `about:settings`, with a search field at the top, a list of seven categories, and one category shown at a time ([section 3](#3-the-page)). Opening it, or any part of it, sends nothing. |
 | Which categories? | The seven of the UX direction, in its order: General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. There is no account category, nothing asks for anything, and nothing mentions donations ([EL5](#32-the-rules)). |
-| How many settings? | Twenty-six settings and four lists, with nine lines, buttons and pages beside them: thirty-nine things in all. Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
+| How many settings? | Twenty-seven settings and four lists, with nine lines, buttons and pages beside them: forty things in all. Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
 | What does a setting say? | Its name, one sentence about what it does, and its state in words. If the browser sends something because of it, the sentence says what and to whom, in both states ([section 4](#4-every-setting)). |
 | What is the usual value in each mode? | The same in both, except for the three settings that the mode itself sets. The tables of [section 5](#5-the-seven-categories) give both columns for every setting. |
-| What leaves the computer? | Seventeen of the thirty-nine things can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
+| What leaves the computer? | Eighteen of the forty things can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
 | How does the search work? | As the person types, on the computer. Every word typed has to begin a word of the setting: of its name, its sentence, its values, its category, or of a short list of other words such as "third party" and "IP". Any word of a name or a description therefore finds its setting ([section 6](#6-search)). |
 | What if there is no such setting? | The page says so, and for eight subjects it says why: there is no language setting, no telemetry, no account, and so on ([EF7](#61-the-rules)). |
 | How is everything put back? | One button under the list of categories. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, and the three lists. "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
@@ -193,6 +193,7 @@ The folder is made up, and so is the answer of the system about the default brow
 | "Change mode" ([section 5.4 of the site button](site-button.md#54-blocking)) | Privacy and protection | On the mode that is on |
 | "Settings for all sites" ([its rule SD8](site-button.md#57-the-sites-data)) | Privacy and protection, the same place | The same |
 | "Open settings", shown when blocking is off for all sites or not working | Privacy and protection, at "Blocking ads and trackers" | On the switch for blocking |
+| The label "No place chosen" beside the site button, and "Choose a place" ([rule LQ3 of the research on the location](../location.md#61-with-the-usual-value); built with the question for the location, #375) | Privacy and protection, at "Your place" | On the button of the place |
 
 Opened from the menu or by its key, the page starts with focus in the search field.
 
@@ -235,6 +236,7 @@ Privacy and protection
     Clear data  [action]
   What sites may ask for
     Use your location  [choice, `permissions.location`]
+    Your place  [place, `location.place`]
     Use your camera  [choice, `permissions.camera`]
     Use your microphone  [choice, `permissions.microphone`]
     Show notifications  [choice, `permissions.notifications`]
@@ -273,7 +275,7 @@ About
 Put all settings back  [button, under the list of categories]
 ```
 
-Thirty-nine things have a place on the page: twenty-six settings, four lists, and nine lines, buttons and pages. The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the thirty-nine that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Forty things have a place on the page: twenty-seven settings, four lists, and nine lines, buttons and pages. The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the forty that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 
@@ -329,6 +331,7 @@ Every thing on the page because of which something leaves the computer, or becau
 | Privacy and protection | Sites where blocking is off | The browser sends | Nothing to the makers. On the sites of the list, requests to advertising and tracking services are sent to those services |
 | Privacy and protection | Keep the blocking lists up to date | The browser sends | On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing |
 | Privacy and protection | Clear data | The browser sends | Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded |
+| Privacy and protection | Your place | A site gets or can find out | Nothing is sent to find your location. A site you allow is told where the place is, and nothing else |
 | Privacy and protection | Your answers to sites | A site gets or can find out | Nothing is sent: the list is on this computer. A site with a row "always allowed" gets the thing without a question |
 | Search | Search engine | The browser sends | The text of a search, to the search engine, when you press Enter, with what any site learns from a visit: the internet address, and what the browser tells every site about itself |
 | Search | Show suggestions from Qwant as you type | The browser sends | Off: nothing. On: the text typed so far, to the search engine's suggestion service, each time it changes, with the internet address and the name and version of the browser |
@@ -338,7 +341,7 @@ Every thing on the page because of which something leaves the computer, or becau
 | About | Check for updates automatically | The browser sends | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed |
 | About | Report a problem | The browser sends | Nothing when the button is pressed. A report goes out only when you send it, as #77 specifies |
 
-Seventeen of thirty-nine. The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
+Eighteen of forty. The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
 
 ## 5. The seven categories
 
@@ -379,6 +382,7 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 | `blocking.update_lists` | Keep the blocking lists up to date (switch) | The note `lists_note` of own requests, three sentences, as it stands there | `off`: Off | `off`: Off | On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing | [own requests](../own-requests.md#91-the-rules), rules UO1 to UO5 and section 10.2. Shown when the browser has a blocker |
 | clear data | Clear data (button) | Deletes, now, what you choose in the question that opens. |  |  | Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded | [the UX direction](../ux-direction.md#59-settings), section 5.9, "what to clear and when". Shown when at least one of its boxes can be carried out (EP8) |
 | `permissions.location` | Use your location (choice) | Decides whether a site may ask to use your location; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
+| `location.place` | Your place (place) | What sites that you allow are told when they ask for your location. Nothing is sent to find it. | none | none | Nothing is sent to find your location. A site you allow is told where the place is, and nothing else | [the research on the location](../location.md#8-settings-this-needs), rules LP1 and LP2, and rule EP11. Shown when the window answers for positions itself |
 | `permissions.camera` | Use your camera (choice) | Decides whether a site may ask to use your camera; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
 | `permissions.microphone` | Use your microphone (choice) | Decides whether a site may ask to use your microphone; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
 | `permissions.notifications` | Show notifications (choice) | Decides whether a site may ask to show notifications; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
@@ -495,6 +499,8 @@ The drawing shows a person in User-friendly who had turned on, by hand, the aski
 **EP9. Permissions by kind, and how long an unused allowance lasts.** One list that opens for each kind, with the two values "Sites ask first" and "No site may ask", and the length of [rule PU9 of permission prompts](permission-prompts.md#61-the-rules). There is no value that allows a kind for every site ([its section 16](permission-prompts.md#16-settings-this-specification-needs)). A kind has a row only when its question is offered at all: the location, for one, is not offered until it has a source and a sentence about what finding a position sends ([its rule PQ3](permission-prompts.md#32-the-rules)), and that sentence then belongs in the row's sentence here (EE3). While a kind is set to "No site may ask", an answer that allows stays in the list and is not used ([section 16 of permission prompts](permission-prompts.md#16-settings-this-specification-needs)); its row says "Not used while no site may ask for this."
 
 **EP10. Two things have a place and are not shown.** The row for fingerprinting (EP4), and for phase 4 the switch that turns protected video off for every site with its "Reset" ([rule PV4 of permission prompts](permission-prompts.md#10-protected-video-in-phase-4)). Their words are written when they are built.
+
+**EP11. The place that sites are told** (issue #373). "Your place" is a row of "What sites may ask for", under "Use your location", with the sentence of [the research on the location](../location.md#62-every-word) (`set_place_says`): "What sites that you allow are told when they ask for your location. Nothing is sent to find it." It says what leaves the computer, as EE3 asks. The row shows the place as it is kept, or "No place chosen", and a button, "Choose a place" or "Change the place", that opens a field; Enter, or the button, which is then "Use this place", keeps what was typed, and Escape leaves the field and keeps nothing. What may be typed is the table of [section 5.4 of that research](../location.md#54-what-may-be-typed): two numbers, the latitude first, with a dot for the decimals and a comma and a space or spaces between them, and no more than three decimals kept, which the row shows. What cannot be read is refused whole with `place_bad`, and a number beyond 90 or 180 with `place_beyond`; what was typed stays in the field, under which the line stands as a status. A town from the list of the build is the other way to choose a place and comes with the list (#374); until then the field is named "Coordinates, such as 61.498, 23.761" (`place_field_now`), since "Town, or coordinates" would say what cannot be done. "Put back" and "Put all settings back" give the place its usual value, which is none (ER3, rule LQ3 of the research). It is the same in both modes and in every window (EL8), and the row can be opened from outside (EL7). Whether a site is asked at all is `permissions.location`, which is shown with the question for the location (#375); until then a site that asks is refused without a question, so the row is true of sites that the person allows, of which there are none yet.
 
 ### 5.3 Search
 
@@ -688,7 +694,7 @@ Settings that nobody asks for are left out. These are things a reader might look
 
 **EF10. What is not shown is not found:** a setting of a later phase, a row whose question is not offered, the switch for updates in a copy that someone else updates, "Check now" where the file fixes updates to off. A setting that the file fixes is found, also by the words "administrator", "managed", "locked" and "policy" ([EA6](#81-the-rules)).
 
-**EF11. One button shows what can leave.** Under the field stands "Show the settings that can send something from this computer". It shows those of the seventeen things of [section 4.3](#43-what-can-leave) that this copy shows, as a search does, under the heading "Settings that can send something from this computer". It is a proposal of this document for the person who wants to see in one place what leaves the machine; it needs nothing that the search does not have, and it can be dropped without touching anything else.
+**EF11. One button shows what can leave.** Under the field stands "Show the settings that can send something from this computer". It shows those of the eighteen things of [section 4.3](#43-what-can-leave) that this copy shows, as a search does, under the heading "Settings that can send something from this computer". It is a proposal of this document for the person who wants to see in one place what leaves the machine; it needs nothing that the search does not have, and it can be dropped without touching anything else.
 
 **EF12. The search sends nothing and keeps nothing.** It is done on the computer (EL6). What was typed is not stored, not offered again, and gone when the tab is closed.
 
@@ -716,7 +722,7 @@ For a profile with one site to keep, one site where blocking is off and two answ
 | 12 | `shortcut` | Keyboard: Commands and their keys | 1 setting matches "shortcut". | Another word for "keys" |
 | 13 | `reset` | nothing | No setting matches "reset". (the button "Put all settings back" is shown under the line) | The button under the list of categories belongs to no category and is not among the results; it is shown under the line (EF8) |
 | 14 | `cook` | Privacy and protection: Protection mode; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Cookies and site data when you close the browser; Privacy and protection: Sites to keep; Privacy and protection: Clear data | 5 settings match "cook". | The beginning of a word is enough |
-| 15 | `sent` | General: Show how much was blocked; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Block ads and trackers; Search: Search engine; Search: Show suggestions from Qwant as you type; About: Report a problem | 6 settings match "sent". | A word of several sentences: the results stand in the order of the page |
+| 15 | `sent` | General: Show how much was blocked; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Block ads and trackers; Privacy and protection: Your place; Search: Search engine; Search: Show suggestions from Qwant as you type; About: Report a problem | 7 settings match "sent". | A word of several sentences: the results stand in the order of the page |
 | 16 | `administrator` | About: Check for updates automatically | 1 setting matches "administrator". | A setting that the file fixes (EA6) |
 | 17 | `administrator` | nothing | No setting matches "administrator". | Nothing is fixed in this copy |
 | 18 | `language` | nothing | No setting matches "language". This browser is in English only for now, so it has no language setting. | No setting, and a sentence that says why (EF7) |
@@ -744,6 +750,7 @@ For a profile with one site to keep, one site where blocking is off and two answ
 | Keep the blocking lists up to date | ip, filter lists, filters, update, refresh |
 | Clear data | delete, erase, wipe, cache, browsing data, forget |
 | Use your location | gps, position, geolocation, where i am, permission, permissions, allow |
+| Your place | location, gps, position, geolocation, where i am, coordinates, latitude, longitude, town, city |
 | Use your camera | webcam, video, permission, permissions, allow |
 | Use your microphone | mic, audio, sound, permission, permissions, allow |
 | Show notifications | push, alerts, permission, permissions, allow |
@@ -933,6 +940,7 @@ Rows 7, 12 and 14 are the cases in which the question has no rows: only a settin
 | `blocking.update_lists` | Left alone where it is off by default, as it is in every profile made today (EU6), and where the file fixes it (EA7); put back to on where it is on by default |
 | clear data | Nothing to put back |
 | `permissions.location` | Put back to its usual value |
+| `location.place` | Put back to its usual value, which is none |
 | `permissions.camera` | Put back to its usual value |
 | `permissions.microphone` | Put back to its usual value |
 | `permissions.notifications` | Put back to its usual value |
@@ -1157,6 +1165,7 @@ The other specifications proposed names "for #79, which owns how settings are na
 | `blocking.enabled` | `on`, `off` | `on` | `on` | the site button, section 13 |
 | `blocking.update_lists` | `on`, `off` | `off` | `off` | own requests, section 14 |
 | `permissions.location` | `ask`, `block` | `ask` | `ask` | permission prompts, section 16 |
+| `location.place` | none, or two numbers as the table of section 5.4 of the research on the location keeps them (`61.498, 23.761`); stored as that text, and not stored while there is none | none | none | the research on the location, section 8 |
 | `permissions.camera` | `ask`, `block` | `ask` | `ask` | permission prompts, section 16 |
 | `permissions.microphone` | `ask`, `block` | `ask` | `ask` | permission prompts, section 16 |
 | `permissions.notifications` | `ask`, `block` | `ask` | `ask` | permission prompts, section 16 |
@@ -1302,6 +1311,17 @@ The braces mark a place for a value.
 | `takeback_value` | {n} weeks | Its three values |
 | `takeback_says` | An "Always allow" that has not been used for this long is taken back, and the site has to ask again. | Its sentence |
 | `answers_name` | Your answers to sites | The name of the list of answers |
+| `place_name` | Your place | The name of `location.place`: `set_place_name` of the research on the location |
+| `place_says` | What sites that you allow are told when they ask for your location. Nothing is sent to find it. | Its sentence: `set_place_says` |
+| `place_none` | No place chosen | The state of the row when none is chosen, and the label beside the site button (`no_place_label`) |
+| `place_choose` | Choose a place | The button of the row when none is chosen (`no_place_button`) |
+| `place_change` | Change the place | The button when a place is chosen |
+| `place_use` | Use this place | The button while the field is open |
+| `place_field_now` | Coordinates, such as 61.498, 23.761 | The name of the field, until the list of towns is in the build; then `place_field` of the research, "Town, or coordinates", takes its place |
+| `place_bad` | This cannot be read as coordinates. Type the latitude, a comma and a space, then the longitude, with dots for the decimals. For example: 61.498, 23.761 | Under the field, when what was typed cannot be read |
+| `place_beyond` | The latitude comes first and lies between -90 and 90. The longitude lies between -180 and 180. | Under the field, when a number is beyond 90 or 180 |
+| `place_now` | Your place is now {place}. | Said afterwards, without moving the keyboard |
+| `place_gone` | No place is chosen now. | Said after the place was put back |
 | `answers_says` | Every site you have answered with "Always allow" or "Block", with what it asked for. | Its sentence |
 | `answers_empty` | You have not given any site a lasting answer. | In the place of the rows, when the list is empty |
 | `answers_unused` | Not used while no site may ask for this. | In a row that says "always allowed", while its kind is set to "No site may ask" (EP9) |
