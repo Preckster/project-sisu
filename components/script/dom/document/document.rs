@@ -5616,19 +5616,20 @@ impl Document {
         }
     }
 
-    /// The address of the tab's own page, as this document knows it: its own address if it is
-    /// the top-level document, else the top-level document's (when it is in this script
-    /// thread), else the address the top-level document was created with. A request that this
-    /// document makes carries it (`RequestClient::top_level_url`), so that the window can tell
-    /// which page a request belongs to without asking the tab, whose address lags behind a
-    /// navigation.
+    /// The address of the tab's page, as this document knows it: its own address if it is the
+    /// top-level document, else the top-level document's when that is in this script thread.
+    /// `None` for a frame whose top-level document is in another process: the document cannot
+    /// read its address (the address it was created with is not the page's), so the window
+    /// falls back on the tab's address, as it did before. A request that this document makes
+    /// carries it (`RequestClient::top_level_url`), so that the window can tell which page a
+    /// request belongs to without asking the tab, whose address lags behind a navigation.
     pub(crate) fn top_level_url(&self) -> Option<ServoUrl> {
         if self.window().is_top_level() {
             Some(self.url())
-        } else if let Some(top_level_document) = self.window().top_level_document_if_local() {
-            Some(top_level_document.url())
         } else {
-            self.window().as_global_scope().top_level_creation_url()
+            self.window()
+                .top_level_document_if_local()
+                .map(|top_level_document| top_level_document.url())
         }
     }
 

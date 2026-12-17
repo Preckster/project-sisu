@@ -285,9 +285,11 @@ pub struct RequestClient {
     pub network_partition_key: NetworkPartitionKey,
     /// The address of the tab's own page (its top-level document) as the document that made
     /// the request knows it: the document's own address for a top-level document, the
-    /// top-level document's for a frame in it. `None` for what no document makes (a worker, a
-    /// worklet, a navigation). It is read from the document when the request is made, so it
-    /// is never the address of the page that the tab showed before (`WebResourceRequest::page_url`).
+    /// top-level document's for a frame in it when that is in the same process. `None` for
+    /// what no document makes (a worker, a worklet, a navigation) and for a frame whose
+    /// top-level document is in another process. It is read from the document when the
+    /// request is made, so it is never the address of the page that the tab showed before
+    /// (`WebResourceRequest::page_url`).
     pub top_level_url: Option<ServoUrl>,
 }
 

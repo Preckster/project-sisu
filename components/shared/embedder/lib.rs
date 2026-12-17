@@ -771,7 +771,7 @@ pub struct WebResourceRequest {
     pub is_already_refused: bool,
     /// The address of the tab's own page, as the document that made the request knows it: its
     /// own address for a document that is the tab's page, the tab page's address for a frame in
-    /// it. It is read from the document when the request is made, so it is the page that the
+    /// it when that page is in the same process. It is read from the document when the request is made, so it is the page that the
     /// request belongs to even while the engine is moving the tab to a new one, when
     /// `WebView::url` still gives the old page's address. `None` for a request that no document
     /// makes (a worker's, for instance); the referrer or `WebView::url` is all that is left then.
