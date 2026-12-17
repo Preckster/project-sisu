@@ -543,7 +543,9 @@ impl ProcessRecord {
 
     /// Whether `pipeline`'s page may change its history entry to `url` (`PushHistoryState`,
     /// `ReplaceHistoryState`): the HTML standard allows only an address that is same-origin with
-    /// the document's (for a `file:` page, any `file:` address of the same host). The origin is
+    /// the document's (for a `file:` page, any `file:` address of the same host), or the
+    /// document's own address but for its fragment (`about:blank#x`, a `data:` address: they have
+    /// no origin to compare, and the standard lets only the fragment change). The origin is
     /// that of an address that the page was at, not of a site that the process holds: a process
     /// that holds the bank's site, by a redirect, must not have its other page say it is at the
     /// bank's address.
@@ -552,7 +554,8 @@ impl ProcessRecord {
         let Some(info) = held.pipelines.get(&pipeline) else {
             return false;
         };
-        Self::addresses_of(info).any(|known| same_origin_for_history(known, url))
+        let key = navigation_key(url);
+        Self::addresses_of(info).any(|known| *known == key || same_origin_for_history(known, url))
     }
 
     /// Whether `pipeline`'s page may navigate to the fragment of `url` (`NavigatedToFragment`):

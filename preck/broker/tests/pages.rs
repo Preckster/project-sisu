@@ -1275,6 +1275,26 @@ fn check_17_a_page_that_is_closed_or_that_nobody_put_anywhere_names_no_other_pag
 }
 
 #[test]
+fn check_17_a_number_that_the_process_made_is_judged_as_a_page_of_the_web_view_it_is_sent_for() {
+    // `ProcessRecord::a_pipeline_of`, which `Constellation::named_pages_are_the_senders` uses for a
+    // number that the constellation does not know yet (an iframe asks before it is introduced): the
+    // page that the message is judged as sent by is one that the process holds in that web view,
+    // and a web view of another window gives none, so that the process names nothing there.
+    let world = world();
+    let made = PipelineId::new();
+    assert_eq!(world.record.a_pipeline_of(world.webview), Some(world.page));
+    assert_eq!(world.record.a_pipeline_of(world.foreign_webview), None);
+    assert!(!world.record.holds_live_pipeline(made));
+    assert!(world.record.made_and_not_given_away(made));
+    // A page that was put into another process is judged as nothing at all.
+    world.record.give_away_pipeline(made);
+    assert!(!world.record.made_and_not_given_away(made));
+    // A page that the constellation closed names nothing.
+    world.record.release_pipeline(world.page);
+    assert_eq!(world.record.a_pipeline_of(world.webview), None);
+}
+
+#[test]
 fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at() {
     // `ProcessRecord::may_change_history_to`, `may_navigate_to_fragment_of`. A process that holds
     // the bank's site (by a redirect, or because it holds a bank page) may not have its own page
@@ -1347,6 +1367,19 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         ),
         Ok(())
     );
+    // The address is the page's that sent the message, and no other page of the process is at it.
+    let second = pipeline(1, 2);
+    world.record.hold_pipeline(second, world.webview, &own());
+    assert!(
+        says_for(
+            &world,
+            world.webview,
+            second,
+            M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment())
+        )
+        .is_err(),
+        "an address that another page of the process went to"
+    );
 
     // A page that was redirected is at the address that the network's answer named, and at that
     // origin it may change its history entry.
@@ -1357,6 +1390,26 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     assert_eq!(
         says(&world, M::ReplaceHistoryState(state, redirected.clone())),
         Ok(())
+    );
+    // A page at `about:blank` (an iframe's first page) or `data:`, which have no origin to compare,
+    // may change its history entry to its own address, with another fragment: that is all that the
+    // standard lets it do. Not to any other address.
+    let blank = pipeline(1, 3);
+    world.record.hold_pipeline(blank, world.webview, &url("about:blank"));
+    for address in ["about:blank", "about:blank#newhash"] {
+        for message in [
+            M::PushHistoryState(state, url(address)),
+            M::ReplaceHistoryState(state, url(address)),
+        ] {
+            assert_eq!(says_for(&world, world.webview, blank, message), Ok(()), "{address}");
+        }
+    }
+    assert!(
+        says_for(&world, world.webview, blank, M::PushHistoryState(state, own())).is_err(),
+        "a page at about:blank is not at an address of the web"
+    );
+    assert!(
+        says_for(&world, world.webview, blank, M::PushHistoryState(state, bank.clone())).is_err()
     );
     // A page that nothing is known of (a number made and not put anywhere) has no address.
     assert!(

@@ -80,20 +80,39 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
     /// or a number that a process made for an iframe and the constellation never put anywhere),
     /// the message is still of a content process when the number is one that some process made
     /// itself: it is refused if it names other pages (fail closed, check 17).
-    pub(crate) fn named_pages_are_the_senders(&self, message: Message) -> Option<Message> {
-        let record = match self.pipelines.get(&message.1) {
+    ///
+    /// A page that a process has just made an iframe for asks before the constellation has heard
+    /// of the iframe (its first message comes before the one that introduces it, on the same
+    /// channel). It is judged as a page of the process that the constellation does know, in the
+    /// web view that the message is for, which the gate has checked is one of the process's: it may
+    /// name what that page may, and no more. A process that has no page in that web view is
+    /// refused.
+    pub(crate) fn named_pages_are_the_senders(&self, mut message: Message) -> Option<Message> {
+        let sender = message.1;
+        let record = match self.pipelines.get(&sender) {
             Some(pipeline) => pipeline.event_loop.process_record().cloned(),
-            None => self.event_loops().iter().find_map(|event_loop| {
-                event_loop
-                    .process_record()
-                    .filter(|record| record.made_and_not_given_away(message.1))
-                    .cloned()
-            }),
+            None => {
+                let record = self.event_loops().iter().find_map(|event_loop| {
+                    event_loop
+                        .process_record()
+                        .filter(|record| record.made_and_not_given_away(sender))
+                        .cloned()
+                });
+                if let Some(held) = record
+                    .as_ref()
+                    .and_then(|record| record.a_pipeline_of(message.0))
+                {
+                    message.1 = held;
+                }
+                record
+            },
         };
         let Some(record) = record else {
             return Some(message);
         };
-        match check_named(self, &message) {
+        let verdict = check_named(self, &message);
+        message.1 = sender;
+        match verdict {
             Ok(()) => Some(message),
             Err(refused) => {
                 record.refuse(CHANNEL, refused.message, refused.reason);
