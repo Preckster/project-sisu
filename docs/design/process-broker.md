@@ -129,15 +129,27 @@ Each check must fail its own test when it alone is taken out. One piece was take
 | Check 7, a client whose own origin is `Origin::Client`: not refused (either shape: the request's origin is the client's, or its own) | `check_7_…` | passes (the child's requests have no such client) |
 | Check 6, the `DeleteCookie` arm of `check` made `cookies_of` again (a site that is held is allowed) | `check_6_a_content_process_cannot_delete_a_cookie_even_of_a_site_it_holds`, `check_6_every_arm_that_only_the_first_process_sends_…`, `check_6_what_only_…` | passes: the child deletes no cookie of its own site |
 | An IP-address origin has no site (`site_of_origin`) | `check_7_…`, `an_origin_with_an_ip_host_is_held_by_the_host` (unit test of `src/record.rs`) | passes |
-| Check 8: `navigation_to_a_named_address` always allows (#395) | `check_8_a_navigation_to_a_page_…`, `check_8_a_redirect_is_followed_only_if_…`, `check_8_a_redirect_that_the_process_chose_…` | fails: the navigation to a page of its own site that it was not given gets through |
-| Check 8, the redirect: `redirect_that_the_network_answered` always allows (#395) | `check_8_a_redirect_is_followed_only_if_…`, `check_8_a_redirect_that_the_process_chose_…`, `check_8_a_redirect_to_a_file_address_…` | fails: the redirect that the network did not answer with gets through |
-| Check 8, the redirect: the request need not be a navigation (#395) | `check_8_a_redirect_is_followed_only_if_…` | passes: the child sends no redirect for another kind of request |
-| Check 8 and check 4: `addresses` reads `url` and not the request's address list (#395) | `check_4_a_file_request_…`, `check_8_a_navigation_to_a_page_…` | passes: the child makes no request with a list |
-| Check 4: `file_request` reads `url` only (#395) | `check_4_a_file_request_…` | passes (as above) |
-| Check 8: the fragment is part of the address that is named (#395) | `check_8_a_navigation_to_a_page_…`, `a_navigation_is_for_a_named_address_…` (unit test of `src/record.rs`) | passes |
-| The answers to a navigation are not watched (`note_answer` does nothing) | `check_8_a_redirect_that_the_process_chose_…` (the process is not given the site that the answer led to) | fails: the navigation to the site that the redirect led to is refused |
+| Check 8 (round 2 of #395, second review): `rule` looks at names and answers and does not use them up | `check_8_a_named_page_is_fetched_once`, `check_8_a_named_page_that_redirects_is_not_a_way_to_read_another_site`, `check_8_a_redirect_is_followed_only_if_…`, `check_8_a_redirect_that_the_process_chose_…` | fails (`asks.rs`: the same page, and the same redirect, a second time, get through) |
+| Check 8: the redirect mode is not looked at (`redirects_are_the_processs_to_follow`) | `check_8_a_named_page_is_fetched_once`, `check_8_a_navigation_whose_redirects_the_network_would_follow_is_refused` | fails (`asks.rs`: the navigation with `follow` gets through) |
+| Check 8: a name is not for a pipeline (`use_up_name`) | `check_8_a_named_page_is_fetched_once`, `a_name_is_for_one_pipeline_and_is_used_up_by_one_navigation` (unit test of `src/record.rs`) | passes: the child uses one pipeline |
+| Check 8: a name is not for a pipeline (`is_named`) | `check_8_a_navigation_to_a_page_…`, the same unit test | passes (as above) |
+| Check 8: a followed redirect does not use its answer up (`use_up_answer` is `is_answered_with`) | `check_8_a_named_page_that_redirects_…`, `check_8_a_redirect_is_followed_only_if_…`, `check_8_a_redirect_that_the_process_chose_…` | fails (`asks.rs`: "the same redirect again" gets through) |
+| Check 8: an answer is not for a pipeline (`use_up_answer`) | `check_8_a_named_page_that_redirects_…`, `an_answer_is_for_one_redirect_of_one_pipeline_and_is_followed_once` (unit test) | passes |
+| Check 8: an answer is not for a pipeline (`is_answered_with`) | `check_8_a_redirect_is_followed_only_if_…`, the same unit test | passes |
+| Check 8: a redirect need not be for a request that is at the address that answered | `check_8_a_redirect_is_followed_only_if_…` | passes |
+| Check 8: the address list of a navigation need not be one address | `check_8_a_navigation_to_a_page_…` | passes |
+| Check 8: a navigation for no page passes (`builder.pipeline_id` is `None`) | `check_8_a_navigation_to_a_page_…` | passes |
+| Check 8: the address that a redirect led to becomes a name (`hold_answer` names it) | `check_8_a_named_page_that_redirects_…`, `an_answer_is_for_one_redirect_of_one_pipeline_and_is_followed_once` | fails (`asks.rs`: the navigation to the site that the redirect led to gets through) |
+| Check 8: `hold_answer` makes an answer of a redirect to a `file:` or other non-`http` address that may be followed | `check_8_a_redirect_to_a_file_address_gives_no_file_page`, `an_answer_that_is_not_http_gives_no_file_page_and_no_redirect` (unit test) | passes |
+| Check 8, the redirect: the request need not be a navigation | `check_8_a_redirect_is_followed_only_if_…` | passes: the child sends no redirect for another kind of request |
+| Check 8, the redirect: `redirect_that_the_network_answered` always allows | `check_8_a_named_page_that_redirects_…`, `check_8_a_redirect_is_followed_only_if_…`, `check_8_a_redirect_that_the_process_chose_…`, `check_8_a_redirect_to_a_file_address_…` | fails (`asks.rs`) |
+| Check 8: `navigation_to_a_named_address` always allows | `check_8_a_navigation_to_a_page_…`, `check_8_a_named_page_is_fetched_once`, `check_8_a_named_page_that_redirects_…`, `check_8_a_redirect_that_the_process_chose_…` | fails (`asks.rs`: the navigation to a page of its own site that it was not given gets through) |
+| The answers to a navigation are not watched (`note_answer` does nothing) | `check_8_a_named_page_that_redirects_…`, `check_8_a_redirect_that_the_process_chose_…` (the process is not given the site that the answer led to) | fails (`asks.rs`) |
 | The answers to a redirect that the process follows are not watched | `check_8_a_redirect_that_the_process_chose_…` (the further redirect) | passes |
-| Check 8: `hold_answer` gives a `file:` page for a `file:` address (#395) | `check_8_a_redirect_to_a_file_address_gives_no_file_page`, `an_answer_that_is_not_http_gives_no_file_page_and_no_address` (unit test) | passes |
+| Check 8 and check 4: `addresses` reads `url` and not the request's address list | `check_4_a_file_request_…` | passes: the child makes no request with a list |
+| Check 4: `file_request` reads `url` only | `check_4_a_file_request_…` | passes (as above) |
+| Check 8: the fragment is part of the address that is named | `check_8_a_navigation_to_a_page_…`, `a_name_is_for_one_pipeline_and_is_used_up_by_one_navigation` (unit test) | passes |
+| Check 12, the last step: an answer that only a parser could judge is blocked, not emptied (`Verdict::Empty` is `Block`) | `check_12_a_plain_text_answer_of_another_site_reaches_the_process_empty`, `what_only_a_javascript_parser_could_tell_is_emptied_whatever_it_holds`, `an_emptied_answer_has_no_body_no_headers_and_ends` (unit tests) | passes |
 | Check 12: `orb::judge` always allows (#395) | `check_12_a_cookie_bearing_cross_site_answer_…`, 9 unit tests of `src/orb.rs` | fails: the JSON page of another site reaches the child |
 | Check 12: `orb::judge` always blocks (#395) | `check_12_…`, 9 unit tests of `src/orb.rs` | fails: the image of another site does not |
 | Check 12: the cookies that the other site set are not taken out of an allowed answer | `check_12_…`, `an_allowed_answer_is_passed_on_in_order_without_the_cookies_it_set` | fails: the child sees `Set-Cookie` in the headers of the image |
@@ -152,7 +164,7 @@ Each check must fail its own test when it alone is taken out. One piece was take
 | Check 10: `worker_origin` always allows | `check_10_a_shared_worker_of_an_origin_…` | passes: it is not a message of the channels that the child has |
 | A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | `a_worker_process_is_refused_the_cookies_…`, `check_1_a_content_process_cannot_read_…` (through its channel), `a_worker_manager_holds_the_site_of_its_origin_…` (unit test) | passes: it does not use `admit_worker` |
 
-With nothing removed all pass: 24 unit tests (11 in `src/record.rs`, 13 in `src/orb.rs`), 3 in `arms.rs`, 1 in `asks.rs`, 19 in `rules.rs`. (Before #395: 8, 3, 1, 15.)
+With nothing removed all pass: 27 unit tests (12 in `src/record.rs`, 15 in `src/orb.rs`), 3 in `arms.rs`, 1 in `asks.rs`, 23 in `rules.rs`. (Before #395: 8, 3, 1, 15; at the first round of #395: 24, 3, 1, 19.)
 
 ### 4.2 One arm at a time
 
@@ -172,9 +184,13 @@ The same was done to the engine, with the whole of servoshell rebuilt and `preck
 
 | Piece taken out | The smoke test |
 | --- | --- |
-| The answers to a navigation are not watched (`note_answer` does nothing) | 13 passed, 1 failed: *broker: a page that a redirect leads to another site has its cookies and storage*; the first process refuses the redirect (#395: the refusal is of `FetchRedirect`, which no answer led to) |
-| Check 12 out (a `no-cors` request is not watched) (#395) | 13 passed, 1 failed: *broker: another site's image, script and style load; its opaque JSON does not reach the process* (the page says `json: opaque`, where it says `json: rejected` with the check) |
-| Check 8 out (`navigation_to_a_named_address` always allows) (#395) | 14 passed, 0 failed: **no engine test shows it**. A page does not navigate to an address that nobody named; only a content process that has been taken over does, and that is what `check_8_…` and `asks.rs` do. The page's navigation, with its redirect, works with the check on and off |
+| The answers to a navigation are not watched (`note_answer` does nothing) | 13 passed, 1 failed: *broker: a page that a redirect leads to another site has its cookies and storage*; the first process refuses the redirect (the refusal is of `FetchRedirect`, which no answer led to) |
+| Check 12 out (a `no-cors` request is not watched) | 13 passed, 1 failed: *broker: another site's image, script and style load; its opaque JSON does not reach the process* (the page says `json: opaque`, where it says `json: rejected` with the check) |
+| Check 12, the last step: an answer that only a parser could judge is blocked, not emptied (round 2) | 13 passed, 1 failed: the same check: the page says `text: rejected` where it says `text: opaque` |
+| Check 8: the constellation names no page (`EventLoop::name_page` is not called; round 2) | 1 passed, 13 failed: every page is refused (*it navigated to … for Some(…), a page that the first process did not put in it at that address*) |
+| Check 8 out (`navigation_to_a_named_address` always allows) | 14 passed, 0 failed: **no engine test shows it**. A page does not navigate to an address that nobody named; only a content process that has been taken over does, and that is what `check_8_…` and `asks.rs` do. The page's navigation, with its redirect, works with the check on and off |
+| Check 8, a name and an answer are used up (`rule` uses `Use::Look`; round 2) | 14 passed, 0 failed: **no engine test shows it** (a page fetches its address once, and follows each redirect once, whether the check holds it to that or not); `check_8_a_named_page_is_fetched_once` and `asks.rs` are the tests |
+| Check 8, the redirect mode is not looked at (round 2) | 14 passed, 0 failed: **no engine test shows it**: the engine's navigations are always `manual`; `check_8_a_navigation_whose_redirects_the_network_would_follow_is_refused` and `asks.rs` are the tests |
 | Check 4 (`file_request` always allows) | 11 passed, 1 failed: *broker: a file: request from an http page is refused, logged and answered* |
 | The shared worker manager is given the ungated channels (`Constellation::shared_worker_threads` returns the shared ones) | 12 passed, 1 failed: *broker: a file: request from a shared worker is refused under its manager's name* |
 

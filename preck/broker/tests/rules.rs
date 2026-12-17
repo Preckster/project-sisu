@@ -939,6 +939,33 @@ fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_re
         "{}",
         refused.reason
     );
+    // ... and so is one whose list ends at the named address but starts at another: the network
+    // fetches the last, and the others are not for the process to choose either.
+    let listed_first = CoreResourceMsg::Fetch(
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url("http://www.own.example/page.html"))
+                .expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(PAGE))
+        .redirect_mode(RedirectMode::Manual)
+        .url_list(vec![
+            UrlWithBlobClaim::for_url(url("http://www.own.example/elsewhere.html"))
+                .expect("not a blob address"),
+            UrlWithBlobClaim::for_url(url("http://www.own.example/page.html"))
+                .expect("not a blob address"),
+        ]),
+        FetchChannels::Prefetch,
+    );
+    let refused = resource::check(&record, &listed_first).expect_err("an address of the list");
+    assert!(
+        refused.reason.contains("elsewhere.html"),
+        "{}",
+        refused.reason
+    );
 }
 
 /// Check 8, a name is used up: `Use::UseUp` in `src/resource.rs` and `ProcessRecord::use_up_name`.
