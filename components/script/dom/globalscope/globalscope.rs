@@ -2395,6 +2395,7 @@ impl GlobalScope {
             upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
             has_trustworthy_ancestor_origin: false,
             network_partition_key: None,
+            top_level_url: None,
         }
     }
 

@@ -245,6 +245,7 @@ impl InProgressLoad {
                 .clone(),
             has_trustworthy_ancestor_origin: self.load_data.has_trustworthy_ancestor_origin,
             network_partition_key: None,
+            top_level_url: None,
         };
 
         let mut request_builder = RequestBuilder::new(

@@ -96,17 +96,46 @@ impl Question {
 ///
 /// The engine applies the page's referrer policy before it tells the window about a request, so
 /// the referrer is empty under `no-referrer` and, for another site, under `same-origin` and
-/// `strict-origin`. A page, or a tracker on it, can choose that. The page is then the tab's
-/// address, so that a rule `$third-party` or `$domain=` still sees a request for another site as
-/// one. The request's own address is the page only when neither is known, which no request of a
-/// tab's page should reach.
-pub fn page_for(referrer: Option<&str>, tab: Option<&str>, address: &str) -> String {
-    [referrer, tab]
+/// `strict-origin`. A page, or a tracker on it, can choose that. The page is then the address
+/// that the engine gives for the tab's page (`page`: the document that made the request says
+/// it, so it is right while the tab is moving to a new page), then the tab's own address (the
+/// last that the window was told, which still names the previous page until the move is
+/// reported: used only for a request that no document made), so that a rule `$third-party` or
+/// `$domain=` still sees a request for another site as one. The request's own address is the
+/// page only when none is known, which no request of a tab's page should reach.
+pub fn page_for(
+    referrer: Option<&str>,
+    page: Option<&str>,
+    tab: Option<&str>,
+    address: &str,
+) -> String {
+    [referrer, page, tab]
         .into_iter()
         .flatten()
         .find(|page| !page.is_empty())
         .unwrap_or(address)
         .to_owned()
+}
+
+/// The address of the tab's page, for the site button's switch (rules SW1 and SE4): whether
+/// blocking is off for it decides whether a request is asked about at all.
+///
+/// It is the page that the document which made the request names (`page`), and the tab's own
+/// address only for a request that no document made. The tab's address is the last that the
+/// window was told, and it names the previous page until the move to a new one is reported
+/// (issue #389): a switch that is off for the previous page must not decide for a request of the
+/// new one, nor a switch that is on. `question_page` (see [`page_for`]) is what is left when
+/// neither is known.
+pub fn tab_page_for<'a>(
+    page: Option<&'a str>,
+    tab: Option<&'a str>,
+    question_page: &'a str,
+) -> &'a str {
+    [page, tab]
+        .into_iter()
+        .flatten()
+        .find(|address| !address.is_empty())
+        .unwrap_or(question_page)
 }
 
 /// The first two answers of the site button's rule SE2. A blocker that gives only these "is
@@ -140,18 +169,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_page_is_the_referrer_then_the_tab_then_the_request_itself() {
+    fn the_page_is_the_referrer_then_the_documents_page_then_the_tab_then_the_request_itself() {
         let own = "https://ads.example/a.js";
-        let tab = Some("https://news.example/story");
+        let tab = Some("https://old.example/previous");
+        let page = Some("https://news.example/story");
         let referrer = Some("https://news.example/story?page=2");
         assert_eq!(
-            page_for(referrer, tab, own),
+            page_for(referrer, page, tab, own),
             "https://news.example/story?page=2"
         );
-        // A referrer policy left the referrer empty: the tab's address, never the request's own.
-        assert_eq!(page_for(None, tab, own), "https://news.example/story");
-        assert_eq!(page_for(Some(""), tab, own), "https://news.example/story");
-        assert_eq!(page_for(None, None, own), own);
+        // A referrer policy left the referrer empty: the page the document says, and not the
+        // tab's address, which is still the previous page's while the tab moves.
+        assert_eq!(page_for(None, page, tab, own), "https://news.example/story");
+        assert_eq!(
+            page_for(Some(""), page, tab, own),
+            "https://news.example/story"
+        );
+        // No document made the request: the tab's address, never the request's own.
+        assert_eq!(
+            page_for(None, None, tab, own),
+            "https://old.example/previous"
+        );
+        assert_eq!(
+            page_for(None, Some(""), tab, own),
+            "https://old.example/previous"
+        );
+        assert_eq!(page_for(None, None, None, own), own);
+    }
+
+    #[test]
+    fn the_switch_follows_the_page_of_the_request_and_not_the_tab_that_lags() {
+        let old = Some("https://old.example/previous");
+        let new = Some("https://new.example/story");
+        let question_page = "https://new.example/story?page=2";
+        // The tab still names the previous page: the document's page decides.
+        assert_eq!(
+            tab_page_for(new, old, question_page),
+            "https://new.example/story"
+        );
+        // No document made the request: the tab's address, then the question's page.
+        assert_eq!(
+            tab_page_for(None, old, question_page),
+            "https://old.example/previous"
+        );
+        assert_eq!(tab_page_for(None, None, question_page), question_page);
+        assert_eq!(tab_page_for(Some(""), None, question_page), question_page);
     }
 
     #[test]
