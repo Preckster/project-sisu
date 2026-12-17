@@ -39,12 +39,22 @@ jobs:
       UV_SHA256: dd9d6d6554bfab265bfa98aa8e8a406c5c3a7b97582f93de1f4d48d9154a0395
       NEXTEST_VERSION: 0.9.140
       NEXTEST_SHA256: ec39698dfe5bcfffb7d5da037f226bc1670584ba247123f4e684a0f224fe828d
+      # sccache keeps the compiled crates between runs (docs/checks.md, "The build cache").
+      SCCACHE_VERSION: 0.21.0
+      SCCACHE_SHA256: 1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
       # Line tables are enough for backtraces. On Windows, full debug
       # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Two things that changed the compiled code on every run and so made the build cache miss for
+      # the engine's own crates (docs/checks.md, "The build cache"): the build script of the
+      # devtools crate writes the time of the build into the program unless it is given this date,
+      # and Python's order of sets, which the binding generator writes its output in, changes with
+      # each start unless the seed is fixed.
+      SOURCE_DATE_EPOCH: "1796083200"
+      PYTHONHASHSEED: "0"
       # The runner's own LLVM (20.1), the version Servo's workflows install.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
@@ -89,6 +99,39 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           & "$bin\uv.exe" --version
           & "$bin\cargo-nextest.exe" nextest --version
+
+      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate under a
+      # hash of its inputs, in a folder; the folder is kept between runs with GitHub's own
+      # `actions/cache`. No secret and no token is given to sccache.
+      - name: Install sccache and switch it on
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:USERPROFILE '.local\bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'tools'
+          New-Item -ItemType Directory -Force $bin, $tmp | Out-Null
+          $zip = "$tmp\sccache.zip"
+          Invoke-WebRequest -Uri "https://github.com/mozilla/sccache/releases/download/v$env:SCCACHE_VERSION/sccache-v$env:SCCACHE_VERSION-x86_64-pc-windows-msvc.zip" -OutFile $zip -MaximumRetryCount 4 -RetryIntervalSec 15
+          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($actual -ne $env:SCCACHE_SHA256) { throw "Wrong SHA-256 for sccache: $actual" }
+          Expand-Archive $zip -DestinationPath "$tmp\sccache"
+          Copy-Item "$tmp\sccache\sccache-v$env:SCCACHE_VERSION-x86_64-pc-windows-msvc\sccache.exe" $bin
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\sccache" | Out-Null
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
+          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_CACHE_SIZE=3500M'
+          & "$bin\sccache.exe" --version
+
+      # Every run reads the cache. Only a push to dev writes it (the step at the end), so that a
+      # pull request cannot put anything into the cache that dev and its pull requests read.
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
 
       # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
       # which the runner does not have and does not need: it has all three.
@@ -1142,6 +1185,22 @@ jobs:
         run: |
           "Windows test build (unsigned, kept for 30 days): $env:ARTIFACT_URL" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
           Write-Host "Download: $env:ARTIFACT_URL"
+
+      - name: Report the build cache
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          sccache --show-stats
+          '{0:N1} GiB in the cache folder' -f ((Get-ChildItem -Recurse -File $env:SCCACHE_DIR | Measure-Object Length -Sum).Sum / 1GB)
+          sccache --stop-server
+
+      # Only a push to dev saves the cache. A pull request restores it and never writes it.
+      - name: Save the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
 
       - name: Report disk and memory use
         if: ${{ always() }}
