@@ -72,13 +72,14 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
     let no_referrer_page = format!(
         "<!doctype html><html><head><title>blocker page, no referrer</title>\
          <meta name=\"referrer\" content=\"no-referrer\">\
+         <link rel=\"icon\" href=\"/icon-nr.png\">\
          <script src=\"http://localhost:{port}/tracker-nr.js\"></script>\
          <script src=\"/ok-nr.js\"></script>\
          <script src=\"/redir-nr.js\"></script>\
          </head><body><p>the same page, with no referrer</p></body></html>"
     );
     let (status, extra, kind, body) = match path.as_str() {
-        "/" => ("200 OK", String::new(), "text/html", page),
+        "/first" => ("200 OK", String::new(), "text/html", page),
         "/no-referrer" => ("200 OK", String::new(), "text/html", no_referrer_page),
         "/ok.js" |
         "/tracker.js" |
@@ -130,8 +131,17 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     }
 
     let lists = "||localhost^$third-party\n/favicon.ico$image\n";
-    let hook = Hook::new(Blocker::from_list_texts(&[lists]));
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    // What the site button's switch is asked about, for every request that is put to the blocker:
+    // the address of the tab's page (`Hook::with_exception`). It never says that blocking is off.
+    let switch_asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let hook = Hook::new(Blocker::from_list_texts(&[lists])).with_exception({
+        let switch_asked = Arc::clone(&switch_asked);
+        Arc::new(move |page: &str| {
+            switch_asked.lock().unwrap().push(page.to_owned());
+            false
+        })
+    });
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/first")).unwrap();
     let engine = Engine::with_blocker(
         || {},
         PhysicalSize::new(800, 600),
@@ -165,11 +175,11 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     eprintln!("reached the server: {seen_first:?}");
 
     // The tab's own document is never asked about (BQ5), and it loads.
-    assert!(reached("/"), "the page's own document is loaded");
+    assert!(reached("/first"), "the page's own document is loaded");
     assert!(
         asked
             .iter()
-            .all(|entry| !entry.question.address.ends_with(&format!(":{port}/"))),
+            .all(|entry| !entry.question.address.ends_with(&format!(":{port}/first"))),
         "the page's own document was put to the blocker"
     );
 
@@ -240,6 +250,8 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     // is stopped and nothing reaches the server; the page's own script and the redirect behave as
     // before. Every question names the page that made the request, never the request's own address.
     let second = Url::parse(&format!("http://127.0.0.1:{port}/no-referrer")).unwrap();
+    // What was asked of the switch for the first page is of no interest to the second.
+    switch_asked.lock().unwrap().clear();
     engine.load(second.clone());
     let started = Instant::now();
     let mut loaded_at = None;
@@ -297,11 +309,15 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         !reached("/after-redirect-nr.js"),
         "the redirect's target reached the server under no-referrer"
     );
-    // Every question about a request of this page names this page, the document that made the
-    // request says so: the tab's own address is still the previous page's for a moment after the
-    // load starts (issue #389), and what the engine read ahead in that moment, and what the page
-    // asked for, were once asked about with the previous page.
-    let first = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    // Every question about a request of this page names this page, and never the previous one:
+    // the tab's own address is still the previous page's for a moment after a load starts
+    // (issue #389), and what the engine read ahead in that moment, and what the page asked for,
+    // were once asked about with the previous page. The page is the page's address, or, where the
+    // engine's referrer policy cut the referrer of a request that follows a redirect to another
+    // host down to the origin, that origin: the first page has a path of its own so that the
+    // previous page's address is neither.
+    let first = Url::parse(&format!("http://127.0.0.1:{port}/first")).unwrap();
+    let origin = format!("http://127.0.0.1:{port}/");
     let of_this_page = asked
         .iter()
         .filter(|entry| entry.question.address.contains("-nr.js"))
@@ -313,7 +329,19 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     assert!(
         of_this_page
             .iter()
-            .all(|entry| entry.question.page == second.as_str()),
-        "a question of the second page has another page than its own (the first is {first}): {asked:#?}"
+            .all(|entry| entry.question.page == second.as_str() || entry.question.page == origin),
+        "a question of the second page names another page than its own (the first is {first}): {asked:#?}"
+    );
+    // The switch is asked about the same page: the page that made the request, and never the
+    // first page's address, which the tab still has for a moment (a switch that is off for the
+    // first page must not decide for the second, nor one that is on).
+    let switch_asked = switch_asked.lock().unwrap().clone();
+    assert!(
+        !switch_asked.is_empty(),
+        "the switch was not asked about anything of the second page"
+    );
+    assert!(
+        switch_asked.iter().all(|page| page == second.as_str()),
+        "the switch was asked about another page than the second ({first} is the first): {switch_asked:#?}"
     );
 }
