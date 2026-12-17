@@ -22,10 +22,20 @@
 //! being checked. It is the algorithm of the explainer, with these differences:
 //!
 //! * The last step, "if the body parses as JavaScript and does not parse as JSON, allow", is not
-//!   run: there is no JavaScript parser in the first process. **An answer that reaches that step
-//!   is blocked**, where the specification would allow a script that is served as `text/plain`,
-//!   `application/octet-stream` or the like and is not sniffed as an image or media. Such a
-//!   script does not run in a content process, in several processes. The other browsers load it.
+//!   run: there is no JavaScript parser in the first process, and parsing what any site sends in
+//!   the process that is meant to be the trusted one is not something to start with (Firefox runs
+//!   its validator in a process of its own). The specification would **allow** a script that is
+//!   served as `text/plain`, `application/octet-stream` or the like and is not sniffed as an
+//!   image or media, and **block** the rest. Here an answer that reaches that step gets neither:
+//!   it is **emptied** (see [`Verdict::Empty`]): the content process is given a successful opaque
+//!   answer with no body and no headers, the same whether the body would have parsed or not, so
+//!   that nothing of the answer crosses and the answer is no oracle for what it holds. A page's
+//!   `fetch(url, { mode: "no-cors" })` of such an answer is resolved with an opaque response, as
+//!   it is where the specification allows the answer (the specification rejects it for a body
+//!   that is not JavaScript); a `<script>` that is served that way runs as an empty script,
+//!   and does not run its code. An answer of an HTML, JSON or XML type that reaches the step is
+//!   still blocked: a script of such a type is an HTML page that is also JavaScript, which is
+//!   rare. Follow-up F18 is the parser in a process of its own.
 //! * The request's "no-cors media request state" is not kept (the script of Servo does not set
 //!   it), so every answer that sniffs as audio or video is treated as that of an initial request
 //!   and allowed. The specification blocks one that a later range request gets.
@@ -184,6 +194,9 @@ pub enum Verdict {
     Allow,
     /// It may not: it is replaced by a network error.
     Block,
+    /// It would have been decided by parsing the body as JavaScript, which the first process does
+    /// not do: the answer goes on as a successful opaque answer with no body and no headers.
+    Empty,
     /// The first 1024 bytes of the body (or its end) are needed to tell.
     NeedBytes,
 }
@@ -257,8 +270,21 @@ pub fn judge(metadata: &Metadata, bytes: &[u8], complete: bool) -> Verdict {
         return Verdict::Block;
     }
     // 14. to 16. The body is parsed as JavaScript, and allowed if it is that and not JSON. Not
-    // done here: blocked.
-    Verdict::Block
+    // done here. A type that a page never needs (HTML, JSON, XML) is blocked, as nearly every body
+    // of those types is not JavaScript; the others are emptied.
+    if is_blocklisted(&mime) {
+        return Verdict::Block;
+    }
+    Verdict::Empty
+}
+
+/// What the content process is given of an emptied answer: the address, and a successful status.
+/// None of the headers (the type, the length, the cookies, anything the other site said).
+fn emptied_metadata(metadata: &Metadata) -> FetchMetadata {
+    FetchMetadata::Filtered {
+        filtered: FilteredMetadata::Opaque,
+        unsafe_: Metadata::default(metadata.final_url.clone()),
+    }
 }
 
 /// The metadata of an allowed opaque answer, with what a content process has no use for taken
@@ -308,6 +334,8 @@ enum Stage {
     },
     /// The answer was replaced by a network error; what arrives is dropped.
     Blocked,
+    /// The answer was emptied: the body is dropped as it arrives, and the end of it goes on.
+    Emptied,
 }
 
 /// What the first process does with the answers to one request: it passes them on, holds them
@@ -330,6 +358,7 @@ impl OpaqueResponseBlocking {
         match self.stage {
             Stage::Pass => vec![message],
             Stage::Blocked => Vec::new(),
+            Stage::Emptied => Self::while_emptied(message),
             Stage::Before => self.first(message),
             Stage::Sniffing { .. } => self.while_sniffing(message),
         }
@@ -338,6 +367,22 @@ impl OpaqueResponseBlocking {
     /// Whether the answer was blocked (for the tests and the log).
     pub fn blocked(&self) -> bool {
         matches!(self.stage, Stage::Blocked)
+    }
+
+    /// Whether the answer was emptied (for the tests and the log).
+    pub fn emptied(&self) -> bool {
+        matches!(self.stage, Stage::Emptied)
+    }
+
+    /// What goes on of an answer that was emptied, after the answer itself: its end (so that
+    /// whoever waits for it stops waiting), what is not about the body (a report of the page's
+    /// content security policy), and nothing of the body.
+    fn while_emptied(message: FetchResponseMsg) -> Vec<FetchResponseMsg> {
+        match message {
+            FetchResponseMsg::ProcessResponseChunk(..) |
+            FetchResponseMsg::ProcessContentLength(..) => Vec::new(),
+            other => vec![other],
+        }
     }
 
     fn first(&mut self, message: FetchResponseMsg) -> Vec<FetchResponseMsg> {
@@ -381,6 +426,13 @@ impl OpaqueResponseBlocking {
                 self.stage = Stage::Blocked;
                 blocked_answer(request)
             },
+            Verdict::Empty => {
+                self.stage = Stage::Emptied;
+                vec![FetchResponseMsg::ProcessResponse(
+                    request,
+                    Ok(emptied_metadata(&unsafe_)),
+                )]
+            },
             Verdict::NeedBytes => {
                 let held = vec![rebuilt(unsafe_.clone())];
                 self.stage = Stage::Sniffing {
@@ -420,6 +472,22 @@ impl OpaqueResponseBlocking {
                 let held = std::mem::take(held);
                 self.stage = Stage::Pass;
                 held.into_iter().map(without_cookies_message).collect()
+            },
+            Verdict::Empty => {
+                // The answer goes on with no body. If its end is among what was held, that goes
+                // on too, and nothing more is held; if not, the rest of the body is dropped as it
+                // arrives.
+                let metadata = emptied_metadata(metadata);
+                let mut out = vec![FetchResponseMsg::ProcessResponse(request, Ok(metadata))];
+                let mut ended = false;
+                for message in std::mem::take(held) {
+                    if matches!(message, FetchResponseMsg::ProcessResponseEOF(..)) {
+                        ended = true;
+                        out.push(message);
+                    }
+                }
+                self.stage = if ended { Stage::Pass } else { Stage::Emptied };
+                out
             },
             // `complete` or enough bytes: the answer is known.
             Verdict::Block | Verdict::NeedBytes => {
@@ -494,8 +562,6 @@ mod tests {
             ("application/vnd.api+json", b"{\"balance\":100}"),
             ("text/xml", b"<a>balance 100</a>"),
             ("application/xhtml+xml", b"<html></html>"),
-            ("text/plain", b"balance=100"),
-            ("application/octet-stream", b"balance=100"),
         ] {
             assert_eq!(
                 judged(&metadata(Some(essence), 200, &[]), body),
@@ -503,6 +569,43 @@ mod tests {
                 "{essence}"
             );
         }
+    }
+
+    #[test]
+    fn what_only_a_javascript_parser_could_tell_is_emptied_whatever_it_holds() {
+        // The last steps of ORB parse the body. Whether it is JavaScript or not, the answer is
+        // the same: an emptied one. No answer of these types is allowed whole.
+        for (essence, body) in [
+            ("text/plain", &b"balance=100"[..]),
+            ("text/plain", b"top"),
+            ("text/plain", b"{\"balance\":100}"),
+            ("application/octet-stream", b"balance=100"),
+            ("application/x-unknown", b"var token = 'secret';"),
+            ("text/csv-ish", b"a,b\n1,2"),
+        ] {
+            assert_eq!(
+                judged(&metadata(Some(essence), 200, &[]), body),
+                Verdict::Empty,
+                "{essence}"
+            );
+        }
+        // A type that a page has no use for is still blocked, and so is what `nosniff` or an error
+        // status says is not for a page.
+        assert_eq!(
+            judged(
+                &metadata(
+                    Some("text/plain"),
+                    200,
+                    &[("x-content-type-options", "nosniff")]
+                ),
+                b"top"
+            ),
+            Verdict::Block
+        );
+        assert_eq!(
+            judged(&metadata(Some("text/plain"), 404, &[]), b"top"),
+            Verdict::Block
+        );
     }
 
     #[test]
@@ -682,6 +785,58 @@ mod tests {
         assert!(orb.blocked());
         // Later messages are dropped.
         assert!(orb.feed(chunk(b"more")).is_empty());
+    }
+
+    #[test]
+    fn an_emptied_answer_has_no_body_no_headers_and_ends() {
+        let mut orb = OpaqueResponseBlocking::default();
+        let headers = [("set-cookie", "sid=secret; HttpOnly"), ("x-secret", "1")];
+        assert!(
+            orb.feed(opaque(metadata(Some("text/plain"), 200, &headers)))
+                .is_empty()
+        );
+        assert!(orb.feed(chunk(b"top")).is_empty());
+        let out = orb.feed(end());
+        assert_eq!(out.len(), 2, "{out:?}");
+        let FetchResponseMsg::ProcessResponse(_, Ok(FetchMetadata::Filtered { filtered, unsafe_ })) =
+            &out[0]
+        else {
+            panic!("{out:?}");
+        };
+        assert!(matches!(filtered, FilteredMetadata::Opaque));
+        assert!(unsafe_.headers.is_none(), "{unsafe_:?}");
+        assert!(unsafe_.content_type.is_none());
+        assert_eq!(unsafe_.status.raw_code(), 200);
+        assert!(matches!(
+            out[1],
+            FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)
+        ));
+        assert!(!orb.blocked());
+        // The same, when the answer is long: the first 1024 bytes settle it, and the rest of the
+        // body is dropped as it arrives.
+        let mut orb = OpaqueResponseBlocking::default();
+        assert!(
+            orb.feed(opaque(metadata(Some("text/plain"), 200, &[])))
+                .is_empty()
+        );
+        static LONG: [u8; 1100] = [b'x'; 1100];
+        let out = orb.feed(FetchResponseMsg::ProcessResponseChunk(
+            net_traits::request::RequestId::default(),
+            Bytes::from_static(&LONG),
+        ));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(matches!(
+            out[0],
+            FetchResponseMsg::ProcessResponse(_, Ok(_))
+        ));
+        assert!(orb.emptied());
+        assert!(orb.feed(chunk(b"more")).is_empty());
+        let out = orb.feed(end());
+        assert_eq!(out.len(), 1);
+        assert!(matches!(
+            out[0],
+            FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)
+        ));
     }
 
     #[test]

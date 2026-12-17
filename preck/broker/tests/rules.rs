@@ -753,11 +753,7 @@ fn network_side(passed: CoreResourceMsg) -> GenericCallback<FetchResponseMsg> {
 
 /// The network answers a navigation that was passed on: the response at `at`, which redirects to
 /// `to`, if it does.
-fn network_answers(
-    network: &GenericCallback<FetchResponseMsg>,
-    at: &str,
-    to: Option<&ServoUrl>,
-) {
+fn network_answers(network: &GenericCallback<FetchResponseMsg>, at: &str, to: Option<&ServoUrl>) {
     let mut metadata = Metadata::default(url(at));
     metadata.location_url = to.map(|to| Ok(to.clone()));
     network
@@ -823,7 +819,11 @@ fn answered_with_an_error(received: &mpsc::Receiver<FetchResponseMsg>) -> bool {
 }
 
 /// A navigation (a request of mode `Navigate`) to `to`, for `pipeline`, as the checks look at it.
-fn navigation_to(to: &str, pipeline: Option<PipelineId>, redirect_mode: RedirectMode) -> CoreResourceMsg {
+fn navigation_to(
+    to: &str,
+    pipeline: Option<PipelineId>,
+    redirect_mode: RedirectMode,
+) -> CoreResourceMsg {
     CoreResourceMsg::Fetch(
         RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),
@@ -883,11 +883,19 @@ fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_re
         ),
     )
     .expect_err("a name is for one page");
-    assert!(refused.reason.contains("navigated to"), "{}", refused.reason);
+    assert!(
+        refused.reason.contains("navigated to"),
+        "{}",
+        refused.reason
+    );
     assert!(
         resource::check(
             &record,
-            &navigation_to("http://www.own.example/page.html", None, RedirectMode::Manual)
+            &navigation_to(
+                "http://www.own.example/page.html",
+                None,
+                RedirectMode::Manual
+            )
         )
         .is_err()
     );
@@ -948,8 +956,12 @@ fn check_8_a_named_page_is_fetched_once() {
         watched_navigation(page, RequestMode::Navigate, PAGE, RedirectMode::Follow);
     assert!(resource::rule(&record, follow).is_none());
     assert!(answered_with_an_error(&answered));
-    let (other_page, answered) =
-        watched_navigation(page, RequestMode::Navigate, pipeline(2), RedirectMode::Manual);
+    let (other_page, answered) = watched_navigation(
+        page,
+        RequestMode::Navigate,
+        pipeline(2),
+        RedirectMode::Manual,
+    );
     assert!(resource::rule(&record, other_page).is_none());
     assert!(answered_with_an_error(&answered));
     assert!(record.is_named(PAGE, &url(page)));
@@ -977,8 +989,12 @@ fn check_8_a_named_page_is_fetched_once() {
             watched_navigation(page, RequestMode::Navigate, page_of, RedirectMode::Manual);
         assert!(resource::rule(&record, message).is_some());
     }
-    let (message, _answered) =
-        watched_navigation(page, RequestMode::Navigate, pipeline(3), RedirectMode::Manual);
+    let (message, _answered) = watched_navigation(
+        page,
+        RequestMode::Navigate,
+        pipeline(3),
+        RedirectMode::Manual,
+    );
     assert!(resource::rule(&record, message).is_none());
 }
 
@@ -1011,7 +1027,13 @@ fn check_8_a_navigation_whose_redirects_the_network_would_follow_is_refused() {
         );
     }
     // `manual` is what the engine makes.
-    assert!(resource::check(&record, &navigation_to(page, Some(PAGE), RedirectMode::Manual)).is_ok());
+    assert!(
+        resource::check(
+            &record,
+            &navigation_to(page, Some(PAGE), RedirectMode::Manual)
+        )
+        .is_ok()
+    );
     let (message, _r) = redirect_with(
         page,
         Some(Ok(other())),
@@ -1070,7 +1092,11 @@ fn check_8_a_redirect_is_followed_only_if_the_network_answered_a_navigation_with
         RequestMode::Navigate,
     );
     assert!(resource::check(&record, &message).is_err());
-    let (message, _r) = redirect_to(own_page, Some(Ok(url("http://www.own.example/x"))), RequestMode::Navigate);
+    let (message, _r) = redirect_to(
+        own_page,
+        Some(Ok(url("http://www.own.example/x"))),
+        RequestMode::Navigate,
+    );
     assert!(resource::check(&record, &message).is_err());
     // The request must be at the address that answered: the network fetches the last address of
     // the list.
@@ -1395,6 +1421,66 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
         .send(FetchResponseMsg::ProcessResponseChunk(id, body.into()))
         .expect("the body");
     assert_eq!(received.try_iter().count(), 2);
+}
+
+/// Check 12, the step that needs a JavaScript parser: `orb::judge` (`Verdict::Empty`) and
+/// `OpaqueResponseBlocking`. A plain-text answer of another site, which the specification would
+/// allow if it parses as JavaScript and block if it does not, reaches the process as a successful
+/// opaque answer with no body and no headers, whatever it holds: a page's `fetch` of it is
+/// resolved (as the web platform tests of `fetch` expect for `top.txt`), and nothing of it is
+/// read by a process that has been taken over.
+#[test]
+fn check_12_a_plain_text_answer_of_another_site_reaches_the_process_empty() {
+    let record = holding_one_site();
+    let id = net_traits::request::RequestId::default();
+    for body in [&b"top"[..], b"balance=100", b"{\"balance\":100}"] {
+        let (message, received) =
+            watched_fetch("https://shop.other.example/top.txt", RequestMode::NoCors);
+        let network = network_side(resource::rule(&record, message).expect("passed on"));
+        let mut metadata = Metadata::default(url("https://shop.other.example/top.txt"));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/plain"),
+        );
+        headers.insert(
+            http::header::SET_COOKIE,
+            http::HeaderValue::from_static("sid=secret; HttpOnly"),
+        );
+        metadata.headers = Some(Serde(headers));
+        network
+            .send(FetchResponseMsg::ProcessResponse(
+                id,
+                Ok(FetchMetadata::Filtered {
+                    filtered: FilteredMetadata::Opaque,
+                    unsafe_: metadata,
+                }),
+            ))
+            .expect("the answer");
+        network
+            .send(FetchResponseMsg::ProcessResponseChunk(id, body.into()))
+            .expect("the body");
+        network
+            .send(FetchResponseMsg::ProcessResponseEOF(
+                id,
+                Ok(()),
+                net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+            ))
+            .expect("the end");
+        let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+        assert_eq!(all.len(), 2, "{all:?}");
+        let FetchResponseMsg::ProcessResponse(_, Ok(FetchMetadata::Filtered { unsafe_, .. })) =
+            &all[0]
+        else {
+            panic!("an answer, and not an error: {all:?}");
+        };
+        assert!(unsafe_.headers.is_none(), "{unsafe_:?}");
+        assert!(unsafe_.content_type.is_none(), "{unsafe_:?}");
+        assert!(
+            matches!(&all[1], FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)),
+            "{all:?}"
+        );
+    }
 }
 
 /// Check 6, what is not a content process's to send: `first_process_only` in `src/resource.rs`

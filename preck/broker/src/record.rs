@@ -125,6 +125,7 @@ fn site_of_origin(origin: &ImmutableOrigin) -> Option<Host> {
     }
 }
 
+#[derive(Default)]
 struct Held {
     /// The registrable domains of the pages that the constellation has put into this process.
     sites: HashSet<Host>,
@@ -147,22 +148,6 @@ struct Held {
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
     answers: VecDeque<Answer>,
-}
-
-impl Default for Held {
-    fn default() -> Held {
-        Held {
-            sites: HashSet::new(),
-            file_page: false,
-            last_user_action: None,
-            bottles: HashSet::new(),
-            client_storage_gate: None,
-            refusals: Vec::new(),
-            refused: 0,
-            named: VecDeque::new(),
-            answers: VecDeque::new(),
-        }
-    }
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
@@ -595,7 +580,10 @@ mod tests {
     #[test]
     fn an_answer_is_for_one_redirect_of_one_pipeline_and_is_followed_once() {
         let record = ProcessRecord::quiet("test");
-        let (a, b) = (url("http://a.example/page.html"), url("http://b.example/landing"));
+        let (a, b) = (
+            url("http://a.example/page.html"),
+            url("http://b.example/landing"),
+        );
         // The network's answer names the address that a redirect led to, and the site.
         record.hold_answer(pipeline(1), &a, Some(&b));
         assert!(record.holds_site_of_url(&url("http://b.example/other")));
