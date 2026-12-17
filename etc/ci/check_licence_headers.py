@@ -6,14 +6,12 @@
 
 """Fails when a file of ours has no licence header.
 
-Usage: python3 etc/ci/check_licence_headers.py [--self-test] [--upstream REF] [--fetch] [root of the checkout]
+Usage: python3 etc/ci/check_licence_headers.py [--self-test] [--upstream REF] [root of the checkout]
 
 CONTRIBUTING.md says that every new file of ours carries the header with the Preck.Dev copyright line and the
 Mozilla Public Licence 2.0 notice (docs/licences.md says which files are ours). A file of ours is a file that the
-checkout has and the Servo commit that the checkout has merged has not, by path. That commit is `git -c include.path=/root/.hermes/webui/bot-mode/git/browser--developer-matt.gitconfig merge-base HEAD REF`,
-where `REF` is Servo's branch `servo-upstream` (default `origin/servo-upstream`): not the tip of the branch, which may be
-ahead of a branch that was cut from an older `dev`, and then holds fewer files than the branch has of Servo's. A file of
-Servo's is never looked at: it keeps the header it came with. For each file of ours the script exits with 1, naming it, unless one of these holds:
+checkout has and Servo's branch `servo-upstream` has not, by path. A file of Servo's is never looked at: it keeps the
+header it came with. For each file of ours the script exits with 1, naming it, unless one of these holds:
 
 * the first 25 lines hold both the line `Copyright (c) Preck.Dev` and the whole notice of Exhibit A of the licence,
   in any comment style;
@@ -22,14 +20,12 @@ Servo's is never looked at: it keeps the header it came with. For each file of o
   for kinds of file and the paths of files that came from other projects, and the reason says which. A line that
   covers no file of ours any more fails too, so that the list shrinks with the tree.
 
-`REF` has to be in the repository, with the history between it and the checkout (the `Style` workflow fetches the commits,
-and `--fetch` then fetches the trees of the one commit that is read, with no file contents). If there is no common
-commit the script stops with a message that says so, and does not guess. The script reads the paths of the checked-out commit (`git ls-tree`) and the files themselves, so a
+`REF` (default `origin/servo-upstream`) has to be in the repository: the `Style` workflow fetches it, with trees and
+no file contents. The script reads the paths of the checked-out commit (`git ls-tree`) and the files themselves, so a
 change that is not committed yet is judged by the commit; run it after `git add` and `git commit`, or rely on the
 workflow. docs/checks.md says more.
 
-`--self-test` checks the script's own reading and matching on made-up input, and the choice of the Servo commit in two
-small repositories that it makes in a temporary directory.
+`--self-test` checks the script's own reading and matching on made-up input, without a repository.
 """
 
 import fnmatch
@@ -129,110 +125,6 @@ def git_paths(root: str, ref: str) -> set[str]:
     return {path.decode("utf-8", errors="surrogateescape") for path in result.stdout.split(b"\0") if path}
 
 
-class NoBase(Exception):
-    """There is no Servo commit that the checkout has merged, or it cannot be found."""
-
-
-def base_commit(root: str, ref: str) -> str:
-    """The newest commit of Servo's branch that the checkout holds: `git -c include.path=/root/.hermes/webui/bot-mode/git/browser--developer-matt.gitconfig merge-base HEAD REF`."""
-    result = subprocess.run(
-        ["git", "-C", root, "merge-base", "HEAD", ref],
-        capture_output=True,
-        text=True,
-    )
-    base = result.stdout.strip()
-    if result.returncode != 0 or not base:
-        raise NoBase(
-            f"no commit of {ref} is in the history of HEAD, so the Servo commit that this checkout has merged "
-            "cannot be found. Either the history is too short (git fetch --unshallow, and fetch the branch with its "
-            "history), or the branch has not got Servo's history at all. Not guessing: the check stops here. "
-            f"({result.stderr.strip() or 'git merge-base found nothing'})"
-        )
-    return base
-
-
-def fetch_trees(root: str, commit: str) -> None:
-    """In a clone that holds commits only, fetch the trees of one commit (no file contents)."""
-    result = subprocess.run(
-        ["git", "-C", root, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", commit],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise NoBase(f"could not fetch the files of {commit} from origin: {result.stderr.strip()}")
-
-
-def self_test_repository() -> list[str]:
-    """Two small repositories: a branch from an older `dev` while servo-upstream is ahead, and one without history."""
-    import tempfile
-
-    failures: list[str] = []
-
-    def git(cwd: str, *args: str) -> str:
-        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org")
-        env.update(GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org", GIT_CONFIG_GLOBAL=os.devnull)
-        return subprocess.run(
-            ["git", "-C", cwd, "-c", "commit.gpgsign=false", *args],
-            check=True,
-            capture_output=True,
-            text=True,
-            env=env,
-        ).stdout.strip()
-
-    def write(cwd: str, name: str, text: str) -> None:
-        with open(os.path.join(cwd, name), "w", encoding="utf-8") as file:
-            file.write(text)
-
-    with tempfile.TemporaryDirectory() as tmp:
-        git(tmp, "init", "-q", "-b", "servo")
-        write(tmp, "old.rs", "fn old() {}\n")  # Servo's, no header
-        git(tmp, "add", "-A")
-        git(tmp, "commit", "-q", "-m", "servo one")
-        one = git(tmp, "rev-parse", "HEAD")
-        # Servo moves on: it removes `old.rs` and adds `new.rs`.
-        os.remove(os.path.join(tmp, "old.rs"))
-        write(tmp, "new.rs", "fn new() {}\n")
-        git(tmp, "add", "-A")
-        git(tmp, "commit", "-q", "-m", "servo two")
-        git(tmp, "update-ref", "refs/remotes/origin/servo-upstream", "HEAD")
-        # Our branch was cut from the first Servo commit; it has `old.rs` and a file of ours.
-        git(tmp, "checkout", "-q", "-b", "dev", one)
-        write(tmp, "ours.rs", "// " + COPYRIGHT + "\n")
-        git(tmp, "add", "-A")
-        git(tmp, "commit", "-q", "-m", "ours")
-        got = base_commit(tmp, "origin/servo-upstream")
-        if got != one:
-            failures.append(f"base of a branch from older dev: got {got}, wanted {one}")
-        ours = git_paths(tmp, "HEAD") - git_paths(tmp, got)
-        if ours != {"ours.rs"}:
-            failures.append(f"files of ours with the merge-base: got {sorted(ours)}")
-        # What the check did before: compared with the tip. `old.rs` then looked like ours, and has no header.
-        tip = git_paths(tmp, "HEAD") - git_paths(tmp, "origin/servo-upstream")
-        if "old.rs" not in tip:
-            failures.append("the tip of servo-upstream no longer shows the problem that the merge-base cures")
-
-    with tempfile.TemporaryDirectory() as tmp:
-        git(tmp, "init", "-q", "-b", "servo")
-        write(tmp, "a.rs", "fn a() {}\n")
-        git(tmp, "add", "-A")
-        git(tmp, "commit", "-q", "-m", "servo")
-        git(tmp, "update-ref", "refs/remotes/origin/servo-upstream", "HEAD")
-        git(tmp, "checkout", "-q", "--orphan", "alone")
-        git(tmp, "commit", "-q", "-m", "no history in common", "--allow-empty")
-        try:
-            base_commit(tmp, "origin/servo-upstream")
-            failures.append("a branch with no common history was accepted")
-        except NoBase as error:
-            if "Not guessing" not in str(error):
-                failures.append(f"the message of the failure does not say what to do: {error}")
-        try:
-            base_commit(tmp, "origin/does-not-exist")
-            failures.append("a missing reference was accepted")
-        except NoBase:
-            pass
-    return failures
-
-
 def self_test() -> int:
     failures = []
 
@@ -284,8 +176,6 @@ def self_test() -> int:
     expect("judge names the unused line", any("`*.zip`" in line for line in got), True)
     expect("judge passes", judge(["a.rs", "d.png", "e.csv"], files.__getitem__, [("*.csv", "data")]), [])
 
-    failures.extend(self_test_repository())
-
     for failure in failures:
         print("self-test failed:", failure, file=sys.stderr)
     if not failures:
@@ -302,23 +192,11 @@ def main(argv: list[str]) -> int:
         index = args.index("--upstream")
         upstream = args[index + 1]
         del args[index : index + 2]
-    fetch = "--fetch" in args
-    if fetch:
-        args.remove("--fetch")
     root = args[0] if args else DEFAULT_ROOT
 
     with open(os.path.join(root, EXCEPTIONS), encoding="utf-8") as file:
         exceptions = read_exceptions(file.read())
-    # Servo's files are those of the Servo commit that this checkout has merged, not of the tip of the branch.
-    try:
-        base = base_commit(root, upstream)
-        if fetch:
-            fetch_trees(root, base)
-    except NoBase as error:
-        print(f"error: {error}")
-        return 1
-    print(f"Servo commit merged by this checkout: {base} (merge base with {upstream})")
-    ours = sorted(git_paths(root, "HEAD") - git_paths(root, base))
+    ours = sorted(git_paths(root, "HEAD") - git_paths(root, upstream))
 
     def read(path: str) -> bytes:
         with open(os.path.join(root, path), "rb") as file:
