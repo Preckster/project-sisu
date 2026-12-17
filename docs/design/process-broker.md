@@ -179,7 +179,7 @@ Each check must fail its own test when it alone is taken out. One piece was take
 | Check 10: `worker_origin` always allows | `check_10_a_shared_worker_of_an_origin_…` | passes: it is not a message of the channels that the child has |
 | A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | `a_worker_process_is_refused_the_cookies_…`, `check_1_a_content_process_cannot_read_…` (through its channel), `a_worker_manager_holds_the_site_of_its_origin_…` (unit test) | passes: it does not use `admit_worker` |
 
-With nothing removed all pass: 27 unit tests (12 in `src/record.rs`, 15 in `src/orb.rs`), 3 in `arms.rs`, 1 in `asks.rs`, 23 in `rules.rs`. (Before #395: 8, 3, 1, 15; at the first round of #395: 24, 3, 1, 19.)
+With nothing removed all pass: 29 unit tests (12 in `src/record.rs`, 17 in `src/orb.rs`), 3 in `arms.rs`, 1 in `asks.rs`, 25 in `rules.rs`. (Before #395: 8, 3, 1, 15; at the first round of #395: 24, 3, 1, 19.)
 
 ### 4.1a Checks 13 to 18 (#396)
 
@@ -224,7 +224,7 @@ Each piece was taken out alone (a script in the build container changes one plac
 | 18: what only the first process sends to painting is passed on | `check_18_…` |
 | 18: a numbered pipeline is made into one (index 0 panics) | `check_18_…` |
 
-With nothing taken out: 27 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 23 in `rules.rs`, 17 in `pages.rs`.
+With nothing taken out: 29 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 25 in `rules.rs`, 18 in `pages.rs`.
 
 The second review's three findings (A6, A7, A8) and the binding of a final address to the navigation that the constellation named the page for (round 1) were taken out one at a time in a second run (the 15 pieces of the rows above marked 13, 15, 16, 17 and the three of check 16 and 8 that #405 shares): each fails a test of its own check, and with nothing taken out all pass.
 

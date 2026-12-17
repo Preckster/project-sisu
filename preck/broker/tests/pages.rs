@@ -1380,6 +1380,37 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         .is_err(),
         "an address that another page of the process went to"
     );
+    // And the other way: the second page's own entry is its own, and the first page is not at it
+    // (a record that noted every address for one page of the process would fail one of the two).
+    let at_second = url("http://www.own.example/second.html");
+    assert!(
+        constellation::rule(
+            &world_rule,
+            (
+                world.webview,
+                second,
+                M::PushHistoryState(state, at_second.clone())
+            )
+        )
+        .is_some()
+    );
+    assert_eq!(
+        says_for(
+            &world,
+            world.webview,
+            second,
+            M::NavigatedToFragment(url("http://www.own.example/second.html#b"), fragment())
+        ),
+        Ok(())
+    );
+    assert!(
+        says(
+            &world,
+            M::NavigatedToFragment(url("http://www.own.example/second.html#b"), fragment())
+        )
+        .is_err(),
+        "an address that another page of the process went to"
+    );
 
     // A page that was redirected is at the address that the network's answer named, and at that
     // origin it may change its history entry.
