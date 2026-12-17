@@ -216,10 +216,11 @@ pub(crate) mod module {
     pub(crate) use crate::inheritance::Castable;
     pub(crate) use crate::interface::{
         CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
-        create_callback_interface_objects, create_interface, create_namespace_interface_objects,
-        create_proxy_handler, create_unforgeable_holder, define_dom_interface,
+        create_callback_interface_objects, create_global_object, create_interface,
+        create_namespace_interface_objects, create_proxy_handler, create_unforgeable_holder,
+        define_all_exposed_interfaces, define_dom_interface, define_global_properties,
         define_legacy_window_aliases, define_unscopables, get_per_interface_object_handle,
-        is_exposed_in,
+        is_exposed_in, set_global_prototype,
     };
     // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]

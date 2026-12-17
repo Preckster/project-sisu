@@ -91,6 +91,8 @@
 
 <li><a href="#TestUnions">TestUnions</a></li>
 
+<li><a href="#TestWorkerGlobalScope">TestWorkerGlobalScope</a></li>
+
 <li><a href="#UIEvent">UIEvent</a></li>
 
 <li><a href="#URL">URL</a></li>
@@ -844,6 +846,16 @@
 
 </table>
 
+<table id="TestWorkerGlobalScope">
+<tr>
+<th>TestWorkerGlobalScope</th>
+</tr>
+<tr>
+  <td>label</td>
+</tr>
+
+</table>
+
 <table id="UIEvent">
 <tr>
 <th>UIEvent</th>
@@ -886,6 +898,18 @@
 </tr>
 <tr>
   <td>window</td>
+</tr>
+
+<tr>
+  <td>name</td>
+</tr>
+
+<tr>
+  <td>note()</td>
+</tr>
+
+<tr>
+  <td>ANSWER</td>
 </tr>
 
 </table>

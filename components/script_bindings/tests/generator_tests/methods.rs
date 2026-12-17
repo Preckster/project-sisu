@@ -64,6 +64,7 @@ use crate::dom::bindings::codegen::GenericBindings::{
     TestSetOfNamesBinding::TestSetOfNames_Binding::TestSetOfNamesMethods,
     TestUnforgeableBinding::TestUnforgeable_Binding::TestUnforgeableMethods,
     TestUnionsBinding::TestUnions_Binding::TestUnionsMethods,
+    TestWorkerGlobalScopeBinding::TestWorkerGlobalScope_Binding::TestWorkerGlobalScopeMethods,
     UIEventBinding::UIEvent_Binding::UIEventMethods, URLBinding::URL_Binding::URLMethods,
     WindowBinding::Window_Binding::WindowMethods,
 };
@@ -71,10 +72,10 @@ use crate::dom::types::*;
 use crate::helpers::unused;
 
 impl consoleMethods<DomTypeHolder> for Console {
-    fn Log(_global: &Window, _messages: Vec<HandleValue>) {
+    fn Log(_global: &GlobalScope, _messages: Vec<HandleValue>) {
         unused()
     }
-    fn Count(_global: &Window, _label: DOMString) {
+    fn Count(_global: &GlobalScope, _label: DOMString) {
         unused()
     }
 }
@@ -137,7 +138,7 @@ impl EventTargetMethods<DomTypeHolder> for EventTarget {
 impl HeadersMethods<DomTypeHolder> for Headers {
     fn Constructor(
         _cx: &mut JSContext,
-        _global: &Window,
+        _global: &GlobalScope,
         _proto: Option<HandleObject>,
     ) -> DomRoot<Headers> {
         unused()
@@ -666,6 +667,12 @@ impl TestUnionsMethods<DomTypeHolder> for TestUnions {
         unused()
     }
     fn Find(&self, _name: DOMString) -> Option<GenericUnionTypes::NodeOrString<DomTypeHolder>> {
+        unused()
+    }
+}
+
+impl TestWorkerGlobalScopeMethods<DomTypeHolder> for TestWorkerGlobalScope {
+    fn Label(&self) -> DOMString {
         unused()
     }
 }

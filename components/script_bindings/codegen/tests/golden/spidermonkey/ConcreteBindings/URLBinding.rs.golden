@@ -26,8 +26,8 @@ impl IDLInterface for URL {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::URL;
 
-    const PROTO_FIRST: u16 = 34;
-    const PROTO_LAST: u16 = 34;
+    const PROTO_FIRST: u16 = 35;
+    const PROTO_LAST: u16 = 35;
 }
 
 

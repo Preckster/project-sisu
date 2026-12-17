@@ -21,8 +21,6 @@ use crate::iterable::Iterable;
 // not yet ported: issue 21
 #[cfg(feature = "spidermonkey")]
 use crate::iterable::IterableIterator;
-// not yet ported: issue 22
-#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 use crate::root::{Dom, DomRoot, Root};
 use crate::{DomTypes, JSTraceable};
@@ -268,8 +266,6 @@ impl MutDomObject for Reflector<AssociatedMemory> {
 }
 
 pub trait DomGlobalGeneric<D: DomTypes>: DomObject {
-    // not yet ported: issue 22
-    #[cfg(feature = "spidermonkey")]
     /// Returns the [`GlobalScope`] of the realm that the [`DomObject`] was created in.  If this
     /// object is a `Node`, this will be different from it's owning `Document` if adopted by. For
     /// `Node`s it's almost always better to use `NodeTraits::owning_global`.

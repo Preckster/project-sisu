@@ -78,6 +78,7 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::TestSetOfNamesBinding::TestSetOfNamesSetlike_Binding::init_statics::<D>();
         GenericBindings::TestUnforgeableBinding::TestUnforgeable_Binding::init_statics::<D>();
         GenericBindings::TestUnionsBinding::TestUnions_Binding::init_statics::<D>();
+        GenericBindings::TestWorkerGlobalScopeBinding::TestWorkerGlobalScope_Binding::init_statics::<D>();
         GenericBindings::UIEventBinding::UIEvent_Binding::init_statics::<D>();
         GenericBindings::URLBinding::URL_Binding::init_statics::<D>();
         GenericBindings::WindowBinding::Window_Binding::init_statics::<D>();
