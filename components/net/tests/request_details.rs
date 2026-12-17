@@ -25,7 +25,10 @@ use net::embedder::NetToEmbedderMsg;
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_core_resource_thread;
 use net::test_util::make_server;
-use net_traits::request::{Referrer, RequestBuilder, RequestMode, RequestPurpose};
+use net_traits::request::{
+    InsecureRequestsPolicy, Origin, Referrer, RequestBuilder, RequestClient, RequestMode,
+    RequestPurpose,
+};
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
@@ -93,6 +96,55 @@ fn test_pages_own_request_has_no_marks() {
     assert!(!seen.is_redirect);
     assert_eq!(seen.redirect_url, None);
     assert!(!seen.is_already_refused);
+    // No document made it, so none names a page.
+    assert_eq!(seen.page_url, None);
+}
+
+/// The page of a request is the one that the document which made it names, so that the window
+/// need not ask the tab, whose address still names the previous page while the tab moves
+/// (issue #389). A frame's request names the tab's page, not the frame's own address.
+#[test]
+fn test_request_carries_the_page_of_its_document() {
+    let (server, url) = make_server(plain_page_handler);
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    let page = ServoUrl::parse("https://news.example/story?page=2").unwrap();
+    let client =
+        |top_level_url: Option<ServoUrl>, is_nested_browsing_context: bool| RequestClient {
+            preloaded_resources: Default::default(),
+            policy_container: Default::default(),
+            origin: Origin::Origin(url.origin()),
+            is_nested_browsing_context,
+            insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+            upgrade_insecure_navigations_set: Default::default(),
+            has_trustworthy_ancestor_origin: false,
+            network_partition_key: None,
+            top_level_url,
+        };
+    let builder = || {
+        // No referrer, as under `no-referrer`: the page can only come from the client.
+        RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+            .origin(url.origin())
+            .policy_container(Default::default())
+    };
+
+    let from_page = builder().client(client(Some(page.clone()), false)).build();
+    let from_frame = builder().client(client(Some(page.clone()), true)).build();
+    let from_nothing = builder().client(client(None, false)).build();
+    for request in [from_page, from_frame, from_nothing] {
+        let response = fetch_with_context(request, &mut context);
+        assert!(!response.is_network_error());
+    }
+    let _ = server.close();
+
+    let seen = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(seen.referrer_url, None);
+    assert_eq!(seen.page_url, Some(page.clone()));
+    // A frame's request names the tab's page too.
+    assert_eq!(requests.recv_timeout(WAIT).unwrap().page_url, Some(page));
+    // A client that does not know the page says none.
+    assert_eq!(requests.recv_timeout(WAIT).unwrap().page_url, None);
 }
 
 /// What the engine fetches while it reads ahead is marked, and what the page asks for

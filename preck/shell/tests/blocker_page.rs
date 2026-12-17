@@ -238,7 +238,7 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
 
     // The second page, the same engine: `no-referrer`. The tracker is still a third party, so it
     // is stopped and nothing reaches the server; the page's own script and the redirect behave as
-    // before. Every question names the tab's address as its page, never the request's own.
+    // before. Every question names the page that made the request, never the request's own address.
     let second = Url::parse(&format!("http://127.0.0.1:{port}/no-referrer")).unwrap();
     engine.load(second.clone());
     let started = Instant::now();
@@ -280,7 +280,7 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         tracker
             .iter()
             .all(|entry| entry.question.page == second.as_str()),
-        "the page of the question is not the tab's address: {tracker:?}"
+        "the page of the question is not the page that made the request: {tracker:?}"
     );
     assert!(
         !reached("/tracker-nr.js"),
@@ -297,24 +297,23 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         !reached("/after-redirect-nr.js"),
         "the redirect's target reached the server under no-referrer"
     );
-    // No question about a request of this page names the request's own address as its page. The
-    // page is the tab's address; while the engine is still moving to the new document (it reads
-    // ahead in its text first) the tab's address is still the previous page's, and a question
-    // asked then names that. The request the page itself makes is asked about with the new one.
+    // Every question about a request of this page names this page, the document that made the
+    // request says so: the tab's own address is still the previous page's for a moment after the
+    // load starts (issue #389), and what the engine read ahead in that moment, and what the page
+    // asked for, were once asked about with the previous page.
     let first = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let of_this_page = asked
+        .iter()
+        .filter(|entry| entry.question.address.contains("-nr.js"))
+        .collect::<Vec<_>>();
     assert!(
-        asked
-            .iter()
-            .filter(|entry| entry.question.address.contains("-nr.js"))
-            .all(|entry| entry.question.page == second.as_str() ||
-                (entry.cause == Cause::ReadAhead && entry.question.page == first.as_str())),
-        "a question has the request's own address as its page, or none: {asked:#?}"
+        !of_this_page.is_empty(),
+        "nothing of the second page was asked about"
     );
     assert!(
-        asked
+        of_this_page
             .iter()
-            .filter(|entry| entry.question.address.contains("-nr.js") && entry.cause == Cause::Page)
             .all(|entry| entry.question.page == second.as_str()),
-        "a request that the page made was asked about with another page than its own"
+        "a question of the second page has another page than its own (the first is {first}): {asked:#?}"
     );
 }

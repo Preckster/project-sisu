@@ -5616,6 +5616,22 @@ impl Document {
         }
     }
 
+    /// The address of the tab's own page, as this document knows it: its own address if it is
+    /// the top-level document, else the top-level document's (when it is in this script
+    /// thread), else the address the top-level document was created with. A request that this
+    /// document makes carries it (`RequestClient::top_level_url`), so that the window can tell
+    /// which page a request belongs to without asking the tab, whose address lags behind a
+    /// navigation.
+    pub(crate) fn top_level_url(&self) -> Option<ServoUrl> {
+        if self.window().is_top_level() {
+            Some(self.url())
+        } else if let Some(top_level_document) = self.window().top_level_document_if_local() {
+            Some(top_level_document.url())
+        } else {
+            self.window().as_global_scope().top_level_creation_url()
+        }
+    }
+
     /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
     pub(crate) fn determine_the_network_partition_key(&self) -> Option<Site> {
         // Step 1. Let topLevelOrigin be environment’s top-level origin.
