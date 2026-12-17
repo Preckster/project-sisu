@@ -33,6 +33,7 @@ impl crate::DomTypes for DomTypeHolder {
     type TestSetOfNames = crate::dom::testsetofnames::TestSetOfNames;
     type TestUnforgeable = crate::dom::testunforgeable::TestUnforgeable;
     type TestUnions = crate::dom::testunions::TestUnions;
+    type TestWorkerGlobalScope = crate::dom::testworkerglobalscope::TestWorkerGlobalScope;
     type UIEvent = crate::dom::uievent::UIEvent;
     type URL = crate::dom::url::URL;
     type Window = crate::dom::window::Window;

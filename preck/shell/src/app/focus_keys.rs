@@ -1,0 +1,297 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Where the keyboard is in the window, and what a key does there (`docs/design/ux/commands.md`).
+
+use super::*;
+
+impl App {
+    /// Gives the keyboard to a control, and says so to Iced's own field: it is given the keyboard
+    /// when it is the address field, and is taken from it for any other control. The field's
+    /// caret moves when it takes the keyboard (everything is selected), so it is looked at again
+    /// afterwards.
+    pub(super) fn set_focus(&mut self, focus: Focus) -> Task<Message> {
+        // Where the keyboard was before it went into the question comes back when the question
+        // closes (rule PK7).
+        if matches!(focus, Focus::Question(_)) && !matches!(self.focus, Focus::Question(_)) {
+            self.question_from = self.access_state().focus;
+        }
+        self.focus = focus;
+        // The suggestions close when the keyboard leaves the address field (rule G3).
+        if focus != Focus::Address {
+            self.suggestions = None;
+        }
+        let moved = self
+            .report_focus_task(focus)
+            .unwrap_or_else(|| focus_task(focus));
+        if self.watched() {
+            moved.chain(self.survey())
+        } else {
+            moved
+        }
+    }
+
+    /// If the control that was meant to have the keyboard has gone (a button that was disabled
+    /// while it had it), moves it to the one that took its place.
+    pub(super) fn settle_focus(&mut self) -> Option<Task<Message>> {
+        let settled = self.access_state().focus;
+        (settled != self.focus).then(|| self.set_focus(settled))
+    }
+
+    /// Presses the button of a command, if it can be pressed now.
+    pub(super) fn press(&mut self, command: Command) -> Task<Message> {
+        if self.access_state().enabled(command) {
+            self.run(command)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Does what a key press asks, if it is one the window knows.
+    pub(super) fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
+        // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
+        if let Some(task) = self.find_key(shortcut) {
+            return task;
+        }
+        // On the settings page, with the keyboard on it, the keys that move about it and press
+        // are the page's (section 10.1 of its specification).
+        if self.settings_has_the_keyboard() {
+            // While a row waits for new keys no key does anything else (rule EK2): the keys
+            // arrive as chords, which the page takes.
+            if self
+                .settings
+                .as_ref()
+                .is_some_and(SettingsPage::is_waiting_for_keys)
+            {
+                return if shortcut ==
+                    (Shortcut {
+                        ctrl: false,
+                        alt: false,
+                        shift: false,
+                        key: Key::Escape,
+                    }) {
+                    self.settings_key(SettingsKey::Escape)
+                } else {
+                    Task::none()
+                };
+            }
+            let key = match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Tab) => Some(SettingsKey::Tab),
+                (false, false, true, Key::Tab) => Some(SettingsKey::ShiftTab),
+                (false, false, false, Key::Space) => Some(SettingsKey::Space),
+                (false, false, false, Key::Enter) => Some(SettingsKey::Enter),
+                (false, false, false, Key::Escape) => Some(SettingsKey::Escape),
+                _ => None,
+            };
+            if let Some(key) = key {
+                return self.settings_key(key);
+            }
+        }
+        // On the bookmarks page, with the keyboard on it, the keys that move about it and press
+        // are the page's (rule BK5); Escape that the page does not use is the window's.
+        if self.bookmarks_has_the_keyboard() {
+            let key = match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Tab) => Some(BookmarkKey::Tab),
+                (false, false, true, Key::Tab) => Some(BookmarkKey::ShiftTab),
+                (false, false, false, Key::Space) => Some(BookmarkKey::Space),
+                (false, false, false, Key::Enter) => Some(BookmarkKey::Enter),
+                (false, false, false, Key::Escape) => Some(BookmarkKey::Escape),
+                _ => None,
+            };
+            if let Some(key) = key &&
+                let Some(task) = self.bookmarks_key(key)
+            {
+                return task;
+            }
+        }
+        // The same on the history page (rule HI4).
+        if self.history_has_the_keyboard() {
+            let key = match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Tab) => Some(HistoryKey::Tab),
+                (false, false, true, Key::Tab) => Some(HistoryKey::ShiftTab),
+                (false, false, false, Key::Space) => Some(HistoryKey::Space),
+                (false, false, false, Key::Enter) => Some(HistoryKey::Enter),
+                (false, false, false, Key::Escape) => Some(HistoryKey::Escape),
+                _ => None,
+            };
+            if let Some(key) = key &&
+                let Some(task) = self.history_key(key)
+            {
+                return task;
+            }
+        }
+        // The suggestions under the address field: Down and Up move the highlight, and Escape
+        // closes them (section 7.1 of the address field's specification). Shift+Delete takes a
+        // page of the history out of the list (rule HI7).
+        if self.suggestions.is_some() && self.access_state().focus == Focus::Address {
+            match (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) {
+                (false, false, false, Key::Down) => return self.move_suggestion(true),
+                (false, false, false, Key::Up) => return self.move_suggestion(false),
+                (false, false, true, Key::Delete) if self.forget_highlighted_suggestion() => {
+                    return Task::none();
+                },
+                (false, false, false, Key::Escape) => {
+                    self.suggestions = None;
+                    return Task::none();
+                },
+                _ => {},
+            }
+        }
+        // Arrow keys on the group of choices of the report page choose, as in any group.
+        if let Some(task) = self.report_arrow(shortcut) {
+            return task;
+        }
+        // A command whose keys the person changed answers to the new ones, and not to its own.
+        let command = Command::for_shortcut(shortcut).filter(|command| {
+            !settings_window::keys_left(&self.loaded.profile, *command, &shortcut.describe())
+        });
+        match command {
+            None => Task::none(),
+            // Enter belongs to the address field, which sends the command itself when it has the
+            // keyboard. On a button it presses the button, and elsewhere it does nothing.
+            Some(Command::GoToAddress) => match self.access_state().focus {
+                Focus::Tab(index) => self.show_tab(index),
+                Focus::Button(command) => self.press(command),
+                Focus::Stop(index) => self.activate(index),
+                Focus::Line(index) => self.line_press(index),
+                Focus::Site => self.toggle_site_panel(),
+                Focus::Star => self.bookmark_this_page(),
+                Focus::Panel(control) => self.panel_press(control),
+                Focus::Blocked => self.blocked_press(),
+                Focus::Notification => self.close_notification(),
+                Focus::Downloads => self.toggle_downloads(),
+                Focus::Download(index) => self.downloads_panel_press(index),
+                Focus::Question(QuestionStop::Answer(answer)) => self.answer_question(answer),
+                _ => Task::none(),
+            },
+            Some(command) => self.run(command),
+        }
+    }
+
+    /// Whether the window is being read, by an assistive tool (an adapter is attached) or by its
+    /// own self-check, which reads the tree on every system.
+    pub(super) fn watched(&self) -> bool {
+        self.access.attached || self.script.is_some()
+    }
+
+    /// Keys that were pressed, written as the table writes them: the row that waits for new keys
+    /// takes them, and a command whose keys the person changed is run by them.
+    pub(super) fn chord(&mut self, chord: String) -> Task<Message> {
+        if self.settings_has_the_keyboard() &&
+            let Some(page) = self.settings.as_mut() &&
+            page.is_waiting_for_keys()
+        {
+            if chord != "Escape" {
+                page.capture_keys(&chord);
+                return self.settings_changed();
+            }
+            return Task::none();
+        }
+        match settings_window::command_for_keys(&self.loaded.profile, &chord) {
+            // The keys that a command has of its own are read as shortcuts, which is where it is
+            // run from.
+            Some(command)
+                if !command
+                    .shortcuts()
+                    .iter()
+                    .any(|shortcut| shortcut.describe() == chord) =>
+            {
+                self.run(command)
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// The stops of the page the window is showing itself, if it is.
+    pub(super) fn page_stops(&self) -> Vec<Stop> {
+        match self.tabs.active().content {
+            Content::Start(page) => start_page::stops(page, self.pinned.len()),
+            Content::Web |
+            Content::Settings |
+            Content::Bookmarks |
+            Content::History |
+            Content::Report |
+            Content::Downloads => Vec::new(),
+        }
+    }
+
+    /// Presses the stop of the window's own page with this number (Space or Enter on it).
+    pub(super) fn activate(&mut self, index: usize) -> Task<Message> {
+        if self.tabs.active().content == Content::Downloads {
+            return self.downloads_page_press(index);
+        }
+        if self.tabs.active().content == Content::Report {
+            return self.report_press(index);
+        }
+        if self.ours().is_some() {
+            return self.notice_press(index);
+        }
+        match self.page_stops().get(index) {
+            Some(Stop::Site(site)) => self.open_site(*site),
+            Some(Stop::Choice(choice)) => {
+                self.choices.toggle(*choice);
+                Task::none()
+            },
+            Some(Stop::Continue) => self.proceed(),
+            None => Task::none(),
+        }
+    }
+
+    /// "Continue" on the welcome page: the tab becomes a new tab page. Bringing bookmarks in from
+    /// a file (issue #83), if it was chosen, opens the page of bookmarks with the form of import
+    /// open. What cannot be done yet is said in a plain sentence. Nothing is loaded.
+    pub(super) fn proceed(&mut self) -> Task<Message> {
+        let wants_bookmarks = self.choices.is_chosen(Choice::Bookmarks);
+        let notice = self.choices.cannot_yet();
+        let opened = start_page::open(StartPage::NewTab);
+        let tab = self.tabs.active_mut();
+        tab.content = Content::Start(StartPage::NewTab);
+        tab.address = opened.address;
+        tab.address_edited = false;
+        tab.notice = notice.clone();
+        self.choices = Choices::default();
+        if wants_bookmarks {
+            let shown = self.open_bookmarks(BookmarkOpenAt::Import);
+            // Showing the page clears the line under the toolbar; what is not possible yet is
+            // still said.
+            self.tabs.active_mut().notice = notice;
+            return shown;
+        }
+        self.set_focus(Focus::Address)
+    }
+}
+
+/// What Iced has to do when the keyboard goes to a control: the address field is Iced's own and
+/// is given the keyboard (with all its text selected, as in a browser), and from any other control
+/// the keyboard is taken from it, so that typing goes nowhere it should not.
+pub(super) fn focus_task(focus: Focus) -> Task<Message> {
+    match focus {
+        Focus::Address => Task::batch([
+            operation::focus(ADDRESS_ID),
+            operation::select_all(ADDRESS_ID),
+        ]),
+        // The field of the find bar is Iced's too: the text of the last time is selected, so that
+        // typing replaces it (rule FP6).
+        Focus::Find => Task::batch([
+            operation::focus(find::FIELD_ID),
+            operation::select_all(find::FIELD_ID),
+        ]),
+        Focus::Tab(_) |
+        Focus::Button(_) |
+        Focus::Site |
+        Focus::Star |
+        Focus::Heading |
+        Focus::Panel(_) |
+        Focus::Stop(_) |
+        Focus::Line(_) |
+        Focus::Blocked |
+        Focus::Notification |
+        Focus::Downloads |
+        Focus::Download(_) |
+        Focus::Question(_) |
+        Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
+    }
+}

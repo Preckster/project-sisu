@@ -29,6 +29,8 @@ use std::rc::Rc;
 
 use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
 use boa_engine::context::HostHooks;
+#[cfg(target_pointer_width = "64")]
+use boa_engine::context::intrinsics::Intrinsics;
 use boa_engine::job::{Job, JobExecutor};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsPromise;
@@ -106,11 +108,16 @@ pub struct Rejection {
     pub reason: String,
 }
 
-/// Host hooks: the one that the unhandled rejections reach, which writes down what it was told. The
-/// other hooks are Boa's defaults.
+/// Host hooks: the one that the unhandled rejections reach, which writes down what it was told, and the one that
+/// makes the global object of a realm that is made for a DOM object (`MaybeUnreflectedDom::reflect_as_global`).
+/// The other hooks are Boa's defaults.
 #[derive(Default)]
 pub struct Hooks {
     log: RefCell<Vec<Rejection>>,
+    /// The DOM object that the next realm's global object is the wrapper of, set for the one call of
+    /// `Context::create_realm` that `reflect_as_global` makes. Boa's hook has no argument for it.
+    #[cfg(target_pointer_width = "64")]
+    pub(crate) pending_global: RefCell<Option<super::dom::PendingGlobal>>,
 }
 
 impl Hooks {
@@ -151,6 +158,16 @@ pub fn unhandled(log: &[Rejection]) -> Vec<String> {
 }
 
 impl HostHooks for Hooks {
+    /// The global object of a realm that `reflect_as_global` is making is the DOM object's wrapper; any other realm
+    /// (the context's first, one that `JS_NewGlobalObject` makes) has Boa's own.
+    #[cfg(target_pointer_width = "64")]
+    fn create_global_object(&self, intrinsics: &Intrinsics) -> JsObject {
+        match self.pending_global.borrow_mut().take() {
+            Some(pending) => super::dom::global_object(intrinsics, pending),
+            None => JsObject::with_object_proto(intrinsics),
+        }
+    }
+
     fn promise_rejection_tracker(
         &self,
         promise: &JsObject<Promise>,
@@ -202,6 +219,12 @@ fn runtime_jobs(cx: &mut JSContext) -> &RuntimeJobs {
         .ctx
         .get_data::<RuntimeJobs>()
         .expect("the context is a runtime's, which has a job executor of js::jobs")
+}
+
+/// The host hooks of a context that a runtime made, if it is one.
+#[cfg(target_pointer_width = "64")]
+pub(crate) fn host_hooks(ctx: &Context) -> Option<Rc<Hooks>> {
+    ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone())
 }
 
 /// Runs the jobs that are queued, and the jobs that they queue, in order, as the page's microtask

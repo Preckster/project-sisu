@@ -34,6 +34,7 @@ pub mod TestSetOfNamesBinding;
 pub mod TestUnforgeableBinding;
 pub mod TestUnionRulesBinding;
 pub mod TestUnionsBinding;
+pub mod TestWorkerGlobalScopeBinding;
 pub mod UIEventBinding;
 pub mod URLBinding;
 pub mod WindowBinding;

@@ -165,9 +165,9 @@ class SmallSetTests(unittest.TestCase):
         boa = generate_small_set("boa")
         stubs = sum(text.count("js::boa_stub!(") for text in boa.values())
         notes = sum(text.count("// boa: not yet written: ") for text in boa.values())
-        # What is left in the small set is the wrapper of the global (issue 22): the glue of every other interface of
-        # it is written.
-        self.assertGreaterEqual(stubs, 1)
+        # What is left in the small set is what waits for a later milestone, if anything: the glue of every interface
+        # of it is written, the wrapper of the global since issue 22.
+        self.assertGreaterEqual(stubs, 0)
         self.assertGreater(notes, 10)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
@@ -420,7 +420,7 @@ class EntryPointTests(unittest.TestCase):
         )
         missing = frozenset({"windowproxy_from_handlevalue"})
         stubbed = stub_conversions(text, "union", "X", missing)
-        self.assertIn('"union X: TryConvertToWindowProxy", "issue 22")', stubbed)
+        self.assertIn('"union X: TryConvertToWindowProxy", "6e")', stubbed)
         # Since issue 19 a buffer source is `js::typedarray`'s: the conversion of it is the shared text, and so is
         # `to_jsval` of a union that has one.
         self.assertIn(
@@ -650,7 +650,7 @@ class UnforgeableTests(unittest.TestCase):
             with self.subTest(interface=name):
                 text = self.small[f"Bindings/{name}Binding.rs"]
                 self.assertNotIn("UNFORGEABLE_MEMBERS", text)
-                self.assertNotIn("create_unforgeable_holder", text)
+                self.assertNotIn("create_unforgeable_holder(", text)
 
     def test_no_stub_or_note_of_the_real_set_waits_for_issue_16(self) -> None:
         for path, text in self.real.items():
@@ -679,10 +679,10 @@ class UnforgeableTests(unittest.TestCase):
         for name in ("Window", "Location", "DissimilarOriginWindow"):
             with self.subTest(interface=name):
                 text = self.real[f"Bindings/{name}Binding.rs"]
-                self.assertNotIn("create_unforgeable_holder", text)
+                self.assertNotIn("create_unforgeable_holder(", text)
                 self.assertIn("(6e)", text)
         # `Document` and its two descendants have the holder, now that the forwarding setter of `location` is
-        # written (issue 13); `Document` still waits for its callbacks (issue 22).
+        # written (issue 13); `Document` still waits for its callbacks and its WindowProxy (6e).
         for name in ("Document", "HTMLDocument", "XMLDocument"):
             with self.subTest(interface=name):
                 text = self.real[f"Bindings/{name}Binding.rs"]
@@ -1221,6 +1221,102 @@ class SmallMemberTests(unittest.TestCase):
     def test_the_library_has_no_marker_for_issue_13_either(self) -> None:
         with open(os.path.join(SCRIPT_BINDINGS, "utils.rs")) as utils:
             self.assertNotIn("not yet ported: issue 13", utils.read())
+
+
+class GlobalTests(unittest.TestCase):
+    """What the Boa back end writes for global interfaces and namespaces (issue 22): the generated `Wrap` of a
+    global, which makes the realm, defines its interface objects and gives the global its own properties, and the
+    entry points and tables of an interface of a global and of a namespace."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+        cls.real = generate_real_set("boa")
+
+    def test_the_wrap_of_a_global_makes_the_realm_then_defines_the_interfaces_the_prototype_and_the_members(
+        self,
+    ) -> None:
+        text = self.small["Bindings/WindowBinding.rs"]
+        order = [
+            "create_global_object(cx, object, Globals::WINDOW, obj.handle_mut())",
+            "define_all_exposed_interfaces::<D>(cx, obj.handle())",
+            "set_global_prototype(cx, obj.handle(), canonical_proto.handle())",
+            "define_global_properties(",
+            "BindingTables::<D>::MEMBERS,",
+            "BindingTables::<D>::CONSTANTS,",
+            "BindingTables::<D>::UNFORGEABLE_MEMBERS,",
+        ]
+        positions = [text.find(item) for item in order]
+        self.assertNotIn(-1, positions, order)
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("boa_stub!", text)
+        self.assertNotIn("issue 22", text)
+
+    def test_a_global_has_its_members_in_tables_and_not_on_its_prototype_object(self) -> None:
+        text = self.small["Bindings/WindowBinding.rs"]
+        self.assertIn("pub const MEMBERS:", text)
+        self.assertIn("pub const UNFORGEABLE_MEMBERS:", text)
+        self.assertIn('name: "note"', text)
+        self.assertIn('name: "window"', text)
+        # The interface's own table of members is empty: they are the global's.
+        self.assertIn("members: &[],", text)
+        # An unforgeable member of a global is on the global, so the holder is not made.
+        self.assertNotIn("create_unforgeable_holder(", text)
+
+    def test_a_worker_global_is_wrapped_the_same_way_with_its_own_exposure(self) -> None:
+        text = self.small["Bindings/TestWorkerGlobalScopeBinding.rs"]
+        self.assertIn("create_global_object(cx, object, Globals::TEST_WORKER_GLOBAL_SCOPE, obj.handle_mut())", text)
+        self.assertIn("is_exposed_in(cx, aObj, Globals::TEST_WORKER_GLOBAL_SCOPE)", text)
+        # It has no unforgeable member and no constant: the tables are empty and nothing is defined from them.
+        self.assertNotIn("create_unforgeable_holder(", text)
+
+    def test_a_namespace_has_entry_points_and_a_table_and_makes_its_object(self) -> None:
+        text = self.small["Bindings/ConsoleBinding.rs"]
+        self.assertIn("pub const STATIC_MEMBERS:", text)
+        self.assertIn("create_namespace_interface_objects(", text)
+        self.assertIn('name: "console"', text)
+        self.assertNotIn("boa_stub!", text)
+        self.assertNotIn("issue 22", text)
+
+    def test_no_stub_note_or_marker_of_the_real_set_waits_for_issue_22(self) -> None:
+        for path, text in self.real.items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 22")', text)
+                self.assertNotIn("(issue 22)", text)
+                self.assertNotIn("not yet ported: issue 22", text)
+
+    def test_the_window_proxy_and_the_cross_origin_window_still_wait_for_6e(self) -> None:
+        for path in (
+            "Bindings/WindowBinding.rs",
+            "Bindings/DissimilarOriginWindowBinding.rs",
+            "Bindings/LocationBinding.rs",
+        ):
+            with self.subTest(file=path):
+                self.assertIn("6e", self.real[path])
+
+    def test_the_window_keeps_its_named_properties_object_as_a_note_for_6e(self) -> None:
+        # `Window` is the one real interface with a named properties object (the names of its frames and of the
+        # named elements of its document): it stays a host object until `WindowProxy` (D11), so the file says so.
+        text = self.real["Bindings/WindowBinding.rs"]
+        self.assertTrue(
+            "// boa: not yet written: named properties object (6e)" in text.splitlines(),
+            "WindowBinding.rs lost its note for the named properties object",
+        )
+        # And nothing else does: no other global or namespace of the real set has one.
+        others = [
+            path
+            for path, other in self.real.items()
+            if path.startswith("Bindings/")
+            and path != "Bindings/WindowBinding.rs"
+            and "// boa: not yet written: named properties object" in other
+        ]
+        self.assertEqual(others, [])
+
+    def test_the_library_has_no_marker_for_issue_22_either(self) -> None:
+        for name in ("utils.rs", "conversions.rs", "tasks.rs", "lib.rs", "interfaces.rs", "reflector.rs", "realms.rs"):
+            with self.subTest(file=name):
+                with open(os.path.join(SCRIPT_BINDINGS, name)) as source:
+                    self.assertNotIn("not yet ported: issue 22", source.read())
 
 
 class RealSetTests(unittest.TestCase):

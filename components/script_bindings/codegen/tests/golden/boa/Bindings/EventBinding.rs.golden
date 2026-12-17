@@ -213,7 +213,8 @@ impl<D: DomTypes> BindingTables<D> {
 
     /// The `[LegacyUnforgeable]` members: the properties that every wrapper of the interface has as its own,
     /// not configurable, copied from the holder that each realm makes once
-    /// (`create_unforgeable_holder`). The attributes, then the operations.
+    /// (`create_unforgeable_holder`), or, on a global, defined on the global object by `Wrap`. The
+    /// attributes, then the operations.
     pub const UNFORGEABLE_MEMBERS: &'static [js::dom::interface::Member] = &[
         js::dom::interface::Member {
             name: "isTrusted",

@@ -107,6 +107,10 @@ mod observable_arrays;
 mod promises;
 #[cfg(not(feature = "spidermonkey"))]
 mod small_members;
+// Global interfaces and namespaces (issue 22): the realm that a global is, its own properties, the interface objects
+// that it exposes (a window's, a worker's), and the members of a namespace, written by hand in the generated text.
+#[cfg(not(feature = "spidermonkey"))]
+mod globals;
 // Sequences, records, `object` and `any` (issue 15): an interface written by hand in the generated text, over the
 // conversions of the library.
 #[cfg(not(feature = "spidermonkey"))]

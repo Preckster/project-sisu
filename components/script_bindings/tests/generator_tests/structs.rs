@@ -51,6 +51,7 @@ pub(crate) mod types {
     pub(crate) use super::testsetofnames::TestSetOfNames;
     pub(crate) use super::testunforgeable::TestUnforgeable;
     pub(crate) use super::testunions::TestUnions;
+    pub(crate) use super::testworkerglobalscope::TestWorkerGlobalScope;
     pub(crate) use super::uievent::UIEvent;
     pub(crate) use super::url::URL;
     pub(crate) use super::window::Window;
@@ -156,6 +157,7 @@ interfaces! {
     testsetofnames::TestSetOfNames,
     testunforgeable::TestUnforgeable,
     testunions::TestUnions,
+    testworkerglobalscope::TestWorkerGlobalScope,
     uievent::UIEvent: Event,
     url::URL,
     window::Window: GlobalScope,
