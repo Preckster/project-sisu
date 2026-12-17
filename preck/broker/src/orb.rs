@@ -39,7 +39,8 @@
 //! What is not touched: answers that the network does not mark opaque (same-origin and
 //! CORS-allowed ones, and navigations). Those are what the page may read.
 
-use bytes::Bytes;
+use std::sync::LazyLock;
+
 use http::header::{CONTENT_TYPE, HeaderMap, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
 use mime::Mime;
 use net_traits::mime_classifier::{ApacheBugFlag, MimeClassifier, NoSniffFlag};
@@ -125,7 +126,7 @@ fn is_safelisted(mime: &Mime) -> bool {
 fn mime_of(metadata: &Metadata) -> Option<Mime> {
     if let Some(headers) = &metadata.headers {
         let mut found = None;
-        for value in headers.get_all(CONTENT_TYPE) {
+        for value in headers.0.get_all(CONTENT_TYPE) {
             if let Some(mime) = value.to_str().ok().and_then(|text| text.parse::<Mime>().ok()) {
                 found = Some(mime);
             }
@@ -147,8 +148,11 @@ fn nosniff(headers: Option<&HeaderMap>) -> bool {
         .is_some_and(|first| first.trim().eq_ignore_ascii_case("nosniff"))
 }
 
+/// The classifier of the standard's sniffing tables, made once.
+static CLASSIFIER: LazyLock<MimeClassifier> = LazyLock::new(MimeClassifier::default);
+
 fn sniffs_as_image(bytes: &[u8]) -> bool {
-    let classified = MimeClassifier::default().classify(
+    let classified = CLASSIFIER.classify(
         LoadContext::Image,
         NoSniffFlag::Off,
         ApacheBugFlag::Off,
@@ -159,7 +163,7 @@ fn sniffs_as_image(bytes: &[u8]) -> bool {
 }
 
 fn sniffs_as_audio_or_video(bytes: &[u8]) -> bool {
-    let classified = MimeClassifier::default().classify(
+    let classified = CLASSIFIER.classify(
         LoadContext::AudioVideo,
         NoSniffFlag::Off,
         ApacheBugFlag::Off,
@@ -319,7 +323,7 @@ impl Default for OpaqueResponseBlocking {
 
 impl OpaqueResponseBlocking {
     pub fn feed(&mut self, message: FetchResponseMsg) -> Vec<FetchResponseMsg> {
-        match &mut self.stage {
+        match self.stage {
             Stage::Pass => vec![message],
             Stage::Blocked => Vec::new(),
             Stage::Before => self.first(message),
@@ -333,19 +337,27 @@ impl OpaqueResponseBlocking {
     }
 
     fn first(&mut self, message: FetchResponseMsg) -> Vec<FetchResponseMsg> {
-        let FetchResponseMsg::ProcessResponse(
-            request,
-            Ok(FetchMetadata::Filtered {
-                filtered: FilteredMetadata::Opaque,
-                unsafe_,
-            }),
-        ) = message
-        else {
+        let is_opaque = matches!(
+            &message,
+            FetchResponseMsg::ProcessResponse(
+                _,
+                Ok(FetchMetadata::Filtered {
+                    filtered: FilteredMetadata::Opaque,
+                    ..
+                })
+            )
+        );
+        if !is_opaque {
             // Not an opaque answer (or not an answer yet): not ORB's.
             if matches!(message, FetchResponseMsg::ProcessResponse(..)) {
                 self.stage = Stage::Pass;
             }
             return vec![message];
+        }
+        let FetchResponseMsg::ProcessResponse(request, Ok(FetchMetadata::Filtered { unsafe_, .. })) =
+            message
+        else {
+            unreachable!("checked above")
         };
         let rebuilt = |unsafe_: Metadata| {
             FetchResponseMsg::ProcessResponse(
@@ -425,6 +437,7 @@ fn without_cookies_message(message: FetchResponseMsg) -> FetchResponseMsg {
 
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
     use http::HeaderValue;
     use servo_url::ServoUrl;
 

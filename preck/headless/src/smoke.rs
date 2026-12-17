@@ -95,6 +95,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
+        report(check_opaque_answers_of_another_site(&server, &options.load));
     }
     #[cfg(windows)]
     if options.load.shell.sandbox {
@@ -375,6 +376,58 @@ fn check_redirect_to_another_site(server: &Server, options: &LoadOptions) -> Che
         result.problems.push(
             "the redirect was not followed: the server never saw /redirected.html".to_owned(),
         );
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A page loads an image, a script and a style sheet from another site, and asks it for a page of
+/// JSON with `fetch` in mode `no-cors`. The first three are what the web does all the time, and
+/// the first process lets them through. The fourth is an opaque answer that no page can read and
+/// no content process has any use for (a page of HTML, JSON or XML): the first process answers it
+/// with a network error (opaque response blocking, check 12 of `docs/design/process-broker.md`),
+/// as Chromium and Firefox do, so the page's promise is rejected. Without the check the answer,
+/// the whole body and the cookie that it set, is on its way to the content process, and the page
+/// is told "opaque".
+fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: another site's image, script and style load; its opaque JSON does not reach the process"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/cross-site-answers.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            for wanted in [
+                "image: loaded",
+                "script: loaded",
+                "style: loaded",
+                "json: rejected",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page does not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     if !refusals.is_empty() {
         result

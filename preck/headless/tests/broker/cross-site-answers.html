@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>What a page of one site loads from another</title>
+<!-- The smoke test's check of opaque response blocking (issue #395): this page asks another site
+     (the same server by another name, `localhost`) for an image, a script and a style sheet, which
+     a page may load across sites and which must keep working, and for a JSON page with
+     `fetch(..., {mode: "no-cors"})`, whose answer is opaque, a page of HTML or JSON that no
+     content process has any use for. In several processes the first process answers that last one
+     with a network error, as the other browsers do (ORB), so the promise is rejected; in one
+     process it is resolved with an opaque response. The test reads the text. -->
+<pre id="state">image: waiting
+script: waiting
+style: waiting
+json: waiting</pre>
+<script>
+  var other = "http://localhost:" + location.port;
+  var seen = { image: "waiting", script: "waiting", style: "waiting", json: "waiting" };
+  function say(name, what) {
+    seen[name] = what;
+    document.getElementById("state").textContent = Object.keys(seen)
+      .map(function (key) { return key + ": " + seen[key]; }).join("\n");
+  }
+  var image = new Image();
+  image.onload = function () { say("image", "loaded"); };
+  image.onerror = function () { say("image", "failed"); };
+  image.src = other + "/cross-site/pixel.png";
+
+  var script = document.createElement("script");
+  script.onload = function () { say("script", window.crossSiteScriptRan ? "loaded" : "empty"); };
+  script.onerror = function () { say("script", "failed"); };
+  script.src = other + "/cross-site/script.js";
+  document.head.appendChild(script);
+
+  var style = document.createElement("link");
+  style.rel = "stylesheet";
+  style.onload = function () { say("style", "loaded"); };
+  style.onerror = function () { say("style", "failed"); };
+  style.href = other + "/cross-site/style.css";
+  document.head.appendChild(style);
+
+  fetch(other + "/cross-site/account.json", { mode: "no-cors" }).then(
+    function (response) { say("json", response.type); },
+    function () { say("json", "rejected"); }
+  );
+</script>

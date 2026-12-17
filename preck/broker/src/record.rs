@@ -245,6 +245,15 @@ impl ProcessRecord {
         }
     }
 
+    fn hold_site(held: &mut Held, url: &ServoUrl) {
+        if url.scheme() == "file" {
+            held.file_page = true;
+        }
+        if let Some(site) = registered_domain_name(url) {
+            held.sites.insert(site);
+        }
+    }
+
     /// Whether a navigation of this process may be for `url`: the constellation put a page at
     /// that address into the process, or the network's answer to such a navigation named it.
     pub fn may_navigate_to(&self, url: &ServoUrl) -> bool {
