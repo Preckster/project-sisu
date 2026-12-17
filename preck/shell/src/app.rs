@@ -1389,7 +1389,14 @@ impl App {
                 None
             },
             blocked: if self.shows_a_site() && self.permissions.question().is_none() {
-                self.permissions.blocked_label()
+                // A label that says something is blocked comes before the one that says that no
+                // place is chosen (rule PI8 with LQ3).
+                self.permissions.blocked_label().or_else(|| {
+                    self.engine
+                        .as_ref()
+                        .is_some_and(Engine::told_no_place)
+                        .then(|| strings::location::NO_PLACE_LABEL.to_owned())
+                })
             } else {
                 None
             },
@@ -4392,7 +4399,13 @@ impl App {
         let panel = self.site.panel(&self.page_address())?;
         Some(
             if self.tabs.active().content == Content::Web && self.ours().is_none() {
-                panel.with_permissions(&self.permissions.rows(), self.permissions.weeks())
+                panel.with_permissions(
+                    &self.permissions.rows(),
+                    self.permissions.weeks(),
+                    self.engine
+                        .as_ref()
+                        .is_some_and(|engine| engine.place().is_none()),
+                )
             } else {
                 panel
             },
@@ -4407,19 +4420,22 @@ impl App {
     /// Looks at the page and at what the engine asked, once for each round of the pump.
     fn permissions_step(&mut self, asks: Vec<PermissionAsk>) {
         let asks = self.allow_location_for_the_check(asks);
-        let address = self
-            .tabs
-            .active()
-            .page
-            .url
-            .clone()
-            .filter(|url| self.shows_a_site() && url != "about:blank");
+        let tab = self.tabs.active();
+        // A page that a page of the window's own stands in front of (Settings, say) is the same
+        // document, and not in front: what it was allowed "this time" goes on, and its question
+        // is there when the page is shown again (rules PQ9 and PA4 with LQ3 of
+        // `docs/design/location.md`).
+        let address = tab.page.url.clone().filter(|url| {
+            (self.shows_a_site() || tab.content.leaves_the_page_behind()) && url != "about:blank"
+        });
+        let front = self.shows_a_site();
         let new_document = std::mem::take(&mut self.new_document);
-        let step = self.held.step(
+        let step = self.held.step_in(
             &mut self.permissions,
             address.as_deref(),
             new_document,
             asks,
+            front,
         );
         if let Some(had_question) = step.replaced {
             self.question_gone(had_question);
@@ -4433,6 +4449,15 @@ impl App {
             self.site.close_panel();
         }
         let _taken = self.permissions.new_day_maybe();
+        // A page that watches the position is using the place on each day that it does so (rule
+        // PU3), so an allowance of a site that is kept open is not taken back.
+        if front &&
+            self.engine
+                .as_ref()
+                .is_some_and(|engine| engine.is_watching() && engine.place().is_some())
+        {
+            self.permissions.used(&[crate::permission::Kind::Location]);
+        }
         self.keep_permissions();
     }
 
@@ -4611,13 +4636,18 @@ impl App {
         self.settle_focus().unwrap_or_else(Task::none)
     }
 
-    /// The label "Location blocked" was pressed: the panel opens, with the keyboard on the row
-    /// of that kind (section 11.1).
+    /// The label beside the site button was pressed. After a blocked request, the panel opens,
+    /// with the keyboard on the row of that kind (section 11.1). The label "No place chosen"
+    /// opens Settings at the place instead (rule LQ3 of `docs/design/location.md`), in the tab of
+    /// the page: Back shows the page again.
     fn blocked_press(&mut self) -> Task<Message> {
         let kind = self
             .permissions
             .blocked_kinds()
             .and_then(|kinds| kinds.first().copied());
+        if kind.is_none() && self.engine.as_ref().is_some_and(Engine::told_no_place) {
+            return self.open_settings(OpenAt::Place);
+        }
         self.site.open_panel();
         self.panel_closed_by_page = false;
         match kind {
@@ -4645,6 +4675,10 @@ impl App {
                 self.site.close_panel();
                 self.question_from = Focus::Page;
                 Some(self.set_focus(Focus::Question(QuestionStop::Sentence)))
+            },
+            Control::ChoosePlace => {
+                self.site.close_panel();
+                Some(self.open_settings(OpenAt::Place))
             },
             _ => None,
         }

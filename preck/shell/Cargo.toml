@@ -203,3 +203,10 @@ required-features = ["window"]
 [[test]]
 name = "location_page"
 required-features = ["window"]
+
+# The page test of the question for the location (issue #375): a page asks for the position after a
+# click; the question names the place, or says that none is chosen; "Allow this time" gives the page
+# that place, or the answer that no position is available, and the window can tell which.
+[[test]]
+name = "location_question_page"
+required-features = ["window"]

@@ -529,6 +529,17 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test location_page
 
+      # The page test of the question for the location (issue #375, docs/checks.md): a page asks for
+      # the position after a click, from a server on the loopback address; with no place chosen the
+      # question says so and the page is told that no position is available, with a place chosen
+      # the question names it and "Allow this time" gives the page that place; Settings in front of
+      # the page does not end "Allow this time". It needs no display.
+      - name: The question for the location and what the page is told (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_question_page
+
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
       # and after it was allowed ("Always allow", and again after the window is started again from

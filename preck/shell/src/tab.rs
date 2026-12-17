@@ -48,6 +48,23 @@ impl Default for Content {
     }
 }
 
+impl Content {
+    /// Whether this is a page of the window's own that stands in front of the engine's page and
+    /// leaves it behind, as it was, with the same document: Settings, the report, the downloads,
+    /// the bookmarks and the history. The new tab page is not one: the engine's page behind it is
+    /// the blank page.
+    pub fn leaves_the_page_behind(self) -> bool {
+        matches!(
+            self,
+            Content::Settings |
+                Content::Report |
+                Content::Downloads |
+                Content::Bookmarks |
+                Content::History
+        )
+    }
+}
+
 /// The number of a tab: it never changes while the tab lives, and is never given to another tab
 /// of the window, so a place in the row is not a name for it.
 pub type TabId = u32;
@@ -434,6 +451,23 @@ impl Tabs {
 mod tests {
     use super::*;
     use crate::page::{LoadFailure, LoadFailureKind};
+
+    #[test]
+    fn a_page_of_the_window_in_front_leaves_the_document_behind_it_the_new_tab_page_does_not() {
+        // Rules PQ9 and PA4 with LQ3 of `docs/design/location.md`: what a page was allowed "this
+        // time" goes on while Settings (and the like) stands in front of it.
+        for content in [
+            Content::Settings,
+            Content::Report,
+            Content::Downloads,
+            Content::Bookmarks,
+            Content::History,
+        ] {
+            assert!(content.leaves_the_page_behind(), "{content:?}");
+        }
+        assert!(!Content::Web.leaves_the_page_behind());
+        assert!(!Content::Start(StartPage::NewTab).leaves_the_page_behind());
+    }
 
     #[test]
     fn there_is_one_active_tab_from_the_start() {
