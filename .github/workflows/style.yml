@@ -82,14 +82,22 @@ jobs:
           python3 etc/ci/check_accessibility_claims.py --self-test
           python3 etc/ci/check_accessibility_claims.py
 
-      # A file of ours is one that the commit has and Servo's branch has not. Only the paths of
-      # servo-upstream are fetched (no file contents), so it takes a few seconds.
+      # A file of ours is one that the commit has and the Servo commit it contains has not: the
+      # merge-base of the commit and servo-upstream, not servo-upstream's tip, which is ahead of
+      # dev after the first step of every upstream merge. The checkout is one commit, and
+      # deepening it would change what Servo's tidy reads from it, so the history goes into a
+      # second repository: every commit of the checked-out commit and of servo-upstream, with their
+      # trees and no file contents (about ten seconds). See docs/checks.md.
       - name: Licence header on every file of ours (etc/ci/check_licence_headers.py)
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 --filter=blob:none origin servo-upstream:refs/remotes/origin/servo-upstream
+          history="$RUNNER_TEMP/servo-history.git"
+          git init --quiet --bare "$history"
+          git --git-dir "$history" fetch --no-tags --quiet --filter=blob:none "$(git remote get-url origin)" \
+            "$(git rev-parse HEAD):refs/heads/checked-out" \
+            "+refs/heads/servo-upstream:refs/remotes/origin/servo-upstream"
           python3 etc/ci/check_licence_headers.py --self-test
-          python3 etc/ci/check_licence_headers.py
+          python3 etc/ci/check_licence_headers.py --history "$history"
 
       # Runs the binding generator on a small set of WebIDL files and compares its output with golden
       # files; the same Python as above, and a second and a half. See docs/checks.md.
