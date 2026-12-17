@@ -1175,6 +1175,16 @@ fn check_8_a_named_page_that_redirects_is_not_a_way_to_read_another_site() {
     let (message, _answered) = watched_fetch(page, RequestMode::Navigate);
     let network = network_side(resource::rule(&record, message).expect("the named page"));
     network_answers(&network, page, Some(&bank));
+    // F17, which this does not close (the first review's case): the process now holds the site
+    // that its page's server redirected to. The test documents it, and fails when F17 is done.
+    assert!(
+        record
+            .sites()
+            .iter()
+            .any(|site| site.contains("other.example")),
+        "{:?}",
+        record.sites()
+    );
 
     // It asks for the same page again, and has the network follow the redirect: refused, so the
     // bank's page with the bank's cookies does not reach it.
@@ -1508,6 +1518,136 @@ fn check_12_a_plain_text_answer_of_another_site_reaches_the_process_empty() {
             "{all:?}"
         );
     }
+}
+
+/// Check 12, step 5 of ORB: a partial answer that does not begin at byte 0 is blocked. A page may
+/// send `Range` with `no-cors` (it is CORS-safelisted): `Range: bytes=33-` of a private text file
+/// that holds `GIF89a` at offset 33 would give it the rest of the file, whole, as an image.
+#[test]
+fn check_12_a_partial_answer_from_the_middle_of_a_file_reaches_the_process_as_a_network_error() {
+    let record = holding_one_site();
+    let id = net_traits::request::RequestId::default();
+    let answer = |range: &str, body: &'static [u8]| {
+        let (message, received) = watched_fetch(
+            "https://shop.other.example/notes.txt",
+            RequestMode::NoCors,
+        );
+        let network = network_side(resource::rule(&record, message).expect("passed on"));
+        let mut metadata = Metadata::default(url("https://shop.other.example/notes.txt"));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/plain"),
+        );
+        headers.insert(
+            http::header::CONTENT_RANGE,
+            http::HeaderValue::from_str(range).expect("a header value"),
+        );
+        metadata.headers = Some(Serde(headers));
+        metadata.status = net_traits::http_status::HttpStatus::new_raw(206, Vec::new());
+        network
+            .send(FetchResponseMsg::ProcessResponse(
+                id,
+                Ok(FetchMetadata::Filtered {
+                    filtered: FilteredMetadata::Opaque,
+                    unsafe_: metadata,
+                }),
+            ))
+            .expect("the answer");
+        network
+            .send(FetchResponseMsg::ProcessResponseChunk(id, body.into()))
+            .expect("the body");
+        network
+            .send(FetchResponseMsg::ProcessResponseEOF(
+                id,
+                Ok(()),
+                net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+            ))
+            .expect("the end");
+        received.try_iter().collect::<Vec<FetchResponseMsg>>()
+    };
+
+    // The rest of the file from offset 33, which begins with `GIF89a` (and one with `ID3`).
+    for body in [&b"GIF89aSECRET-NOTES-4711"[..], b"ID3\x03\0\0\0\0\0\0SECRET"] {
+        let all = answer("bytes 33-1499/1500", body);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(
+            matches!(&all[0], FetchResponseMsg::ProcessResponse(_, Err(_))),
+            "{all:?}"
+        );
+        assert!(
+            !all.iter()
+                .any(|message| matches!(message, FetchResponseMsg::ProcessResponseChunk(..))),
+            "no body"
+        );
+        // The same bytes from the start of the file are what a page may have: the answer reaches
+        // the process as an answer, and not as an error.
+        let all = answer("bytes 0-1499/1500", body);
+        assert!(
+            matches!(&all[0], FetchResponseMsg::ProcessResponse(_, Ok(_))),
+            "{all:?}"
+        );
+    }
+}
+
+/// Check 12, the other mode that the network answers whole: a request in mode `WebSocket` that is
+/// not a WebSocket's (it has no WebSocket channel) is refused and answered with an error, with and
+/// without `ForceCache`, which returns what the shared HTTP cache holds without asking the other
+/// site.
+#[test]
+fn check_12_a_websocket_mode_request_that_is_not_a_websockets_is_refused() {
+    let record = holding_one_site();
+    for cache_mode in [
+        net_traits::request::CacheMode::Default,
+        net_traits::request::CacheMode::ForceCache,
+    ] {
+        let (sender, received) = mpsc::channel();
+        let callback = GenericCallback::new(move |message| {
+            if let Ok(message) = message {
+                let _ = sender.send(message);
+            }
+        })
+        .expect("a callback");
+        let message = CoreResourceMsg::Fetch(
+            RequestBuilder::new(
+                Some(TEST_WEBVIEW_ID),
+                UrlWithBlobClaim::for_url(url("https://shop.other.example/account.json"))
+                    .expect("not a blob address"),
+                Referrer::NoReferrer,
+            )
+            .origin(origin(&own()))
+            .mode(RequestMode::WebSocket {
+                protocols: Vec::new(),
+                original_url: url("wss://shop.other.example/account.json"),
+            })
+            .cache_mode(cache_mode)
+            .pipeline_id(Some(PAGE)),
+            FetchChannels::ResponseMsg(callback),
+        );
+        let refused = resource::check(&record, &message).expect_err("not a WebSocket's request");
+        assert!(refused.reason.contains("WebSocket"), "{}", refused.reason);
+        assert!(resource::rule(&record, message).is_none());
+        assert!(
+            answered_with_an_error(&received),
+            "{cache_mode:?}: it is answered with an error"
+        );
+    }
+    // An address of a site that the process does not hold, on the prefetch channel too.
+    let message = CoreResourceMsg::Fetch(
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url("https://shop.other.example/account.json"))
+                .expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        .mode(RequestMode::WebSocket {
+            protocols: Vec::new(),
+            original_url: url("wss://shop.other.example/account.json"),
+        }),
+        FetchChannels::Prefetch,
+    );
+    assert!(resource::check(&record, &message).is_err());
 }
 
 /// Check 6, what is not a content process's to send: `first_process_only` in `src/resource.rs`

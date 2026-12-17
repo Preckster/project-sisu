@@ -37,8 +37,24 @@
 //!   still blocked: a script of such a type is an HTML page that is also JavaScript, which is
 //!   rare. Follow-up F18 is the parser in a process of its own.
 //! * The request's "no-cors media request state" is not kept (the script of Servo does not set
-//!   it), so every answer that sniffs as audio or video is treated as that of an initial request
-//!   and allowed. The specification blocks one that a later range request gets.
+//!   it), and the destination of a request is the process's word. The specification **allows** a
+//!   later range request of a media element without sniffing it (step 4: the bytes from the middle
+//!   of a file do not sniff as media), if the initial answer to that process sniffed as audio or
+//!   video; and it **blocks** an answer that sniffs as audio or video for a request that is not a
+//!   media request (step 7.1). Here an answer that sniffs as audio or video is allowed for any
+//!   `no-cors` request (a part of what a request with a `Range` header gets: see step 5), and a
+//!   later range request of a media element is blocked, as the bytes do not sniff. **A cross-site
+//!   `<video>` or `<audio>` without `crossorigin` therefore cannot seek, and may not play at all
+//!   if its player reads the end of the file first, in several processes.** Follow-up F18 (the
+//!   state, in the first process, as the explainer's "implementation considerations" ask).
+//! * A **partial answer** (status 206) is blocked unless its `Content-Range` begins at byte 0
+//!   (step 5 of the explainer, "validate a partial response" given 0), before any sniffing. A page
+//!   that sends a `Range` header with `no-cors` (it is CORS-safelisted) would otherwise have the
+//!   rest of a text file that holds `GIF89a` or `ID3` at an offset of its choosing.
+//! * The MIME type is **extracted as the Fetch Standard does** (`net_traits`' own extraction),
+//!   not parsed with the `mime` crate, which rejects values that Fetch reads as `text/html`
+//!   (`text/html; charset`, `text/html ;charset=utf-8`, an unclosed quote, and the like): a value
+//!   that does not parse must not be taken for "no type", which step 12 allows.
 //! * The answer is cut where it is in the first process, and a blocked answer is a **network
 //!   error** (as in the specification), with no body, headers or length.
 //! * `Set-Cookie` and `Set-Cookie2` are removed from the headers of an answer that is allowed.
@@ -51,8 +67,9 @@
 
 use std::sync::LazyLock;
 
-use http::header::{CONTENT_TYPE, HeaderMap, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
+use http::header::{CONTENT_RANGE, CONTENT_TYPE, HeaderMap, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
 use mime::Mime;
+use net_traits::fetch::headers::extract_mime_type_as_dataurl_mime;
 use net_traits::mime_classifier::{ApacheBugFlag, MimeClassifier, NoSniffFlag};
 use net_traits::{
     FetchMetadata, FetchResponseMsg, FilteredMetadata, LoadContext, Metadata, NetworkError,
@@ -135,17 +152,15 @@ fn is_safelisted(mime: &Mime) -> bool {
 /// extracts it), or, if there are no headers, from what the network parsed.
 fn mime_of(metadata: &Metadata) -> Option<Mime> {
     if let Some(headers) = &metadata.headers {
-        let mut found = None;
-        for value in headers.0.get_all(CONTENT_TYPE) {
-            if let Some(mime) = value
-                .to_str()
-                .ok()
-                .and_then(|text| text.parse::<Mime>().ok())
-            {
-                found = Some(mime);
-            }
-        }
-        return found;
+        // The type and the subtype are what ORB looks at (and the `+xml` suffix, which is part of
+        // the subtype). A value that the `mime` crate cannot take, that Fetch can, is an answer of
+        // a type that nobody knows, and is never taken for "no type".
+        let extracted = extract_mime_type_as_dataurl_mime(&headers.0)?;
+        return Some(
+            format!("{}/{}", extracted.type_, extracted.subtype)
+                .parse::<Mime>()
+                .unwrap_or(mime::APPLICATION_OCTET_STREAM),
+        );
     }
     metadata
         .content_type
@@ -160,6 +175,33 @@ fn nosniff(headers: Option<&HeaderMap>) -> bool {
         .and_then(|value| value.to_str().ok())
         .and_then(|text| text.split(',').next())
         .is_some_and(|first| first.trim().eq_ignore_ascii_case("nosniff"))
+}
+
+/// Whether the answer's `Content-Range` says that it begins at byte 0
+/// (<https://fetch.spec.whatwg.org/#validate-a-partial-response> given 0): one header, `bytes
+/// 0-END/LENGTH` or `bytes 0-END/*`. Anything else is not.
+fn partial_from_the_start(headers: Option<&HeaderMap>) -> bool {
+    let Some(headers) = headers else {
+        return false;
+    };
+    let mut ranges = headers.get_all(CONTENT_RANGE).iter();
+    let (Some(range), None) = (ranges.next(), ranges.next()) else {
+        return false;
+    };
+    let Some(range) = range.to_str().ok().and_then(|text| text.strip_prefix("bytes ")) else {
+        return false;
+    };
+    let Some((span, length)) = range.trim().split_once('/') else {
+        return false;
+    };
+    let Some((start, end)) = span.split_once('-') else {
+        return false;
+    };
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    start.parse::<u64>() == Ok(0) &&
+        digits(start) &&
+        digits(end) &&
+        (length == "*" || digits(length))
 }
 
 /// The classifier of the standard's sniffing tables, made once.
@@ -229,6 +271,12 @@ pub fn judge(metadata: &Metadata, bytes: &[u8], complete: bool) -> Verdict {
         if nosniff && (is_blocklisted(mime) || essence(mime) == "text/plain") {
             return Verdict::Block;
         }
+    }
+
+    // 5. A partial answer that does not begin at byte 0: blocked (before anything is sniffed).
+    if status == 206 && !partial_from_the_start(metadata.headers.as_ref().map(|headers| &headers.0))
+    {
+        return Verdict::Block;
     }
 
     // 6. Wait for 1024 bytes of the answer, or its end.
@@ -689,7 +737,10 @@ mod tests {
             Verdict::Allow
         );
         assert_eq!(
-            judged(&metadata(Some("audio/ogg"), 206, &[]), ogg),
+            judged(
+                &metadata(Some("audio/ogg"), 206, &[("content-range", "bytes 0-13/14")]),
+                ogg
+            ),
             Verdict::Allow
         );
         assert_eq!(
@@ -701,6 +752,112 @@ mod tests {
             judged(&metadata(Some("audio/ogg"), 200, &[]), b"{\"a\":1}"),
             Verdict::Block
         );
+    }
+
+    #[test]
+    fn a_partial_answer_is_blocked_unless_it_begins_at_byte_0() {
+        // `Range: bytes=33-` of a private text file whose name or subject the attacker chose at
+        // offset 33: the answer is a 206 of `text/plain` that sniffs as an image or as audio.
+        let gif: &[u8] = b"GIF89aSECRET-NOTES-4711";
+        let mp3: &[u8] = b"ID3\x03\0\0\0\0\0\0SECRET";
+        for body in [gif, mp3] {
+            assert_eq!(
+                judged(
+                    &metadata(
+                        Some("text/plain"),
+                        206,
+                        &[("content-range", "bytes 33-1499/1500")]
+                    ),
+                    body
+                ),
+                Verdict::Block,
+                "{body:?} from the middle"
+            );
+            // The same bytes at the start of the file, or in a whole answer: as before (an image
+            // is allowed by its bytes; what is not sniffed as one is not this step's).
+            if body != gif {
+                continue;
+            }
+            assert_eq!(
+                judged(
+                    &metadata(
+                        Some("text/plain"),
+                        206,
+                        &[("content-range", "bytes 0-1499/1500")]
+                    ),
+                    body
+                ),
+                Verdict::Allow,
+                "{body:?} from the start"
+            );
+            assert_eq!(
+                judged(&metadata(Some("text/plain"), 200, &[]), body),
+                Verdict::Allow,
+                "{body:?} whole"
+            );
+        }
+        // No `Content-Range`, two of them, a range that is not one, one that does not start at 0.
+        for ranges in [
+            &[][..],
+            &[
+                ("content-range", "bytes 0-1499/1500"),
+                ("content-range", "bytes 0-1499/1500"),
+            ][..],
+            &[("content-range", "bytes 0-/1500")][..],
+            &[("content-range", "bytes */1500")][..],
+            &[("content-range", "bytes -0-5/1500")][..],
+            &[("content-range", "bytes 00x-5/1500")][..],
+            &[("content-range", "items 0-5/1500")][..],
+            &[("content-range", "bytes 1-5/1500")][..],
+        ] {
+            assert_eq!(
+                judged(&metadata(Some("text/plain"), 206, ranges), gif),
+                Verdict::Block,
+                "{ranges:?}"
+            );
+        }
+        // An unknown length is a partial answer all the same.
+        assert_eq!(
+            judged(
+                &metadata(Some("text/plain"), 206, &[("content-range", "bytes 0-1499/*")]),
+                gif
+            ),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn a_content_type_that_fetch_reads_as_html_is_html_whatever_the_mime_crate_says() {
+        // Seven values that `mime::Mime::from_str` does not take and that the Fetch Standard
+        // extracts as `text/html`: each was "no type", which step 12 allows.
+        let html: &[u8] = b"<!doctype html><title>Your account</title><p>Balance: 100";
+        let values: [&[u8]; 7] = [
+            b"text/html; charset",
+            b"text/html, text/html",
+            b"text/html; charset=\"utf-8",
+            b"text/html; charset=\xff",
+            b"text/html ;charset=utf-8",
+            b"text/html; =x",
+            b"text/html;;charset=utf-8",
+        ];
+        for value in values {
+            let mut metadata = metadata(None, 200, &[]);
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_bytes(value).unwrap());
+            metadata.headers = Some(hyper_serde::Serde(headers));
+            assert_eq!(
+                judged(&metadata, html),
+                Verdict::Block,
+                "{}",
+                String::from_utf8_lossy(value)
+            );
+        }
+        // A value that is no type at all is no type, as the standard says (step 12).
+        let mut metadata = metadata(None, 200, &[]);
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("no type at all"));
+        metadata.headers = Some(hyper_serde::Serde(headers));
+        assert_eq!(judged(&metadata, b"hello"), Verdict::Allow);
     }
 
     #[test]
