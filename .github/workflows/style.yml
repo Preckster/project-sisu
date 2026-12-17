@@ -82,14 +82,21 @@ jobs:
           python3 etc/ci/check_accessibility_claims.py --self-test
           python3 etc/ci/check_accessibility_claims.py
 
-      # A file of ours is one that the commit has and Servo's branch has not. Only the paths of
-      # servo-upstream are fetched (no file contents), so it takes a few seconds.
+      # A file of ours is one that the commit has and the Servo commit that the commit has merged
+      # has not: the merge base of the commit and servo-upstream, not the tip of the branch, which
+      # is ahead of every branch that was cut before the last upstream merge. So the history of
+      # both is fetched (commits only, a few seconds), and then the trees of the one Servo commit
+      # that is read (--fetch; no file contents).
       - name: Licence header on every file of ours (etc/ci/check_licence_headers.py)
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 --filter=blob:none origin servo-upstream:refs/remotes/origin/servo-upstream
+          unshallow=()
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            unshallow=(--unshallow)
+          fi
+          git fetch --no-tags "${unshallow[@]}" --filter=tree:0 origin servo-upstream:refs/remotes/origin/servo-upstream
           python3 etc/ci/check_licence_headers.py --self-test
-          python3 etc/ci/check_licence_headers.py
+          python3 etc/ci/check_licence_headers.py --fetch
 
       # Runs the binding generator on a small set of WebIDL files and compares its output with golden
       # files; the same Python as above, and a second and a half. See docs/checks.md.
