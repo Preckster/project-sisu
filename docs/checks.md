@@ -538,7 +538,7 @@ These follow the rules in the ticket for #4. They are the rules of the six check
 
 ## The build cache
 
-**What it is (issue #403).** Before, every run of `Linux build and test` and `Windows build and test` compiled the whole of Servo and its crates from nothing, on every round of every pull request and on every push to `dev`. Now each of the two jobs keeps what it compiled, and the next run takes it from there. On pull requests with a small change, the median job time went from 55.7 to 27.3 minutes on Linux and from 43.3 to 23.7 on Windows ([the figures](#the-figures-of-issue-403)).
+**What it is (issue #403).** Before, every run of `Linux build and test` and `Windows build and test` compiled the whole of Servo and its crates from nothing, on every round of every pull request and on every push to `dev`. Now each of the two jobs keeps what it compiled, and the next run takes it from there. On pull requests with a small change to a source file, the median job time went from 55.7 to 27.3 minutes on Linux and from 43.3 to 23.7 on Windows ([the figures](#the-figures-of-issue-403)).
 
 **How it works.** The jobs use [`sccache`](https://github.com/mozilla/sccache) 0.21.0, Mozilla's compiler cache, as `RUSTC_WRAPPER`. For each compiler call it hashes everything the call reads (the compiler, the arguments, the source files, the compiled crates it links against) and keeps the result under that hash. A call with the same hash later gets the stored result and does not compile. On Linux `CCACHE=sccache` does the same for SpiderMonkey's own C++ files, which `cargo test` compiles from source (a Cargo feature set that the prebuilt library of `./mach build` does not cover; about 10 minutes of each of two steps before). The store is a folder on the runner's disk (`$RUNNER_TEMP/sccache`, set with `SCCACHE_DIR`, no network store), and GitHub's own `actions/cache` carries the folder from one run to the next: `actions/cache/restore` at the start, `actions/cache/save` at the end.
 
@@ -550,13 +550,13 @@ These follow the rules in the ticket for #4. They are the rules of the six check
 
 **What is not cached.** Only compiles are. The runs of build scripts, the proc-macro and binary crates (their kind is not cacheable: a test program is a binary), and the linking of every program and test program are done every time. Downloads and installs are done every time, too: `./mach bootstrap` (an `apt` install, 2 to 10 minutes depending on the runner's mirror), `.\mach fetch` and `bootstrap-gstreamer` (about 3 minutes on Windows). The programs of the checks themselves (the smoke tests, the page tests) run every time, of course. And the crate `servoshell` is compiled each time, because its build script writes the commit into the program.
 
-**What had to be made equal from run to run.** A hash that takes in anything that changes on each run never matches, and a crate that depends on such a crate (every crate above it) misses as well. Two things did that, and both are now fixed in the workflows' `env:`: the build script of `servo-devtools` writes the time of the build into the program (a build id for Firefox's developer tools) unless `SOURCE_DATE_EPOCH` is set, and the binding generator of `servo-script-bindings` writes its output in the order of a Python set, which depends on `PYTHONHASHSEED` (its own tests already fix it, see [above](#style)). With both set, every crate of the engine hits: 99.9% of the Rust compiles in the runs that followed (the only misses were `servoshell`, below, and a few small ones of `thiserror`, `proc_macro2` and `anyhow`). `SOURCE_DATE_EPOCH` is 1 December 2026, so the build id in the devtools of the programs that the checks build says that date. Nothing published carries it: `release-build.yml` does not set it, and the Windows download of issue #122 is for testers.
+**What had to be made equal from run to run.** A hash that takes in anything that changes on each run never matches, and a crate that depends on such a crate (every crate above it) misses as well. Two things did that, and both are now fixed in the workflows' `env:`: the build script of `servo-devtools` writes the time of the build into the program (a build id for Firefox's developer tools) unless `SOURCE_DATE_EPOCH` is set, and the binding generator of `servo-script-bindings` writes its output in the order of a Python set, which depends on `PYTHONHASHSEED` (its own tests already fix it, see [above](#style)). With both set, every crate that has not changed hits: with no change at all, 99.9% of the Rust compiles in the runs that followed (the only misses were `servoshell`, below, and a few small ones of `thiserror`, `proc_macro2` and `anyhow`); with a small change to one crate, 98.2 to 99.9% (the crate that changed and the crates above it miss). `SOURCE_DATE_EPOCH` is 1 December 2026, so the build id in the devtools of the programs that the checks build says that date. Nothing published carries it: `release-build.yml` does not set it, and the Windows download of issue #122 is for testers.
 
 **Disk on Linux.** The 73 GB of `target` and what the image has used left 5 GB free on the 145 GB disk at the end of a job without the cache. With the cache (4.5 GB) there were 26 MB free when the first save started, and a save needs room for its own archive: it failed with "No space left on device". So the job starts by deleting four things of the runner image that it does not use (`/usr/local/lib/android`, `/usr/share/dotnet`, `/opt/ghc` and `/opt/hostedtoolcache/CodeQL`: 18 GB, about 2 minutes), and, only on a push to `dev`, deletes `target` before the save (nothing after that step needs it). The run ends with 20 GB free.
 
 **Why it is trusted.** `sccache` is a program, not an action: the job downloads the release of Mozilla's repository at the pinned version (0.21.0) and checks it against a SHA-256 sum in the workflow before it unpacks it, as it does for `uv`, `nextest` and `cargo-binstall`. The sums were taken from the downloaded files and agree with the digests that GitHub shows for the release assets. To move it, change `SCCACHE_VERSION` and `SCCACHE_SHA256` together (Linux: the `x86_64-unknown-linux-musl` tarball; Windows: the `x86_64-pc-windows-msvc` zip). The only actions are GitHub's own: `actions/cache/restore` and `actions/cache/save`, pinned to the commit of `v6.1.0` (`55cc8345863c7cc4c66a329aec7e433d2d1c52a9`). **No secret and no token is given to anything.** The cache action uses the run's own credentials, as `actions/checkout` does; `sccache` uses the local disk and is not told `ACTIONS_CACHE_URL` or `ACTIONS_RUNTIME_TOKEN` (its GitHub backend would need them in the environment of every step, build scripts included, which is why it is not used). `persist-credentials: false` stays on every checkout.
 
-**A run with no cache.** It passes and is only slower: the restore step prints "Cache not found" and goes on, every compile misses and is stored, and `sccache` adds some work for storing. Measured: 63 and 66 minutes on Linux, 40 on Windows (against the median of 56 and 43 minutes before the cache). Linux is the worse case because the first run also stores every compile of SpiderMonkey's C++. That is what the first run after the cache has been cleared, and a pull request before the first push to `dev` has made one, costs. A cache that is stale (a different `Cargo.lock`) is in between.
+**A run with no cache.** It passes and is only slower: the restore step prints "Cache not found" and goes on, every compile misses and is stored, and `sccache` adds some work for storing. Measured: 63 and 66 minutes on Linux, 40 on Windows (against the median of 56 and 43 minutes before the cache); the run that made the cache for the figures below, which also saved it, took 70 and 58. Linux is the worse case because the first run also stores every compile of SpiderMonkey's C++. That is what the first run after the cache has been cleared, and a pull request before the first push to `dev` has made one, costs. A cache that is stale (a different `Cargo.lock`) is in between.
 
 **Reading a run.** The step "Report the build cache" prints `sccache --show-stats`: the "Cache hits rate (Rust)" should be above 95% on a run with a good cache; "Cache misses (C/C++)" on Linux is the 150 or so configuration probes of SpiderMonkey, which miss every time. The first lines of the "Restore the build cache" step say which key was found.
 
@@ -564,33 +564,43 @@ These follow the rules in the ticket for #4. They are the rules of the six check
 
 ### The figures of issue #403
 
-Median of five runs of each job, on pull requests with a small change, before (the five last passing pull request runs on 17 December, before this change) and after (five runs of the changed workflows on the branch of this issue, which read the cache of the branch as a pull request will read the cache of `dev`; all five are the runs of one commit's tree, differing in the empty commits that started them). The issue's own figures, from the last 50 runs, are 47 minutes (90th percentile 62) for Linux and 39 (47) for Windows.
+Median of five runs of each job, on pull requests with a small change, before and after. **Before:** the five last pull request runs on 17 December, before this change. **After:** five runs of the changed workflows on a branch of this issue. Each run is one base commit plus one small change to a source file, a different one each time (see the second table): the five were pushed in turn, each read the cache that the base commit had saved, the way a pull request reads the cache of `dev`, and wrote nothing (the save steps were skipped, as they are for a pull request). Only runs that passed with every step run (or skipped by the step's own condition: the saves, and on Windows the publish steps that only a push to `dev` runs) are counted. The issue's own figures, from the last 50 runs, are 47 minutes (90th percentile 62) for Linux and 39 (47) for Windows.
 
 | Job time, minutes | Linux | Windows |
 | --- | --- | --- |
 | Before: the five runs | 67.2, 50.2, 47.5, 65.5, 55.7 | 36.6, 44.7, 51.3, 43.2, 43.3 |
 | **Before: median** | **55.7** | **43.3** |
-| No cache (the first run, which stores) | 65.9 and 63.0 | 39.7 |
-| After: the five runs | 35.0, 27.3, 25.1, 30.3, 25.9 | 22.4, 23.7, 28.5, 29.7, 23.6 |
+| No cache (the first runs; the base commit's run also saved) | 65.9, 63.0, 69.8 | 39.7, 58.1 |
+| After: the five runs | 25.8, 27.3, 30.8, 27.8, 27.2 | 23.7, 30.7, 27.3, 23.4, 22.9 |
 | **After: median** | **27.3** | **23.7** |
 
-The fastest and slowest of the five differ by a factor of two before and after: the runners differ (the `./mach bootstrap` step alone took 2.2 to 10.5 minutes on Linux). Three of the ten runs after the change failed, and none for the cache: two on Linux in `blocker_page`, the test of issue #389 that fails at random, and one on Windows in the read of the window through UI Automation, which has also failed on `dev` before. A fourth failure, in the test of the Windows lockdown of `preck-process` (an answer about the clipboard under low integrity), was seen on the first warm run of Windows and has failed on `dev` before as well; it did not come back in the later runs.
+The five changes of the "after" runs, and what each cost (job minutes and the share of the Rust compiles that hit the cache, from `sccache --show-stats` in each run):
 
-Where the time went, in one run of each (minutes; the steps that are not listed are the same before and after):
+| Small change | Linux | Windows |
+| --- | --- | --- |
+| A warning of `preck-process` (a library of the window and the broker) | 25.8, 98.22% | 23.7, 98.91% |
+| A debug message in `script` (the largest crate) | 27.3, 98.76% | 30.7, 99.15% |
+| A typo in a debug message of `net` | 30.8, 99.16% | 27.3, 99.03% |
+| A debug message in `layout` | 27.8, 99.50% | 23.4, 99.40% |
+| The message of an assertion in a test of `preck-blocker` | 27.2, 98.76% | 22.9, 99.88% |
+
+An earlier set of runs on empty commits (no change to any source file, the best case for a compiler cache) gave the same medians, 27.3 and 23.7, but with failed runs among them, so it is not the figure used. With a real change the slowest run of each job is 5 to 8 minutes slower than the fastest (Linux 25.8 to 30.8, Windows 22.9 to 30.7): the runners differ (the `./mach bootstrap` step alone took 2.2 to 10.5 minutes on Linux before), and the time of a run depends a little on how many crates sit above the one that changed. All ten runs passed. One Windows run (the test of the preck-blocker message) stopped for 28 minutes in the step `preck-shell --check-place`, which has no time limit of its own (the job's is 150 minutes); it was cancelled and the run was repeated on the same commit and the same cache, and the repeat (22.9) is the figure.
+
+Where the time went, in one run of each (minutes; the steps that are not listed are the same before and after; the "after" run is the median run of the five):
 
 | Step | Linux before | Linux after | Windows before | Windows after |
 | --- | --- | --- | --- | --- |
 | Make room on the disk (new) | | 2.2 | | |
-| Restore and save the cache (new) | | 1.6 | | 1.5 |
-| `./mach bootstrap`, or `.\mach fetch` and GStreamer | 2.3 | 3.2 | 3.1 | 3.1 |
-| Build | 6.7 | 2.6 | 12.1 | 2.3 |
-| Build the browser window | 2.7 | 0.6 | 5.7 | 1.2 |
-| `./mach test-unit` | 4.9 | 3.9 | 11.4 | 7.0 |
-| Tests with SpiderMonkey (`cargo test`, two steps) | 17.4 | 4.4 | | |
-| The rest | 10.7 | 8.8 | 13.0 | 8.6 |
+| Restore the cache (new; only a push to `dev` saves) | | 1.4 | | 0.7 |
+| `./mach bootstrap`, or `.\mach fetch` and GStreamer | 2.3 | 3.1 | 3.1 | 2.7 |
+| Build | 6.7 | 3.4 | 12.1 | 2.6 |
+| Build the browser window | 2.7 | 2.0 | 5.7 | 1.5 |
+| `./mach test-unit` | 4.9 | 4.0 | 11.4 | 7.6 |
+| Tests with SpiderMonkey (`cargo test`, two steps) | 17.4 | 3.2 | | |
+| The rest | 10.7 | 8.0 | 13.0 | 8.6 |
 | **Job** | **44.7** | **27.3** | **45.3** | **23.7** |
 
-The test steps that remain are linking the test programs and running the tests, which no compiler cache can take away. On Windows the `./mach test-unit` step is still 7 minutes.
+The test steps that remain are linking the test programs and running the tests, which no compiler cache can take away. On Windows the `./mach test-unit` step is still 7.6 minutes.
 
 **The cache size, measured.** After the first run of each job the folder was 4.5 GB (Linux, 4,330 compiles stored) and 3.0 GB (Windows, 2,520). Left to grow, the Linux folder was 5.7 GB and the Windows folder 4.6 GB after four runs, with entries in them that nothing asks for any more; hence the two limits above. With the limits, the caches that the runs wrote were 5.3 GB (Linux) and 3.5 GB (Windows). GitHub removes caches over the 10 GB lazily, oldest first, so the total can stand above 10 GB for a while after a push; the newest cache of each job is the one that is kept.
 
