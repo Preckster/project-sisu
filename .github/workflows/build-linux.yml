@@ -196,6 +196,20 @@ jobs:
           files="$RUNNER_TEMP/preck-downloads-files"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-downloads --profile "$profile" --downloads-folder "$files" --screenshot "$RUNNER_TEMP/preck-shell-check-downloads.png"
 
+      # The page test of the place in Settings (issue #373, docs/design/location.md,
+      # docs/checks.md): a server of the program's own on the loopback address sends a page that
+      # watches the position. Settings is opened at the place in the tab of the page, a latitude
+      # beyond 90 is refused, coordinates are kept as three decimals (in the profile, in its file
+      # and in the engine), the page, which Settings is in front of, is told nothing meanwhile,
+      # and Back shows the page, which is then told the place. It is not put under `strace`: its
+      # server is a connection to the loopback address (the run of --check-location, which is, is
+      # the proof that answering a position sends nothing).
+      - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          profile="$RUNNER_TEMP/preck-place-profile"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
+
       # The second asks the kernel: `strace` records every network system call of the program and
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do

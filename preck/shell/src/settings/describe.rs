@@ -11,7 +11,7 @@
 
 use super::page::{ListButton, Page, Stop};
 use super::tree::{Cat, Control, Mode, Thing};
-use crate::strings::settings as words;
+use crate::strings::{location as location_words, settings as words};
 
 /// Where an item stands on the page (rule EL2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -582,6 +582,57 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
             for line in &description {
                 items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
             }
+        },
+        Control::Place => {
+            let stored = page.value(entry.id);
+            let state = page.context.words_of(entry, &stored);
+            let editing = page.placing.as_ref();
+            // The name and the place as it is kept, or the words that none is chosen.
+            items.push(
+                Item::new(depth, region, Kind::Text, format!("{name}  {state}")).with(|item| {
+                    item.description = description.clone();
+                    item.changed = changed;
+                    item.fixed = fixed;
+                }),
+            );
+            let button = if editing.is_some() {
+                location_words::PLACE_USE
+            } else if stored.is_empty() {
+                location_words::NO_PLACE_BUTTON
+            } else {
+                location_words::PLACE_CHANGE
+            };
+            items.push(
+                Item::new(depth + 1, region, Kind::Button, button).with(|item| {
+                    item.stop = Some(stop);
+                    item.act = Act::Press(stop);
+                }),
+            );
+            if let Some(field) = editing {
+                items.push(Item::new(
+                    depth + 1,
+                    region,
+                    Kind::Text,
+                    location_words::PLACE_FIELD,
+                ));
+                items.push(
+                    Item::new(depth + 1, region, Kind::Field, location_words::PLACE_FIELD)
+                        .with(|item| item.value = field.text.clone()),
+                );
+                if let Some(bad) = &field.bad {
+                    items.push(Item::new(depth + 1, region, Kind::Status, bad.clone()));
+                }
+            }
+            under(
+                page,
+                entry,
+                &name,
+                &description,
+                &lines,
+                changed,
+                items,
+                depth,
+            );
         },
         Control::Button => {
             items.push(

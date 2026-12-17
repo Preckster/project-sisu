@@ -12,6 +12,7 @@
 
 use super::fixed::{ChecksView, Updates, checks_view};
 use super::keys::Keymap;
+use super::place;
 use super::profile::{Context, Profile, change, choose_mode};
 use super::reset::plan;
 use super::search::{self, Found};
@@ -68,6 +69,9 @@ pub enum OpenAt {
     ChangeMode,
     /// "Open settings", shown when blocking is off for all sites or not working.
     OpenSettings,
+    /// The place, as the button beside the site button opens it (rule LQ3 of
+    /// `docs/design/location.md`): Privacy and protection, with the keyboard on the place.
+    Place,
 }
 
 /// What a button of a list is (rule EO3).
@@ -143,6 +147,15 @@ pub struct AddField {
     pub bad: Option<String>,
 }
 
+/// The field that the button of the place opens (issue #373, rule LP2 of
+/// `docs/design/location.md`).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PlaceField {
+    pub text: String,
+    /// The line under the field when what was typed was refused (`place_bad`, `place_beyond`).
+    pub bad: Option<String>,
+}
+
 /// A row that waits for new keys (rule EK2).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Waiting {
@@ -183,6 +196,8 @@ pub struct Page {
     /// Lines under a thing, after an act (rules EP5, EP6): the thing, the line.
     pub after_act: Vec<(&'static str, String)>,
     pub adding: Option<AddField>,
+    /// The field of the place, while it is open.
+    pub placing: Option<PlaceField>,
     pub waiting: Option<Waiting>,
     /// The view of section 9: two switches, once.
     pub new_view: bool,
@@ -205,6 +220,7 @@ impl Page {
             OpenAt::Menu => (Cat::General, Stop::Search),
             OpenAt::ChangeMode => (Cat::Privacy, Stop::Thing("protection.mode")),
             OpenAt::OpenSettings => (Cat::Privacy, Stop::Thing("blocking.enabled")),
+            OpenAt::Place => (Cat::Privacy, Stop::Thing(place::ID)),
         };
         let mut page = Page {
             context,
@@ -224,6 +240,7 @@ impl Page {
             reset_line: None,
             after_act: Vec::new(),
             adding: None,
+            placing: None,
             waiting: None,
             new_view: false,
             pressed: Vec::new(),
@@ -504,6 +521,10 @@ impl Page {
     }
 
     fn set_focus(&mut self, focus: Stop) {
+        // The field of the place is open only while the keyboard is on the place.
+        if focus != Stop::Thing(place::ID) {
+            self.placing = None;
+        }
         self.focus = focus;
         self.land();
     }
@@ -531,6 +552,14 @@ impl Page {
     /// The text of the field that "Add a site" opened.
     pub fn type_site(&mut self, text: &str) {
         if let Some(field) = &mut self.adding {
+            field.text = text.to_owned();
+            field.bad = None;
+        }
+    }
+
+    /// The text of the field of the place, which the button of the place opened (rule LP2).
+    pub fn type_place(&mut self, text: &str) {
+        if let Some(field) = &mut self.placing {
             field.text = text.to_owned();
             field.bad = None;
         }
@@ -665,7 +694,11 @@ impl Page {
             self.cancel_question();
             return true;
         }
-        if self.waiting.take().is_some() || self.adding.take().is_some() || self.open {
+        if self.waiting.take().is_some() ||
+            self.adding.take().is_some() ||
+            self.placing.take().is_some() ||
+            self.open
+        {
             self.open = false;
             if let Stop::Thing(id) = self.focus &&
                 self.is_choice(id)
@@ -755,6 +788,14 @@ impl Page {
                 let buttons = self.buttons_of(id);
                 if let Some(button) = buttons.get(self.inside).cloned() {
                     self.press_list_button(id, button);
+                }
+            },
+            Control::Place => {
+                // The button opens the field, and while it is open it keeps what was typed.
+                if self.placing.is_some() {
+                    self.keep_place();
+                } else {
+                    self.placing = Some(PlaceField::default());
                 }
             },
             Control::Button | Control::Folder | Control::Line => {
@@ -853,6 +894,9 @@ impl Page {
         self.change_setting(id, &usual, Stop::Thing(id));
         if self.question.is_none() {
             self.set_focus(Stop::Thing(id));
+        }
+        if id == place::ID && self.question.is_none() && usual.is_empty() {
+            self.said = vec![crate::strings::location::PLACE_GONE.to_owned()];
         }
     }
 
@@ -1099,6 +1143,29 @@ impl Page {
             },
         }
         self.set_profile(next);
+    }
+
+    /// What the field of the place does when it is used (issue #373): coordinates that can be read
+    /// are kept as they are shown (rule LP2), and the line of what is wrong stands under the field
+    /// when they cannot, with what was typed left in it.
+    fn keep_place(&mut self) {
+        let Some(field) = &mut self.placing else {
+            return;
+        };
+        match place::read(&field.text) {
+            Ok(kept) => {
+                self.placing = None;
+                let text = kept.text().to_owned();
+                self.change_setting(place::ID, &text, Stop::Thing(place::ID));
+                if self.profile.in_force(&self.context, place::ID) == text {
+                    self.said = vec![words::fill(
+                        crate::strings::location::PLACE_NOW,
+                        &[("place", &text)],
+                    )];
+                }
+            },
+            Err(refusal) => field.bad = Some(refusal.line().to_owned()),
+        }
     }
 
     /// What the field of "Add a site" does when Enter is pressed in it (rule EP5): a site name or
@@ -1615,13 +1682,13 @@ mod tests {
     }
 
     #[test]
-    fn the_button_that_shows_what_can_send_something_shows_seventeen() {
+    fn the_button_that_shows_what_can_send_something_shows_eighteen() {
         let mut p = page(fresh(), OpenAt::Menu);
         p.set_focus(Stop::Filter);
         keys(&mut p, &["Enter"]);
-        assert_eq!(p.shown().len(), 17);
+        assert_eq!(p.shown().len(), 18);
         keys(&mut p, &["Enter"]);
-        assert_ne!(p.shown().len(), 17);
+        assert_ne!(p.shown().len(), 18);
     }
 
     #[test]

@@ -76,6 +76,9 @@ pub enum Control {
     /// A list that opens, for a choice among a few named values.
     Choice,
     Folder,
+    /// The place that sites that are allowed to know the location are told: the state of it, a
+    /// button that opens a field for coordinates, and what is typed in it (`place.rs`).
+    Place,
     List,
     Button,
     Line,
@@ -364,21 +367,21 @@ mod tests {
 
     #[test]
     fn every_thing_has_a_name_and_a_specification_that_asks_for_it() {
-        assert_eq!(THINGS.len(), 42);
+        assert_eq!(THINGS.len(), 43);
         for thing in THINGS.iter() {
             assert!(!thing.name.is_empty(), "{}", thing.id);
         }
     }
 
     #[test]
-    fn forty_things_have_a_place_in_some_build() {
-        // Twenty-seven settings, four lists and nine lines, buttons and pages (section 3.3).
-        assert_eq!(shown_things().count(), 40);
+    fn forty_one_things_have_a_place_in_some_build() {
+        // Twenty-eight settings, four lists and nine lines, buttons and pages (section 3.3).
+        assert_eq!(shown_things().count(), 41);
         assert_eq!(
             shown_things()
                 .filter(|thing| thing.kind == Kind::Setting)
                 .count(),
-            27
+            28
         );
         assert_eq!(
             shown_things()
@@ -389,8 +392,8 @@ mod tests {
     }
 
     #[test]
-    fn seventeen_things_can_send_something_or_tell_a_site_something() {
-        assert_eq!(shown_things().filter(|thing| thing.can_leave()).count(), 17);
+    fn eighteen_things_can_send_something_or_tell_a_site_something() {
+        assert_eq!(shown_things().filter(|thing| thing.can_leave()).count(), 18);
     }
 
     #[test]
