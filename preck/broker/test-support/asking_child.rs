@@ -18,7 +18,7 @@ use std::fmt::Debug;
 use std::process::exit;
 use std::time::Duration;
 
-use embedder_traits::EmbedderMsg;
+use embedder_traits::{ClipboardReader, EmbedderMsg, PermissionFeature, PermissionSource};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg};
@@ -327,7 +327,11 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say("Cache names of another origin", wait(&cache_names(other())));
 
     // ---- The clipboard, with no user action --------------------------------------------
-    say("the clipboard, without a user action", clipboard(asks));
+    say("the clipboard, without a user action", clipboard(asks, ClipboardReader::Person));
+    say(
+        "the clipboard as a page of its own site, without a user action",
+        clipboard(asks, ClipboardReader::Page(document(&own()))),
+    );
 
     // Barriers: what a gate has answered, it has dealt with everything before. A question that
     // is answered is the last of its channel.
@@ -341,11 +345,15 @@ fn first_part(asks: &Asks) -> Vec<String> {
     lines
 }
 
-/// Ask for the clipboard; say how it was answered.
-fn clipboard(asks: &Asks) -> String {
+/// Ask for the clipboard, as `reader`; say how it was answered.
+fn clipboard(asks: &Asks, reader: ClipboardReader) -> String {
     let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
     asks.script_to_embedder_sender
-        .send(EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, callback))
+        .send(EmbedderMsg::GetClipboardText(
+            TEST_WEBVIEW_ID,
+            reader,
+            callback,
+        ))
         .expect("the embedder channel is there");
     match receiver.try_recv_timeout(PATIENCE) {
         Ok(Ok(text)) => format!("the text was handed over ({text})"),
@@ -354,10 +362,51 @@ fn clipboard(asks: &Asks) -> String {
     }
 }
 
+/// The document that a process says it is, for the embedder.
+fn document(url: &ServoUrl) -> PermissionSource {
+    PermissionSource {
+        origin: url.origin().ascii_serialization(),
+        is_frame: false,
+    }
+}
+
+/// Ask for a permission in the name of `source`; say how it was answered.
+fn permission(asks: &Asks, source: PermissionSource) -> String {
+    let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+    asks.script_to_embedder_sender
+        .send(EmbedderMsg::RequestPermission(
+            TEST_WEBVIEW_ID,
+            PermissionFeature::Notifications,
+            source,
+            callback,
+        ))
+        .expect("the embedder channel is there");
+    wait(&receiver)
+}
+
 /// Everything that is asked after the user has done something.
 fn second_part(asks: &Asks) -> Vec<String> {
-    vec![format!(
-        "the clipboard, after a user action: {}",
-        clipboard(asks)
-    )]
+    let mut lines = Vec::new();
+    let mut say = |what: &str, how: String| lines.push(format!("{what}: {how}"));
+    say(
+        "the clipboard as the person, after a user action",
+        clipboard(asks, ClipboardReader::Person),
+    );
+    say(
+        "the clipboard as a page of its own site",
+        clipboard(asks, ClipboardReader::Page(document(&own()))),
+    );
+    say(
+        "the clipboard as a page of another site",
+        clipboard(asks, ClipboardReader::Page(document(&other()))),
+    );
+    say(
+        "a permission in the name of its own site",
+        permission(asks, document(&own())),
+    );
+    say(
+        "a permission in the name of another site",
+        permission(asks, document(&other())),
+    );
+    lines
 }

@@ -187,6 +187,26 @@ impl ProcessRecord {
         }
     }
 
+    /// The same for an origin as a document writes it (`PermissionSource::origin`: scheme, host
+    /// and port, or `null`). `null` is an opaque origin, which names no site, so it is held. Text
+    /// that is not the serialisation of an origin (an address with a path, a name with
+    /// capitals, junk) is not held: the embedder looks a stored answer up by this text, and text
+    /// that is not canonical is a way to name an origin that the process does not hold.
+    pub fn holds_site_of_serialised_origin(&self, text: &str) -> bool {
+        if text == "null" {
+            return true;
+        }
+        match ServoUrl::parse(text) {
+            Ok(url) => {
+                let origin = url.origin();
+                origin.ascii_serialization() == text &&
+                    matches!(origin, ImmutableOrigin::Tuple(..)) &&
+                    self.holds_site_of_origin(&origin)
+            },
+            Err(_) => false,
+        }
+    }
+
     /// The constellation has forwarded an input event of the user (a key, a mouse button, a touch,
     /// text from an input method, or a clipboard command) to this process.
     pub fn note_user_action(&self) {
@@ -315,6 +335,24 @@ mod tests {
         let nothing = ProcessRecord::for_origin("worker", &ImmutableOrigin::new_opaque());
         assert!(nothing.sites().is_empty());
         assert!(!nothing.holds_site_of_url(&url("https://shop.example/")));
+    }
+
+    #[test]
+    fn an_origin_as_text_is_held_through_its_site_and_only_in_its_own_form() {
+        let record = ProcessRecord::quiet("test");
+        record.hold_url(&url("https://a.example/"));
+        assert!(record.holds_site_of_serialised_origin("https://a.example"));
+        assert!(record.holds_site_of_serialised_origin("https://x.a.example:8443"));
+        assert!(record.holds_site_of_serialised_origin("null"));
+        assert!(!record.holds_site_of_serialised_origin("https://b.example"));
+        // Not the serialisation of an origin: not held, though it parses to a held site.
+        assert!(!record.holds_site_of_serialised_origin("https://a.example/path"));
+        assert!(!record.holds_site_of_serialised_origin("HTTPS://A.EXAMPLE"));
+        assert!(!record.holds_site_of_serialised_origin("https://a.example@b.example"));
+        assert!(!record.holds_site_of_serialised_origin("a.example"));
+        assert!(!record.holds_site_of_serialised_origin(""));
+        // A `file:` address has an opaque origin, whose text is `null`, so it is the only form.
+        assert!(!record.holds_site_of_serialised_origin("file:///tmp"));
     }
 
     #[test]

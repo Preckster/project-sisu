@@ -17,7 +17,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cookie::Cookie;
-use embedder_traits::EmbedderMsg;
+use embedder_traits::{
+    ClipboardReader, EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource,
+};
 use hyper_serde::Serde;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
@@ -509,7 +511,7 @@ fn check_5_the_clipboard_is_read_only_after_a_user_action() {
     let record = holding_one_site();
     let read = || {
         let (callback, _r) = GenericCallback::new_blocking().expect("a callback");
-        EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, callback)
+        EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, ClipboardReader::Person, callback)
     };
     let refused = embedder::check(&record, &read()).expect_err("no user action yet");
     assert_eq!(refused.message, "GetClipboardText");
@@ -926,6 +928,109 @@ fn check_10_a_shared_worker_of_an_origin_that_the_requester_does_not_hold_is_not
     // A page that was redirected to another site holds it, and may ask for its workers.
     record.hold_url(&url("https://shop.other.example/"));
     assert!(may_start_worker(&record, &origin(&other())));
+}
+
+/// Check 11, the document that asks: `document_that_asks` in `src/embedder.rs`, for a read of the
+/// clipboard that names a page and for a request for a permission.
+#[test]
+fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permission()
+ {
+    let record = holding_one_site();
+    // The user did something, so that check 5 is not what refuses.
+    record.note_user_action();
+    let source = |origin: &str| PermissionSource {
+        origin: origin.to_owned(),
+        is_frame: false,
+    };
+    let read = |reader: ClipboardReader| {
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        (
+            EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, reader, callback),
+            receiver,
+        )
+    };
+    let ask = |origin: &str| {
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        (
+            EmbedderMsg::RequestPermission(
+                TEST_WEBVIEW_ID,
+                PermissionFeature::Notifications,
+                source(origin),
+                callback,
+            ),
+            receiver,
+        )
+    };
+
+    // The page's own site, as the web writes its origin, and a frame of it on another host and
+    // port: allowed. An opaque origin names no site: allowed.
+    for origin in [
+        "http://www.own.example",
+        "https://shop.own.example:8443",
+        "null",
+    ] {
+        let (message, _r) = read(ClipboardReader::Page(source(origin)));
+        assert!(embedder::check(&record, &message).is_ok(), "{origin}");
+        let (message, _r) = ask(origin);
+        assert!(embedder::check(&record, &message).is_ok(), "{origin}");
+    }
+    // The person reads: believed (F3), so any process that has had a user action is allowed.
+    let (message, _r) = read(ClipboardReader::Person);
+    assert!(embedder::check(&record, &message).is_ok());
+
+    // Another site's origin, and text that is not an origin as the web writes it: refused, with
+    // the site that was named and the site that the process holds in the reason.
+    for origin in [
+        "https://shop.other.example",
+        "https://other.example",
+        "http://www.own.example@other.example",
+        "http://www.own.example/path",
+        "HTTP://WWW.OWN.EXAMPLE",
+        "own.example",
+        "",
+        "file:///etc",
+    ] {
+        let (message, _r) = read(ClipboardReader::Page(source(origin)));
+        let refused = embedder::check(&record, &message).expect_err(origin);
+        assert_eq!(refused.message, "GetClipboardText", "{origin}");
+        assert!(
+            refused.reason.contains("own.example") && refused.reason.contains(origin),
+            "{}",
+            refused.reason
+        );
+        let (message, _r) = ask(origin);
+        let refused = embedder::check(&record, &message).expect_err(origin);
+        assert_eq!(refused.message, "RequestPermission", "{origin}");
+    }
+
+    // A refusal is logged and answered: the read gets an error that says the broker refused it,
+    // and the request gets `NotNow`, so that the document remembers nothing.
+    let (message, receiver) = read(ClipboardReader::Page(source("https://other.example")));
+    assert!(embedder::rule(&record, message).is_none());
+    let answer = receiver
+        .try_recv_timeout(Duration::from_secs(10))
+        .expect("an answer");
+    assert!(answer.expect_err("an error").contains("broker"));
+    let (message, receiver) = ask("https://other.example");
+    assert!(embedder::rule(&record, message).is_none());
+    assert_eq!(
+        receiver
+            .try_recv_timeout(Duration::from_secs(10))
+            .expect("an answer"),
+        PermissionAnswer::NotNow
+    );
+    let refusals = record.refusals();
+    assert_eq!(refusals.len(), 2);
+    assert_eq!(refusals[0].channel, "embedder");
+    assert_eq!(refusals[1].message, "RequestPermission");
+
+    // With no user action, a page of the process's own site is still refused the clipboard
+    // (check 5), and may still ask for a permission, which has no window of time.
+    let idle = holding_one_site();
+    let (message, _r) = read(ClipboardReader::Page(source("http://www.own.example")));
+    assert!(embedder::check(&idle, &message).is_err());
+    let (message, _r) = ask("http://www.own.example");
+    assert!(embedder::check(&idle, &message).is_ok());
 }
 
 /// What is not checked is passed on: the table lists it, and a test that it is not refused by

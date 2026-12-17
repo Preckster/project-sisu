@@ -21,7 +21,7 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::unbounded;
-use embedder_traits::{EmbedderMsg, EventLoopWaker};
+use embedder_traits::{EmbedderMsg, EventLoopWaker, PermissionAnswer};
 use ipc_channel::ipc;
 use net_traits::request::RequestMode;
 use net_traits::{
@@ -266,9 +266,19 @@ fn first_process(
         let reached = reached.clone();
         thread::spawn(move || {
             while let Ok(message) = embedder_port.recv() {
-                if let EmbedderMsg::GetClipboardText(_, callback) = message {
-                    push(&reached, "embedder: GetClipboardText".to_owned());
-                    let _ = callback.send(Ok("clip".to_owned()));
+                match message {
+                    EmbedderMsg::GetClipboardText(_, reader, callback) => {
+                        push(&reached, format!("embedder: GetClipboardText {reader:?}"));
+                        let _ = callback.send(Ok("clip".to_owned()));
+                    },
+                    EmbedderMsg::RequestPermission(_, _, source, callback) => {
+                        push(
+                            &reached,
+                            format!("embedder: RequestPermission {}", source.origin),
+                        );
+                        let _ = callback.send(PermissionAnswer::Allow);
+                    },
+                    _ => {},
                 }
             }
         });
@@ -348,6 +358,7 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             r#"Cache names of its own origin: CacheNames(["c"])"#,
             "Cache names of another origin: closed",
             "the clipboard, without a user action: refused (true)",
+            "the clipboard as a page of its own site, without a user action: refused (true)",
             r#"last, cookies of its own site: Some("cookie-of-www.own.example")"#,
             r#"last, localStorage of its own origin: Some("value-of-http://www.own.example")"#,
             "last, IndexedDB of its own origin: Ok([])",
@@ -389,6 +400,7 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "cache-storage::CacheNames".to_owned(),
             "client-storage::CreateDatabase".to_owned(),
             "client-storage::ObtainBottleMap".to_owned(),
+            "embedder::GetClipboardText".to_owned(),
             "embedder::GetClipboardText".to_owned(),
             "indexed-db::GetDatabases".to_owned(),
             "resource::ClearCache".to_owned(),
@@ -440,12 +452,40 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
         .expect("the content process reports again");
     assert_eq!(
         second,
-        ["the clipboard, after a user action: the text was handed over (clip)"]
+        [
+            "the clipboard as the person, after a user action: the text was handed over (clip)",
+            "the clipboard as a page of its own site: the text was handed over (clip)",
+            "the clipboard as a page of another site: refused (true)",
+            "a permission in the name of its own site: Allow",
+            "a permission in the name of another site: NotNow",
+        ]
     );
-    assert!(
-        first
-            .reached()
-            .contains(&"embedder: GetClipboardText".to_owned())
+    // What reached the embedder: the person's read, the page's own, and the permission of the
+    // site that it holds; not what was asked for in another site's name.
+    let reached = first.reached();
+    let at_the_embedder: Vec<&String> = reached
+        .iter()
+        .filter(|line| line.starts_with("embedder: "))
+        .collect();
+    assert_eq!(
+        at_the_embedder,
+        [
+            r#"embedder: GetClipboardText Page(PermissionSource { origin: "http://www.own.example", is_frame: false })"#,
+            "embedder: GetClipboardText Person",
+            "embedder: RequestPermission http://www.own.example",
+        ]
     );
-    assert_eq!(record.refused(), refusals.len(), "nothing more was refused");
+    // Two more refusals, each naming the site that it asked in the name of and the one it holds.
+    let after = record.refusals();
+    assert_eq!(after.len(), refusals.len() + 2, "{after:#?}");
+    for message in ["GetClipboardText", "RequestPermission"] {
+        let line = after
+            .iter()
+            .filter(|refusal| refusal.message == message)
+            .map(|refusal| refusal.line())
+            .find(|line| line.contains("www.other.example"))
+            .unwrap_or_default();
+        assert!(line.contains(&format!("embedder::{message}")), "{line}");
+        assert!(line.contains("own.example"), "{line}");
+    }
 }
