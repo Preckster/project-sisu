@@ -12,4 +12,5 @@ interface TestPromises {
   Promise<DOMString> read(Promise<long> size);
   readonly attribute Promise<boolean> ready;
   [Throws] Promise<long> measure(long size);
+  static Promise<undefined> later(DOMString text);
 };

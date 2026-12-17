@@ -26,8 +26,8 @@ impl IDLInterface for TestMemberExtras {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMemberExtras;
 
-    const PROTO_FIRST: u16 = 19;
-    const PROTO_LAST: u16 = 19;
+    const PROTO_FIRST: u16 = 22;
+    const PROTO_LAST: u16 = 22;
 }
 
 
