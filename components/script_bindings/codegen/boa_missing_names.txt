@@ -7,7 +7,6 @@
 # The names that generated code uses and that are not on Boa. Written by
 #   python3 docs/design/boa-swap/measure/names_on_boa.py names . <compiler output of the probe>
 # (section 9 of docs/design/boa-swap/milestone-3.md has the commands). Read by codegen/boa.py.
-Call  # js: js::rust::wrappers2::Call, not on Boa
 CallArgs  # js: js::jsapi::CallArgs, not on Boa
 CheckedUnwrapStatic  # js: js::jsapi::CheckedUnwrapStatic, not on Boa
 CreateProxyHandler  # js: js::glue::CreateProxyHandler, not on Boa
@@ -17,8 +16,6 @@ GetNonCCWObjectGlobal  # js: js::jsapi::GetNonCCWObjectGlobal, not on Boa
 GetProxyReservedSlot  # js: js::glue::GetProxyReservedSlot, not on Boa
 GetRealmFunctionPrototype  # js: js::rust::wrappers2::GetRealmFunctionPrototype, not on Boa
 GetWellKnownSymbol  # js: js::rust::wrappers2::GetWellKnownSymbol, not on Boa
-HandleValueArray  # js: js::jsapi::HandleValueArray, not on Boa
-IsCallable  # js: js::jsapi::IsCallable, not on Boa
 JSCLASS_DOM_GLOBAL  # crate::utils::JSCLASS_DOM_GLOBAL: crate file utils.rs names what is not on Boa
 JSCLASS_GLOBAL_SLOT_COUNT  # js: js::JSCLASS_GLOBAL_SLOT_COUNT, not on Boa
 JSCLASS_IS_GLOBAL  # js: js::JSCLASS_IS_GLOBAL, not on Boa
@@ -52,7 +49,6 @@ JS_DefineProperty  # crate::js::JS_DefineProperty: crate file js.rs names what i
 JS_DefinePropertyById2  # js: js::rust::wrappers2::JS_DefinePropertyById2, not on Boa
 JS_ForwardGetPropertyTo  # js: js::rust::wrappers2::JS_ForwardGetPropertyTo, not on Boa
 JS_GetElement  # js: js::rust::wrappers2::JS_GetElement, not on Boa
-JS_GetProperty  # crate::js::JS_GetProperty: crate file js.rs names what is not on Boa
 JS_GetPropertyDescriptorById  # js: js::rust::wrappers2::JS_GetPropertyDescriptorById, not on Boa
 JS_GetReservedSlot  # js: js::glue::JS_GetReservedSlot, not on Boa
 JS_GlobalObjectTraceHook  # js: js::jsapi::JS_GlobalObjectTraceHook, not on Boa
@@ -77,9 +73,7 @@ SymbolCode  # js: js::jsapi::SymbolCode, not on Boa
 __BindgenBitfieldUnit  # js: js::jsapi::__BindgenBitfieldUnit, not on Boa
 call_default_constructor  # crate::constructor::call_default_constructor: crate file constructor.rs names what is not on Boa
 call_policies  # crate::utils::call_policies: crate file utils.rs names what is not on Boa
-call_setup  # crate::callback::call_setup: crate file callback.rs names what is not on Boa
 create_callback_interface_objects  # crate::constructor::create_callback_interface_objects: crate file constructor.rs names what is not on Boa
-create_callback_rooted  # crate::callback::create_callback_rooted: crate file callback.rs names what is not on Boa
 create_global_object  # crate::interface::create_global_object: crate file interface.rs names what is not on Boa
 create_interface  # crate::constructor::create_interface: crate file constructor.rs names what is not on Boa
 create_named_constructors  # crate::interface::create_named_constructors: crate file interface.rs names what is not on Boa
@@ -110,4 +104,3 @@ resolve_window  # crate::utils::resolve_window: crate file utils.rs names what i
 set_property_descriptor  # crate::proxyhandler::set_property_descriptor: crate file proxyhandler.rs names what is not on Boa
 trace_global  # crate::utils::trace_global: crate file utils.rs names what is not on Boa
 windowproxy_from_handlevalue  # crate::conversions::windowproxy_from_handlevalue: crate file conversions.rs names what is not on Boa
-wrap_call_this_value  # crate::callback::wrap_call_this_value: crate file callback.rs names what is not on Boa

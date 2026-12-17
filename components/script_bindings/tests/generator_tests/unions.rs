@@ -40,7 +40,8 @@
 //! };
 //! ```
 //!
-//! The rule that is not here waits for the members that it names: a callback function (issue 17).
+//! The rule that is not here waits for the members that it names: a callback function (issue 17, which is done:
+//! `callbacks.rs` has the callbacks, and the golden `GenericUnionTypes.rs` has `TestCallbackOrString`).
 //!
 //! Every test runs on a thread of its own that ends in order and fails if a DOM object is still alive, with or
 //! without `gc-stress`.

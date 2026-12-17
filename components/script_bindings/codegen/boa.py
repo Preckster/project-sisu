@@ -104,17 +104,17 @@ SINGLE_USE = re.compile(
 )
 
 # What a conversion of a union waits for when it names something that is not on Boa: the issue that brings the
-# name. A callback is taken if `IsCallable` says so (issue 17), and a `WindowProxy` is read from a proxy's slot
-# (issue 22); the buffer sources are `js::typedarray`'s since issue 19. A name that is not here leaves the stub
-# with the label of the kind (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real set.
+# name. A `WindowProxy` is read from a proxy's slot (issue 22); the buffer sources are `js::typedarray`'s since
+# issue 19, and a callback is taken if `IsCallable` says so, which the stand-in has since issue 17. A name that is
+# not here leaves the stub with the label of the kind (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real
+# set.
 UNION_NAME_ISSUES = {
-    "IsCallable": 17,
     "windowproxy_from_handlevalue": 22,
 }
 
-# The conversions that are stubbed whatever they name: a callback converts to a JavaScript value through its
-# object's pointer (`self.callback().to_jsval(..)`), and the stand-in has no conversion for a raw pointer.
-ALWAYS_STUBBED = {"callback function": {"to_jsval"}, "callback interface": {"to_jsval"}}
+# The conversions that are stubbed whatever they name. None since issue 17: a callback converts to a JavaScript
+# value through its object's pointer (`self.callback().to_jsval(..)`), which the stand-in has a conversion for.
+ALWAYS_STUBBED: dict[str, set[str]] = {}
 
 
 def load_missing_names(path: str = MISSING_NAMES) -> frozenset[str]:
@@ -459,7 +459,6 @@ LATER_THAN_ALL = 99
 # What each issue is about, for the note of an interface that still has members waiting for it.
 ISSUE_FEATURES = {
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
-    17: "callbacks",
     20: "observable arrays",
     21: "iterable, maplike or setlike",
     22: "globals or namespaces",
@@ -496,7 +495,9 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
         # `StackRoot`, which is `Promise.resolve` of the value), the same text on both engines.
         return None
     if type.isCallback():
-        return 17
+        # Since issue 17: a callback function is `new` (`create_callback_rooted`) of the shared text, taken if
+        # `IsCallable` says so, and called through `call_setup` and the stand-in's `Call`.
+        return None
     if type.isDictionary():
         return dictionary_issue(type.unroll().inner, provider)
     if type.isSpiderMonkeyInterface() or type.isBufferSource():
@@ -511,7 +512,8 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
     if type.isGeckoInterface():
         inner = type.unroll().inner
         if inner.isCallback():
-            return 17
+            # A callback interface (since issue 17), like a callback function.
+            return None
         if inner.identifier.name == "WindowProxy":
             return 22
         if provider is None:
@@ -842,6 +844,34 @@ class BoaPerSignatureCall(CGPerSignatureCall):
     # read at once to make a handle of it. SpiderMonkey's entry point is an `unsafe fn`; Boa's is not, so the
     # read is marked. The pointer is good while the wrapper is alive, and the arguments hold the wrapper.
     VARIADIC_ITEM = "Dom::from_ref(&*slot)"
+    # A callback interface as an argument: `Interface::new(cx, args.get(0).get().to_object())`, with no `unsafe`
+    # (SpiderMonkey's entry point is an `unsafe fn`, Boa's is not, and `new` is `unsafe`), and, for an argument
+    # that is not nullable, with no check that the value is an object, which the standard asks of it as it does
+    # of a callback function (the conversion of which has the check, in `getJSToNativeConversionInfo`).
+    UNGUARDED_INTERFACE = re.compile(
+        r"^(?P<indent>[ \t]*)let (?P<name>\w+): (?P<type>RootedCallback<.*>) = "
+        r"(?P<call>(?:\w+::)*\w+::new\(cx, args\.get\((?P<i>\d+)\)\.get\(\)\.to_object\(\)\));$",
+        re.MULTILINE,
+    )
+    INTERFACE_NEW = re.compile(
+        r"(?<!unsafe \{ )(?<![\w:])((?:\w+::)*\w+::new\(cx, args\.get\(\d+\)\.get\(\)\.to_object\(\)\))"
+    )
+
+    @classmethod
+    def guard_callback_interfaces(cls, text: str) -> str:
+        def guarded(match: re.Match[str]) -> str:
+            indent, i = match.group("indent"), match.group("i")
+            return (
+                f"{indent}let {match.group('name')}: {match.group('type')} = if args.get({i}).get().is_object() {{\n"
+                f"{indent}    unsafe {{ {match.group('call')} }}\n"
+                f"{indent}}} else {{\n"
+                f'{indent}    throw_type_error(cx, c"Value is not an object.");\n'
+                f"{indent}    return false;\n"
+                f"{indent}}};"
+            )
+
+        text = cls.UNGUARDED_INTERFACE.sub(guarded, text)
+        return cls.INTERFACE_NEW.sub(lambda match: f"unsafe {{ {match.group(1)} }}", text)
 
     def wrap_return_value(self) -> str:
         # `CGPerSignatureCall` says which variable holds the value: `result`, or `retval` for a result of type
@@ -851,6 +881,7 @@ class BoaPerSignatureCall(CGPerSignatureCall):
     def define(self) -> str:
         text = self.ARGUMENT.sub(r"\1", super().define())
         text = text.replace(self.VARIADIC_ITEM, "Dom::from_ref(unsafe { &*slot })")
+        text = self.guard_callback_interfaces(text)
         return self.REF_SLICE.sub(r"&\1", text)
 
 

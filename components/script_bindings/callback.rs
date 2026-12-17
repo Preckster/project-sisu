@@ -9,13 +9,8 @@ use std::ffi::CStr;
 use std::rc::Rc;
 
 use js::context::JSContext;
-// not yet ported: issue 17
-#[cfg(feature = "spidermonkey")]
-use js::jsapi::IsCallable;
-use js::jsapi::{Heap, JSObject};
+use js::jsapi::{Heap, IsCallable, JSObject};
 use js::jsval::{JSVal, NullValue, ObjectValue, UndefinedValue};
-// not yet ported: issue 17
-#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{EnterRealm, JS_WrapObject, LeaveRealm};
 use js::rust::{HandleObject, MutableHandleValue};
 
@@ -24,15 +19,10 @@ use crate::error::{Error, Fallible};
 use crate::interfaces::{DocumentHelpers, DomHelpers, GlobalScopeHelpers};
 use crate::js::JS_GetProperty;
 use crate::permanent_root::PermanentRoot;
-// not yet ported: issue 17
-#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 use crate::reflector::DomObject;
 use crate::root::Dom;
-// not yet ported: issue 17
-#[cfg(feature = "spidermonkey")]
-use crate::settings_stack::run_a_callback;
-use crate::settings_stack::run_a_script;
+use crate::settings_stack::{run_a_callback, run_a_script};
 use crate::{DomTypes, cformat};
 
 pub trait ThisReflector {
@@ -50,8 +40,6 @@ pub trait OwnerWindow<D: DomTypes> {
     }
 }
 
-// not yet ported: issue 17
-#[cfg(feature = "spidermonkey")]
 impl<T: DomObject> ThisReflector for T {
     fn jsobject(&self) -> *mut JSObject {
         self.reflector().get_jsobject().get()
@@ -132,21 +120,34 @@ impl<T: js::conversions::ToJSValConvertible> js::conversions::ToJSValConvertible
 }
 
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
-#[derive(JSTraceable, MallocSizeOf, PartialEq)]
+#[cfg_attr(feature = "spidermonkey", derive(JSTraceable))]
+#[derive(MallocSizeOf, PartialEq)]
 /// A WebIDL callback value that can only be stored in locations that are
 /// traced by the GC.
-pub struct TracedCallback<T>(
-    // `Rc<T>` has no `Trace` on Boa: the callback is not reported to the collector until issue 17 writes the
-    // Boa version of this file. Nothing makes a callback before that: the functions that do are stubs.
-    #[cfg_attr(
-        not(feature = "spidermonkey"),
-        no_trace = "Rc<T> has no Trace on Boa; the callback is held by the stub until issue 17"
-    )]
-    #[conditional_malloc_size_of]
-    Rc<T>,
-);
+pub struct TracedCallback<T>(#[conditional_malloc_size_of] Rc<T>);
+
+// On Boa the collector has no `Trace` for `Rc<T>`, so the callback is reported by hand, as `RootedCallback`'s is
+// above: a `TracedCallback` in a field of a DOM object keeps its function alive for as long as the object lives,
+// and not longer (it holds no `PermanentRoot`: that is the difference from a `RootedCallback`).
+#[cfg(not(feature = "spidermonkey"))]
+unsafe impl<T: crate::JSTraceable> crate::JSTraceable for TracedCallback<T> {
+    js::custom_trace!(this, mark, {
+        mark(&*this.0);
+    });
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+js::impl_finalize!([<T>] [] TracedCallback<T>);
 
 impl<T: crate::JSTraceable> js::gc::Rootable for TracedCallback<T> {}
+
+impl<T: js::conversions::ToJSValConvertible> js::conversions::ToJSValConvertible
+    for TracedCallback<T>
+{
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue<'_>) {
+        self.0.to_jsval(cx, rval)
+    }
+}
 
 impl<T> Clone for TracedCallback<T> {
     fn clone(&self) -> Self {
@@ -167,13 +168,47 @@ pub(crate) unsafe fn create_callback_rooted<D: DomTypes, T: HasCallbackHolder<D 
     obj: T,
     callback: *mut JSObject,
 ) -> RootedCallback<T> {
-    let mut ret = Rc::new((obj, PermanentRoot::default()));
-    let (callback2, permanent_root) = Rc::get_mut(&mut ret).unwrap();
     unsafe {
-        callback2.callback_holder_mut().init_callback(callback);
-        permanent_root.init(cx, callback2.callback(), c"Callback::root");
-    };
-    RootedCallback(ret)
+        RootedCallback::from_parts(cx, obj, callback, |obj| {
+            obj.callback_holder_mut().init_callback(callback)
+        })
+    }
+}
+
+impl<T> RootedCallback<T> {
+    /// What `create_callback_rooted` does that does not name `D`, so that a test build with no `DomTypes` makes
+    /// callbacks too: `init` stores `function` in the value after it is in its `Rc` (a `Heap` cannot move once it
+    /// holds a pointer), and the function is rooted for as long as the callback lives.
+    ///
+    /// # Safety
+    /// `function` must point to a live object, and `init` must store it in `value`.
+    #[doc(hidden)]
+    pub unsafe fn from_parts(
+        cx: &JSContext,
+        value: T,
+        function: *mut JSObject,
+        init: impl FnOnce(&mut T),
+    ) -> Self {
+        let mut ret = Rc::new((value, PermanentRoot::default()));
+        let (value, permanent_root) = Rc::get_mut(&mut ret).unwrap();
+        init(value);
+        unsafe { permanent_root.init(cx, function, c"Callback::root") };
+        RootedCallback(ret)
+    }
+}
+
+impl<T> TracedCallback<T> {
+    /// What `RootedCallback::to_traced` does that does not name `D`: `init` stores the function in the value
+    /// after it is in its `Rc`.
+    #[doc(hidden)]
+    pub fn from_parts(value: T, init: impl FnOnce(&mut T)) -> Self {
+        let mut duplicate = Rc::new(value);
+        match Rc::get_mut(&mut duplicate) {
+            Some(value) => init(value),
+            None => unreachable!(),
+        };
+        TracedCallback(duplicate)
+    }
 }
 
 impl<T: CallbackContainer + HasCallbackHolder> TracedCallback<T> {
@@ -335,8 +370,6 @@ impl<D: DomTypes> CallbackInterface<D> {
         }
     }
 
-    // not yet ported: issue 17
-    #[cfg(feature = "spidermonkey")]
     /// Returns the property with the given `name`, if it is a callable object,
     /// or an error otherwise.
     pub fn get_callable_property(&self, cx: &mut JSContext, name: &CStr) -> Fallible<JSVal> {
@@ -358,8 +391,6 @@ impl<D: DomTypes> CallbackInterface<D> {
     }
 }
 
-// not yet ported: issue 17
-#[cfg(feature = "spidermonkey")]
 /// Wraps the reflector for `p` into the realm of `cx`.
 pub(crate) fn wrap_call_this_value<T: ThisReflector>(
     cx: &mut JSContext,
@@ -383,8 +414,35 @@ pub(crate) fn wrap_call_this_value<T: ThisReflector>(
     true
 }
 
-// not yet ported: issue 17
-#[cfg(feature = "spidermonkey")]
+/// What `call_setup` does around the call that does not name `D`: it enters the realm of the callback, runs `f`,
+/// leaves the realm again and, if the exception is to be reported (`ExceptionHandling::Report`), hands it to
+/// `report`, which is given the context after the realm is left. (The standard's steps 10 to 12 of
+/// <https://webidl.spec.whatwg.org/#es-invoking-callback-functions>.)
+///
+/// This is the engine's half of `call_setup`, so that it can be tested without a `DomTypes`: the generated
+/// callbacks call `call_setup`, which calls this.
+///
+/// # Safety
+/// `callback` must point to a live object, which stays alive (rooted) for the call.
+#[doc(hidden)]
+pub unsafe fn in_callback_realm<R>(
+    cx: &mut JSContext,
+    callback: *mut JSObject,
+    handling: ExceptionHandling,
+    report: impl FnOnce(&mut JSContext),
+    f: impl FnOnce(&mut JSContext) -> R,
+) -> R {
+    let old_realm = unsafe { EnterRealm(cx, callback) };
+    let result = f(cx);
+    unsafe {
+        LeaveRealm(cx, old_realm);
+    }
+    if handling == ExceptionHandling::Report {
+        report(cx);
+    }
+    result
+}
+
 /// A function wrapper that performs whatever setup we need to safely make a call.
 ///
 /// <https://webidl.spec.whatwg.org/#es-invoking-callback-functions>
@@ -407,17 +465,20 @@ pub(crate) fn call_setup<D: DomTypes, T: HasCallbackHolder<D = D>, R>(
     // Step 8: Prepare to run script with relevant settings.
     run_a_script::<D, R, _>(cx, global, move |cx| {
         let actual_callback = || {
-            let old_realm = unsafe { EnterRealm(cx, callback.callback()) };
-            let result = f(cx);
+            // SAFETY: the callback is rooted by the callback's holder, which `callback` borrows.
             unsafe {
-                LeaveRealm(cx, old_realm);
+                in_callback_realm(
+                    cx,
+                    callback.callback(),
+                    handling,
+                    |cx| {
+                        let mut realm = enter_auto_realm::<D>(cx, &**global);
+                        let cx = &mut realm.current_realm();
+                        <D as DomHelpers<D>>::report_pending_exception(cx);
+                    },
+                    f,
+                )
             }
-            if handling == ExceptionHandling::Report {
-                let mut realm = enter_auto_realm::<D>(cx, &**global);
-                let cx = &mut realm.current_realm();
-                <D as DomHelpers<D>>::report_pending_exception(cx);
-            }
-            result
         };
         if let Some(incumbent_global) = callback.callback_holder().incumbent.as_deref() {
             // Step 9: Prepare to run a callback with stored settings.

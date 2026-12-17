@@ -85,6 +85,10 @@ mod dictionaries;
 // detaching and resizing of buffers.
 #[cfg(not(feature = "spidermonkey"))]
 mod buffers;
+// Callback functions and callback interfaces (issue 17): the callbacks of the test set and an interface that calls
+// them and keeps them, written by hand in the generated text, with the realm that a call is made in.
+#[cfg(not(feature = "spidermonkey"))]
+mod callbacks;
 // Unforgeable members (issue 16): `Event.isTrusted` and the like, as properties of each wrapper that script cannot
 // delete or redefine, with interfaces written by hand in the generated text.
 #[cfg(not(feature = "spidermonkey"))]

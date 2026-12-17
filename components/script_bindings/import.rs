@@ -157,10 +157,12 @@ pub(crate) mod base {
     };
     pub(crate) use js::error::throw_type_error;
     pub(crate) use js::gc::RootedVec;
-    pub(crate) use js::jsapi::{Heap, JSObject, Value};
+    pub(crate) use js::jsapi::{HandleValueArray, Heap, IsCallable, JSObject, Value};
     pub(crate) use js::jsval::{JSVal, NullValue, ObjectOrNullValue, ObjectValue, UndefinedValue};
+    pub(crate) use js::panic::maybe_resume_unwind;
     #[allow(unused_imports)]
     pub(crate) use js::realm::{AutoRealm, CurrentRealm};
+    pub(crate) use js::rust::wrappers2::Call;
     pub(crate) use js::rust::{
         CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle, MutableHandleObject,
         MutableHandleValue,
@@ -174,7 +176,8 @@ pub(crate) mod base {
     // The buffer sources are `js::typedarray`'s, as on SpiderMonkey (issue 19).
     pub(crate) use crate::callback::{
         CallbackContainer, CallbackFunction, CallbackInterface, CallbackObject, ExceptionHandling,
-        HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback,
+        HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback, call_setup,
+        create_callback_rooted, wrap_call_this_value,
     };
     pub(crate) use crate::codegen::DomTypes::DomTypes;
     pub(crate) use crate::codegen::GenericUnionTypes;

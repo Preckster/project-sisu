@@ -16,6 +16,7 @@ pub mod TestDictionariesBinding;
 pub mod TestEnumsBinding;
 pub mod TestIndexedBinding;
 pub mod TestLegacyAliasBinding;
+pub mod TestListenerBinding;
 pub mod TestMaplikeBinding;
 pub mod TestMemberExtrasBinding;
 pub mod TestNamedBinding;
