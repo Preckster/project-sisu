@@ -24,8 +24,8 @@ use hyper_serde::Serde;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    InsecureRequestsPolicy, Origin, PreloadedResources, Referrer, RequestBuilder, RequestClient,
-    RequestMode,
+    InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer, RequestBuilder,
+    RequestClient, RequestMode,
 };
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg,
@@ -36,7 +36,10 @@ use preck_broker::{
     worker_origin,
 };
 use servo_base::generic_channel::{GenericCallback, channel};
-use servo_base::id::{CookieStoreId, PipelineNamespace, TEST_NAMESPACE, TEST_WEBVIEW_ID};
+use servo_base::id::{
+    CookieStoreId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_NAMESPACE,
+    TEST_PIPELINE_ID, TEST_WEBVIEW_ID,
+};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -689,11 +692,33 @@ fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refuse
     );
 }
 
-/// A request in mode `mode` of the process of the tests, with a callback that writes down what is
-/// sent to it.
+/// The page that the constellation put into the process of the tests, which the navigations of
+/// the tests are made for.
+const PAGE: PipelineId = TEST_PIPELINE_ID;
+
+/// Another page of the same process, or of another.
+fn pipeline(index: u32) -> PipelineId {
+    PipelineId {
+        namespace_id: PipelineNamespaceId(7),
+        index: servo_base::id::Index::new(index).expect("an index"),
+    }
+}
+
+/// A request in mode `mode` of the process of the tests, for the page `PAGE`, with a callback that
+/// writes down what is sent to it. A navigation is made as the engine makes it: with the redirect
+/// mode `manual`.
 fn watched_fetch(
     of: &str,
     mode: RequestMode,
+) -> (CoreResourceMsg, mpsc::Receiver<FetchResponseMsg>) {
+    watched_navigation(of, mode, PAGE, RedirectMode::Manual)
+}
+
+fn watched_navigation(
+    of: &str,
+    mode: RequestMode,
+    pipeline: PipelineId,
+    redirect_mode: RedirectMode,
 ) -> (CoreResourceMsg, mpsc::Receiver<FetchResponseMsg>) {
     let (sender, receiver) = mpsc::channel();
     let callback = GenericCallback::new(move |message| {
@@ -709,7 +734,9 @@ fn watched_fetch(
             Referrer::NoReferrer,
         )
         .origin(origin(&own()))
-        .mode(mode),
+        .mode(mode)
+        .pipeline_id(Some(pipeline))
+        .redirect_mode(redirect_mode),
         FetchChannels::ResponseMsg(callback),
     );
     (message, receiver)
@@ -724,11 +751,39 @@ fn network_side(passed: CoreResourceMsg) -> GenericCallback<FetchResponseMsg> {
     }
 }
 
-/// What a content process asks to follow a redirect with.
+/// The network answers a navigation that was passed on: the response at `at`, which redirects to
+/// `to`, if it does.
+fn network_answers(
+    network: &GenericCallback<FetchResponseMsg>,
+    at: &str,
+    to: Option<&ServoUrl>,
+) {
+    let mut metadata = Metadata::default(url(at));
+    metadata.location_url = to.map(|to| Ok(to.clone()));
+    network
+        .send(FetchResponseMsg::ProcessResponse(
+            net_traits::request::RequestId::default(),
+            Ok(FetchMetadata::Unfiltered(metadata)),
+        ))
+        .expect("the answer");
+}
+
+/// What a content process asks to follow a redirect with, for the page `PAGE`: the answer was at
+/// `request_for`, which is also the address that the request is at.
 fn redirect_to(
     request_for: &str,
     location: Option<Result<ServoUrl, String>>,
     mode: RequestMode,
+) -> (CoreResourceMsg, mpsc::Receiver<FetchResponseMsg>) {
+    redirect_with(request_for, location, mode, PAGE, RedirectMode::Manual)
+}
+
+fn redirect_with(
+    request_for: &str,
+    location: Option<Result<ServoUrl, String>>,
+    mode: RequestMode,
+    pipeline: PipelineId,
+    redirect_mode: RedirectMode,
 ) -> (CoreResourceMsg, mpsc::Receiver<FetchResponseMsg>) {
     let (sender, receiver) = mpsc::channel();
     let callback = GenericCallback::new(move |message| {
@@ -744,7 +799,9 @@ fn redirect_to(
             Referrer::NoReferrer,
         )
         .origin(origin(&own()))
-        .mode(mode),
+        .mode(mode)
+        .pipeline_id(Some(pipeline))
+        .redirect_mode(redirect_mode),
         net_traits::response::ResponseInit {
             url: url(request_for),
             headers: http::HeaderMap::new(),
@@ -765,11 +822,29 @@ fn answered_with_an_error(received: &mpsc::Receiver<FetchResponseMsg>) -> bool {
     )
 }
 
+/// A navigation (a request of mode `Navigate`) to `to`, for `pipeline`, as the checks look at it.
+fn navigation_to(to: &str, pipeline: Option<PipelineId>, redirect_mode: RedirectMode) -> CoreResourceMsg {
+    CoreResourceMsg::Fetch(
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url(to)).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        .mode(RequestMode::Navigate)
+        .pipeline_id(pipeline)
+        .redirect_mode(redirect_mode),
+        FetchChannels::Prefetch,
+    )
+}
+
 /// Check 8, navigation: `navigation_to_a_named_address` in `src/resource.rs`.
 #[test]
 fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_refused() {
     let record = holding_one_site();
-    let navigation = |to: &str| {
+    record.name_page(PAGE, &own());
+    let navigation = |to: &str| navigation_to(to, Some(PAGE), RedirectMode::Manual);
+    let fetch = |to: &str| {
         CoreResourceMsg::Fetch(
             RequestBuilder::new(
                 Some(TEST_WEBVIEW_ID),
@@ -777,7 +852,7 @@ fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_re
                 Referrer::NoReferrer,
             )
             .origin(origin(&own()))
-            .mode(RequestMode::Navigate),
+            .mode(RequestMode::NoCors),
             FetchChannels::Prefetch,
         )
     };
@@ -797,9 +872,39 @@ fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_re
     assert!(resource::check(&record, &navigation("https://shop.other.example/basket")).is_err());
     // Another site's address asked for by a request that is no navigation is not this check's.
     assert!(resource::check(&record, &fetch("https://shop.other.example/basket")).is_ok());
+    // A name is for the page that the constellation made it for: not for another page, and not
+    // for a navigation that names no page.
+    let refused = resource::check(
+        &record,
+        &navigation_to(
+            "http://www.own.example/page.html",
+            Some(pipeline(2)),
+            RedirectMode::Manual,
+        ),
+    )
+    .expect_err("a name is for one page");
+    assert!(refused.reason.contains("navigated to"), "{}", refused.reason);
+    assert!(
+        resource::check(
+            &record,
+            &navigation_to("http://www.own.example/page.html", None, RedirectMode::Manual)
+        )
+        .is_err()
+    );
     // Once the constellation has put a page at that address in the process, it is named.
-    record.hold_url(&url("https://shop.other.example/basket"));
-    assert!(resource::check(&record, &navigation("https://shop.other.example/basket")).is_ok());
+    record.name_page(pipeline(2), &url("https://shop.other.example/basket"));
+    assert!(
+        resource::check(
+            &record,
+            &navigation_to(
+                "https://shop.other.example/basket",
+                Some(pipeline(2)),
+                RedirectMode::Manual
+            )
+        )
+        .is_ok()
+    );
+    assert!(resource::check(&record, &navigation("https://shop.other.example/basket")).is_err());
     // A navigation whose address list names another page than its `url` is for the list's.
     let listed = CoreResourceMsg::Fetch(
         RequestBuilder::new(
@@ -810,6 +915,8 @@ fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_re
         )
         .origin(origin(&own()))
         .mode(RequestMode::Navigate)
+        .pipeline_id(Some(PAGE))
+        .redirect_mode(RedirectMode::Manual)
         .url_list(vec![
             UrlWithBlobClaim::for_url(url("http://www.own.example/page.html"))
                 .expect("not a blob address"),
@@ -824,6 +931,95 @@ fn check_8_a_navigation_to_a_page_that_the_first_process_did_not_put_there_is_re
         "{}",
         refused.reason
     );
+}
+
+/// Check 8, a name is used up: `Use::UseUp` in `src/resource.rs` and `ProcessRecord::use_up_name`.
+/// A process that asked for its named page again would ask its own server, which answers as it
+/// likes the second time.
+#[test]
+fn check_8_a_named_page_is_fetched_once() {
+    let record = holding_one_site();
+    let page = "http://www.own.example/page.html";
+    record.name_page(PAGE, &url(page));
+
+    // A navigation that is refused uses up nothing: not one with a redirect mode that is
+    // refused, not one for another page.
+    let (follow, answered) =
+        watched_navigation(page, RequestMode::Navigate, PAGE, RedirectMode::Follow);
+    assert!(resource::rule(&record, follow).is_none());
+    assert!(answered_with_an_error(&answered));
+    let (other_page, answered) =
+        watched_navigation(page, RequestMode::Navigate, pipeline(2), RedirectMode::Manual);
+    assert!(resource::rule(&record, other_page).is_none());
+    assert!(answered_with_an_error(&answered));
+    assert!(record.is_named(PAGE, &url(page)));
+
+    // The navigation that it was named for is passed on, and uses the name up.
+    let (first, _answered) = watched_fetch(page, RequestMode::Navigate);
+    assert!(resource::rule(&record, first).is_some());
+    assert!(!record.is_named(PAGE, &url(page)));
+    // The same address again is refused, and answered.
+    let (again, answered) = watched_fetch(page, RequestMode::Navigate);
+    assert!(resource::rule(&record, again).is_none());
+    assert!(answered_with_an_error(&answered));
+    let refusals = record.refusals();
+    assert!(
+        refusals
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains("has fetched already")),
+        "{refusals:?}"
+    );
+    // Two pages that were put at the same address are two navigations.
+    record.name_page(pipeline(3), &url(page));
+    record.name_page(pipeline(4), &url(page));
+    for page_of in [pipeline(4), pipeline(3)] {
+        let (message, _answered) =
+            watched_navigation(page, RequestMode::Navigate, page_of, RedirectMode::Manual);
+        assert!(resource::rule(&record, message).is_some());
+    }
+    let (message, _answered) =
+        watched_navigation(page, RequestMode::Navigate, pipeline(3), RedirectMode::Manual);
+    assert!(resource::rule(&record, message).is_none());
+}
+
+/// Check 8, who follows the redirects: `redirects_are_the_processs_to_follow` in
+/// `src/resource.rs`. A navigation with the redirect mode `follow` has the network follow a
+/// redirect itself: the process would be given another site's page with that site's cookies, and
+/// the first process would see none of it.
+#[test]
+fn check_8_a_navigation_whose_redirects_the_network_would_follow_is_refused() {
+    let record = holding_one_site();
+    let page = "http://www.own.example/page.html";
+    record.name_page(PAGE, &url(page));
+    record.hold_answer(PAGE, &url(page), Some(&other()));
+    for mode in [RedirectMode::Follow, RedirectMode::Error] {
+        let message = navigation_to(page, Some(PAGE), mode);
+        let refused = resource::check(&record, &message).expect_err("a redirect mode");
+        assert!(
+            refused.reason.contains("redirect mode"),
+            "{}",
+            refused.reason
+        );
+        // And the redirect itself, which the process follows only if the network does not.
+        let (message, _r) =
+            redirect_with(page, Some(Ok(other())), RequestMode::Navigate, PAGE, mode);
+        let refused = resource::check(&record, &message).expect_err("a redirect mode");
+        assert!(
+            refused.reason.contains("redirect mode"),
+            "{}",
+            refused.reason
+        );
+    }
+    // `manual` is what the engine makes.
+    assert!(resource::check(&record, &navigation_to(page, Some(PAGE), RedirectMode::Manual)).is_ok());
+    let (message, _r) = redirect_with(
+        page,
+        Some(Ok(other())),
+        RequestMode::Navigate,
+        PAGE,
+        RedirectMode::Manual,
+    );
+    assert!(resource::check(&record, &message).is_ok());
 }
 
 /// Check 8, the redirect: `redirect_that_the_network_answered` in `src/resource.rs`, and
@@ -848,7 +1044,7 @@ fn check_8_a_redirect_is_followed_only_if_the_network_answered_a_navigation_with
         assert!(resource::check(&record, &message).is_err());
     }
     // And a redirect is only for a navigation.
-    record.hold_answer(&target);
+    record.hold_answer(PAGE, &url(own_page), Some(&target));
     let (message, _r) = redirect_to(own_page, Some(Ok(target.clone())), RequestMode::NoCors);
     let refused = resource::check(&record, &message).expect_err("not a navigation");
     assert!(
@@ -859,13 +1055,111 @@ fn check_8_a_redirect_is_followed_only_if_the_network_answered_a_navigation_with
     // Once the network has answered with it, it is followed.
     let (message, _r) = redirect_to(own_page, Some(Ok(target.clone())), RequestMode::Navigate);
     assert!(resource::check(&record, &message).is_ok());
-    // But the page that it is a redirect of must be one that the process was given as well.
+    // But only for the page that the network answered, and for the address that answered.
+    let (message, _r) = redirect_with(
+        own_page,
+        Some(Ok(target.clone())),
+        RequestMode::Navigate,
+        pipeline(2),
+        RedirectMode::Manual,
+    );
+    assert!(resource::check(&record, &message).is_err());
     let (message, _r) = redirect_to(
         "http://www.own.example/not-named.html",
-        Some(Ok(target)),
+        Some(Ok(target.clone())),
         RequestMode::Navigate,
     );
     assert!(resource::check(&record, &message).is_err());
+    let (message, _r) = redirect_to(own_page, Some(Ok(url("http://www.own.example/x"))), RequestMode::Navigate);
+    assert!(resource::check(&record, &message).is_err());
+    // The request must be at the address that answered: the network fetches the last address of
+    // the list.
+    let (message, _r) = redirect_to(own_page, Some(Ok(target.clone())), RequestMode::Navigate);
+    let CoreResourceMsg::FetchRedirect(builder, answer, callback) = message else {
+        panic!("a redirect");
+    };
+    let elsewhere = builder.url_list(vec![
+        UrlWithBlobClaim::for_url(url("http://www.own.example/not-named.html"))
+            .expect("not a blob address"),
+    ]);
+    let refused = resource::check(
+        &record,
+        &CoreResourceMsg::FetchRedirect(elsewhere, answer, callback),
+    )
+    .expect_err("a request at another address");
+    assert!(
+        refused.reason.contains("for a request that is at"),
+        "{}",
+        refused.reason
+    );
+    // Following it uses the answer up.
+    let (message, _r) = redirect_to(own_page, Some(Ok(target.clone())), RequestMode::Navigate);
+    assert!(resource::rule(&record, message).is_some());
+    let (message, answered) = redirect_to(own_page, Some(Ok(target)), RequestMode::Navigate);
+    assert!(resource::rule(&record, message).is_none());
+    assert!(answered_with_an_error(&answered));
+    let refusals = record.refusals();
+    assert!(
+        refusals
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains("has followed already")),
+        "{refusals:?}"
+    );
+}
+
+/// Check 8 as a whole (issue #395, and the second review of it): the page that a taken-over
+/// process was given is its own server's, which redirects to another site. The process must not
+/// come to read that site with its cookies by fetching the page again, by fetching the other site
+/// itself, or by asking the network to follow the redirect.
+#[test]
+fn check_8_a_named_page_that_redirects_is_not_a_way_to_read_another_site() {
+    let record = holding_one_site();
+    let bank = other();
+    let page = "http://www.own.example/redirect.html";
+    record.name_page(PAGE, &url(page));
+
+    // The page that it was given: its server redirects to the bank.
+    let (message, _answered) = watched_fetch(page, RequestMode::Navigate);
+    let network = network_side(resource::rule(&record, message).expect("the named page"));
+    network_answers(&network, page, Some(&bank));
+
+    // It asks for the same page again, and has the network follow the redirect: refused, so the
+    // bank's page with the bank's cookies does not reach it.
+    let (message, answered) =
+        watched_navigation(page, RequestMode::Navigate, PAGE, RedirectMode::Follow);
+    assert!(resource::rule(&record, message).is_none());
+    assert!(answered_with_an_error(&answered));
+    // The same page again, as the engine asks: refused, the name is used up.
+    let (message, answered) = watched_fetch(page, RequestMode::Navigate);
+    assert!(resource::rule(&record, message).is_none());
+    assert!(answered_with_an_error(&answered));
+    // The bank's address itself: the redirect is followed, and not navigated to.
+    let (message, answered) = watched_fetch(bank.as_str(), RequestMode::Navigate);
+    assert!(resource::rule(&record, message).is_none());
+    assert!(answered_with_an_error(&answered));
+    // The redirect for another page of the process is refused.
+    let (message, answered) = redirect_with(
+        page,
+        Some(Ok(bank.clone())),
+        RequestMode::Navigate,
+        pipeline(2),
+        RedirectMode::Manual,
+    );
+    assert!(resource::rule(&record, message).is_none());
+    assert!(answered_with_an_error(&answered));
+
+    // The redirect that the network answered with is followed, once: this is what is left (F17
+    // of the design note): a page that the constellation sent to a process still gives it the
+    // site that the page's server redirects to.
+    let (message, _answered) = redirect_to(page, Some(Ok(bank.clone())), RequestMode::Navigate);
+    assert!(resource::rule(&record, message).is_some());
+    let (message, answered) = redirect_to(page, Some(Ok(bank.clone())), RequestMode::Navigate);
+    assert!(resource::rule(&record, message).is_none());
+    assert!(answered_with_an_error(&answered));
+    // And the bank's address is still not one that it may navigate to.
+    let (message, answered) = watched_fetch(bank.as_str(), RequestMode::Navigate);
+    assert!(resource::rule(&record, message).is_none());
+    assert!(answered_with_an_error(&answered));
 }
 
 /// Check 8 as a whole (issue #395): a process that starts a navigation of its own to a server that
@@ -916,52 +1210,42 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
 
     // The same redirect from a page that the constellation put in the process, as a link to
     // the page that the person clicked would be: the network's answer is believed.
-    record.hold_url(&url("http://www.own.example/redirect.html"));
+    let redirecting = url("http://www.own.example/redirect.html");
+    record.hold_url(&redirecting);
+    record.name_page(PAGE, &redirecting);
     let (message, _answered) = watched_fetch(
         "http://www.own.example/redirect.html",
         RequestMode::Navigate,
     );
     let passed = resource::rule(&record, message).expect("a named navigation is passed on");
     let network = network_side(passed);
-    let mut metadata = Metadata::default(url("http://www.own.example/redirect.html"));
-    metadata.location_url = Some(Ok(elsewhere.clone()));
-    network
-        .send(FetchResponseMsg::ProcessResponse(
-            net_traits::request::RequestId::default(),
-            Ok(FetchMetadata::Unfiltered(metadata)),
-        ))
-        .expect("the answer");
+    network_answers(&network, redirecting.as_str(), Some(&elsewhere));
     assert!(record.holds_site_of_url(&elsewhere));
-    assert!(record.was_answered_with(&elsewhere));
+    assert!(record.is_answered_with(PAGE, &redirecting, &elsewhere));
     for (name, message) in cookie_messages(&elsewhere, CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
     }
-    // It may now follow that redirect, and it is passed on.
-    let (follow, _answered) = redirect_to(
-        "http://www.own.example/redirect.html",
-        Some(Ok(elsewhere.clone())),
-        RequestMode::Navigate,
-    );
-    assert!(resource::rule(&record, follow).is_some());
-    // The answer to a redirect that is followed is watched as well: a further redirect leads on.
-    let third = url("https://www.third.example/landing.html");
+    // It may now follow that redirect, and it is passed on. The answer to a redirect that is
+    // followed is watched as well: a further redirect leads on.
     let (follow, _answered) = redirect_to(
         "http://www.own.example/redirect.html",
         Some(Ok(elsewhere.clone())),
         RequestMode::Navigate,
     );
     let network = network_side(resource::rule(&record, follow).expect("passed on"));
-    let mut metadata = Metadata::default(elsewhere.clone());
-    metadata.location_url = Some(Ok(third.clone()));
-    network
-        .send(FetchResponseMsg::ProcessResponse(
-            net_traits::request::RequestId::default(),
-            Ok(FetchMetadata::Unfiltered(metadata)),
-        ))
-        .expect("the answer");
+    let third = url("https://www.third.example/landing.html");
+    network_answers(&network, elsewhere.as_str(), Some(&third));
     assert!(record.holds_site_of_url(&third));
-    assert!(record.was_answered_with(&third));
+    assert!(record.is_answered_with(PAGE, &elsewhere, &third));
+    // The redirect that was followed is not followed again.
+    let (again, answered) = redirect_to(
+        "http://www.own.example/redirect.html",
+        Some(Ok(elsewhere.clone())),
+        RequestMode::Navigate,
+    );
+    assert!(resource::rule(&record, again).is_none());
+    assert!(answered_with_an_error(&answered));
 }
 
 /// A redirect to a `file:` address is the server's to send, and gives the process no `file:`
@@ -969,22 +1253,18 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
 #[test]
 fn check_8_a_redirect_to_a_file_address_gives_no_file_page() {
     let record = holding_one_site();
-    record.hold_url(&url("http://www.own.example/redirect.html"));
-    let (message, _answered) = watched_fetch(
-        "http://www.own.example/redirect.html",
-        RequestMode::Navigate,
-    );
+    let redirecting = url("http://www.own.example/redirect.html");
+    record.name_page(PAGE, &redirecting);
+    let (message, _answered) = watched_fetch(redirecting.as_str(), RequestMode::Navigate);
     let network = network_side(resource::rule(&record, message).expect("passed on"));
-    let mut metadata = Metadata::default(url("http://www.own.example/redirect.html"));
-    metadata.location_url = Some(Ok(url("file:///etc/hostname")));
-    network
-        .send(FetchResponseMsg::ProcessResponse(
-            net_traits::request::RequestId::default(),
-            Ok(FetchMetadata::Unfiltered(metadata)),
-        ))
-        .expect("the answer");
+    network_answers(
+        &network,
+        redirecting.as_str(),
+        Some(&url("file:///etc/hostname")),
+    );
     assert!(!record.holds_file_page());
-    assert!(resource::check(&record, &fetch("file:///etc/hostname")).is_err());
+    let (message, _r) = watched_fetch("file:///etc/hostname", RequestMode::NoCors);
+    assert!(resource::check(&record, &message).is_err());
     let (message, _r) = redirect_to(
         "http://www.own.example/redirect.html",
         Some(Ok(url("file:///etc/hostname"))),

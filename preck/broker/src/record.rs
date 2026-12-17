@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use servo_base::generic_channel::GenericSender;
+use servo_base::id::PipelineId;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 
@@ -33,55 +34,50 @@ pub const MOST_REFUSALS_LOGGED: usize = 100;
 /// The most refusals that a record keeps, for the tests and for a report.
 const MOST_REFUSALS_KEPT: usize = 200;
 
-/// How many addresses that the constellation named a record remembers. A page is named when the
-/// constellation puts it into the process, and fetched at once; the oldest is forgotten first.
-const MOST_NAMED_ADDRESSES: usize = 1024;
+/// How many names a record keeps: the pages that the constellation has put into the process and
+/// that have not been fetched yet. A page is named when the constellation puts it into the
+/// process, and fetched at once, and the name is then used up; the oldest is forgotten first.
+const MOST_NAMED_PAGES: usize = 1024;
 
-/// How many addresses that the network has answered with a record remembers (the address of a
-/// response and the one that it redirects to). A chain of redirects is at most 20 long and is
-/// followed at once; the oldest is forgotten first. A process that makes the first process
-/// remember more than this by asking for the same named page again and again forgets its own
-/// older redirects, which costs it and no one else.
-const MOST_ANSWERED_ADDRESSES: usize = 256;
+/// How many answers of the network a record keeps that have not been followed yet. A redirect is
+/// followed at once, and the answer is then used up; the oldest is forgotten first. A process
+/// cannot make the network answer more than it was given names for, so this is not a way to
+/// fill the record.
+const MOST_UNFOLLOWED_ANSWERS: usize = 256;
 
-/// A bounded memory of addresses, the oldest forgotten first.
-struct Addresses {
-    most: usize,
-    order: VecDeque<String>,
-    set: HashSet<String>,
+/// A page that the constellation put into the process, which the process may fetch once.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Name {
+    pipeline: PipelineId,
+    address: String,
 }
 
-impl Addresses {
-    fn new(most: usize) -> Addresses {
-        Addresses {
-            most,
-            order: VecDeque::new(),
-            set: HashSet::new(),
-        }
-    }
+/// A redirect that the network answered a navigation of the process with, which the process may
+/// follow once: the address that answered and the address that it redirects to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Answer {
+    pipeline: PipelineId,
+    from: String,
+    to: String,
+}
 
-    fn insert(&mut self, address: String) {
-        if self.set.contains(&address) {
-            return;
-        }
-        if self.order.len() >= self.most &&
-            let Some(oldest) = self.order.pop_front()
-        {
-            self.set.remove(&oldest);
-        }
-        self.set.insert(address.clone());
-        self.order.push_back(address);
-    }
-
-    fn contains(&self, address: &str) -> bool {
-        self.set.contains(address)
+/// Take the first of `list` that `is` says is the one, and say whether there was one.
+fn take_first<T>(list: &mut VecDeque<T>, is: impl Fn(&T) -> bool) -> bool {
+    match list.iter().position(is) {
+        Some(index) => {
+            list.remove(index);
+            true
+        },
+        None => false,
     }
 }
 
-impl Default for Addresses {
-    fn default() -> Addresses {
-        Addresses::new(MOST_ANSWERED_ADDRESSES)
+/// Keep `most` at the most: the oldest is forgotten first.
+fn keep_newest<T>(list: &mut VecDeque<T>, most: usize, new: T) {
+    if list.len() >= most {
+        list.pop_front();
     }
+    list.push_back(new);
 }
 
 /// An address as navigations are compared: without its fragment, which the network does not
@@ -143,14 +139,14 @@ struct Held {
     client_storage_gate: Option<GenericSender<ClientStorageThreadMessage>>,
     refusals: Vec<Refusal>,
     refused: usize,
-    /// The addresses of the pages that the constellation has put into this process. A
-    /// navigation of the process is for one of these, or for one that the network's answer led
-    /// to ([`answered`](Held::answered)), and for no other (check 8).
-    named: Addresses,
-    /// The addresses that the network said a navigation of this process was for or led to: the
-    /// address of a response (`final_url`) and the one it redirects to (`location_url`). The
-    /// network's word, not the process's.
-    answered: Addresses,
+    /// The pages that the constellation has put into this process and that the process has not
+    /// fetched yet. A navigation of the process is for one of these, once, and for no other
+    /// (check 8).
+    named: VecDeque<Name>,
+    /// The redirects that the network has answered a navigation of this process with, which the
+    /// process has not followed yet. The network's word, not the process's: they are written
+    /// where the answer is read. A redirect is followed once, and for the page that it answers.
+    answers: VecDeque<Answer>,
 }
 
 impl Default for Held {
@@ -163,8 +159,8 @@ impl Default for Held {
             client_storage_gate: None,
             refusals: Vec::new(),
             refused: 0,
-            named: Addresses::new(MOST_NAMED_ADDRESSES),
-            answered: Addresses::default(),
+            named: VecDeque::new(),
+            answers: VecDeque::new(),
         }
     }
 }
@@ -216,34 +212,73 @@ impl ProcessRecord {
     }
 
     /// The constellation puts a page at `url` into this process. The process holds the site of
-    /// that address from now on, and a `file:` page if the address is one, and the address is
-    /// **named**: the process may navigate to it (check 8). This is the only way that a process
-    /// is given an address to navigate to, other than the network's answer to one of those
-    /// ([`hold_answer`](ProcessRecord::hold_answer)).
+    /// that address from now on, and a `file:` page if the address is one. This does not let the
+    /// process navigate anywhere: [`name_page`](ProcessRecord::name_page) does, once.
     pub fn hold_url(&self, url: &ServoUrl) {
-        let mut held = self.held();
-        held.named.insert(navigation_key(url));
-        Self::hold_site(&mut held, url);
+        Self::hold_site(&mut self.held(), url);
     }
 
-    /// The network's answer to a navigation of this process names `url`: the address of the
-    /// response, or the one that it redirects to. The process holds the site of that address
-    /// from now on, and may follow the redirect to it. What is answered is the network's word:
-    /// a process cannot make it up, because only a navigation to an address that the
-    /// constellation named, or that an earlier answer named, is passed on to the network.
+    /// The constellation puts the page of `pipeline` at `url` into this process, and **names**
+    /// that address for that pipeline: the process may fetch it as a navigation, **once** (check
+    /// 8). It is the only way that a process is given an address to navigate to. The network's
+    /// answer to the navigation may name one more, which the process may follow once
+    /// ([`hold_answer`](ProcessRecord::hold_answer)).
+    ///
+    /// A name that could be used again would be a server of the process's own that redirects
+    /// anywhere, asked for as often as the process likes: the redirect would be followed by the
+    /// network itself, and the process would read the site that it led to, with that site's
+    /// cookies. So a name is used up by the one navigation that it was given for, and is for the
+    /// pipeline that the constellation made it for.
+    pub fn name_page(&self, pipeline: PipelineId, url: &ServoUrl) {
+        keep_newest(
+            &mut self.held().named,
+            MOST_NAMED_PAGES,
+            Name {
+                pipeline,
+                address: navigation_key(url),
+            },
+        );
+    }
+
+    /// The network's answer to a navigation of `pipeline` names `response` (the address that
+    /// answered) and, for a redirect that the process follows itself, `redirect_to`. The process
+    /// holds the site of each from now on, and may follow the redirect, once
+    /// ([`use_up_answer`](ProcessRecord::use_up_answer)). What is answered is the network's word:
+    /// a process cannot make it up, because only a navigation that the constellation named, and
+    /// that was not made before, is passed on to the network, and only a redirect that an answer
+    /// led to is followed.
     ///
     /// Only `http` and `https` addresses count. A redirect is a server's to send, and a server
     /// can send any address, a `file:` one included: that gives the process no `file:` page (the
     /// constellation alone puts one into a process, with [`hold_url`](ProcessRecord::hold_url)),
-    /// and no address that a redirect may be followed to.
-    pub fn hold_answer(&self, url: &ServoUrl) {
-        if !matches!(url.scheme(), "http" | "https") {
-            return;
-        }
+    /// and no redirect that may be followed.
+    pub fn hold_answer(
+        &self,
+        pipeline: PipelineId,
+        response: &ServoUrl,
+        redirect_to: Option<&ServoUrl>,
+    ) {
         let mut held = self.held();
-        held.answered.insert(navigation_key(url));
-        if let Some(site) = registered_domain_name(url) {
-            held.sites.insert(site);
+        for url in std::iter::once(response).chain(redirect_to) {
+            if !matches!(url.scheme(), "http" | "https") {
+                continue;
+            }
+            if let Some(site) = registered_domain_name(url) {
+                held.sites.insert(site);
+            }
+        }
+        if let Some(to) = redirect_to &&
+            matches!(to.scheme(), "http" | "https")
+        {
+            keep_newest(
+                &mut held.answers,
+                MOST_UNFOLLOWED_ANSWERS,
+                Answer {
+                    pipeline,
+                    from: navigation_key(response),
+                    to: navigation_key(to),
+                },
+            );
         }
     }
 
@@ -256,18 +291,47 @@ impl ProcessRecord {
         }
     }
 
-    /// Whether a navigation of this process may be for `url`: the constellation put a page at
-    /// that address into the process, or the network's answer to such a navigation named it.
-    pub fn may_navigate_to(&self, url: &ServoUrl) -> bool {
-        let key = navigation_key(url);
-        let held = self.held();
-        held.named.contains(&key) || held.answered.contains(&key)
+    /// Whether the constellation named `url` for `pipeline`, and the process has not fetched it
+    /// yet.
+    pub fn is_named(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
+        let address = navigation_key(url);
+        self.held()
+            .named
+            .iter()
+            .any(|name| name.pipeline == pipeline && name.address == address)
     }
 
-    /// Whether the network has answered a navigation of this process with a redirect to `url`
-    /// (or with a response at that address).
-    pub fn was_answered_with(&self, url: &ServoUrl) -> bool {
-        self.held().answered.contains(&navigation_key(url))
+    /// The process fetches `url` as the navigation of `pipeline`: the name is used up. Says
+    /// whether there was one.
+    pub fn use_up_name(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
+        let address = navigation_key(url);
+        take_first(&mut self.held().named, |name| {
+            name.pipeline == pipeline && name.address == address
+        })
+    }
+
+    /// Whether the network has answered a navigation of `pipeline` at `response` with a redirect
+    /// to `to`, and the process has not followed it yet.
+    pub fn is_answered_with(
+        &self,
+        pipeline: PipelineId,
+        response: &ServoUrl,
+        to: &ServoUrl,
+    ) -> bool {
+        let (from, to) = (navigation_key(response), navigation_key(to));
+        self.held()
+            .answers
+            .iter()
+            .any(|answer| answer.pipeline == pipeline && answer.from == from && answer.to == to)
+    }
+
+    /// The process follows the redirect from `response` to `to` for `pipeline`: the answer is
+    /// used up. Says whether there was one.
+    pub fn use_up_answer(&self, pipeline: PipelineId, response: &ServoUrl, to: &ServoUrl) -> bool {
+        let (from, to) = (navigation_key(response), navigation_key(to));
+        take_first(&mut self.held().answers, |answer| {
+            answer.pipeline == pipeline && answer.from == from && answer.to == to
+        })
     }
 
     /// The first process starts a worker's manager process for `origin`: the process holds the
@@ -493,48 +557,101 @@ mod tests {
         assert_eq!(record.sites(), vec!["127.0.0.1".to_owned()]);
     }
 
+    fn pipeline(index: u32) -> PipelineId {
+        PipelineId {
+            namespace_id: servo_base::id::PipelineNamespaceId(1),
+            index: servo_base::id::Index::new(index).expect("an index"),
+        }
+    }
+
     #[test]
-    fn a_navigation_is_for_a_named_address_or_one_that_the_network_named() {
+    fn a_name_is_for_one_pipeline_and_is_used_up_by_one_navigation() {
         let record = ProcessRecord::quiet("test");
         record.hold_url(&url("http://a.example/page.html#top"));
+        // Holding a site names nothing.
+        assert!(!record.is_named(pipeline(1), &url("http://a.example/page.html")));
+        record.name_page(pipeline(1), &url("http://a.example/page.html#top"));
         // The fragment is not part of what is fetched.
-        assert!(record.may_navigate_to(&url("http://a.example/page.html")));
-        assert!(record.may_navigate_to(&url("http://a.example/page.html#other")));
-        // The site is held, but the address is not named.
+        assert!(record.is_named(pipeline(1), &url("http://a.example/page.html")));
+        assert!(record.is_named(pipeline(1), &url("http://a.example/page.html#other")));
+        // The site is held, but the address is not named; and a name is for its own pipeline.
         assert!(record.holds_site_of_url(&url("http://a.example/other.html")));
-        assert!(!record.may_navigate_to(&url("http://a.example/other.html")));
-        assert!(!record.may_navigate_to(&url("http://b.example/")));
+        assert!(!record.is_named(pipeline(1), &url("http://a.example/other.html")));
+        assert!(!record.is_named(pipeline(1), &url("http://b.example/")));
+        assert!(!record.is_named(pipeline(2), &url("http://a.example/page.html")));
+        assert!(!record.use_up_name(pipeline(2), &url("http://a.example/page.html")));
+        // One navigation uses it up, and then there is none.
+        assert!(record.use_up_name(pipeline(1), &url("http://a.example/page.html")));
+        assert!(!record.is_named(pipeline(1), &url("http://a.example/page.html")));
+        assert!(!record.use_up_name(pipeline(1), &url("http://a.example/page.html")));
+        // Two names for one address (two pages that were put there) are two navigations.
+        record.name_page(pipeline(3), &url("http://a.example/page.html"));
+        record.name_page(pipeline(4), &url("http://a.example/page.html"));
+        assert!(record.use_up_name(pipeline(4), &url("http://a.example/page.html")));
+        assert!(record.use_up_name(pipeline(3), &url("http://a.example/page.html")));
+        assert!(!record.use_up_name(pipeline(3), &url("http://a.example/page.html")));
+    }
+
+    #[test]
+    fn an_answer_is_for_one_redirect_of_one_pipeline_and_is_followed_once() {
+        let record = ProcessRecord::quiet("test");
+        let (a, b) = (url("http://a.example/page.html"), url("http://b.example/landing"));
         // The network's answer names the address that a redirect led to, and the site.
-        record.hold_answer(&url("http://b.example/landing"));
-        assert!(record.may_navigate_to(&url("http://b.example/landing")));
-        assert!(record.was_answered_with(&url("http://b.example/landing")));
-        assert!(!record.was_answered_with(&url("http://a.example/page.html")));
+        record.hold_answer(pipeline(1), &a, Some(&b));
         assert!(record.holds_site_of_url(&url("http://b.example/other")));
-        assert!(!record.may_navigate_to(&url("http://b.example/other")));
+        assert!(record.is_answered_with(pipeline(1), &a, &b));
+        // It is the redirect from that address, for that pipeline, and no other.
+        assert!(!record.is_answered_with(pipeline(2), &a, &b));
+        assert!(!record.is_answered_with(pipeline(1), &b, &a));
+        assert!(!record.is_answered_with(pipeline(1), &a, &url("http://b.example/other")));
+        assert!(!record.use_up_answer(pipeline(2), &a, &b));
+        // Following it uses it up. The address that it led to is not one to navigate to.
+        assert!(record.use_up_answer(pipeline(1), &a, &b));
+        assert!(!record.use_up_answer(pipeline(1), &a, &b));
+        assert!(!record.is_named(pipeline(1), &b));
+        // An answer with no redirect gives the site and nothing to follow.
+        record.hold_answer(pipeline(1), &url("http://c.example/"), None);
+        assert!(record.holds_site_of_url(&url("http://c.example/x")));
+        assert!(!record.is_answered_with(pipeline(1), &url("http://c.example/"), &b));
     }
 
     #[test]
-    fn an_answer_that_is_not_http_gives_no_file_page_and_no_address() {
+    fn an_answer_that_is_not_http_gives_no_file_page_and_no_redirect() {
         let record = ProcessRecord::quiet("test");
-        record.hold_url(&url("http://a.example/"));
-        record.hold_answer(&url("file:///etc/passwd"));
-        record.hold_answer(&url("javascript:alert(1)"));
-        assert!(!record.holds_file_page());
-        assert!(!record.may_navigate_to(&url("file:///etc/passwd")));
-        assert!(!record.was_answered_with(&url("file:///etc/passwd")));
-    }
-
-    #[test]
-    fn the_oldest_address_is_forgotten_first() {
-        let record = ProcessRecord::quiet("test");
-        for number in 0..MOST_ANSWERED_ADDRESSES + 10 {
-            record.hold_answer(&url(&format!("http://a.example/{number}")));
+        let a = url("http://a.example/");
+        record.hold_url(&a);
+        for to in [url("file:///etc/passwd"), url("javascript:alert(1)")] {
+            record.hold_answer(pipeline(1), &a, Some(&to));
+            assert!(!record.is_answered_with(pipeline(1), &a, &to));
         }
-        assert!(!record.was_answered_with(&url("http://a.example/0")));
-        assert!(record.was_answered_with(&url(&format!(
-            "http://a.example/{}",
-            MOST_ANSWERED_ADDRESSES + 9
-        ))));
+        assert!(!record.holds_file_page());
+    }
+
+    #[test]
+    fn the_oldest_name_and_the_oldest_answer_are_forgotten_first() {
+        let record = ProcessRecord::quiet("test");
+        for number in 0..MOST_NAMED_PAGES + 10 {
+            record.name_page(pipeline(1), &url(&format!("http://a.example/{number}")));
+        }
+        assert!(!record.is_named(pipeline(1), &url("http://a.example/0")));
+        assert!(record.is_named(
+            pipeline(1),
+            &url(&format!("http://a.example/{}", MOST_NAMED_PAGES + 9))
+        ));
+        let from = url("http://a.example/");
+        for number in 0..MOST_UNFOLLOWED_ANSWERS + 10 {
+            record.hold_answer(
+                pipeline(1),
+                &from,
+                Some(&url(&format!("http://a.example/{number}"))),
+            );
+        }
+        assert!(!record.is_answered_with(pipeline(1), &from, &url("http://a.example/0")));
+        assert!(record.is_answered_with(
+            pipeline(1),
+            &from,
+            &url(&format!("http://a.example/{}", MOST_UNFOLLOWED_ANSWERS + 9))
+        ));
     }
 
     #[test]
