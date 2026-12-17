@@ -85,7 +85,8 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
     /// of the iframe (its first message comes before the one that introduces it, on the same
     /// channel). It is judged as a page of the process that the constellation does know, in the
     /// web view that the message is for, which the gate has checked is one of the process's: it may
-    /// name what that page may, and no more. A process that has no page in that web view is
+    /// name what that page may, and no more. If the web view that it names is none that the
+    /// process holds, any web view that it holds will do; a process that holds no page is
     /// refused.
     pub(crate) fn named_pages_are_the_senders(&self, mut message: Message) -> Option<Message> {
         let sender = message.1;
