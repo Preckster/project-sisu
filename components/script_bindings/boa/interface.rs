@@ -14,7 +14,7 @@
 //! | `define_dom_interface` | [`define_dom_interface`]: the same, with `enabled` first |
 //! | `create_interface` and `InterfaceInit` of `constructor.rs`, `create_interface_prototype_object`, `create_noncallback_interface_object`, `create_object`, `define_name`, `define_length`, `JS_LinkConstructorAndPrototype`, `define_on_global_object` | [`create_interface`] and [`InterfaceInit`]: the generated table and the handles of the parent go in, `js::dom::interface::create_interface` makes the prototype object and the interface object |
 //! | `create_callback_interface_object`, `create_callback_interface_objects` | [`create_callback_interface_objects`] |
-//! | `namespace.rs`: `create_namespace_object`, `create_namespace_interface_objects` | [`create_namespace_interface_objects`] (the common part: the object, `Symbol.toStringTag`, the constants, the name on the global; its members are issue 22's) |
+//! | `namespace.rs`: `create_namespace_object`, `create_namespace_interface_objects` | [`create_namespace_interface_objects`] (the common part: the object, `Symbol.toStringTag`, the constants, the name on the global; its members are in the `STATIC_MEMBERS` table that the generated entry points pass) |
 //! | `is_exposed_in(global, globals)`: the `global` of the class of the global object | [`is_exposed_in`]`(cx, global, globals)`: the globals that the realm's world is exposed as (`js::dom::set_world_exposure`) |
 //! | the resolve hook of the global (`resolve_global`, `enumerate_global`, `may_resolve_global`), `InterfaceObjectMap` made lazily | [`define_exposed_interfaces`] and [`define_all_exposed_interfaces`]: every interface that the global exposes is defined when the realm is made, **eagerly** (D7) |
 //! | `define_guarded_methods`, `define_guarded_properties`, `define_guarded_constants`: `Guard<&[JSFunctionSpec]>` | `js::dom::interface::define_members` and `define_constants`: each member or group has a `condition`, a function that the generator writes over [`Guard`](crate::guard::Guard) |
@@ -24,7 +24,7 @@
 //! Not matched: the classes (`NonCallbackInterfaceObjectClass`, `InterfaceConstructorBehavior`, `JSClass`, the
 //! `funToString` hook, which gives an interface object the text `function Node() { [native code] }` on
 //! SpiderMonkey; Boa gives a native function its own), the global object (`create_global_object`,
-//! `select_compartment`, issue 22), and the named properties object of a global (issue 22).
+//! `select_compartment`: [`create_global_object`] makes a realm instead), and the named properties object of a global (6e).
 
 use std::ptr::NonNull;
 
@@ -310,7 +310,7 @@ pub fn create_proxy_handler(cx: &mut JSContext, id: PrototypeList::ID, traps: &'
 /// What it leaves to the generated `Wrap`, which enters the new realm after it: the interface objects
 /// ([`define_all_exposed_interfaces`]), the prototype ([`set_global_prototype`]) and the global's own properties
 /// ([`define_global_properties`]). The `origin` of SpiderMonkey's version, which becomes the realm's principals, is not
-/// kept: Boa has no principals, and the checks that read them are 6e's (`docs/design/boa-swap/globals.md`).
+/// kept: Boa has no principals, and the checks that read them are 6e's (`docs/design/boa-swap/global-interfaces.md`).
 ///
 /// # Panics
 /// If the context is not a runtime's (`js::rust::Runtime`).

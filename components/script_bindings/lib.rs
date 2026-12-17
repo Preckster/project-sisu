@@ -59,7 +59,7 @@ mod import;
 pub mod inheritance;
 // SpiderMonkey's: the `JSClass` of an interface and of a global (`init_domjs_class`). Boa has no classes (D5): what a
 // global's class gives it (`JSCLASS_DOM_GLOBAL`, the table of prototypes, the hooks) is `create_global_object`'s,
-// a realm that is a world (issue 22, `docs/design/boa-swap/globals.md`).
+// a realm that is a world (issue 22, `docs/design/boa-swap/global-interfaces.md`).
 #[cfg(feature = "spidermonkey")]
 mod init;
 #[cfg(feature = "spidermonkey")]

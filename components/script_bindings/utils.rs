@@ -836,7 +836,7 @@ pub(crate) unsafe fn trace_global(tracer: *mut JSTracer, obj: *mut JSObject) {
     }
 }
 
-// SpiderMonkey's: a lazy hook of its global's class, for listing the names of the standard classes lazily: Boa's global has its own properties, so `Object.getOwnPropertyNames` lists them (docs/design/boa-swap/globals.md).
+// SpiderMonkey's: a lazy hook of its global's class, for listing the names of the standard classes lazily: Boa's global has its own properties, so `Object.getOwnPropertyNames` lists them (docs/design/boa-swap/global-interfaces.md).
 #[cfg(feature = "spidermonkey")]
 /// Enumerate lazy properties of a global object.
 /// Modeled after <https://github.com/mozilla/gecko-dev/blob/3fd619f47/dom/bindings/BindingUtils.cpp#L2814>

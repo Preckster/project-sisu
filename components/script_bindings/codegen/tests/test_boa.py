@@ -1294,6 +1294,24 @@ class GlobalTests(unittest.TestCase):
             with self.subTest(file=path):
                 self.assertIn("6e", self.real[path])
 
+    def test_the_window_keeps_its_named_properties_object_as_a_note_for_6e(self) -> None:
+        # `Window` is the one real interface with a named properties object (the names of its frames and of the
+        # named elements of its document): it stays a host object until `WindowProxy` (D11), so the file says so.
+        text = self.real["Bindings/WindowBinding.rs"]
+        self.assertTrue(
+            "// boa: not yet written: named properties object (6e)" in text.splitlines(),
+            "WindowBinding.rs lost its note for the named properties object",
+        )
+        # And nothing else does: no other global or namespace of the real set has one.
+        others = [
+            path
+            for path, other in self.real.items()
+            if path.startswith("Bindings/")
+            and path != "Bindings/WindowBinding.rs"
+            and "// boa: not yet written: named properties object" in other
+        ]
+        self.assertEqual(others, [])
+
     def test_the_library_has_no_marker_for_issue_22_either(self) -> None:
         for name in ("utils.rs", "conversions.rs", "tasks.rs", "lib.rs", "interfaces.rs", "reflector.rs", "realms.rs"):
             with self.subTest(file=name):

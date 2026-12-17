@@ -20,6 +20,7 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 | what makes the realm a world | `JS_SetReservedSlot` and the class's `global` bits | `install_world(cx, number)` and `set_world_exposure(cx, exposure)`; the number is the next on the thread (the first is `PAGE_WORLD`, and a number is never given twice, so a DOM object wrapped in two globals has two wrappers) |
 | the interface objects | the lazy hooks `resolve_global`, `may_resolve_global` and `enumerate_global`, filled on first use | none: `define_all_exposed_interfaces::<D>` defines every interface the global exposes when `Wrap` runs (D7 in [`interface-objects.md`](interface-objects.md)) |
 | the prototype | `JS_SetPrototype`, then `JS_SetImmutablePrototype` | `set_global_prototype`; **not immutable**: an immutable prototype needs the `WindowProxy` that SpiderMonkey has, which is 6e's |
+| the separate `this` | `WindowProxy`: `this` of the global's code is the proxy, not the global object | none: the `Hooks` implement `create_global_object` only, so Boa's default `create_global_this` gives `this` = the global object. That holds until `WindowProxy` (6e), which will implement `create_global_this` as well and is what also makes the prototype immutable |
 | the global's members | defined on the global object, not on the prototype object (WebIDL: members of a global interface) | `define_global_properties(cx, global, MEMBERS, CONSTANTS, UNFORGEABLE_MEMBERS)`: the members, then the constants, then the `[LegacyUnforgeable]` members (not configurable), as properties of the global object. No holder is made for a global |
 | `trace_global` | traces the reserved slots | none: Boa's collector traces the object and its `WrapperData`; the tables are the world's (`world.rs`) |
 | `this` of a plain call | the global of the function's realm | `this_or_global` in `boa/utils.rs`: null or undefined is the global of the realm that is running, in the entry point of every member (`unwrap_this`, `unwrap_this_leniently`) |
@@ -36,6 +37,15 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 ### What stays a stub (D11, marked `6e`)
 
 `Window`'s named properties (`WindowProxy` is the object that has them), the `WindowProxy` type itself and the cross-origin `Location` and `DissimilarOriginWindow`. The marker of each says `6e`; `docs/design/boa-swap/milestone-3.md` section 6 counts them.
+
+### Known limits for milestone 4
+
+The world number of a global comes from `next_global_world`, a counter of its own on each thread, apart from `install_world`'s. Two things follow, and `script` has to settle them in milestone 4:
+
+- In the tests, the realm that `with_page` makes and the first global that `Wrap` makes are both world 0 (`PAGE_WORLD`).
+- In `script`, a second `Window` on the same script thread (a same-origin iframe, or the next document after a navigation) is world 1, 2 and so on. The wrappers of its DOM objects then sit in the world's side table, and `Reflector::get_jsobject`, which reads the page slot, is null for them. Same-origin frames would therefore not share wrappers. In [`boa-swap.md`](boa-swap.md) §4.7 a world is an *isolated* world of one page, which is not what a frame of the same origin is; the design question is raised separately and belongs in the list of milestone 4 (#317).
+
+No code changes for it here; nothing tests the numbering of a second global yet.
 
 ## Exposure
 

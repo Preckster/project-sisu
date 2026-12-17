@@ -21,9 +21,9 @@
 //! | `CGStaticMethod`, `CGStaticGetter` and `CGStaticSetter`'s `extern "C"` functions, which find the global from the callee, and `generic_static_promise_method` | [`generic_static_method`], [`generic_static_getter`], [`generic_static_setter`] and [`generic_static_promise_method`]: no `this`; the body makes the global from the current realm (issue 13) |
 //!
 //! Not matched: `CallPolicy` and the cross-origin security check (`TargetClassMaybeCrossOrigin`,
-//! `CrossOriginCallable`, which are 6e's), a `this` of `undefined` or `null` that SpiderMonkey replaces by the
-//! callee's global (the global object is issue 22's), and the `JSJitInfo` that SpiderMonkey's compiler reads (Boa
-//! has none).
+//! `CrossOriginCallable`, which are 6e's) and the `JSJitInfo` that SpiderMonkey's compiler reads (Boa has none).
+//! A `this` of `undefined` or `null`, which SpiderMonkey replaces by the callee's global, is matched by
+//! `this_or_global` (issue 22).
 
 use std::rc::Rc;
 
