@@ -17,6 +17,7 @@ pub mod describe;
 pub mod fixed;
 pub mod keys;
 pub mod page;
+pub mod place;
 pub mod profile;
 pub mod reset;
 pub mod search;

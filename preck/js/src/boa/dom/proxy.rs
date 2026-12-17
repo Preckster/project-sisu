@@ -157,17 +157,17 @@ pub(super) fn make_proxy(context: &mut Context, target: &JsObject, handler: &JsO
 }
 
 /// The functions of `Reflect` that the traps hand a property to when it is not one of the interface's, taken
-/// when the first handler of a world is made (before script runs, so that script cannot change them).
+/// when the world is made (`install_world`, before script runs in the realm, so that script cannot change them).
 #[derive(Clone, boa_gc::Trace, boa_gc::Finalize)]
 pub(super) struct Reflect {
-    get: JsObject,
-    set: JsObject,
-    define_property: JsObject,
-    delete_property: JsObject,
+    pub(super) get: JsObject,
+    pub(super) set: JsObject,
+    pub(super) define_property: JsObject,
+    pub(super) delete_property: JsObject,
 }
 
 impl Reflect {
-    fn new(context: &mut Context) -> Reflect {
+    pub(super) fn new(context: &mut Context) -> Reflect {
         let reflect = context.intrinsics().objects().reflect();
         let function = |name: JsString, context: &mut Context| {
             reflect
@@ -200,7 +200,7 @@ pub fn create_proxy_handler(
 ) -> JsObject {
     let context = cx.boa_context();
     let realm: Realm = context.realm().clone();
-    let handler = JsObject::with_object_proto(context.intrinsics());
+    let handler = JsObject::with_null_proto();
     let rows: [(JsString, usize, NativeFunctionPointer); 8] = [
         (js_string!("get"), 3, traps.get),
         (js_string!("set"), 4, traps.set),
@@ -223,8 +223,7 @@ pub fn create_proxy_handler(
             .create_data_property_or_throw(name, function, context)
             .expect("a new object takes properties");
     }
-    let reflect = Reflect::new(context);
-    set_world_proxy_handler(context, prototype_id, &handler, reflect);
+    set_world_proxy_handler(context, prototype_id, &handler);
     handler
 }
 
@@ -245,7 +244,7 @@ fn target_of(args: &[JsValue]) -> JsObject {
 }
 
 /// The key as the value that `Reflect` takes (an index is its decimal string, as a key of ECMAScript is).
-fn key_value(key: &PropertyKey) -> JsValue {
+pub(super) fn key_value(key: &PropertyKey) -> JsValue {
     match key {
         PropertyKey::Index(index) => JsString::from(index.get().to_string()).into(),
         PropertyKey::String(string) => string.clone().into(),
@@ -324,7 +323,10 @@ fn writable(kind: Kind, ops: &ProxyOperations) -> bool {
 }
 
 /// A descriptor as the object that a trap returns.
-fn descriptor_object(context: &mut Context, descriptor: &PropertyDescriptor) -> JsObject {
+pub(super) fn descriptor_object(
+    context: &mut Context,
+    descriptor: &PropertyDescriptor,
+) -> JsObject {
     let mut init = ObjectInitializer::new(context);
     if let Some(value) = descriptor.value() {
         init.property(js_string!("value"), value.clone(), Attribute::all());
@@ -347,14 +349,12 @@ fn descriptor_object(context: &mut Context, descriptor: &PropertyDescriptor) -> 
     init.build()
 }
 
-fn reflect_of(context: &mut Context) -> Reflect {
+pub(super) fn reflect_of(context: &mut Context) -> Reflect {
     let host = context.realm().host_defined();
     let world = host
         .get::<WorldData>()
         .expect("a proxy trap runs in a world's realm");
-    world
-        .reflect()
-        .expect("`create_proxy_handler` made the handler")
+    world.reflect()
 }
 
 // --- The traps ---------------------------------------------------------------------------------

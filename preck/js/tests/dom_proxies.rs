@@ -1016,3 +1016,16 @@ fn a_proxy_that_script_dropped_goes_with_its_object() {
         );
     });
 }
+
+#[test]
+fn a_function_that_script_puts_on_object_prototype_is_not_a_trap() {
+    // The handler of each interface has no prototype: `Object.prototype` is not asked for the traps that the
+    // handler does not have (`isExtensible`, `getPrototypeOf`, ...), so what script puts there is not run.
+    all_true(&[
+        "for (const name of ['getPrototypeOf', 'setPrototypeOf', 'isExtensible', 'apply', 'construct']) \
+           Object.prototype[name] = function () { throw new Error('a trap: ' + name); }; \
+         const l = makeList('a', 'b'); const n = makeNames('x=1'); \
+         Object.isExtensible(l) && Object.getPrototypeOf(l) === Prototype1 && l[1] === 'b' \
+         && Object.isExtensible(n) && Object.getPrototypeOf(n) === Prototype2 && n.x === '1'",
+    ]);
+}

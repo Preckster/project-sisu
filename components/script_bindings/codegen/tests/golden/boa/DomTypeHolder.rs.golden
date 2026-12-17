@@ -22,6 +22,7 @@ impl crate::DomTypes for DomTypeHolder {
     type TestMemberExtras = crate::dom::testmemberextras::TestMemberExtras;
     type TestNamed = crate::dom::testnamed::TestNamed;
     type TestNoInterfaceObject = crate::dom::testnointerfaceobject::TestNoInterfaceObject;
+    type TestObservableArray = crate::dom::testobservablearray::TestObservableArray;
     type TestOverloads = crate::dom::testoverloads::TestOverloads;
     type TestOverride = crate::dom::testoverride::TestOverride;
     type TestPromises = crate::dom::testpromises::TestPromises;
