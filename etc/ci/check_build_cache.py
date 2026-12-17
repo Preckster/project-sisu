@@ -25,7 +25,7 @@ the file and the step, when one is broken:
    `persist-credentials: false`. The sccache that the two jobs download is checked against a SHA-256 sum
    (`SCCACHE_SHA256`, 64 hexadecimal digits) before it is unpacked.
 
-`--self-test` changes the workflows in memory in nine ways and fails unless the check fails each time.
+`--self-test` changes the workflows in memory in ten ways and fails unless the check fails each time.
 """
 
 import os
@@ -90,6 +90,10 @@ def check_workflow(name: str, text: str) -> list[str]:
                         )
                     if "pull_request" in condition:
                         problems.append(f"{where}: the condition of a save must not name a pull request")
+                    if "||" in condition or "always()" in condition:
+                        problems.append(
+                            f"{where}: the condition of a save must be a plain `&&` of its tests, with no `||` and no `always()`"
+                        )
             if action.startswith("actions/checkout@") and "persist-credentials: false" not in step:
                 problems.append(f"{where}: the checkout must have `persist-credentials: false`")
     if "secrets." in text:
@@ -130,7 +134,7 @@ def read(root: str) -> dict[str, str]:
 
 
 def self_test(files: dict[str, str]) -> list[str]:
-    """Break the workflows in nine ways, in memory; each must be found. Returns what was not."""
+    """Break the workflows in ten ways, in memory; each must be found. Returns what was not."""
     linux, windows, release = files["build-linux.yml"], files["build-windows.yml"], files["release-build.yml"]
     save = re.search(r"uses: actions/cache/save@\S+", linux)
     restore = re.search(r"uses: actions/cache/restore@\S+", linux)
@@ -151,6 +155,11 @@ def self_test(files: dict[str, str]) -> list[str]:
             "build-linux.yml": linux.replace(
                 save_condition.group(0),
                 "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' || github.event_name == 'pull_request' }}",
+            )
+        },
+        "a save with an `|| true` in its condition": {
+            "build-linux.yml": linux.replace(
+                save_condition.group(0), save_condition.group(0).replace(" }}", " || true }}")
             )
         },
         "the combined cache action": {
@@ -200,7 +209,7 @@ def main() -> int:
         if missed:
             print("\n".join(missed))
             return 1
-        print("self-test: all nine mutations were found")
+        print("self-test: all ten mutations were found")
         return 0
     problems = check_all(files)
     if problems:
