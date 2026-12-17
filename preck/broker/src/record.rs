@@ -143,6 +143,7 @@ fn site_of_origin(origin: &ImmutableOrigin) -> Option<Host> {
     }
 }
 
+#[derive(Default)]
 struct Held {
     /// The registrable domains of the pages that the constellation has put into this process.
     sites: HashSet<Host>,
@@ -172,25 +173,6 @@ struct Held {
     /// The namespace of the pipeline and browsing context numbers that the process makes for
     /// itself, for the iframes of its own pages. No other process has it.
     own_namespace: Option<u32>,
-}
-
-impl Default for Held {
-    fn default() -> Held {
-        Held {
-            sites: HashSet::new(),
-            file_page: false,
-            last_user_action: None,
-            bottles: HashSet::new(),
-            client_storage_gate: None,
-            refusals: Vec::new(),
-            refused: 0,
-            named: VecDeque::new(),
-            answers: VecDeque::new(),
-            pipelines: HashMap::new(),
-            released: VecDeque::new(),
-            own_namespace: None,
-        }
-    }
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
@@ -796,7 +778,10 @@ mod tests {
     #[test]
     fn an_answer_is_for_one_redirect_of_one_pipeline_and_is_followed_once() {
         let record = ProcessRecord::quiet("test");
-        let (a, b) = (url("http://a.example/page.html"), url("http://b.example/landing"));
+        let (a, b) = (
+            url("http://a.example/page.html"),
+            url("http://b.example/landing"),
+        );
         // The network's answer names the address that a redirect led to, and the site.
         record.hold_answer(pipeline(1), &a, Some(&b));
         assert!(record.holds_site_of_url(&url("http://b.example/other")));

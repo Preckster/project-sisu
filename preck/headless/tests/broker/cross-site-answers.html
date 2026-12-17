@@ -12,16 +12,20 @@
      (the same server by another name, `localhost`) for an image, a script and a style sheet, which
      a page may load across sites and which must keep working, and for a JSON page with
      `fetch(..., {mode: "no-cors"})`, whose answer is opaque, a page of HTML or JSON that no
-     content process has any use for. In several processes the first process answers that last one
+     content process has any use for. In several processes the first process answers that one
      with a network error, as the other browsers do (ORB), so the promise is rejected; in one
-     process it is resolved with an opaque response. The test reads the text. -->
+     process it is resolved with an opaque response. A plain-text page asked for the same way is
+     answered by an empty opaque answer, so that the promise is resolved (the specification
+     would decide by parsing the body as JavaScript, which the first process does not do). The
+     test reads the text. -->
 <pre id="state">image: waiting
 script: waiting
 style: waiting
-json: waiting</pre>
+json: waiting
+text: waiting</pre>
 <script>
   var other = "http://localhost:" + location.port;
-  var seen = { image: "waiting", script: "waiting", style: "waiting", json: "waiting" };
+  var seen = { image: "waiting", script: "waiting", style: "waiting", json: "waiting", text: "waiting" };
   function say(name, what) {
     seen[name] = what;
     document.getElementById("state").textContent = Object.keys(seen)
@@ -48,5 +52,10 @@ json: waiting</pre>
   fetch(other + "/cross-site/account.json", { mode: "no-cors" }).then(
     function (response) { say("json", response.type); },
     function () { say("json", "rejected"); }
+  );
+
+  fetch(other + "/cross-site/top.txt", { mode: "no-cors" }).then(
+    function (response) { say("text", response.type); },
+    function () { say("text", "rejected"); }
   );
 </script>

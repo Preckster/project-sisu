@@ -569,8 +569,10 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             // (A navigation that was passed on is for a pipeline: `navigation_to_a_named_address`
             // refuses one that names none.)
             let callback = match builder.pipeline_id {
-                Some(pipeline) => watching(record, callback.clone(), Watching::Navigation(pipeline))
-                    .unwrap_or(callback),
+                Some(pipeline) => {
+                    watching(record, callback.clone(), Watching::Navigation(pipeline))
+                        .unwrap_or(callback)
+                },
                 None => callback,
             };
             Some(CoreResourceMsg::Fetch(
@@ -580,8 +582,10 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         },
         CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
             let callback = match builder.pipeline_id {
-                Some(pipeline) => watching(record, callback.clone(), Watching::Navigation(pipeline))
-                    .unwrap_or(callback),
+                Some(pipeline) => {
+                    watching(record, callback.clone(), Watching::Navigation(pipeline))
+                        .unwrap_or(callback)
+                },
                 None => callback,
             };
             Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))

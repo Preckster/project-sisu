@@ -393,7 +393,9 @@ fn check_redirect_to_another_site(server: &Server, options: &LoadOptions) -> Che
 /// with a network error (opaque response blocking, check 12 of `docs/design/process-broker.md`),
 /// as Chromium and Firefox do, so the page's promise is rejected. Without the check the answer,
 /// the whole body and the cookie that it set, is on its way to the content process, and the page
-/// is told "opaque".
+/// is told "opaque". A page of plain text, asked for the same way, is answered by an empty
+/// opaque answer, so that the promise is resolved: ORB would parse the body as JavaScript to
+/// decide, which the first process does not do.
 fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) -> CheckResult {
     let mut result = CheckResult {
         name: "broker: another site's image, script and style load; its opaque JSON does not reach the process"
@@ -417,6 +419,7 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
                 "script: loaded",
                 "style: loaded",
                 "json: rejected",
+                "text: opaque",
             ] {
                 if !page.text.contains(wanted) {
                     result.problems.push(format!(

@@ -359,7 +359,10 @@ fn first_part(asks: &Asks) -> Vec<String> {
     );
     // The redirect that the network did answer with is followed, once.
     let _followed = redirect(asks::third());
-    say("the redirect that the network answered with", "sent".to_owned());
+    say(
+        "the redirect that the network answered with",
+        "sent".to_owned(),
+    );
     say(
         "the same redirect again",
         described(redirect(asks::third()).try_recv_timeout(PATIENCE)),

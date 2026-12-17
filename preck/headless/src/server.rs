@@ -43,6 +43,8 @@ const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
 const CROSS_SITE_JSON: &str = "{\"name\": \"Ada\", \"balance\": 100}\n";
+/// A page of plain text, which ORB would decide by parsing it as JavaScript.
+const CROSS_SITE_TEXT: &str = "top\n";
 /// A PNG of one pixel.
 const CROSS_SITE_PIXEL: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -297,6 +299,13 @@ fn handle(
             "text/css; charset=utf-8",
             &[("Cache-Control", "no-store")],
             CROSS_SITE_STYLE.as_bytes(),
+        ),
+        "/cross-site/top.txt" => respond(
+            &mut stream,
+            200,
+            "text/plain; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_TEXT.as_bytes(),
         ),
         "/cross-site/account.json" => respond(
             &mut stream,
