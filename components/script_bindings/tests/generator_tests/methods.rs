@@ -290,6 +290,17 @@ impl TestCallbacksMethods<DomTypeHolder> for TestCallbacks {
     ) -> Fallible<DOMString> {
         unused()
     }
+    fn Describe(
+        &self,
+        _cx: &mut JSContext,
+        _listener: RootedCallback<
+            crate::dom::bindings::codegen::GenericBindings::TestListenerBinding::TestListener<
+                DomTypeHolder,
+            >,
+        >,
+    ) -> Fallible<DOMString> {
+        unused()
+    }
     fn Fire(&self, _cx: &mut JSContext, _event: DOMString) -> Fallible<DOMString> {
         unused()
     }
