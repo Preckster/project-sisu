@@ -92,7 +92,7 @@ def check_workflow(name: str, text: str) -> list[str]:
                         problems.append(f"{where}: the condition of a save must not name a pull request")
                     if "||" in condition or "always()" in condition:
                         problems.append(
-                            f"{where}: the condition of a save must be a plain `&&` of its tests, with no `||` and no `always()`"
+                            f"{where}: the condition of a save must be a plain `&&` of its tests (no `||`, no `always()`)"
                         )
             if action.startswith("actions/checkout@") and "persist-credentials: false" not in step:
                 problems.append(f"{where}: the checkout must have `persist-credentials: false`")
