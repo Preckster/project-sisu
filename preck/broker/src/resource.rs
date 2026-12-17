@@ -343,9 +343,39 @@ fn request_rules(
     record: &ProcessRecord,
     message: &'static str,
     builder: &RequestBuilder,
+    channels: &FetchChannels,
 ) -> Result<(), Refused> {
     file_request(record, message, builder)?;
-    made_for_a_held_origin(record, message, builder)
+    made_for_a_held_origin(record, message, builder)?;
+    websocket_mode_is_a_websockets(message, builder, channels)
+}
+
+/// **Check 12, the other way to read another site's answer whole.** The network gives a request
+/// in mode `WebSocket` the tainting "basic" whatever its address, so that the answer is not
+/// opaque and not filtered: the whole body of any address, with the cookies of the address, and
+/// from the HTTP cache that every process shares (it is not partitioned), where a `no-cors`
+/// answer of the other site that was stored can be read with `ForceCache`. Only a WebSocket's
+/// own channel may be for that mode; a request on any other channel is not a WebSocket, and a
+/// process that says it is, is refused. (Mode `Navigate` is the other that is tainted so: check
+/// 8's.)
+fn websocket_mode_is_a_websockets(
+    message: &'static str,
+    builder: &RequestBuilder,
+    channels: &FetchChannels,
+) -> Result<(), Refused> {
+    if matches!(builder.mode, RequestMode::WebSocket { .. }) &&
+        !matches!(channels, FetchChannels::WebSocket { .. })
+    {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made a request for {} in the WebSocket mode that is not a WebSocket's: the \
+                 network does not filter an answer to that mode",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// **Check 6, what is not a content process's to send.** The message is the first process's own.
@@ -372,12 +402,12 @@ fn check_using(
         // to say. A `file:` address is the page's own only when the page is a `file:` page, the
         // origin must be one the process holds, and a navigation must be to one of its pages.
         // The navigation is checked last: it uses up the name that it was given for.
-        CoreResourceMsg::Fetch(builder, _) => {
-            request_rules(record, "Fetch", builder)?;
+        CoreResourceMsg::Fetch(builder, channels) => {
+            request_rules(record, "Fetch", builder, channels)?;
             navigation_to_a_named_address(record, "Fetch", builder, using)
         },
         CoreResourceMsg::FetchRedirect(builder, answer, _) => {
-            request_rules(record, "FetchRedirect", builder)?;
+            request_rules(record, "FetchRedirect", builder, &FetchChannels::Prefetch)?;
             redirect_that_the_network_answered(record, "FetchRedirect", builder, answer, using)
         },
 
