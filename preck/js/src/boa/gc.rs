@@ -235,6 +235,14 @@ impl RootKind for jsid {
     }
 }
 
+/// A vector of values in a rooting slot (`rooted!(&in(cx) let mut args = vec![])`) keeps what every item points at
+/// alive. The slot is told when an item changes (`RootedGuard::extend`, `set_index`, `handle_mut_at`).
+impl RootKind for Vec<JSVal> {
+    fn keep(value: &Self) -> Keep {
+        Keep::several(value.iter().map(<JSVal as RootKind>::keep).collect())
+    }
+}
+
 impl RootKind for PropertyDescriptor {
     fn keep(value: &Self) -> Keep {
         // SAFETY: a value in a slot is live, by the rules of rooting.
@@ -358,6 +366,17 @@ impl<T: RootKind> Rooted<T> {
     }
 }
 
+impl Rooted<Vec<JSVal>> {
+    /// Takes a counted handle for each item again, after an item was written through a pointer.
+    pub(crate) fn keep_items(&mut self) {
+        let keep = <Vec<JSVal> as RootKind>::keep(&self.value);
+        self.keep = keep;
+        roots::follow(&raw const self.value as usize, || {
+            <Vec<JSVal> as RootKind>::keep(&self.value)
+        });
+    }
+}
+
 /// `rooted!` puts the value in a slot of the stack frame and this guard puts the slot to use.
 /// Example: `rooted!(&in(cx) let x = UndefinedValue());`.
 pub struct RootedGuard<'a, T: 'a + RootKind> {
@@ -434,6 +453,57 @@ impl<'a, T: 'a + RootKind> Drop for RootedGuard<'a, T> {
     }
 }
 
+/// A vector of values in a rooting slot, as `mozjs`'s `RootedGuard<Vec<JSVal>>` is: the arguments of a call
+/// (`rooted!(&in(cx) let mut argv = vec![])`).
+impl<'a> RootedGuard<'a, Vec<JSVal>> {
+    /// Adds `iterator`'s values at the end.
+    pub fn extend<I: Iterator<Item = JSVal>>(&mut self, iterator: I) {
+        // SAFETY: the slot is a rooting slot, and nothing else borrows it while this runs.
+        let slot = unsafe { &mut *self.root };
+        slot.value.extend(iterator);
+        slot.keep_items();
+    }
+
+    /// Replaces the value at `index`.
+    pub fn set_index(&mut self, index: usize, value: JSVal) {
+        // SAFETY: as for `extend`.
+        let slot = unsafe { &mut *self.root };
+        slot.value[index] = value;
+        slot.keep_items();
+    }
+
+    /// A handle to the value at `index`.
+    pub fn handle_at(&'_ self, index: usize) -> Handle<'_, JSVal> {
+        assert!(index < self.len());
+        // SAFETY: the item is in the buffer of the vector in the slot, which is alive as long as `self`.
+        unsafe { Handle::from_marked_location(self.deref().as_ptr().add(index)) }
+    }
+
+    /// A mutable handle to the value at `index`: a value written through it is kept alive, as one written
+    /// through the handle of a slot is.
+    pub fn handle_mut_at(&'_ mut self, index: usize) -> MutableHandle<'_, JSVal> {
+        assert!(index < self.len());
+        // SAFETY: as for `handle_at`; `self.root` is the slot that holds the vector.
+        unsafe {
+            let slot = &mut *self.root;
+            MutableHandle {
+                ptr: NonNull::new_unchecked(slot.value.as_mut_ptr().add(index)),
+                element_of: NonNull::new(self.root),
+                anchor: PhantomData,
+            }
+        }
+    }
+
+    /// Empties the vector and gives its values.
+    pub fn take(&'_ mut self) -> Vec<JSVal> {
+        // SAFETY: as for `extend`.
+        let slot = unsafe { &mut *self.root };
+        let values = std::mem::take(&mut slot.value);
+        slot.keep_items();
+        values
+    }
+}
+
 /// A read-only handle to a value that is held in a rooting slot.
 pub struct Handle<'a, T: 'a> {
     ptr: NonNull<T>,
@@ -451,6 +521,9 @@ impl<T> Copy for Handle<'_, T> {}
 /// A handle through which the value in a rooting slot can be replaced.
 pub struct MutableHandle<'a, T: 'a> {
     ptr: NonNull<T>,
+    /// The slot of the vector that this value is an item of (`RootedGuard::<Vec<JSVal>>::handle_mut_at`), which
+    /// keeps its items alive and must be told when one is written.
+    element_of: Option<NonNull<Rooted<Vec<JSVal>>>>,
     anchor: PhantomData<&'a mut T>,
 }
 
@@ -543,6 +616,7 @@ impl<'a, T> MutableHandle<'a, T> {
     pub unsafe fn from_marked_location(ptr: *mut T) -> Self {
         MutableHandle {
             ptr: NonNull::new(ptr).expect("a handle needs a location"),
+            element_of: None,
             anchor: PhantomData,
         }
     }
@@ -567,6 +641,15 @@ impl<'a, T> MutableHandle<'a, T> {
     where
         T: RootKind + Copy,
     {
+        if let Some(owner) = self.element_of {
+            // SAFETY: the handle was made by `handle_mut_at` of the guard of `owner`, which is alive and
+            // holds the item that `ptr` points at, in the buffer of its vector.
+            unsafe {
+                *self.ptr.as_ptr() = value;
+                (*owner.as_ptr()).keep_items();
+            }
+            return;
+        }
         // SAFETY: a mutable handle points at the `value` field of a `Rooted<T>`, which is the
         // first field of a `repr(C)` struct, so the address is that of the whole slot.
         unsafe { (*self.ptr.as_ptr().cast::<Rooted<T>>()).set_value(value) }
@@ -589,6 +672,7 @@ impl<'a, T> MutableHandle<'a, T> {
     {
         MutableHandle {
             ptr: self.ptr,
+            element_of: self.element_of,
             anchor: PhantomData,
         }
     }
