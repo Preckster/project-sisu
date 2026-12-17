@@ -47,7 +47,7 @@ fn canParse<D: DomTypes>(
             },
         }
         ;
-        let result: bool = <D::URL>::CanParse(&global, arg0);
+        let result: bool = <D::URL>::CanParse(global, arg0);
 
         (result).to_jsval(cx, rval);
         return true;
@@ -62,7 +62,7 @@ fn get_scheme<D: DomTypes>(
     generic_static_getter(this, args, context, |cx, rval| {
         let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
         let global = global.downcast::<D::Window>().unwrap();
-        let result: DOMString = <D::URL>::Scheme(&global);
+        let result: DOMString = <D::URL>::Scheme(global);
 
         (result).to_jsval(cx, rval);
         return true;
@@ -77,7 +77,7 @@ fn get_lastError<D: DomTypes>(
     generic_static_getter(this, args, context, |cx, rval| {
         let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
         let global = global.downcast::<D::Window>().unwrap();
-        let result: DOMString = <D::URL>::LastError(&global);
+        let result: DOMString = <D::URL>::LastError(global);
 
         (result).to_jsval(cx, rval);
         return true;
@@ -110,7 +110,7 @@ fn set_lastError<D: DomTypes>(
             },
         }
         ;
-        let result: () = <D::URL>::SetLastError(&global, arg0);
+        let result: () = <D::URL>::SetLastError(global, arg0);
 
         true
     })

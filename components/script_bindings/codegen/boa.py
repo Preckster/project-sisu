@@ -1221,6 +1221,13 @@ def global_for_static_members(descriptor: Descriptor) -> str:
     return lines
 
 
+def global_argument(descriptor: Descriptor) -> str:
+    """The argument that the embedder's static member is given for the global: the `&D::Window` that
+    `global_for_static_members` downcast to is one already, and the `DomRoot` of a global that more than one
+    kind is exposed on is borrowed."""
+    return "global" if len(list(descriptor.interface.exposureSet)) == 1 else "&global"
+
+
 class CGBoaStaticMethod(CGThing):
     """The entry point of a static operation: the same text as an operation's, over the global (which the
     embedder's static method is given first, as `CGStaticMethod` writes it for SpiderMonkey) instead of an object
@@ -1235,7 +1242,7 @@ class CGBoaStaticMethod(CGThing):
     def define(self) -> str:
         descriptor, method = self.descriptor, self.method
         native = CGSpecializedMethod.makeNativeName(descriptor, method)
-        call = BoaMethodCall(native, descriptor, method, args_pre=["&global"], static=True).define().lstrip("\n")
+        call = BoaMethodCall(native, descriptor, method, args_pre=[global_argument(descriptor)], static=True).define().lstrip("\n")
         body = f"{global_for_static_members(descriptor)}let argc = args.argc();\n{call}"
         used = arguments_used(method)
         generic = "generic_static_promise_method" if method.returnsPromise() else "generic_static_method"
@@ -1260,7 +1267,7 @@ class CGBoaStaticGetter(CGThing):
         descriptor, attr = self.descriptor, self.attr
         native = CGSpecializedGetter.makeNativeName(descriptor, attr)
         call = BoaPerSignatureCall(
-            attr.type, ["&global"], [], native, True, descriptor, attr, methodType=MethodType.Getter
+            attr.type, [global_argument(descriptor)], [], native, True, descriptor, attr, methodType=MethodType.Getter
         ).define()
         body = f"{global_for_static_members(descriptor)}{call.lstrip(chr(10))}"
         return (
@@ -1284,7 +1291,7 @@ class CGBoaStaticSetter(CGThing):
     def define(self) -> str:
         descriptor, attr = self.descriptor, self.attr
         native = CGSpecializedSetter.makeNativeName(descriptor, attr)
-        call = BoaSetterCall(descriptor, attr, native, args_pre=["&global"], static=True).define()
+        call = BoaSetterCall(descriptor, attr, native, args_pre=[global_argument(descriptor)], static=True).define()
         body = (
             f"{global_for_static_members(descriptor)}"
             "if args.argc() == 0 {\n"

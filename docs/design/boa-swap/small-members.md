@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Boa: the small members
 
 - **Issue:** [#307](https://github.com/Preckster/project-sisu/issues/307), issue 13 of [milestone 3](milestone-3.md)

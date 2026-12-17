@@ -30,9 +30,7 @@ use std::ptr;
 
 use js::context::JSContext;
 use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
-use js::dom::interface::{
-    Attributes, Context, Function, JsResult, JsValue, Member, PrototypeBase,
-};
+use js::dom::interface::{Attributes, Context, Function, JsResult, JsValue, Member, PrototypeBase};
 use js::dom::{DomObject, HasPrototype, PrototypeInitializer, wrap_object};
 use js::error::throw_type_error;
 use js::interop::object_to_pointer;
@@ -45,6 +43,7 @@ use script_bindings::codegen::PrototypeList;
 use script_bindings::conversions::StringificationBehavior;
 use script_bindings::domstring::DOMString;
 use script_bindings::guard::Condition;
+use script_bindings::inheritance::Castable;
 use script_bindings::interface::{
     InterfaceInit, ProtoOrIfaceIndex, create_interface, define_dom_interface,
     define_legacy_window_aliases, define_unscopables, get_per_interface_object_handle,
@@ -53,8 +52,8 @@ use script_bindings::interface::{
 use script_bindings::root::{DomRoot, MaybeUnreflectedDom};
 use script_bindings::str::USVString;
 use script_bindings::utils::{
-    generic_getter, generic_lenient_getter, generic_lenient_setter, generic_method,
-    generic_setter, generic_static_getter, generic_static_method, generic_static_setter,
+    generic_getter, generic_lenient_getter, generic_lenient_setter, generic_method, generic_setter,
+    generic_static_getter, generic_static_method, generic_static_setter,
     json_attribute_exposed_with,
 };
 
@@ -184,7 +183,8 @@ impl URL {
 /// each argument conversion, which the tests below write once.
 macro_rules! domstring_argument {
     ($cx:ident, $args:ident) => {
-        match FromJSValConvertible::from_jsval($cx, $args.get(0), StringificationBehavior::Default) {
+        match FromJSValConvertible::from_jsval($cx, $args.get(0), StringificationBehavior::Default)
+        {
             Ok(ConversionResult::Success(value)) => value,
             Ok(ConversionResult::Failure(error)) => {
                 throw_type_error($cx, error.as_ref());
@@ -709,7 +709,11 @@ mod test_json {
         },
     ];
 
-    pub fn GetProtoObject(cx: &mut JSContext, global: HandleObject, rval: js::rust::MutableHandleObject) {
+    pub fn GetProtoObject(
+        cx: &mut JSContext,
+        global: HandleObject,
+        rval: js::rust::MutableHandleObject,
+    ) {
         get_per_interface_object_handle(
             cx,
             global,
@@ -777,7 +781,11 @@ mod test_json_child {
         generic_method::<TestJsonChild>(this, args, context, 0, |cx, this, args, mut rval| {
             rooted!(&in(cx) let result = js::dom::interface::json_object(cx));
             // The ancestor's attributes first, then the interface's own: `CGCollectJSONAttributesMethod`.
-            if !super::test_json::CollectJSONAttributes(cx, this.upcast::<TestJson>(), result.handle()) {
+            if !super::test_json::CollectJSONAttributes(
+                cx,
+                this.upcast::<TestJson>(),
+                result.handle(),
+            ) {
                 return false;
             }
             if !CollectJSONAttributes(cx, this, result.handle()) {
@@ -1008,7 +1016,8 @@ mod url {
 
     fn canParse(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         generic_static_method(this, args, context, 1, |cx, args, rval| {
-            let global = the_window();
+            let root = the_window();
+            let global: &Window = &root;
             let argc = args.argc();
             if argc < 1 {
                 throw_type_error(cx, c"Not enough arguments to \"URL.canParse\".");
@@ -1024,7 +1033,7 @@ mod url {
                     return false;
                 },
             };
-            let result: bool = <URL>::CanParse(&global, arg0);
+            let result: bool = <URL>::CanParse(global, arg0);
 
             (result).to_jsval(cx, rval);
             return true;
@@ -1033,8 +1042,9 @@ mod url {
 
     fn get_scheme(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         generic_static_getter(this, args, context, |cx, rval| {
-            let global = the_window();
-            let result: DOMString = <URL>::Scheme(&global);
+            let root = the_window();
+            let global: &Window = &root;
+            let result: DOMString = <URL>::Scheme(global);
 
             (result).to_jsval(cx, rval);
             return true;
@@ -1043,8 +1053,9 @@ mod url {
 
     fn get_lastError(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         generic_static_getter(this, args, context, |cx, rval| {
-            let global = the_window();
-            let result: DOMString = <URL>::LastError(&global);
+            let root = the_window();
+            let global: &Window = &root;
+            let result: DOMString = <URL>::LastError(global);
 
             (result).to_jsval(cx, rval);
             return true;
@@ -1053,14 +1064,15 @@ mod url {
 
     fn set_lastError(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         generic_static_setter(this, args, context, |cx, args| {
-            let global = the_window();
+            let root = the_window();
+            let global: &Window = &root;
             if args.argc() == 0 {
                 throw_type_error(cx, c"Not enough arguments to lastError setter.");
                 return false;
             }
             let argc = args.argc();
             let arg0: DOMString = domstring_argument!(cx, args);
-            let result: () = <URL>::SetLastError(&global, arg0);
+            let result: () = <URL>::SetLastError(global, arg0);
 
             true
         })
@@ -1288,13 +1300,19 @@ fn a_lenient_setter_does_nothing_and_does_not_throw() {
 #[test]
 fn a_lenient_this_gives_undefined_for_what_is_not_the_interface() {
     with_the_interfaces(|page| {
-        // The getter and the setter of `lax` take any `this`: they answer undefined and do nothing...
+        // The getter and the setter of `lax` take any object for `this`, and `null` and `undefined` (which
+        // SpiderMonkey's glue replaces by the global): they answer undefined and do nothing...
         page.check(
             "const d = Object.getOwnPropertyDescriptor(TestAttributeExtras.prototype, 'lax');
             return d.get.call({}) === undefined && d.get.call(undefined) === undefined &&
-                d.set.call({}, 'x') === undefined && d.set.call(5, 'x') === undefined;",
+                d.set.call({}, 'x') === undefined && d.set.call(null, 'x') === undefined;",
         );
         assert_eq!(LAX.with(|value| value.borrow().clone()), "lax");
+        // ... but a primitive is a `TypeError` still, as it is for SpiderMonkey's `generic_call`.
+        assert!(page.throws(
+            "TypeError",
+            "Object.getOwnPropertyDescriptor(TestAttributeExtras.prototype, 'lax').get.call(5);"
+        ));
         // ... and on the interface's own object they work.
         page.check(
             "const d = Object.getOwnPropertyDescriptor(TestAttributeExtras.prototype, 'lax');

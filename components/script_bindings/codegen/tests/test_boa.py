@@ -1052,10 +1052,10 @@ class SmallMemberTests(unittest.TestCase):
         method = text[text.index("fn canParse<D") : text.index("fn get_scheme<D")]
         self.assertIn("generic_static_method(this, args, context, 1, |cx, args, rval| {", method)
         self.assertIn("let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));", method)
-        self.assertIn("let result: bool = <D::URL>::CanParse(&global, arg0);", method)
+        self.assertIn("let result: bool = <D::URL>::CanParse(global, arg0);", method)
         self.assertIn("generic_static_getter(this, args, context, |cx, rval| {", text)
         self.assertIn("generic_static_setter(this, args, context, |cx, args| {", text)
-        self.assertIn("let result: () = <D::URL>::SetLastError(&global, arg0);", text)
+        self.assertIn("let result: () = <D::URL>::SetLastError(global, arg0);", text)
 
     def test_a_static_operation_that_returns_a_promise_rejects_instead_of_throwing(self) -> None:
         text = self.small["Bindings/TestPromisesBinding.rs"]

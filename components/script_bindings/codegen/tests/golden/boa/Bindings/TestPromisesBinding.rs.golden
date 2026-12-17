@@ -131,7 +131,7 @@ fn later<D: DomTypes>(
             },
         }
         ;
-        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = <D::TestPromises>::Later(cx, &global, arg0);
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = <D::TestPromises>::Later(cx, global, arg0);
 
         (result).to_jsval(cx, rval);
         return true;

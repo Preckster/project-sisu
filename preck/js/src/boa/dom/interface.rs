@@ -333,7 +333,10 @@ pub fn forward_put<T: DomObject>(
     value: HandleValue<'_>,
 ) -> bool {
     let object = wrap_object(this, cx);
-    let read = object.get(PropertyKey::from(JsString::from(attribute)), cx.boa_context());
+    let read = object.get(
+        PropertyKey::from(JsString::from(attribute)),
+        cx.boa_context(),
+    );
     let target = match read {
         Ok(target) => target,
         Err(error) => {
@@ -407,7 +410,13 @@ pub fn define_unscopables(cx: &mut JSContext, objects: &InterfaceObjects, names:
     let unscopables = JsObject::with_null_proto();
     for name in names {
         assert!(
-            define_data(cx, &unscopables, name, JsValue::from(true), Attributes::DATA),
+            define_data(
+                cx,
+                &unscopables,
+                name,
+                JsValue::from(true),
+                Attributes::DATA
+            ),
             "a name is defined on a new object"
         );
     }
