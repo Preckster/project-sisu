@@ -15,6 +15,7 @@ pub mod broken;
 pub mod downloads;
 pub mod find;
 pub mod history;
+pub mod location;
 pub mod permission;
 pub mod settings;
 

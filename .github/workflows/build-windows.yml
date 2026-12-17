@@ -440,6 +440,19 @@ jobs:
           target\debug\preck-shell.exe --check-location
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-location failed' }
 
+      # The page test of the place in Settings (issue #373, docs/design/location.md,
+      # docs/checks.md), in the window: a server of the program's own on the loopback address
+      # sends a page that watches the position. Settings is opened at the place in the tab of the
+      # page, a latitude beyond 90 is refused, coordinates are kept as three decimals (in the
+      # profile, in its file and in the engine), the page, which Settings is in front of, is told
+      # nothing meanwhile, and Back shows the page, which is then told the place.
+      - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP 'preck-place-profile'
+          target\debug\preck-shell.exe --check-place --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-place.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-place failed' }
+
       # The window's tree as UI Automation, the interface that NVDA and Narrator read, reports it
       # (issue #120, piece 6 of docs/design/accessibility-route.md, section 5.3). The program runs;
       # `uia-dump`, a client of UI Automation like a screen reader, compares the names and types
