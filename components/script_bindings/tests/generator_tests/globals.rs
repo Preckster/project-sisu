@@ -29,7 +29,8 @@
     non_snake_case,
     unused_variables,
     clippy::let_unit_value,
-    clippy::needless_return
+    clippy::needless_return,
+    clippy::unnecessary_cast
 )]
 
 use std::cell::RefCell;
@@ -534,11 +535,11 @@ fn origin() -> servo_url::MutableOrigin {
 /// the world `world` (the first global that a thread makes is world 0, the next 1, and so on).
 fn run_in<T: DomObject, R>(
     cx: &mut JSContext,
-    root: &DomRoot<T>,
+    root: &T,
     world: u32,
     test: impl FnOnce(&mut Page<'_>) -> R,
 ) -> R {
-    let pointer = existing_wrapper(&**root, world).expect("a global is its own wrapper");
+    let pointer = existing_wrapper(root, world).expect("a global is its own wrapper");
     rooted!(&in(cx) let global = pointer.as_ptr());
     let mut page = Page::in_global(cx, global.handle());
     test(&mut page)
@@ -556,7 +557,7 @@ fn a_global_is_a_realm_that_is_a_world_and_its_global_object_is_the_wrapper() {
     with_page(|page| {
         let cx = page.cx();
         let root = new_window(cx);
-        run_in(cx, &root, 0, |page| {
+        run_in(cx, &*root, 0, |page| {
             assert_eq!(page.world_number(), Some(0));
             // `globalThis` is the global, the top level's `this` is it, and the DOM object is what it wraps.
             page.check("return globalThis === this;");
@@ -576,7 +577,7 @@ fn a_globals_members_are_its_own_properties_and_not_its_prototypes() {
     with_page(|page| {
         let cx = page.cx();
         let root = new_window(cx);
-        run_in(cx, &root, 0, |page| {
+        run_in(cx, &*root, 0, |page| {
             // The attribute, the operation and the constant are own properties of the global, with the attributes
             // that WebIDL gives a member of an interface, and the prototype object has none of them.
             page.check(
@@ -602,7 +603,9 @@ fn a_globals_members_are_its_own_properties_and_not_its_prototypes() {
             page.check("note('plain'); globalThis.note('method'); return true;");
             NOTES.with(|notes| assert_eq!(*notes.borrow(), ["plain", "method"]));
             // An attribute is read and assigned through the global, and sloppy code assigns it as a variable.
-            page.check("name = 'assigned'; return name === 'assigned' && globalThis.name === 'assigned';");
+            page.check(
+                "name = 'assigned'; return name === 'assigned' && globalThis.name === 'assigned';",
+            );
             NAME.with(|name| assert_eq!(*name.borrow(), "assigned"));
             // A getter of the interface is a function that only a window can be the `this` of.
             page.check(
@@ -619,7 +622,7 @@ fn an_unforgeable_member_of_a_global_cannot_be_deleted_or_redefined() {
     with_page(|page| {
         let cx = page.cx();
         let root = new_window(cx);
-        run_in(cx, &root, 0, |page| {
+        run_in(cx, &*root, 0, |page| {
             page.check(
                 "const window = Object.getOwnPropertyDescriptor(globalThis, 'window');
                  return typeof window.get === 'function' && window.set === undefined
@@ -650,7 +653,7 @@ fn the_interface_objects_of_the_global_are_defined_when_the_realm_is_made() {
     with_page(|page| {
         let cx = page.cx();
         let root = new_window(cx);
-        run_in(cx, &root, 0, |page| {
+        run_in(cx, &*root, 0, |page| {
             // The lazy hooks of SpiderMonkey's global are not used: every interface that the global exposes is a
             // property of it as soon as `Wrap` has returned, not enumerable, as WebIDL says.
             page.check(
@@ -675,11 +678,13 @@ fn a_worker_global_exposes_what_its_exposed_says_and_nothing_else() {
         let cx = page.cx();
         let root = TestWorkerGlobalScope::for_a_test();
         let root = worker::Wrap(cx, &origin(), Box::new(root));
-        run_in(cx, &root, 0, |page| {
+        run_in(cx, &*root, 0, |page| {
             assert_eq!(page.world_number(), Some(0));
             page.check("return typeof TestWorkerGlobalScope === 'function';");
             page.check("return globalThis instanceof TestWorkerGlobalScope;");
-            page.check("return Object.getPrototypeOf(globalThis) === TestWorkerGlobalScope.prototype;");
+            page.check(
+                "return Object.getPrototypeOf(globalThis) === TestWorkerGlobalScope.prototype;",
+            );
             // `Exposed=Window` is not here, `Exposed=*` is.
             page.check("return typeof Window === 'undefined';");
             page.check("return typeof console === 'object' && typeof console.log === 'function';");
@@ -700,12 +705,12 @@ fn a_second_world_shares_no_object_with_the_first() {
         let first = new_window(cx);
         let second = new_window(cx);
         // Each is the global of a realm of its own, in the next world.
-        run_in(cx, &first, 0, |page| {
+        run_in(cx, &*first, 0, |page| {
             assert_eq!(page.world_number(), Some(0));
             page.check("globalThis.mark = 'first'; return true;");
             page.check("return typeof second === 'undefined';");
         });
-        run_in(cx, &second, 1, |page| {
+        run_in(cx, &*second, 1, |page| {
             assert_eq!(page.world_number(), Some(1));
             page.check("return typeof mark === 'undefined';");
             page.check("return typeof Window === 'function';");
@@ -727,7 +732,9 @@ fn a_second_world_shares_no_object_with_the_first() {
         assert_eq!(wrapper_world(&in_first), Some(0));
         assert_eq!(wrapper_world(&in_second), Some(1));
         assert_ne!(in_first.prototype(), in_second.prototype());
-        assert!(unwrap_dom::<Window>(&in_second).is_some_and(|found| std::ptr::eq(&*found, &*first)));
+        assert!(
+            unwrap_dom::<Window>(&in_second).is_some_and(|found| std::ptr::eq(&*found, &*first))
+        );
     });
 }
 
@@ -736,7 +743,7 @@ fn the_members_of_a_namespace_are_its_own_properties_and_find_the_global_of_thei
     with_page(|page| {
         let cx = page.cx();
         let root = new_window(cx);
-        run_in(cx, &root, 0, |page| {
+        run_in(cx, &*root, 0, |page| {
             page.check("return Object.prototype.toString.call(console) === '[object console]';");
             page.check(
                 "const log = Object.getOwnPropertyDescriptor(console, 'log');
@@ -769,11 +776,11 @@ fn a_namespace_in_each_world_is_its_own_object() {
         let cx = page.cx();
         let first = new_window(cx);
         let second = worker::Wrap(cx, &origin(), Box::new(TestWorkerGlobalScope::for_a_test()));
-        let in_first = run_in(cx, &first, 0, |page| {
+        let in_first = run_in(cx, &*first, 0, |page| {
             page.check("globalThis.keep = console; return true;");
             page.eval_object("console")
         });
-        let in_second = run_in(cx, &second, 1, |page| {
+        let in_second = run_in(cx, &*second, 1, |page| {
             page.check("return typeof keep === 'undefined';");
             page.check(
                 "return Object.getOwnPropertyDescriptor(globalThis, 'console').value === console;",

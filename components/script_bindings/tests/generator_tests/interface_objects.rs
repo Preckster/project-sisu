@@ -599,7 +599,7 @@ fn the_conditions_are_checked_as_they_are_for_spidermonkey() {
     fn no(_cx: &mut JSContext, _obj: HandleObject) -> bool {
         false
     }
-    const WORKER: Globals = Globals::from_bits_retain(2);
+    const WORKER: Globals = Globals::TEST_WORKER_GLOBAL_SCOPE;
     static CASES: [(&[Condition], bool, bool); 9] = [
         // `Satisfied` is "exposed everywhere" (what a member with no `Exposed` of its own has), and `Exposed` is the
         // window, which is what this page's world is.
@@ -666,7 +666,7 @@ fn an_interface_that_the_realm_is_not_exposed_as_is_not_defined() {
     with_the_chain(|page| {
         // A world that is exposed as another global (a worker, say), and one that has not been told what it is:
         // `Exposed=Window` interfaces are not defined in either.
-        for exposure in [2, 0] {
+        for exposure in [u32::from(Globals::TEST_WORKER_GLOBAL_SCOPE.bits()), 0] {
             page.in_another_world(1, exposure, |worker| {
                 let global = worker.global_handle();
                 worker.in_the_realm(|realm| {

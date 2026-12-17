@@ -72,10 +72,10 @@ use crate::dom::types::*;
 use crate::helpers::unused;
 
 impl consoleMethods<DomTypeHolder> for Console {
-    fn Log(_global: &Window, _messages: Vec<HandleValue>) {
+    fn Log(_global: &GlobalScope, _messages: Vec<HandleValue>) {
         unused()
     }
-    fn Count(_global: &Window, _label: DOMString) {
+    fn Count(_global: &GlobalScope, _label: DOMString) {
         unused()
     }
 }
@@ -138,7 +138,7 @@ impl EventTargetMethods<DomTypeHolder> for EventTarget {
 impl HeadersMethods<DomTypeHolder> for Headers {
     fn Constructor(
         _cx: &mut JSContext,
-        _global: &Window,
+        _global: &GlobalScope,
         _proto: Option<HandleObject>,
     ) -> DomRoot<Headers> {
         unused()

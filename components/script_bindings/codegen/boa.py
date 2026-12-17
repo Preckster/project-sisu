@@ -2267,9 +2267,7 @@ class CGBoaWrapGlobal(CGThing):
 
     def define(self) -> str:
         descriptor = self.descriptor
-        members = (
-            "BindingTables::<D>::MEMBERS" if CGBoaCreateInterfaceObjects(descriptor).members_written() else "&[]"
-        )
+        members = "BindingTables::<D>::MEMBERS" if CGBoaCreateInterfaceObjects(descriptor).members_written() else "&[]"
         constants = "BindingTables::<D>::CONSTANTS" if descriptor.interface.hasConstants() else "&[]"
         unforgeable = (
             "BindingTables::<D>::UNFORGEABLE_MEMBERS" if any(written_unforgeable_members(descriptor)) else "&[]"

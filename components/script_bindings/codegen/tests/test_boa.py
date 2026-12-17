@@ -1233,7 +1233,9 @@ class GlobalTests(unittest.TestCase):
         cls.small = generate_small_set("boa")
         cls.real = generate_real_set("boa")
 
-    def test_the_wrap_of_a_global_makes_the_realm_then_defines_the_interfaces_the_prototype_and_the_members(self) -> None:
+    def test_the_wrap_of_a_global_makes_the_realm_then_defines_the_interfaces_the_prototype_and_the_members(
+        self,
+    ) -> None:
         text = self.small["Bindings/WindowBinding.rs"]
         order = [
             "create_global_object(cx, object, Globals::WINDOW, obj.handle_mut())",

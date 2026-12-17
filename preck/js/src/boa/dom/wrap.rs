@@ -42,10 +42,9 @@
 //! asked for. The data of the wrapper holds the realm too ([`wrapper_realm`]), and the test of
 //! the second and third world compares the two.
 
+use std::cell::OnceCell;
 use std::ptr::NonNull;
 use std::rc::Rc;
-
-use std::cell::OnceCell;
 
 use boa_engine::Context;
 use boa_engine::context::intrinsics::Intrinsics;

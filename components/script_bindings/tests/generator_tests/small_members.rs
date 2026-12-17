@@ -1519,7 +1519,7 @@ fn the_alias_is_on_the_global_and_is_the_interface_object() {
 fn the_alias_is_not_on_a_global_that_is_not_a_window() {
     with_the_interfaces(|page| {
         // A realm that is exposed as another global (a worker, say) has neither the interface nor its alias.
-        page.in_another_world(1, 2, |worker| {
+        page.in_another_world(1, u32::from(Globals::TEST_WORKER_GLOBAL_SCOPE.bits()), |worker| {
             let global = worker.global_handle();
             worker.in_the_realm(|realm| test_legacy_alias::DefineDOMInterface(realm, global));
             worker.check("return typeof TestLegacyAlias === 'undefined' && typeof TestAlias === 'undefined';");

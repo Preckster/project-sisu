@@ -665,7 +665,10 @@ fn read_with_thread_context(
 fn the_context_of_the_thread_is_the_runtimes_and_inside_a_native_function_that_functions() {
     testing::on_a_thread_of_its_own(|| {
         // SAFETY: nothing else uses a context.
-        assert!(unsafe { JSContext::get_from_thread() }.is_none(), "no runtime yet");
+        assert!(
+            unsafe { JSContext::get_from_thread() }.is_none(),
+            "no runtime yet"
+        );
         let mut runtime = Runtime::new(engine_handle());
         js::interop::context(runtime.cx())
             .register_global_builtin_callable(
@@ -682,13 +685,15 @@ fn the_context_of_the_thread_is_the_runtimes_and_inside_a_native_function_that_f
             // SAFETY: the pointer is not kept.
             unsafe { runtime.cx().raw_cx() }
         );
-        drop(found);
         // Inside a native function that runs: the same context, with the depth of that function (1), so that
         // the answer is `2 + 1`.
         check(runtime.cx(), "readWithThreadContext() === 3");
         assert_eq!(native_functions_running(), 0);
         drop(runtime);
         // SAFETY: nothing else uses a context.
-        assert!(unsafe { JSContext::get_from_thread() }.is_none(), "the runtime has ended");
+        assert!(
+            unsafe { JSContext::get_from_thread() }.is_none(),
+            "the runtime has ended"
+        );
     });
 }

@@ -33,9 +33,9 @@ use js::dom::interface::{
     ConstantGroup, FactoryFunction, InterfaceObjects, InterfaceSpec, JsObject, JsValue, Member,
     NativeFn, PrototypeBase, create_callback_interface_object,
     create_interface as create_interface_objects, create_namespace_object,
-    create_unforgeable_holder as create_unforgeable_holder_object,
-    define_constants, define_legacy_window_aliases as define_legacy_window_aliases_of,
-    define_members, define_unscopables as define_unscopables_of, prototype_of_new_target,
+    create_unforgeable_holder as create_unforgeable_holder_object, define_constants,
+    define_legacy_window_aliases as define_legacy_window_aliases_of, define_members,
+    define_unscopables as define_unscopables_of, prototype_of_new_target,
 };
 use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
 use js::dom::{
