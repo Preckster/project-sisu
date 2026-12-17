@@ -137,24 +137,29 @@ fn calling(cx: &mut JSContext, global: HandleObject) {
     );
 
     // No arguments at all.
-    with_object(cx, global, "(function () { return arguments.length; })", |cx, function| {
-        rooted!(&in(cx) let callable = ObjectValue(function.get()));
-        rooted!(&in(cx) let mut rval = UndefinedValue());
-        let ok = unsafe {
-            Call(
-                cx,
-                HandleValue::undefined(),
-                callable.handle(),
-                &HandleValueArray {
-                    length_: 0,
-                    elements_: ptr::null(),
-                },
-                rval.handle_mut(),
-            )
-        };
-        assert!(ok);
-        assert_eq!(rval.get().to_int32(), 0);
-    });
+    with_object(
+        cx,
+        global,
+        "(function () { return arguments.length; })",
+        |cx, function| {
+            rooted!(&in(cx) let callable = ObjectValue(function.get()));
+            rooted!(&in(cx) let mut rval = UndefinedValue());
+            let ok = unsafe {
+                Call(
+                    cx,
+                    HandleValue::undefined(),
+                    callable.handle(),
+                    &HandleValueArray {
+                        length_: 0,
+                        elements_: ptr::null(),
+                    },
+                    rval.handle_mut(),
+                )
+            };
+            assert!(ok);
+            assert_eq!(rval.get().to_int32(), 0);
+        },
+    );
 
     // A function that throws: false, and the exception is pending, and is the thrown value.
     with_object(

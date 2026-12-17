@@ -427,8 +427,8 @@ impl TestHandlerNonNull {
         rooted!(&in(cx) let rootedThis = aThisObj.get());
         // `[LegacyTreatNonObjectAsNull]`: an object that cannot be called is not called, and is not an error.
         let ok = unsafe {
-            !IsCallable(self.callback())
-                || Call(
+            !IsCallable(self.callback()) ||
+                Call(
                     cx,
                     rootedThis.handle(),
                     callable.handle(),
@@ -499,11 +499,11 @@ impl TestObserver {
 
         let isCallable = unsafe { IsCallable(self.callback()) };
         rooted!(&in(cx) let callable =
-            if isCallable {
-                ObjectValue(self.callback())
-            } else {
-                get_callable_property(cx, self.callback(), c"handle")?
-            });
+        if isCallable {
+            ObjectValue(self.callback())
+        } else {
+            get_callable_property(cx, self.callback(), c"handle")?
+        });
         rooted!(&in(cx) let rootedThis = if isCallable { aThisObj.get() } else { ObjectValue(self.callback()) });
         let ok = unsafe {
             Call(
@@ -700,11 +700,8 @@ impl TestCallbacks {
         if let Some(handler) = handler {
             handler.Call__(cx, event, rval.handle_mut(), ExceptionHandling::Rethrow)?;
         }
-        match FromJSValConvertible::from_jsval(
-            cx,
-            rval.handle(),
-            StringificationBehavior::Default,
-        ) {
+        match FromJSValConvertible::from_jsval(cx, rval.handle(), StringificationBehavior::Default)
+        {
             Ok(ConversionResult::Success(value)) => Ok(value),
             _ => Err(JSFailed),
         }
@@ -1108,13 +1105,16 @@ fn a_callback_interface_with_one_operation_is_an_object_or_a_function() {
         // An object with no such operation, and one whose property cannot be called: the call fails with the error
         // that `get_callable_property` gives, before anything is called, so there is no exception to report (this
         // operation ignores the result, as `observe` of the standard does).
-        page.check(
-            "t.observe({}); t.observe({ handle: 5 }); return true;",
-        );
+        page.check("t.observe({}); t.observe({ handle: 5 }); return true;");
         assert!(take_reported().is_empty());
         // Not an object.
         error_is(page, "TypeError", "Value is not an object.", "t.observe(5)");
-        error_is(page, "TypeError", "Value is not an object.", "t.observe(null)");
+        error_is(
+            page,
+            "TypeError",
+            "Value is not an object.",
+            "t.observe(null)",
+        );
     });
 }
 
@@ -1198,7 +1198,10 @@ fn an_exception_is_rethrown_to_the_caller_or_reported_as_the_operation_says() {
         );
         let reported = take_reported();
         assert_eq!(
-            reported.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
+            reported
+                .iter()
+                .map(|r| r.message.as_str())
+                .collect::<Vec<_>>(),
             ["first", "second"]
         );
     });
@@ -1333,8 +1336,8 @@ fn call_a_function_of_the_second_realm() -> (Option<u32>, Option<u32>) {
         let first = page.global_handle();
         page.in_another_world(1, u32::from(Globals::WINDOW.bits()), |second| {
             // The function is made by script of the second realm, and so is its `Error`.
-            let function = second
-                .eval_object("(function () { throw new Error('from the second realm'); })");
+            let function =
+                second.eval_object("(function () { throw new Error('from the second realm'); })");
             let cx = second.cx();
             rooted!(&in(cx) let function = function);
             let callback = unsafe { TestCallback::new(cx, function.get()) };

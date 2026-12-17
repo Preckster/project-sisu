@@ -524,7 +524,9 @@ class EntryPointTests(unittest.TestCase):
         # the `new` of an interface is in an `unsafe` block.
         self.assertIn("pub onDone: Option<TracedCallback<TestCallback<D>>>,", callbacks)
         self.assertIn("pub observer: Option<Option<TracedCallback<", callbacks)
-        self.assertIn("Some(unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(", callbacks)
+        self.assertIn(
+            "Some(unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(", callbacks
+        )
         self.assertIn("value.map(|val| val.map(|val| val.to_traced()))", callbacks)
         self.assertNotIn("boa_stub", callbacks)
         unions = generate_small_set("boa")["GenericUnionTypes.rs"]
