@@ -28,9 +28,12 @@ path = "test-support/asking_child.rs"
 test = false
 
 [dependencies]
+bytes = { workspace = true }
 crossbeam-channel = { workspace = true }
 embedder_traits = { workspace = true }
+http = { workspace = true }
 ipc-channel = { workspace = true }
+mime = { workspace = true }
 net_traits = { workspace = true }
 preck-process = { workspace = true }
 profile_traits = { workspace = true }
@@ -43,7 +46,6 @@ storage_traits = { workspace = true }
 
 [dev-dependencies]
 cookie = { workspace = true }
-http = { workspace = true }
 hyper_serde = { workspace = true }
 servo-default-resources = { workspace = true }
 uuid = { workspace = true }

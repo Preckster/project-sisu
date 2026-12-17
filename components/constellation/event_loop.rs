@@ -21,7 +21,7 @@ use media::WindowGLContext;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::ScriptEventLoopId;
+use servo_base::id::{PipelineId, ScriptEventLoopId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
@@ -254,6 +254,19 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = url;
+    }
+
+    /// The constellation puts the page of `pipeline` at `url` into this event loop, and **names**
+    /// that address for it: the process may fetch it as a navigation, once, and no other address
+    /// (docs/design/process-broker.md, check 8). This must happen before the pipeline is sent to
+    /// the process, so that the page's own request for itself is already allowed.
+    pub(crate) fn name_page(&self, pipeline: PipelineId, url: &ServoUrl) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_page(pipeline, url);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, url);
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the

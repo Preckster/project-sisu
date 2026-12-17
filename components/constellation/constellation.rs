@@ -1077,6 +1077,9 @@ where
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
         // is already allowed (docs/design/process-broker.md).
         event_loop.hold_url(&load_data.url);
+        // It is also named for this pipeline: the one navigation that the page makes for itself is
+        // the only one that the process is given an address for (check 8, a name is used up).
+        event_loop.name_page(new_pipeline_id, &load_data.url);
 
         let user_content_manager_id = self
             .webviews

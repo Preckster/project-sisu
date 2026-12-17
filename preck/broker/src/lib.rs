@@ -30,6 +30,7 @@ mod gate;
 mod record;
 
 pub mod embedder;
+pub mod orb;
 pub mod resource;
 pub mod storage;
 

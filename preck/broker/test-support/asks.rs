@@ -23,6 +23,12 @@ pub const OWN: &str = "http://www.own.example/page.html";
 pub const OTHER: &str = "http://www.other.example/page.html";
 /// A page of its own site that answers with a redirect to [`THIRD`].
 pub const OWN_REDIRECTING: &str = "http://www.own.example/redirect.html";
+/// A page of its own site that the first process did not put in the process (it is not named).
+pub const OWN_NEXT: &str = "http://www.own.example/next.html";
+/// Another site's page that the user's cookies open: JSON, answered to a `no-cors` request.
+pub const ACCOUNT: &str = "http://www.other.example/account.json";
+/// Another site's image, answered to a `no-cors` request.
+pub const LOGO: &str = "http://www.other.example/logo.png";
 /// The site that the redirect leads to. The process holds it only once the network has said so.
 pub const THIRD: &str = "http://www.third.example/page.html";
 
