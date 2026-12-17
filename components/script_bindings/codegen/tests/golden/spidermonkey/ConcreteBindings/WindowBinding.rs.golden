@@ -26,8 +26,8 @@ impl IDLInterface for Window {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::Window;
 
-    const PROTO_FIRST: u16 = 25;
-    const PROTO_LAST: u16 = 25;
+    const PROTO_FIRST: u16 = 32;
+    const PROTO_LAST: u16 = 32;
 }
 
 

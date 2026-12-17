@@ -17,6 +17,9 @@
 
 use std::path::PathBuf;
 
+use crate::check_downloads::{self, Facts as DownloadFacts};
+use crate::check_place::{self, Facts as PlaceFacts};
+use crate::check_tabs::{self, TabFact};
 use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
 use crate::focus::Focus;
@@ -69,6 +72,11 @@ pub enum Action {
     AccessFocusLink(String),
     /// An assistive tool presses the link of the page's tree with this name.
     AccessPressLink(String),
+    /// Open Settings at the place, in the tab that shows the page, as the button beside the site
+    /// button will (rule LQ3 of `docs/design/location.md`).
+    OpenSettingsAtPlace,
+    /// Type this text into the field that Settings has open, as a person's keys do.
+    TypeText(String),
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -232,15 +240,17 @@ pub fn tour() -> Vec<TourStep> {
     };
     vec![
         tab(Focus::Tab(0), "tab"),
+        tab(Focus::Button(Command::NewTab), "new-tab"),
         tab(Focus::Button(Command::Back), "back"),
         tab(Focus::Button(Command::Forward), "forward"),
         tab(Focus::Button(Command::Reload), "reload"),
         tab(Focus::Site, "site"),
         tab(Focus::Address, "address"),
+        tab(Focus::Star, "star"),
         tab(Focus::Page, "page"),
         TourStep {
             key: key(true, Key::Tab),
-            expect: Focus::Address,
+            expect: Focus::Star,
             shot: None,
         },
         TourStep {
@@ -293,6 +303,7 @@ fn describe(focus: Focus) -> String {
         Focus::Tab(_) => "the tab".to_owned(),
         Focus::Button(command) => format!("the {} button", command.label()),
         Focus::Address => "the address field".to_owned(),
+        Focus::Star => "the star in the address field".to_owned(),
         Focus::Site => "the site button".to_owned(),
         Focus::Heading => "the heading of the site panel".to_owned(),
         Focus::Panel(_) => "a control of the site panel".to_owned(),
@@ -301,6 +312,10 @@ fn describe(focus: Focus) -> String {
         Focus::Line(_) => "a button of the line under the toolbar".to_owned(),
         Focus::Blocked => "the label beside the site button".to_owned(),
         Focus::Question(_) => "the question of a site".to_owned(),
+        Focus::Notification => "the button of a notification".to_owned(),
+        Focus::Find => "the field of the find bar".to_owned(),
+        Focus::Downloads => "the downloads button".to_owned(),
+        Focus::Download(_) => "a button of the downloads panel".to_owned(),
     }
 }
 
@@ -392,6 +407,28 @@ enum Stage {
     /// The screenshot was asked for.
     Shot,
     Done,
+    /// A picture of the window was asked for in the middle of the page test of downloads, and
+    /// the next step waits for it.
+    DownloadsShot {
+        step: usize,
+    },
+    /// The page test of downloads (`check_downloads.rs`), with the same two states as `Tabs`.
+    Downloads {
+        step: usize,
+        asked: bool,
+    },
+    /// The page test of the tabs (`check_tabs.rs`): this step is next (`asked` is false) or was
+    /// asked and the window has not yet shown what it should.
+    Tabs {
+        step: usize,
+        asked: bool,
+    },
+    /// The page test of the place in Settings (`check_place.rs`): this step is next, or was asked
+    /// when the window had been drawn `asked_at` times and has not yet shown what it should.
+    Place {
+        step: usize,
+        asked_at: Option<u64>,
+    },
 }
 
 /// How many times the window must have been drawn, after the last step, before the screenshot
@@ -423,6 +460,26 @@ pub struct Script {
     tree: Option<PageFacts>,
     /// The report page, if the window shows it (`report_page.rs`), as it was last seen.
     report_page: Option<Screen>,
+    /// The addresses of the three pages of the page test of the tabs, and whether this is the run
+    /// after the first (`check_tabs.rs`).
+    tab_pages: Option<[String; 3]>,
+    tabs_again: bool,
+    /// The page test of downloads (`check_downloads.rs`): where its server is and the folder the
+    /// files go to, and what the window said of downloads when it last looked.
+    download_plan: Option<(check_downloads::Server, PathBuf)>,
+    downloads: DownloadFacts,
+    /// What the window says of the place in Settings, while the page test of it runs
+    /// (`check_place.rs`).
+    place: Option<PlaceFacts>,
+    /// What the window says of its tabs, which is shown, and the addresses written for the next
+    /// start, as it last saw them.
+    tabs: Vec<TabFact>,
+    active_tab: usize,
+    remembered: Vec<String>,
+    /// Whether the picture waits until a notification is shown (`--after-notification`), and
+    /// whether the window showed one when it was last looked at.
+    wait_for_notification: bool,
+    notification_shown: bool,
 }
 
 impl Script {
@@ -441,6 +498,16 @@ impl Script {
             tree_asked: false,
             tree: None,
             report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
+            place: None,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
         }
     }
 
@@ -459,6 +526,16 @@ impl Script {
             tree_asked: false,
             tree: None,
             report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
+            place: None,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
         }
     }
 
@@ -480,7 +557,183 @@ impl Script {
             tree_asked: false,
             tree: None,
             report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
+            place: None,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
         }
+    }
+
+    /// The page test of the tabs (`check_tabs.rs`), on the three pages at these addresses. `again`
+    /// is the run after the first one, at the start with the tabs of last time.
+    pub fn tabs(pages: [String; 3], again: bool, screenshot: Option<PathBuf>) -> Self {
+        Script {
+            stage: Stage::Tabs {
+                step: 0,
+                asked: false,
+            },
+            tab_pages: Some(pages),
+            tabs_again: again,
+            ..Script::screenshot_only_with(screenshot)
+        }
+    }
+
+    /// A script with nothing in it yet, for the others to start from.
+    fn screenshot_only_with(screenshot: Option<PathBuf>) -> Self {
+        Script {
+            stage: Stage::FirstLoad,
+            pages: None,
+            screenshot,
+            report: Vec::new(),
+            field: None,
+            requested: Vec::new(),
+            shown: None,
+            blank_only: false,
+            tree_updates: 0,
+            tree_asked: false,
+            tree: None,
+            report_page: None,
+            tab_pages: None,
+            tabs_again: false,
+            download_plan: None,
+            downloads: DownloadFacts::default(),
+            place: None,
+            tabs: Vec::new(),
+            active_tab: 0,
+            remembered: Vec::new(),
+            wait_for_notification: false,
+            notification_shown: false,
+        }
+    }
+
+    /// The page test of downloads (`check_downloads.rs`): the window is on the page of the server,
+    /// and the files go to `folder`.
+    pub fn downloads(
+        server: check_downloads::Server,
+        folder: PathBuf,
+        screenshot: Option<PathBuf>,
+    ) -> Self {
+        Script {
+            stage: Stage::Downloads {
+                step: 0,
+                asked: false,
+            },
+            download_plan: Some((server, folder)),
+            ..Script::screenshot_only_with(screenshot)
+        }
+    }
+
+    /// Tells the script what the window says of downloads. Call it before [`Script::poll`].
+    pub fn see_downloads(&mut self, facts: DownloadFacts) {
+        self.downloads = facts;
+    }
+
+    /// What the window said of downloads when the page test last looked, for the message of a
+    /// step that never came true.
+    pub fn downloads_seen(&self) -> Option<String> {
+        self.download_plan
+            .as_ref()
+            .map(|_| check_downloads::found(&self.downloads))
+    }
+
+    /// One step of the page test of downloads: it is asked, and then waits until the window shows
+    /// what it should ([`check_downloads::holds`]). After the last, the window settles for its
+    /// screenshot, as the other checks do.
+    fn downloads_step(&mut self, step: usize, asked: bool, redraws: u64) -> Option<Action> {
+        let (server, folder) = self.download_plan.clone()?;
+        let plan = check_downloads::plan(&server);
+        let Some(current) = plan.get(step) else {
+            return self.settle(redraws);
+        };
+        if !asked {
+            self.stage = Stage::Downloads { step, asked: true };
+            if let Some(action) = current.ask.clone() {
+                return Some(action);
+            }
+        }
+        if !check_downloads::holds(current, &self.downloads, &folder) {
+            return None;
+        }
+        self.report.push(current.said.to_owned());
+        // A picture of the window at this step, beside the final one, if one was asked for.
+        if let Some(path) = current.shot.and_then(|word| self.tour_shot(word)) {
+            self.stage = Stage::DownloadsShot { step };
+            return Some(Action::Screenshot(path));
+        }
+        self.stage = Stage::Downloads {
+            step: step + 1,
+            asked: false,
+        };
+        None
+    }
+
+    /// Tells the script what the window says of the place in Settings. Call it before
+    /// [`Script::poll`].
+    pub fn see_place(&mut self, facts: PlaceFacts) {
+        self.place = Some(facts);
+    }
+
+    /// What the window said of the place when the page test last looked, for the message of a
+    /// step that never came true.
+    pub fn place_seen(&self) -> Option<String> {
+        self.place.as_ref().map(check_place::found)
+    }
+
+    /// The page test of the place in Settings (`check_place.rs`): the window is on the page of
+    /// the server, which watches the position.
+    pub fn place_in_settings(screenshot: Option<PathBuf>) -> Self {
+        Script {
+            stage: Stage::Place {
+                step: 0,
+                asked_at: None,
+            },
+            place: Some(PlaceFacts::default()),
+            ..Script::screenshot_only_with(screenshot)
+        }
+    }
+
+    /// One step of the page test of the place: it is asked, and then waits until the window shows
+    /// what it should ([`check_place::holds`]). After the last, the window settles for its
+    /// screenshot, as the other checks do.
+    fn place_step(&mut self, step: usize, asked_at: Option<u64>, redraws: u64) -> Option<Action> {
+        let plan = check_place::plan();
+        let Some(current) = plan.get(step) else {
+            return self.settle(redraws);
+        };
+        if asked_at.is_none() {
+            self.stage = Stage::Place {
+                step,
+                asked_at: Some(redraws),
+            };
+            if let Some(action) = current.ask.clone() {
+                return Some(action);
+            }
+        }
+        let waited = redraws.saturating_sub(asked_at.unwrap_or(redraws));
+        let facts = self.place.clone()?;
+        if !check_place::holds(current, &facts, waited) {
+            return None;
+        }
+        self.report.push(current.said.to_owned());
+        self.stage = Stage::Place {
+            step: step + 1,
+            asked_at: None,
+        };
+        None
+    }
+
+    /// Tells the script what the window says of its tabs, which is shown, and the addresses that
+    /// were written for the next start. Call it before [`Script::poll`].
+    pub fn see_tabs(&mut self, tabs: Vec<TabFact>, active: usize, remembered: Vec<String>) {
+        self.tabs = tabs;
+        self.active_tab = active;
+        self.remembered = remembered;
     }
 
     /// Tells the script what the window knows. Call it before every [`Script::poll`].
@@ -504,14 +757,39 @@ impl Script {
         self.report_page = report;
     }
 
+    /// The picture is taken only once a notification is shown (`--after-notification`, issue
+    /// #333): the page makes one a moment after it loads, and the picture is to show the card.
+    #[must_use]
+    pub fn after_notification(mut self) -> Self {
+        self.wait_for_notification = true;
+        self
+    }
+
+    /// Tells the script whether the window shows a notification now. Call it before
+    /// [`Script::poll`].
+    pub fn see_notification(&mut self, shown: bool) {
+        self.notification_shown = self.notification_shown || shown;
+    }
+
     /// What the steps have shown so far, one line per step, for the program to print.
     pub fn report(&self) -> &[String] {
         &self.report
     }
 
+    /// What the window said of its tabs when the page test of the tabs last looked, for the
+    /// message of a step that never came true.
+    pub fn tabs_seen(&self) -> Option<String> {
+        self.tab_pages
+            .as_ref()
+            .map(|_| check_tabs::found(&self.tabs, self.active_tab, &self.remembered))
+    }
+
     /// The name of the step that is waiting, for a message when it never finishes.
     pub fn waiting_for(&self) -> &'static str {
         match self.stage {
+            Stage::FirstLoad if self.wait_for_notification && !self.notification_shown => {
+                "a notification to be shown"
+            },
             Stage::FirstLoad => "the first page to load",
             Stage::Typed { .. } => "the typed address to load",
             Stage::Back { .. } => "going back",
@@ -535,6 +813,11 @@ impl Script {
             Stage::LinkPressed { .. } => "the page's link to lead to the other page",
             Stage::Settle { .. } => "the window to show the page",
             Stage::Shot => "the screenshot",
+            Stage::Tabs { .. } => "the tabs to show what the last step did to them",
+            Stage::Downloads { .. } | Stage::DownloadsShot { .. } => {
+                "downloads to show what the last step did to them"
+            },
+            Stage::Place { .. } => "the place in Settings to show what the last step did to it",
             Stage::Done => "nothing",
         }
     }
@@ -542,6 +825,23 @@ impl Script {
     /// The screenshot was saved (or could not be). Says what to do next, if the script has
     /// something to say: the end, or, at a stop of the tour, nothing, and the next poll goes on.
     pub fn screenshot_taken(&mut self, result: Result<String, String>) -> Option<Action> {
+        // A picture in the middle of the page test of downloads: it goes on with the next step.
+        if let Stage::DownloadsShot { step } = self.stage {
+            return match result {
+                Ok(note) => {
+                    self.report.push(note);
+                    self.stage = Stage::Downloads {
+                        step: step + 1,
+                        asked: false,
+                    };
+                    None
+                },
+                Err(error) => {
+                    self.stage = Stage::Done;
+                    Some(Action::Finish(Err(error)))
+                },
+            };
+        }
         let tour = match self.stage {
             Stage::TourShot { index } => Some(index),
             _ => None,
@@ -620,6 +920,10 @@ impl Script {
                 let ready = page.loaded && page.loads > 0 && url.is_some() && !unread;
                 let on_page_one = self.pages.is_none() || at(0);
                 if !(ready && on_page_one) {
+                    return None;
+                }
+                // The picture of a notification waits until the window shows one.
+                if self.wait_for_notification && !self.notification_shown {
                     return None;
                 }
                 self.report.push(format!(
@@ -849,7 +1153,7 @@ impl Script {
                     },
                 }
             },
-            Stage::TourShot { .. } => None,
+            Stage::TourShot { .. } | Stage::DownloadsShot { .. } => None,
             Stage::Edit { index, asked } => {
                 let restored = page.url.clone().unwrap_or_default();
                 let steps = edits(&restored);
@@ -1030,7 +1334,42 @@ impl Script {
                 }
             },
             Stage::Shot | Stage::Done => None,
+            Stage::Tabs { step, asked } => self.tabs_step(step, asked, redraws),
+            Stage::Downloads { step, asked } => self.downloads_step(step, asked, redraws),
+            Stage::Place { step, asked_at } => self.place_step(step, asked_at, redraws),
         }
+    }
+
+    /// One step of the page test of the tabs: it is asked, and then waits until the window shows
+    /// what it should ([`check_tabs::holds`]). After the last, the window settles for its
+    /// screenshot, as the other checks do.
+    fn tabs_step(&mut self, step: usize, asked: bool, redraws: u64) -> Option<Action> {
+        let pages = self.tab_pages.clone()?;
+        let plan = check_tabs::plan(&pages, self.tabs_again);
+        let Some(current) = plan.get(step) else {
+            return self.settle(redraws);
+        };
+        if !asked {
+            self.stage = Stage::Tabs { step, asked: true };
+            if let Some(action) = current.ask.clone() {
+                return Some(action);
+            }
+        }
+        if !check_tabs::holds(
+            current,
+            &pages,
+            &self.tabs,
+            self.active_tab,
+            &self.remembered,
+        ) {
+            return None;
+        }
+        self.report.push(current.said.to_owned());
+        self.stage = Stage::Tabs {
+            step: step + 1,
+            asked: false,
+        };
+        None
     }
 
     /// Why the run must fail, if the engine was asked for, or reports, anything but the blank
@@ -1177,6 +1516,7 @@ mod tests {
             can_go_forward: true,
             crashed: None,
             failure: None,
+            reading_failure: false,
         }
     }
 
@@ -1285,10 +1625,10 @@ mod tests {
             script.screenshot_taken(Ok("saved".to_string())),
             Some(Action::Finish(Ok(())))
         );
-        // Seven steps of the pages loading and going back and forth, fifteen moves of the keyboard
-        // (eight of them with a picture), seven edits of the address field, four of the page's
+        // Seven steps of the pages loading and going back and forth, seventeen moves of the keyboard
+        // (ten of them with a picture), seven edits of the address field, four of the page's
         // tree, and the last picture.
-        assert_eq!(script.report().len(), 7 + 15 + 8 + 7 + 4 + 1);
+        assert_eq!(script.report().len(), 7 + 17 + 10 + 7 + 4 + 1);
     }
 
     /// What the reader of the window's tree finds on the second test page.
@@ -1637,7 +1977,8 @@ mod tests {
         assert_eq!(
             words,
             [
-                "tab", "back", "forward", "reload", "site", "address", "page", "panel"
+                "tab", "new-tab", "back", "forward", "reload", "site", "address", "star", "page",
+                "panel"
             ]
         );
         // Every control that Tab stops at is in it once, before the keyboard comes round.
@@ -1651,6 +1992,10 @@ mod tests {
             can_go_back: true,
             can_go_forward: true,
             can_reload: true,
+            star: crate::access::Star {
+                available: true,
+                kept: false,
+            },
             ..crate::access::State::default()
         };
         let mut order = Focus::order(&state);
@@ -1752,6 +2097,34 @@ mod tests {
             Some(Action::Finish(Err(message))) => assert!(message.contains("out of memory")),
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_picture_after_a_notification_waits_until_one_is_shown() {
+        let mut script = Script::screenshot_only(PathBuf::from("a.png")).after_notification();
+        let any = page(
+            "http://127.0.0.1:8731/n.html",
+            "Notification page",
+            true,
+            1,
+            3,
+        );
+        // The page has loaded and has been drawn for long enough, but shows nothing yet.
+        for redraws in [4, 14, 40] {
+            assert_eq!(ask(&mut script, &any, 1, redraws), None);
+            assert_eq!(script.waiting_for(), "a notification to be shown");
+        }
+        // The notification appears: the picture follows once the window has been drawn with it.
+        script.see_notification(true);
+        assert_eq!(ask(&mut script, &any, 1, 41), None);
+        assert_eq!(ask(&mut script, &any, 1, 50), None);
+        assert_eq!(
+            ask(&mut script, &any, 1, 51),
+            Some(Action::Screenshot(PathBuf::from("a.png")))
+        );
+        // A notification that was closed again in the meantime has been seen all the same.
+        script.see_notification(false);
+        assert!(script.notification_shown);
     }
 
     #[test]

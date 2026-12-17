@@ -30,25 +30,56 @@ from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from itertools import groupby
+from typing import TYPE_CHECKING, Any
 
 from backend import Backend
 from codegen import (
+    CONSTRUCT_HOOK_NAME,
     CGConstant,
+    CGConstructorEnabled,
+    CGDefineDOMInterfaceMethod,
+    CGDictionary,
     CGGeneric,
+    CGGetConstructorObjectMethod,
+    CGGetProtoObjectMethod,
     CGImports,
     CGIndenter,
     CGInterfaceTrait,
     CGList,
+    CGMethodCall,
     CGNamespace,
+    CGPerSignatureCall,
+    CGProxyIndexedGetter,
+    CGProxyIndexedSetter,
+    CGProxyNamedDeleter,
+    CGProxyNamedGetter,
+    CGProxyNamedSetter,
+    CGSpecializedGetter,
+    CGSpecializedMethod,
+    CGSpecializedSetter,
     CGThing,
     CGWrapper,
+    FakeArgument,
+    GetConstructorNameForReporting,
+    PropertyDefiner,
+    convertConstIDLValueToJSVal,
+    fill,
+    getJSToNativeConversionInfo,
+    innerContainerType,
+    instantiateJSToNativeConversionTemplate,
+    methodLength,
     toBindingNamespace,
+    type_needs_auto_root,
+    wrapForType,
 )
+from configuration import MakeNativeName, MemberIsLegacyUnforgeable, MethodType
 from rust_text import functions, identifiers
 
 if TYPE_CHECKING:
-    from configuration import Configuration, Descriptor
+    from configuration import Configuration, Descriptor, DescriptorProvider
+    from WebIDL import IDLAttribute, IDLConst, IDLConstructor, IDLInterfaceMember, IDLMethod
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MISSING_NAMES = os.path.join(HERE, "boa_missing_names.txt")
@@ -77,9 +108,14 @@ SINGLE_USE = re.compile(
     r"^[ \t]*(?:pub(?:\([a-z]+\))? )?use (?:[A-Za-z0-9_]+::)+([A-Za-z0-9_]+);[ \t]*\n", re.MULTILINE
 )
 
-# A sequence or a record in a signature: the stand-in has no conversions for them yet (issue 15). The same goes
-# for a buffer source (issue 19) and for a plain object that a union holds (`Heap<*mut JSObject>`, issue 15).
-SEQUENCE = re.compile(r"\b(?:Vec|Record)<|\btypedarray::|\bHeap<\*mut JSObject>")
+# What a conversion of a union waits for when it names something that is not on Boa: the issue that brings the
+# name. A callback is taken if `IsCallable` says so (issue 17), and a `WindowProxy` is read from a proxy's slot
+# (issue 22); the buffer sources are `js::typedarray`'s since issue 19. A name that is not here leaves the stub
+# with the label of the kind (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real set.
+UNION_NAME_ISSUES = {
+    "IsCallable": 17,
+    "windowproxy_from_handlevalue": 22,
+}
 
 # The conversions that are stubbed whatever they name: a callback converts to a JavaScript value through its
 # object's pointer (`self.callback().to_jsval(..)`), and the stand-in has no conversion for a raw pointer.
@@ -107,39 +143,55 @@ def drop_missing_imports(text: str, missing: frozenset[str]) -> str:
     return SINGLE_USE.sub(lambda match: "" if match.group(1) in missing else match.group(0), text)
 
 
-def stub_conversions(text: str, kind: str, name: str, missing: frozenset[str]) -> str:
-    """`text` with the body of each conversion function that names something from `missing`, or that converts a
-    sequence or a record (which the stand-in cannot yet: issue 15), replaced by a stub."""
+def stub_conversions(
+    text: str, kind: str, name: str, missing: frozenset[str], forced: dict[str, str] | None = None
+) -> str:
+    """`text` with the body of each conversion function that names something from `missing` replaced by a stub.
+    `forced` names functions that are stubbed whatever they name, with the issue that writes them (the
+    conversions of a dictionary that has a member of a type that a later issue writes).
+
+    A stub of a union names the issue that brings what the function waits for (`UNION_NAME_ISSUES`): since issue
+    15 the conversions of a union are the shared text, and only a member that a later issue converts is left.
+    The buffer sources are not one of them since issue 19: `js::typedarray` is the stand-in's."""
     issue = CONVERSION_ISSUES[kind]
+    forced = forced or {}
     names = re.compile(CONVERSION_FUNCTIONS[kind])
-    # A union that has a sequence among its members converts it in `to_jsval` as well, by a method that its
-    # `match` calls on each member.
-    has_sequence = kind == "union" and SEQUENCE.search(text) is not None
     # From the end, so that the indices of the functions before it stay right.
     for function, start, end in reversed(functions(text, names)):
-        signature = text[text.rfind("fn ", 0, start) : start]
         names_missing = identifiers(text[start : end + 1]) & missing
-        converts_sequence = SEQUENCE.search(signature) or (has_sequence and function == "to_jsval")
-        if not names_missing and not converts_sequence and function not in ALWAYS_STUBBED.get(kind, ()):
+        if function in forced:
+            stub_issue = forced[function]
+        elif kind == "union" and names_missing:
+            waits = [UNION_NAME_ISSUES[name] for name in names_missing if name in UNION_NAME_ISSUES]
+            stub_issue = issue_name(max(waits)) if names_missing <= UNION_NAME_ISSUES.keys() else issue
+        elif names_missing or function in ALWAYS_STUBBED.get(kind, ()):
+            stub_issue = issue
+        else:
             continue
         what = f"{kind} {name}: {function}"
-        text = text[: start + 1] + f'\n    js::boa_stub!("{what}", "{issue}")\n' + text[end:]
+        text = text[: start + 1] + f'\n    js::boa_stub!("{what}", "{stub_issue}")\n' + text[end:]
     return text
 
 
 class BoaConversions(CGThing):
-    """A type that both engines write, with its conversions stubbed where they name what is not on Boa."""
+    """A type that both engines write, with its conversions stubbed where they name what is not on Boa, or where
+    a dictionary has a member of a type that a later issue converts."""
 
-    def __init__(self, kind: str, name: str, thing: CGThing, missing: frozenset[str]) -> None:
+    def __init__(self, kind: str, name: str, thing: CGThing, backend: BoaBackend) -> None:
         CGThing.__init__(self)
         self.kind = kind
         self.name = name
         self.thing = thing
-        self.missing = missing
+        self.backend = backend
 
     def define(self) -> str:
-        text = stub_conversions(self.thing.define(), self.kind, self.name, self.missing)
-        return drop_missing_imports(text, self.missing)
+        forced = {}
+        if self.kind == "dictionary":
+            waits = dictionary_issue(getattr(self.thing, "dictionary"))
+            if waits is not None:
+                forced = {"new": issue_name(waits), "to_jsobject": issue_name(waits)}
+        text = stub_conversions(self.thing.define(), self.kind, self.name, self.backend.missing, forced)
+        return drop_missing_imports(text, self.backend.missing)
 
 
 class WithoutMissingImports(CGThing):
@@ -161,25 +213,1707 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     interface = descriptor.interface
     pieces = []
     if not interface.isCallback():
-        if any(member.isMethod() or member.isAttr() for member in interface.members):
-            pieces.append(("entry points and member tables", "issue 9"))
-        if descriptor.concrete:
-            pieces.append(("Wrap", "issue 9"))
-    if interface.hasInterfaceObject() or not (interface.isCallback() or interface.isNamespace()):
-        pieces.append(("interface object and prototype object", "issue 10"))
-    if interface.ctor() or interface.legacyFactoryFunctions:
-        pieces.append(("constructors", "issue 11"))
+        # Entry points and member tables: what is written is `CGBoaMembers`'s; the rest of the members stay a
+        # note that names the last issue that they wait for (so that a note falls when its last issue is done).
+        pieces.extend(members_not_written(descriptor))
+        if descriptor.concrete and interface.isIteratorInterface():
+            pieces.append(("Wrap", "issue 21"))
+    if interface.isIteratorInterface():
+        # The prototype of an iterator interface is the realm's `%IteratorPrototype%`: issue 21 makes the objects.
+        pieces.append(("interface object and prototype object", "issue 21"))
+    constructor_notes = [constructor_issue(descriptor, ctor) for ctor in constructors_of(descriptor)]
+    waiting = [issue for issue in constructor_notes if issue is not None]
+    if waiting:
+        # The constructors that wait for something are not written: the interface object throws `TypeError`.
+        pieces.append(("constructors", issue_name(max(waiting))))
     if descriptor.hasLegacyUnforgeableMembers and not descriptor.isMaybeCrossOriginObject():
-        pieces.append(("unforgeable members", "issue 16"))
+        waits = unforgeable_issue(descriptor)
+        if waits is not None:
+            pieces.append(("unforgeable members", issue_name(waits)))
     if descriptor.isMaybeCrossOriginObject():
         pieces.append(("members that other origins reach", "6e"))
-    if descriptor.proxy:
-        pieces.append(("proxy handler", "issue 20"))
+    if descriptor.proxy and descriptor.isMaybeCrossOriginObject():
+        # The traps of a proxy that other origins can reach (`Location`) are the cross-origin ones.
+        pieces.append(("proxy handler", "6e"))
     if interface.maplikeOrSetlikeOrIterable:
         pieces.append(("iterable, maplike or setlike methods", "issue 21"))
-    if descriptor.isGlobal() or interface.isNamespace():
-        pieces.append(("global object or namespace", "issue 22"))
+    if descriptor.isGlobal():
+        pieces.append(("global object", "issue 22"))
     return pieces
+
+
+def has_identity(descriptor: Descriptor) -> bool:
+    """Whether a descriptor is an interface with a Rust struct of its own that has a prototype id: the ones that
+    `CGIDLInterface` writes `IDLInterface` for (an iterator interface is a generic struct, a namespace has no id)."""
+    interface = descriptor.interface
+    return (descriptor.concrete or descriptor.hasDescendants()) and not (
+        interface.isIteratorInterface() or interface.isNamespace()
+    )
+
+
+def boa_type_ids(config: Configuration, only_interfaces: set[str], generic: bool) -> list[CGThing]:
+    """`type_id()` of each top interface (`EventTarget`, say), which SpiderMonkey reads from the `DOMClass` of the
+    object's class (`get_dom_class(..).type_id`). Boa has no class: the prototype id of the reflector says which
+    interface the object is, and each id has its row in a `match`, whose value is the nested `TypeId` that the
+    class's table holds on SpiderMonkey. The values are constants, so each is a `&'static`."""
+    descriptors = [d for d in config.getDescriptors(register=True, isCallback=False) if d.name in only_interfaces]
+    top_types = [d.name for d in descriptors if d.hasDescendants() and len(d.prototypeChain) == 1]
+    hierarchy: dict[str, list[str]] = {}
+    for descriptor in descriptors:
+        if len(descriptor.prototypeChain) != 1:
+            assert descriptor.interface.parent is not None
+            hierarchy.setdefault(descriptor.interface.parent.identifier.name, []).append(descriptor.name)
+
+    def type_id_value(descriptor: Descriptor) -> str:
+        """The `TypeId` of an interface, from the top enum down: `EventTargetTypeId::Node(NodeTypeId::Element(..))`."""
+        chain = descriptor.prototypeChain
+        if len(chain) == 1:
+            return f"{chain[0]}TypeId::{chain[0]}"
+        value = None
+        for name, parent in reversed(list(zip(chain[1:], chain))):
+            if name in hierarchy:
+                variant = f"{name}({value if value is not None else f'{name}TypeId::{name}'})"
+            else:
+                variant = name
+            value = f"{parent}TypeId::{variant}"
+        assert value is not None
+        return value
+
+    things: list[CGThing] = []
+    for base in hierarchy:
+        if base not in top_types:
+            continue
+        rows = "".join(
+            f"            id if id == PrototypeList::ID::{d.name} as u16 => &{type_id_value(d)},\n"
+            for d in descriptors
+            if d.concrete and d.prototypeChain[0] == base and has_identity(d)
+        )
+        type_line = f"<D: DomTypes> {base}<D>" if generic else base
+        things.append(
+            CGGeneric(f"""impl {type_line} {{
+    /// Which interface the object is, as the nested `TypeId` of the interfaces that derive from `{base}`.
+    #[allow(dead_code)]
+    pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
+        match script_bindings::reflector::DomObject::reflector(self).proto_id() {{
+{rows}            _ => unreachable!("an object of `{base}` has the prototype id of an interface that derives from it"),
+        }}
+    }}
+}}
+
+""")
+        )
+    return things
+
+
+class CGAncestors(CGThing):
+    """The table of ancestors at the end of `PrototypeList.rs`: for each interface, by id, the interfaces that it
+    derives from and itself, and the last id of its descendants. The ids are in depth-first order, so the ids of an
+    interface and of all that derive from it are the range `id..=LAST_DESCENDANT[id]`."""
+
+    def __init__(self, config: Configuration, protos: list[str], proto_ranges: dict[str, tuple[int, int]]) -> None:
+        CGThing.__init__(self)
+        self.protos = protos
+        self.proto_ranges = proto_ranges
+        self.config = config
+
+    def define(self) -> str:
+        chains = []
+        for name in self.protos:
+            descriptor = self.config.getDescriptor(name)
+            chains.append("&[" + ", ".join(f"ID::{ancestor}" for ancestor in descriptor.prototypeChain) + "]")
+        last = [str(self.proto_ranges[name][1]) for name in self.protos]
+        ancestors = ",\n".join(f"    {chain}" for chain in chains)
+        descendants = ", ".join(last)
+        return f"""
+/// The interfaces that each interface derives from, and itself, root first and by id: `ANCESTORS[ID::Element as
+/// usize]` is `[ID::EventTarget, ID::Node, ID::Element]`. A struct that is `Inherits<P>` for a `P` is
+/// `ANCESTORS[its id]` with `P` in it.
+pub const ANCESTORS: [&[ID]; ID::Last as usize] = [
+{ancestors},
+];
+
+/// The last id that is an interface or derived from it, by id of the interface. The ids are in depth-first order,
+/// so the ids of an interface and of every interface derived from it are `id..=LAST_DESCENDANT[id]`; this is what
+/// `derives` and `IDLInterface::PROTO_LAST` say.
+pub const LAST_DESCENDANT: [u16; ID::Last as usize] = [{descendants}];
+
+/// The interfaces that the interface with id `id` derives from, and itself.
+pub const fn ancestors(id: u16) -> &'static [ID] {{
+    ANCESTORS[id as usize]
+}}
+
+/// Whether an object with the prototype id `object` is the interface with the id `interface`, or derived from it.
+pub const fn derives(object: u16, interface: ID) -> bool {{
+    object >= interface as u16 && object <= LAST_DESCENDANT[interface as usize]
+}}
+"""
+
+
+class CGBoaIdentity(CGThing):
+    """What one interface says about itself, for `js::dom` and for `Castable`: the check that its first field is
+    its parent, `IDLInterface`, and the three traits of `js::dom` (`DomObject` with `derives` over the range of
+    descendants, `HasPrototype`, `PrototypeInitializer`). The sub-crates' versions have the last three only."""
+
+    def __init__(self, descriptor: Descriptor, generic: bool) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.generic = generic
+
+    def define(self) -> str:
+        import codegen
+
+        descriptor = self.descriptor
+        interface = descriptor.interface
+        name = interface.identifier.name
+        first, last = codegen._proto_ranges[name]
+        parts = []
+        if not self.generic:
+            if descriptor.concrete:
+                parts.append(codegen.CGAssertInheritance(descriptor, generic=False).define())
+            parts.append(f"""
+impl IDLInterface for {name} {{
+    #[inline]
+    fn derives(class: &'static DOMClass) -> bool {{
+        class.interface_chain[{descriptor.prototypeDepth}] == PrototypeList::ID::{name}
+    }}
+
+    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::{name};
+
+    const PROTO_FIRST: u16 = {first};
+    const PROTO_LAST: u16 = {last};
+}}
+""")
+        decl, ty = ("<D: DomTypes>", f"{name}<D>") if self.generic else ("", name)
+        parts.append(f"""
+// SAFETY: `#[dom_struct]` makes `{name}` `#[repr(C)]` with its parent, or the reflector, first; the check above
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `{first}..={last}` are `{name}` and
+// every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
+#[allow(unsafe_code)]
+unsafe impl{decl} js::dom::DomObject for {ty} {{
+    type ReflectorType = <{ty} as script_bindings::reflector::DomObject>::ReflectorType;
+
+    #[inline]
+    fn reflector(&self) -> &js::dom::Reflector<Self::ReflectorType> {{
+        <{ty} as script_bindings::reflector::DomObject>::reflector(self)
+    }}
+
+    #[inline]
+    fn derives(proto_id: u16) -> bool {{
+        ({first}..={last}).contains(&proto_id)
+    }}
+}}
+
+impl{decl} js::dom::HasPrototype for {ty} {{
+    const PROTOTYPE_ID: u16 = PrototypeList::ID::{name} as u16;
+}}
+
+impl{decl} js::dom::PrototypeInitializer for {ty} {{
+    #[inline]
+    fn set_proto_id(&mut self, id: u16) {{
+        <{ty} as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
+            self,
+            PrototypeList::proto_id_to_id(id),
+        );
+    }}
+}}
+
+// What `#[dom_struct]` wrote for `{name}` (`script_bindings::reflector::HasPrototype`) says the same id.
+const _: () = assert!(
+    <{ty} as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::{name} as u16
+);
+""")
+        return "".join(parts)
+
+
+class CGBoaInherits(CGThing):
+    """`Inherits<P>` for each ancestor `P` of an interface: `P` starts the struct (the check of `CGBoaIdentity`, at
+    each step of the chain), and an object that says it is of `P` is of this interface if its prototype id is in
+    the range of this interface's descendants."""
+
+    def __init__(self, descriptor: Descriptor, generic: bool) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.generic = generic
+
+    def define(self) -> str:
+        descriptor = self.descriptor
+        name = descriptor.name
+        decl, ty = ("<D: DomTypes>", f"{name}<D>") if self.generic else ("", name)
+        parts = []
+        for ancestor in descriptor.prototypeChain[:-1]:
+            parent = f"D::{ancestor}" if self.generic else ancestor
+            parts.append(f"""
+// SAFETY: `{name}` starts with `{ancestor}`, through its parents, each of which starts with its own parent; and
+// `derives` is true for the ids of `{name}` and of what derives from it.
+#[allow(unsafe_code)]
+unsafe impl{decl} js::dom::Inherits<{parent}> for {ty} {{
+    #[inline]
+    fn is_instance(parent: &{parent}) -> bool {{
+        <{ty} as js::dom::DomObject>::derives(
+            script_bindings::reflector::DomObject::reflector(parent).proto_id(),
+        )
+    }}
+}}
+""")
+        return "".join(parts)
+
+
+# The issues of the milestone, as numbers, so that the latest of several can be found. `6e` is later than all of them.
+LATER_THAN_ALL = 99
+
+# What each issue is about, for the note of an interface that still has members waiting for it.
+ISSUE_FEATURES = {
+    13: "stringifiers, `toJSON`, static members or the small extended attributes",
+    17: "callbacks",
+    21: "iterable, maplike or setlike",
+    22: "globals or namespaces",
+    LATER_THAN_ALL: "other origins",
+}
+
+
+def issue_name(issue: int) -> str:
+    return "6e" if issue == LATER_THAN_ALL else f"issue {issue}"
+
+
+def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: bool = False) -> int | None:
+    """The issue that writes the conversion of `type` in an entry point, or `None` if step a does: a boolean, a
+    number, a string, an interface of the DOM, or one of them nullable (and `undefined` for a result)."""
+    if allow_undefined and type.isUndefined():
+        return None
+    if type.isObservableArray():
+        # Since issue 20: the attribute's own entry points (`BoaObservableArrays`) convert each item as the
+        # conversion of the element type does, so the array waits for what its element type waits for.
+        return type_issue(type.inner, provider)
+    if type.isSequence() or type.isRecord():
+        # Since issue 15: a sequence is read through the iterator protocol and written as an array, a record
+        # through the own keys of an object; each waits for what its members wait for.
+        return type_issue(innerContainerType(type), provider)
+    if type.isUnion():
+        # Since issue 15: the conversion of a union is the shared text, and a union waits for the latest issue
+        # that one of its members waits for (the conversion of that member is a stub in `GenericUnionTypes.rs`).
+        issues = [type_issue(member, provider, allow_undefined=True) for member in type.unroll().flatMemberTypes]
+        found = [issue for issue in issues if issue is not None]
+        return max(found) if found else None
+    if type.isAny() or type.isObject():
+        # Since issue 15: a handle, or a slot that the owner traces.
+        return None
+    if type.isPromise():
+        # Since issue 18: the conversion is the embedder's `D::Promise` (`FromJSValConvertible` of its
+        # `StackRoot`, which is `Promise.resolve` of the value), the same text on both engines.
+        return None
+    if type.isCallback():
+        return 17
+    if type.isDictionary():
+        return dictionary_issue(type.unroll().inner, provider)
+    if type.isSpiderMonkeyInterface() or type.isBufferSource():
+        # Since issue 19: `js::typedarray` is the stand-in's, over Boa's array buffers, and the conversions are
+        # the shared text. A union with a buffer source among its members waits for what its others wait for.
+        return None
+    if type.isEnum() or (type.isPrimitive() and not type.isUndefined()):
+        # An enum, and an integer with `[Clamp]` or `[EnforceRange]` too, since issue 12.
+        return None
+    if type.isDOMString() or type.isUSVString() or type.isByteString():
+        return None
+    if type.isGeckoInterface():
+        inner = type.unroll().inner
+        if inner.isCallback():
+            return 17
+        if inner.identifier.name == "WindowProxy":
+            return 22
+        if provider is None:
+            # A member of a dictionary: the interface itself says whether it is an iterator interface.
+            return 21 if inner.isIteratorInterface() else None
+        interface = provider.getDescriptor(inner.identifier.name)
+        # An interface with no struct of its own that has a prototype id (the iterator interfaces) cannot be
+        # unwrapped by id.
+        return None if has_identity(interface) else 21
+    # Every type of the 589 files is one of the above. A type that is not says so here, where the back end is
+    # asked about it, and not as a stub with the label of an issue that is done.
+    raise TypeError(f"the Boa back end does not know which issue converts the type {type}")
+
+
+def dictionary_issue(dictionary: Any, provider: DescriptorProvider | None = None) -> int | None:
+    """The issue that writes the conversions of a dictionary, or `None` if issue 14 has: the latest issue that a
+    member of it or of an ancestor waits for."""
+    issues: list[int | None] = []
+    while dictionary is not None:
+        for member in dictionary.members:
+            issues.append(type_issue(member.type, provider))
+        dictionary = dictionary.parent
+    found = [issue for issue in issues if issue is not None]
+    return max(found) if found else None
+
+
+def unforgeable_issue(descriptor: Descriptor) -> int | None:
+    """The issue that gives the objects of an interface their `[LegacyUnforgeable]` members, or `None` if issue 16
+    (or, for a proxy, issue 20) does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's
+    properties to, and an interface of proxies (`Document`), whose target is such an ordinary object and holds
+    them, which is where script's own properties go as well. The other places that the members would go are not
+    those issues': the global object, which has its own `Wrap` (issue 22), and what other origins can reach
+    (`Window`, `Location`, `DissimilarOriginWindow`: milestone 6e), which has no holder at all, as
+    `CGPrototypeJSClass` says."""
+    if descriptor.interface.hasCrossOriginMembers:
+        return LATER_THAN_ALL
+    if descriptor.isGlobal():
+        return 22
+    return None
+
+
+def member_trivial_condition(descriptor: Descriptor, member: IDLInterfaceMember) -> bool:
+    """Whether a member has no condition of its own: no preference, function or secure context, and it is exposed
+    where its interface is (which the interface's own condition says, issue 10)."""
+    from codegen import PropertyDefiner
+
+    if PropertyDefiner.getStringAttr(member, "Pref") or PropertyDefiner.getStringAttr(member, "Func"):
+        return False
+    if member.getExtendedAttribute("SecureContext"):
+        return False
+    exposed = getattr(member, "exposureSet", None)
+    return exposed is None or exposed == descriptor.interface.exposureSet
+
+
+def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
+    """The issue that writes the getter and the setter of an attribute, or `None` if step a does."""
+    provider = descriptor.config.getDescriptorProvider()
+    issues: list[int | None] = [type_issue(attr.type, provider)]
+    if attr.isStatic() or attr.legacyLenientThis or attr.getExtendedAttribute("PutForwards"):
+        issues.append(13)
+    if attr.getExtendedAttribute("Replaceable") or attr.getExtendedAttribute("LegacyLenientSetter"):
+        issues.append(13)
+    if attr.slotIndices is not None and not attr.type.isObservableArray():
+        # `[Cached]` or `[StoreInSlot]`: the value is kept in a slot of the object, which the getter reads
+        # first. None of the 589 files has one whose type step a converts; the set of the tests has
+        # (`TestSequences.names`, a sequence, which is converted since issue 15). An observable array has a slot
+        # in SpiderMonkey too, which is the world's cache of the arrays here (issue 20).
+        issues.append(13)
+    if MemberIsLegacyUnforgeable(attr, descriptor):
+        issues.append(unforgeable_issue(descriptor))
+    if attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable"):
+        issues.append(LATER_THAN_ALL)
+    found = [issue for issue in issues if issue is not None]
+    return max(found) if found else None
+
+
+def method_issue(descriptor: Descriptor, method: IDLMethod) -> int | None:
+    """The issue that writes the entry point of an operation, or `None` if step a does."""
+    provider = descriptor.config.getDescriptorProvider()
+    issues: list[int | None] = []
+    if method.isStatic() or method.isDefaultToJSON() or method == descriptor.operations["Stringifier"]:
+        issues.append(13)
+    if method.underlyingAttr:
+        issues.append(13)
+    if method.isMaplikeOrSetlikeOrIterableMethod():
+        issues.append(21)
+    if MemberIsLegacyUnforgeable(method, descriptor):
+        issues.append(unforgeable_issue(descriptor))
+    if method.getExtendedAttribute("CrossOriginCallable"):
+        issues.append(LATER_THAN_ALL)
+    # `[Throws]`, optional, default and variadic arguments, and overloads are written since issue 12.
+    for result, arguments in method.signatures():
+        issues.append(type_issue(result, provider, allow_undefined=True))
+        for argument in arguments:
+            issues.append(type_issue(argument.type, provider))
+    found = [issue for issue in issues if issue is not None]
+    return max(found) if found else None
+
+
+def constructors_of(descriptor: Descriptor) -> list[IDLConstructor]:
+    """The constructor of an interface and its legacy factory functions: what script can call with `new` on the
+    interface object and on the global. Only an interface that has an interface object has them."""
+    interface = descriptor.interface
+    if not interface.hasInterfaceObject() or interface.isCallback() or interface.isNamespace():
+        return []
+    ctor = interface.ctor()
+    return ([ctor] if ctor else []) + list(interface.legacyFactoryFunctions)
+
+
+def constructor_issue(descriptor: Descriptor, ctor: IDLConstructor) -> int | None:
+    """The issue that writes the entry point of a constructor or a factory function, or `None` if issue 11 does:
+    since issue 12 that is every constructor whose arguments are of the types that step a converts, with
+    optional, default and variadic arguments and overloads written as for an operation (`BoaMethodCall`). An error
+    that the constructor returns (`Fallible`) is handled here: `DomHelpers::throw_dom_exception` makes the exception,
+    as it does for SpiderMonkey. An `[HTMLConstructor]` has no arguments and nothing to convert."""
+    if ctor.isHTMLConstructor():
+        return None
+    provider = descriptor.config.getDescriptorProvider()
+    issues: list[int | None] = []
+    for _result, arguments in ctor.signatures():
+        for argument in arguments:
+            issues.append(type_issue(argument.type, provider))
+    found = [issue for issue in issues if issue is not None]
+    return max(found) if found else None
+
+
+def written_constructors(descriptor: Descriptor) -> list[IDLConstructor]:
+    """The constructors that `CGBoaConstructor` writes: the ones that no later issue is needed for."""
+    return [ctor for ctor in constructors_of(descriptor) if constructor_issue(descriptor, ctor) is None]
+
+
+def constructor_name(ctor: IDLConstructor) -> str:
+    """The name of the entry point of a constructor, as SpiderMonkey's hook is named: `_constructor` for the
+    interface's own and `_constructor_<Name>` for a factory function."""
+    if ctor.identifier.name == "constructor":
+        return CONSTRUCT_HOOK_NAME
+    return f"{CONSTRUCT_HOOK_NAME}_{ctor.identifier.name}"
+
+
+class CGBoaConstructor(CGThing):
+    """The entry point of a constructor, `new Foo(…)` (and of a legacy factory function, `new Image(…)`).
+
+    Boa passes `new.target` as the `this` of a native function that is called with `new`, and `undefined` as the
+    `this` of one that is called without it, so the function is a constructor that treats `this` as `new.target`:
+    `generic_constructor` throws `TypeError` if it is not an object. For `[HTMLConstructor]` the work is
+    `DomHelpers::call_html_constructor` (the custom element registry is `script`'s). For the rest it is
+    `call_default_constructor`, which finds the prototype of `new.target` (`get_desired_proto`) and calls the
+    interface's `Constructor` (the factory function's own method) with it as `proto: Option<HandleObject>`, after
+    the check of the number of arguments and the conversion of each, as SpiderMonkey's `CGClassConstructHook` and
+    `CGMethodCall` write them.
+    """
+
+    def __init__(self, descriptor: Descriptor, ctor: IDLConstructor) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.ctor = ctor
+
+    def define(self) -> str:
+        descriptor, ctor = self.descriptor, self.ctor
+        reported = GetConstructorNameForReporting(descriptor, ctor)
+        proto_id = f"PrototypeList::ID::{MakeNativeName(descriptor.name)}"
+        global_root = "let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));"
+        if ctor.isHTMLConstructor():
+            used = "0"
+            body = (
+                f"{global_root}\n"
+                f"<D as DomHelpers<D>>::call_html_constructor::<D::{descriptor.name}>(\n"
+                f"    cx,\n"
+                f"    new_target,\n"
+                f"    &global,\n"
+                f"    {proto_id},\n"
+                f"    CreateInterfaceObjects::<D>,\n"
+                f"    rval,\n"
+                f")"
+            )
+        else:
+            used = arguments_used(ctor)
+            exposure = list(descriptor.interface.exposureSet)
+            global_argument = f"global.downcast::<D::{exposure[0]}>().unwrap()" if len(exposure) == 1 else "global"
+            native = MakeNativeName(descriptor.binaryNameFor(ctor.identifier.name, True))
+            call = (
+                BoaMethodCall(native, descriptor, ctor, args_pre=[global_argument, "Some(desired_proto)"], static=True)
+                .define()
+                .lstrip("\n")
+            )
+            inner = CGIndenter(CGGeneric(f"let argc = args.argc();\n{call}"), 4).define()
+            body = (
+                f"{global_root}\n"
+                f"call_default_constructor::<D::GlobalScope>(\n"
+                f"    cx,\n"
+                f"    new_target,\n"
+                f"    &global,\n"
+                f"    {proto_id},\n"
+                f"    CreateInterfaceObjects::<D>,\n"
+                f"    |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {{\n"
+                f"{inner}\n"
+                f"    }},\n"
+                f")"
+            )
+        return (
+            f"fn {constructor_name(ctor)}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+            f'    generic_constructor(this, args, context, "{reported}", {used}, |cx, new_target, args, rval| {{\n'
+            f"{CGIndenter(CGGeneric(body), 8).define()}\n"
+            f"    }})\n"
+            f"}}\n"
+        )
+
+
+def has_entry_points(descriptor: Descriptor) -> bool:
+    """Whether the Boa back end writes entry points and a member table for an interface: not for a callback
+    interface (it has no members of its own that script calls), a namespace and a global (issue 22), or an
+    iterator interface (issue 21)."""
+    interface = descriptor.interface
+    return not (
+        interface.isCallback() or interface.isNamespace() or interface.isIteratorInterface() or descriptor.isGlobal()
+    )
+
+
+def prototype_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
+    """The operations and the attributes that go in the member table, each in the order of SpiderMonkey's
+    `MethodDefiner` and `AttrDefiner` (the methods, then the attributes; not static, not unforgeable)."""
+    interface = descriptor.interface
+    methods = [
+        m
+        for m in interface.members
+        if m.isMethod()
+        and not m.isStatic()
+        and not m.isIdentifierLess()
+        and not MemberIsLegacyUnforgeable(m, descriptor)
+    ]
+    attrs = [
+        m for m in interface.members if m.isAttr() and not m.isStatic() and not MemberIsLegacyUnforgeable(m, descriptor)
+    ]
+    return methods, attrs
+
+
+def unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
+    """The operations and the attributes that are `[LegacyUnforgeable]` and have a holder: those of a concrete
+    interface (`hasLegacyUnforgeableMembers`; the members of one that is abstract are in no table, as for
+    SpiderMonkey). Each is in the order of SpiderMonkey's `MethodDefiner` and `AttrDefiner` for them."""
+    if not descriptor.hasLegacyUnforgeableMembers:
+        return [], []
+    interface = descriptor.interface
+    methods = [
+        m
+        for m in interface.members
+        if m.isMethod() and not m.isStatic() and not m.isIdentifierLess() and MemberIsLegacyUnforgeable(m, descriptor)
+    ]
+    attrs = [
+        m for m in interface.members if m.isAttr() and not m.isStatic() and MemberIsLegacyUnforgeable(m, descriptor)
+    ]
+    return methods, attrs
+
+
+def written_unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
+    """The unforgeable members that step i writes: the ones that no later issue is needed for."""
+    methods, attrs = unforgeable_members(descriptor)
+    return (
+        [m for m in methods if method_issue(descriptor, m) is None],
+        [a for a in attrs if attribute_issue(descriptor, a) is None],
+    )
+
+
+def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
+    """The note for the members of an interface that step a does not write: one, with the last of the issues that
+    the members wait for, or none if every member is written."""
+    interface = descriptor.interface
+    if not has_entry_points(descriptor):
+        # Nothing is written here for the interface: a global or a namespace waits for issue 22, an iterator
+        # interface for issue 21, and a callback interface has no entry points on either engine.
+        if interface.isCallback() or not any(m.isMethod() or m.isAttr() for m in interface.members):
+            return []
+        issue = 21 if interface.isIteratorInterface() else 22
+        return [("entry points and member tables", issue_name(issue))]
+    methods, attrs = prototype_members(descriptor)
+    unforgeable_methods, unforgeable_attrs = unforgeable_members(descriptor)
+    needs: set[int] = set()
+    for method in [*methods, *unforgeable_methods]:
+        # The methods that a maplike, setlike or iterable declaration makes have their own note (issue 21).
+        if method.isMaplikeOrSetlikeOrIterableMethod():
+            continue
+        issue = method_issue(descriptor, method)
+        if issue is not None:
+            needs.add(issue)
+    for attr in [*attrs, *unforgeable_attrs]:
+        issue = attribute_issue(descriptor, attr)
+        if issue is not None:
+            needs.add(issue)
+    # Members that are not in a table at all: the static ones (issue 13), and the unforgeable ones of an
+    # interface that has no holder (an abstract one has none, which is as SpiderMonkey has it; one that waits for
+    # something else says so in its own note), and a stringifier (issue 13).
+    for member in interface.members:
+        if not (member.isMethod() or member.isAttr()) or member in [*methods, *attrs]:
+            continue
+        if member in [*unforgeable_methods, *unforgeable_attrs]:
+            continue
+        if MemberIsLegacyUnforgeable(member, descriptor):
+            continue
+        if member.isStatic():
+            needs.add(13)
+    if descriptor.operations["Stringifier"]:
+        needs.add(13)
+    # The aliases on the global and the names in `Symbol.unscopables` are made with the interface objects of the
+    # small members (issue 13).
+    if interface.legacyWindowAliases or any(
+        member.getExtendedAttribute("Unscopable")
+        for member in interface.members
+        if member.isMethod() or member.isAttr()
+    ):
+        needs.add(13)
+    if not needs:
+        return []
+    features = ", ".join(ISSUE_FEATURES[issue] for issue in sorted(needs))
+    return [(f"entry points and member tables of the members that need {features}", issue_name(max(needs)))]
+
+
+class BoaPerSignatureCall(CGPerSignatureCall):
+    """`CGPerSignatureCall` for the Boa entry points of step a: the arguments are handles that the library's
+    `Arguments` gives (`args.get(i)`), and the result is converted into `rval`, a handle to a rooted slot."""
+
+    ARGUMENT = re.compile(r"HandleValue::from_raw\((args\.get\(\w+\))\)")
+    # A row of handles to DOM objects that the method takes as a row of references (`process_arg`, for a
+    # variadic argument or a sequence of an interface type). SpiderMonkey reads the row as it is; on Boa
+    # `as_ref_slice` gives the references in a vector of their own (`js::dom::RefSlice`), which is borrowed.
+    REF_SLICE = re.compile(r"\b(\w+\.as_ref_slice\(\))")
+    # An item of a variadic argument of an interface type is a `*const T` that `native_from_handlevalue` gave,
+    # read at once to make a handle of it. SpiderMonkey's entry point is an `unsafe fn`; Boa's is not, so the
+    # read is marked. The pointer is good while the wrapper is alive, and the arguments hold the wrapper.
+    VARIADIC_ITEM = "Dom::from_ref(&*slot)"
+
+    def wrap_return_value(self) -> str:
+        # `CGPerSignatureCall` says which variable holds the value: `result`, or `retval` for a result of type
+        # `any` or `object`, which the method writes into a rooted slot that it is given (issue 15).
+        return super().wrap_return_value().replace("MutableHandleValue::from_raw(args.rval())", "rval")
+
+    def define(self) -> str:
+        text = self.ARGUMENT.sub(r"\1", super().define())
+        text = text.replace(self.VARIADIC_ITEM, "Dom::from_ref(unsafe { &*slot })")
+        return self.REF_SLICE.sub(r"&\1", text)
+
+
+class BoaSetterCall(BoaPerSignatureCall):
+    """The setter's call: one argument that is converted, no result."""
+
+    def __init__(self, descriptor: Descriptor, attr: IDLAttribute, native_name: str) -> None:
+        BoaPerSignatureCall.__init__(
+            self,
+            None,
+            [],
+            [FakeArgument(attr.type, attr, allowTreatNonObjectAsNull=True)],
+            native_name,
+            False,
+            descriptor,
+            attr,
+            methodType=MethodType.Setter,
+        )
+
+    def wrap_return_value(self) -> str:
+        return "\ntrue"
+
+    def getArgc(self) -> str:
+        return "1"
+
+
+class BoaObservableArraySetter(CGGeneric):
+    """What the setter of an observable array attribute does once its argument is converted into `arg0`, a `Vec`
+    of the element type: each item as the value that script sees, pushed to `values`, which is what the library
+    sets in the array after it has emptied it (`SpiderMonkey`'s `CGObservableArraySetterGenerator` sets each
+    through the proxy itself)."""
+
+    def __init__(self, descriptor: Descriptor, attr: IDLAttribute) -> None:
+        conversion = wrapForType(
+            "val.handle_mut()",
+            result="(&arg0)[i]",
+            successCode="values.push(js::dom::interface::value_of(val.handle()));",
+        )
+        CGGeneric.__init__(
+            self,
+            fill(
+                """
+                rooted!(&in(cx) let mut val = UndefinedValue());
+                for i in 0..arg0.len() {
+                    ${conversion}
+                }
+                """,
+                conversion=conversion,
+            ),
+        )
+
+
+class BoaObservableArraySetterCall(BoaSetterCall):
+    """`BoaSetterCall` for an attribute of an observable array type: the conversion of the argument is the same
+    text, and the part that SpiderMonkey's `CGPerSignatureCall` fills in with `CGObservableArraySetterGenerator`
+    is `BoaObservableArraySetter`. Only issue 1 edits `codegen.py` (decision D2), so the name is pointed at the
+    Boa class while the call is made, and put back after it; the generator runs on one thread."""
+
+    def __init__(self, descriptor: Descriptor, attr: IDLAttribute, native_name: str) -> None:
+        import codegen
+
+        original = codegen.CGObservableArraySetterGenerator
+        setattr(codegen, "CGObservableArraySetterGenerator", BoaObservableArraySetter)
+        try:
+            BoaSetterCall.__init__(self, descriptor, attr, native_name)
+        finally:
+            setattr(codegen, "CGObservableArraySetterGenerator", original)
+
+
+# The signature of every entry point: Boa's `NativeFunctionPointer`, with `js::dom::interface`'s names.
+ENTRY_SIGNATURE = (
+    "(\n"
+    "    this: &js::dom::interface::JsValue,\n"
+    "    args: &[js::dom::interface::JsValue],\n"
+    "    context: &mut js::dom::interface::Context,\n"
+    ") -> js::dom::interface::JsResult<js::dom::interface::JsValue>"
+)
+
+
+class CGBoaGetter(CGThing):
+    """`get_<name>`: unwraps `this`, calls the getter of the `...Methods` trait and converts the result. The getter
+    of an attribute whose type is a promise goes through `generic_promise_getter` (`CGGetterPromiseWrapper`): a
+    wrong `this` and an error of the getter are a rejected promise, not an exception (issue 18)."""
+
+    def __init__(self, descriptor: Descriptor, attr: IDLAttribute) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.attr = attr
+
+    def define(self) -> str:
+        descriptor, attr = self.descriptor, self.attr
+        name = f"get_{descriptor.internalNameFor(attr.identifier.name)}"
+        if attr.type.isObservableArray():
+            # The array of the object that `this` is, the same one each time (issue 20).
+            return (
+                f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+                f"    crate::observablearray::generic_observable_getter::<{descriptor.concreteType}>(\n"
+                "        this,\n"
+                "        context,\n"
+                f"        BindingTables::<D>::{observable_array_constant(attr)},\n"
+                "    )\n"
+                "}\n"
+            )
+        native = CGSpecializedGetter.makeNativeName(descriptor, attr)
+        body = BoaPerSignatureCall(
+            attr.type, [], [], native, False, descriptor, attr, methodType=MethodType.Getter
+        ).define()
+        generic = "generic_promise_getter" if attr.type.isPromise() else "generic_getter"
+        return (
+            f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+            f"    {generic}::<{descriptor.concreteType}>(this, args, context, |cx, this, rval| {{\n"
+            f"{CGIndenter(CGGeneric(body), 8).define()}\n"
+            f"    }})\n"
+            f"}}\n"
+        )
+
+
+class CGBoaSetter(CGThing):
+    """`set_<name>`: unwraps `this`, converts the one argument and calls the setter of the trait."""
+
+    def __init__(self, descriptor: Descriptor, attr: IDLAttribute) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.attr = attr
+
+    def define(self) -> str:
+        descriptor, attr = self.descriptor, self.attr
+        name = f"set_{descriptor.internalNameFor(attr.identifier.name)}"
+        native = CGSpecializedSetter.makeNativeName(descriptor, attr)
+        if attr.type.isObservableArray():
+            # The sequence that script assigned, converted, goes to the array (issue 20).
+            body = BoaObservableArraySetterCall(descriptor, attr, native).define()
+            return (
+                f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+                f"    crate::observablearray::generic_observable_setter::<{descriptor.concreteType}>(\n"
+                "        this,\n"
+                "        args,\n"
+                "        context,\n"
+                f"        BindingTables::<D>::{observable_array_constant(attr)},\n"
+                "        |cx, this, args, values| {\n"
+                f"{CGIndenter(CGGeneric(body), 12).define()}\n"
+                "        },\n"
+                "    )\n"
+                "}\n"
+            )
+        body = BoaSetterCall(descriptor, attr, native).define()
+        return (
+            f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+            f"    generic_setter::<{descriptor.concreteType}>(this, args, context, |cx, this, args| {{\n"
+            f"{CGIndenter(CGGeneric(body), 8).define()}\n"
+            f"    }})\n"
+            f"}}\n"
+        )
+
+
+class BoaMethodCall(CGMethodCall):
+    """`CGMethodCall` with the Boa call of each signature (`BoaPerSignatureCall`): the check of the number of
+    arguments, and for an overloaded operation the choice of the signature by the number of arguments and then by
+    the type of the distinguishing argument, are `CGMethodCall`'s own text (issue 12).
+
+    `CGMethodCall` makes the call of each signature with the class of `codegen.py` named `CGPerSignatureCall`.
+    Only issue 1 edits `codegen.py` (decision D2), so that name is pointed at the Boa class while `CGMethodCall`
+    is made, and put back after it; the generator runs on one thread."""
+
+    def __init__(
+        self,
+        native: str,
+        descriptor: Descriptor,
+        method: IDLMethod,
+        args_pre: list[str] | None = None,
+        static: bool = False,
+    ) -> None:
+        import codegen
+
+        original = codegen.CGPerSignatureCall
+        codegen.CGPerSignatureCall = BoaPerSignatureCall  # ty: ignore[invalid-assignment]
+        try:
+            CGMethodCall.__init__(self, args_pre or [], native, static, descriptor, method)
+        finally:
+            codegen.CGPerSignatureCall = original
+
+    def define(self) -> str:
+        # The distinguishing argument of an overload is read in `CGMethodCall`'s own text, not in a call.
+        return BoaPerSignatureCall.ARGUMENT.sub(r"\1", super().define())
+
+
+def entry_name(method: IDLMethod) -> str:
+    """The name of the Rust function that is the entry point of an operation: the name of the operation, with
+    `_` after one that is a keyword of Rust, as `CGAbstractMethod` names SpiderMonkey's (`IDBCursor.continue` is
+    `continue_`). The name of the property is the operation's own."""
+    return CGDictionary.makeMemberName(method.identifier.name)
+
+
+def arguments_used(method: IDLMethod) -> str:
+    """How many arguments the entry point of an operation reads, as Rust: the most that a signature has, or all
+    of the call's if a signature ends in a variadic argument."""
+    signatures = method.signatures()
+    if any(arguments and arguments[-1].variadic for _, arguments in signatures):
+        return "args.len()"
+    return str(max(len(arguments) for _, arguments in signatures))
+
+
+class CGBoaMethod(CGThing):
+    """The entry point of an operation: checks how many arguments there are, chooses the signature of an
+    overloaded operation, converts the arguments, calls the method and converts the result, as `CGMethodCall`
+    writes it for SpiderMonkey. An operation that returns a promise goes through `generic_promise_method`
+    (`CGMethodPromiseWrapper`): every exception, a wrong `this` included, is a rejected promise (issue 18)."""
+
+    def __init__(self, descriptor: Descriptor, method: IDLMethod) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+        self.method = method
+
+    def define(self) -> str:
+        descriptor, method = self.descriptor, self.method
+        native = CGSpecializedMethod.makeNativeName(descriptor, method)
+        call = BoaMethodCall(native, descriptor, method).define().lstrip("\n")
+        body = f"let argc = args.argc();\n{call}"
+        used = arguments_used(method)
+        generic = "generic_promise_method" if method.returnsPromise() else "generic_method"
+        return (
+            f"fn {entry_name(method)}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+            f"    {generic}::<{descriptor.concreteType}>(this, args, context, {used}, |cx, this, args, rval| {{\n"
+            f"{CGIndenter(CGGeneric(body), 8).define()}\n"
+            f"    }})\n"
+            f"}}\n"
+        )
+
+
+def member_condition(descriptor: Descriptor, member: IDLInterfaceMember) -> list[str] | None:
+    """The `Condition`s (as the text of SpiderMonkey's tables has them) that decide whether a member is defined in
+    a realm, or `None` if the member has none beyond its interface's own."""
+    if member_trivial_condition(descriptor, member):
+        return None
+    return PropertyDefiner.getControllingCondition(member, descriptor)
+
+
+class BoaConditions:
+    """The conditions of the members and constants of one interface. Each different list of `Condition`s is an
+    associated constant of `BindingTables` (what `Guard::new` is given, as in SpiderMonkey's tables) and a function
+    that a row of a table points at: `js::dom::interface::Condition` is a function pointer, and the function asks
+    `Guard::expose`, which is `guard.rs`'s code for `Pref`, `Func`, `SecureContext` and `Exposed`."""
+
+    def __init__(self) -> None:
+        self.lists: list[str] = []
+
+    def reference(self, conditions: list[str] | None) -> str:
+        """The text of the `condition` field for a list of conditions (`None` for no condition)."""
+        if conditions is None:
+            return "None"
+        text = ", ".join(conditions)
+        if text not in self.lists:
+            self.lists.append(text)
+        return f"Some(condition_{self.lists.index(text)}::<D>)"
+
+    def functions(self) -> list[str]:
+        return [
+            f"// Whether what has these conditions is defined in a realm: [{text}].\n"
+            f"fn condition_{index}<D: DomTypes>(cx: &mut JSContext, obj: HandleObject, global: HandleObject) -> bool {{\n"
+            f"    Guard::new(BindingTables::<D>::CONDITIONS_{index}, ()).expose::<D>(cx, obj, global).is_some()\n"
+            f"}}\n"
+            for index, text in enumerate(self.lists)
+        ]
+
+    def constants(self) -> str:
+        return "".join(
+            f"    const CONDITIONS_{index}: &'static [Condition] = &[{text}];\n"
+            for index, text in enumerate(self.lists)
+        )
+
+
+def constant_value(constant: IDLConst) -> str:
+    """A constant's value as `js::dom::interface::ConstantValue` writes it."""
+    text = convertConstIDLValueToJSVal(constant.value)
+    assert text is not None
+    # `convertConstIDLValueToJSVal` names the variants of `ConstantVal`, two of them as the engine-neutral type
+    # has no way to compile (`NullVal`, `BoolVal`): they are written as they are meant.
+    text = text.replace("ConstantVal::NullVal", "ConstantVal::Null").replace("BoolVal(", "Bool(")
+    return text.replace("ConstantVal::", "js::dom::interface::ConstantValue::")
+
+
+def has_interface_objects(descriptor: Descriptor) -> bool:
+    """Whether the Boa back end writes `CreateInterfaceObjects` for an interface: every interface and namespace
+    but an iterator interface (issue 21) and an inline one, and the callback interfaces that have an interface
+    object (the ones with constants)."""
+    interface = descriptor.interface
+    if interface.getExtendedAttribute("Inline") or interface.isIteratorInterface():
+        return False
+    if interface.isCallback():
+        return interface.hasInterfaceObject()
+    return True
+
+
+def has_proxy_glue(descriptor: Descriptor) -> bool:
+    """Whether the Boa back end writes the traps of an interface: it is a proxy (it declares an indexed or a named
+    getter, setter or deleter, or inherits them) and what its traps need is not other origins' (`Location`, which
+    waits for milestone 6e)."""
+    return bool(descriptor.proxy) and not descriptor.isMaybeCrossOriginObject()
+
+
+TRAP_NAMES = (
+    "get",
+    "set",
+    "has",
+    "get_own_property_descriptor",
+    "define_property",
+    "delete_property",
+    "own_keys",
+    "prevent_extensions",
+)
+
+CONTEXT = "js::dom::interface::Context"
+JS_OBJECT = "js::dom::interface::JsObject"
+JS_VALUE = "js::dom::interface::JsValue"
+JS_RESULT = "js::dom::interface::JsResult"
+JS_STRING = "js::dom::proxy::JsString"
+
+
+class BoaProxy:
+    """The indexed and named properties of an interface (issue 20, decision D6): for each of the getter, setter and
+    deleter that the interface declares, a function over the interface's own operation (the call and the
+    conversions are `CGProxySpecialOperation`'s text, which SpiderMonkey's traps use, less what is the engine's:
+    the unwrapping of the proxy and the name read from the `jsid`), `BindingTables::<D>::PROXY`, the table of them
+    that `js::dom::proxy` reads, and the eight traps, each a call of the library's function of the same name with
+    that table (`BindingTables::<D>::PROXY_TRAPS`, which `CreateInterfaceObjects` makes the handler from).
+
+    What the traps do (the order of keys, `[LegacyOverrideBuiltIns]`, `[LegacyUnenumerableNamedProperties]`, the
+    expando object) is the library's, written once (`preck/js/src/boa/dom/proxy.rs`)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        self.descriptor = descriptor
+
+    def operation(self, operation: Any) -> tuple[str, str]:
+        """The call of a special operation as `CGProxySpecialOperation` writes it (`CGPerSignatureCall`'s own
+        `define`: the classes for the named operations put the `jsid` code in front), and the name of the first
+        argument, which the operation's text reads."""
+        text = CGPerSignatureCall.define(operation)
+        return operation.arguments[0].identifier.name, text
+
+    def function(
+        self,
+        name: str,
+        parameters: list[str],
+        result: str,
+        helper: str,
+        passed: str,
+        closure: str,
+        prelude: str,
+        body: str,
+    ) -> str:
+        """One function of the table: `helper` is the library's wrapper (`generic_proxy_getter` and the like), which
+        unwraps the target, makes the `JSContext` and gives `closure` its arguments. `passed` is what the helper
+        takes besides the context and the target (the value of a setter)."""
+        inner = CGIndenter(CGGeneric(prelude + body), 8).define()
+        extra = "".join(f"    {parameter},\n" for parameter in parameters)
+        return (
+            f"fn {name}<D: DomTypes>(\n"
+            f"    context: &mut {CONTEXT},\n"
+            f"    target: &{JS_OBJECT},\n"
+            f"{extra}"
+            f") -> {JS_RESULT}<{result}> {{\n"
+            f"    {helper}::<{self.descriptor.concreteType}>(context, target, {passed}|{closure}| {{\n"
+            f"{inner}\n"
+            f"    }})\n"
+            f"}}\n"
+        )
+
+    def functions(self) -> list[str]:
+        descriptor = self.descriptor
+        operations = descriptor.operations
+        found = {"jsvalRef": "rval.reborrow()", "successCode": "*found = true;", "pre": ""}
+        functions: list[str] = []
+        value = f"value: &{JS_VALUE}"
+        name = f"name: &{JS_STRING}"
+        # The operations' text reads the index and the name under the names that the WebIDL gives them.
+        name_text = "let {} = DOMString::from(name.to_std_string_lossy());\n"
+        if operations["IndexedGetter"]:
+            argument, call = self.operation(CGProxyIndexedGetter(descriptor, dict(found)))
+            functions.append(
+                self.function(
+                    "proxy_indexed_getter",
+                    ["index: u32"],
+                    f"Option<{JS_VALUE}>",
+                    "generic_proxy_getter",
+                    "",
+                    "cx, this, mut rval, found",
+                    f"let {argument} = index;\n" if argument != "index" else "",
+                    f"{call}\ntrue",
+                )
+            )
+        if operations["IndexedSetter"]:
+            argument, call = self.operation(CGProxyIndexedSetter(descriptor))
+            functions.append(
+                self.function(
+                    "proxy_indexed_setter",
+                    ["index: u32", value],
+                    "()",
+                    "generic_proxy_setter",
+                    "value, ",
+                    "cx, this, value_in",
+                    f"let {argument} = index;\n" if argument != "index" else "",
+                    f"{call.replace('desc.value_', 'value_in.get()')}\ntrue",
+                )
+            )
+        if operations["NamedGetter"]:
+            argument, call = self.operation(CGProxyNamedGetter(descriptor, dict(found)))
+            functions.append(
+                self.function(
+                    "proxy_named_getter",
+                    [name],
+                    f"Option<{JS_VALUE}>",
+                    "generic_proxy_getter",
+                    "",
+                    "cx, this, mut rval, found",
+                    name_text.format(argument),
+                    f"{call}\ntrue",
+                )
+            )
+        if operations["NamedSetter"]:
+            argument, call = self.operation(CGProxyNamedSetter(descriptor))
+            functions.append(
+                self.function(
+                    "proxy_named_setter",
+                    [name, value],
+                    "()",
+                    "generic_proxy_setter",
+                    "value, ",
+                    "cx, this, value_in",
+                    name_text.format(argument),
+                    f"{call.replace('desc.value_', 'value_in.get()')}\ntrue",
+                )
+            )
+        if operations["NamedDeleter"]:
+            argument, call = self.operation(CGProxyNamedDeleter(descriptor))
+            functions.append(
+                self.function(
+                    "proxy_named_deleter",
+                    [name],
+                    "()",
+                    "generic_proxy_deleter",
+                    "",
+                    "cx, this",
+                    name_text.format(argument),
+                    f"{call}\ntrue",
+                )
+            )
+        if operations["IndexedGetter"]:
+            length = "this.Length(cx)" if descriptor.lengthGetterNeedsCx() else "this.Length()"
+            functions.append(
+                f"fn proxy_length<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    target: &{JS_OBJECT},\n"
+                f") -> {JS_RESULT}<u32> {{\n"
+                f"    generic_proxy_length::<{descriptor.concreteType}>(context, target, |cx, this| {length})\n"
+                f"}}\n"
+            )
+        if descriptor.supportsNamedProperties():
+            functions.append(
+                f"fn proxy_supported_names<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    target: &{JS_OBJECT},\n"
+                f") -> {JS_RESULT}<Vec<{JS_STRING}>> {{\n"
+                f"    generic_proxy_names::<{descriptor.concreteType}>(context, target, |cx, this| {{\n"
+                f"        this.SupportedPropertyNames(cx.no_gc())\n"
+                f"    }})\n"
+                f"}}\n"
+            )
+        for trap in TRAP_NAMES:
+            functions.append(
+                f"fn proxy_{trap}<D: DomTypes>(\n"
+                f"    _this: &{JS_VALUE},\n"
+                f"    args: &[{JS_VALUE}],\n"
+                f"    context: &mut {CONTEXT},\n"
+                f") -> {JS_RESULT}<{JS_VALUE}> {{\n"
+                f"    js::dom::proxy::{trap}(args, context, BindingTables::<D>::PROXY)\n"
+                f"}}\n"
+            )
+        return functions
+
+    def tables(self) -> list[str]:
+        """The two associated constants of `BindingTables`: the operations, and the traps."""
+        descriptor = self.descriptor
+        operations = descriptor.operations
+        interface = descriptor.interface
+
+        def entry(field: str, present: bool, function: str) -> str:
+            return f"            {field}: {'Some(' + function + '::<D>)' if present else 'None'},\n"
+
+        operations_text = (
+            entry("indexed_getter", bool(operations["IndexedGetter"]), "proxy_indexed_getter")
+            + entry("indexed_setter", bool(operations["IndexedSetter"]), "proxy_indexed_setter")
+            + entry("named_getter", bool(operations["NamedGetter"]), "proxy_named_getter")
+            + entry("named_setter", bool(operations["NamedSetter"]), "proxy_named_setter")
+            + entry("named_deleter", bool(operations["NamedDeleter"]), "proxy_named_deleter")
+            + entry("length", bool(operations["IndexedGetter"]), "proxy_length")
+            + entry("supported_names", bool(descriptor.supportsNamedProperties()), "proxy_supported_names")
+            + "            unenumerable_named_properties: "
+            + f"{'true' if interface.getExtendedAttribute('LegacyUnenumerableNamedProperties') else 'false'},\n"
+            + "            override_builtins: "
+            + f"{'true' if interface.getExtendedAttribute('LegacyOverrideBuiltIns') else 'false'},\n"
+        )
+        traps_text = "".join(f"            {trap}: proxy_{trap}::<D>,\n" for trap in TRAP_NAMES)
+        return [
+            "    /// The indexed and named properties of the interface, as `js::dom::proxy` reads them (issue 20): the\n"
+            "    /// operations, the length, the supported names, and the two extended attributes that change what the\n"
+            "    /// traps do.\n"
+            "    pub const PROXY: &'static js::dom::proxy::ProxyOperations = &js::dom::proxy::ProxyOperations {\n"
+            f"{operations_text}"
+            "    };\n",
+            "    /// The traps of the proxy (`create_proxy_handler` makes the interface's handler from them in each realm).\n"
+            "    pub const PROXY_TRAPS: &'static js::dom::proxy::ProxyTraps = &js::dom::proxy::ProxyTraps {\n"
+            f"{traps_text}"
+            "    };\n",
+        ]
+
+
+def observable_array_constant(attr: IDLAttribute) -> str:
+    """The name of the associated constant of `BindingTables` that holds the table of an observable array
+    attribute: `adoptedStyleSheets` is `OBSERVABLE_ADOPTED_STYLE_SHEETS`."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", MakeNativeName(attr.identifier.name))
+    return f"OBSERVABLE_{words.upper()}"
+
+
+class BoaObservableArrays:
+    """The attributes of an observable array type of an interface (issue 20, decision D6): for each, the two
+    algorithms that WebIDL has the interface give (*set an indexed value*, *delete an indexed value*) as
+    functions over the interface's own `OnSet…` and `OnDelete…` (the conversion of an item and the call are the
+    text that SpiderMonkey's `CGObservableArrayProxyHandler_callback` writes, less what is the engine's: the
+    proxy and its reserved slot), and `BindingTables::<D>::OBSERVABLE_…`, the table of them that
+    `js::dom::observable_array` reads.
+
+    What the array does (the eight traps, the backing list, the length, the order of the steps) is the library's,
+    written once (`preck/js/src/boa/dom/observable_array.rs`)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        self.descriptor = descriptor
+        interface_attrs = [m for m in descriptor.interface.members if m.isAttr() and m.type.isObservableArray()]
+        _, attrs = prototype_members(descriptor)
+        self.attrs = [
+            (interface_attrs.index(a), a)
+            for a in attrs
+            if a.type.isObservableArray() and attribute_issue(descriptor, a) is None
+        ]
+
+    def conversion(self, attr: IDLAttribute, fatal: bool) -> str:
+        """The conversion of the value that the list holds into `decl`, of the element type. In the delete steps
+        a value that does not convert cannot be: the list holds what the set steps made of a value."""
+        element = innerContainerType(attr.type)
+        exception_code = (
+            'debug_assert!(false, "ObservableArray backing list element had the wrong type");\nreturn false;\n'
+            if fatal
+            else None
+        )
+        info = getJSToNativeConversionInfo(
+            element,
+            self.descriptor,
+            sourceDescription="Element in ObservableArray backing list",
+            exceptionCode=exception_code,
+        )
+        return (
+            instantiateJSToNativeConversionTemplate(
+                info.template,
+                {"val": "value"},
+                info.declType,
+                "decl",
+                needsAutoRoot=type_needs_auto_root(element),
+            )
+            .define()
+            .rstrip()
+            + "\n"
+        )
+
+    def call(self, attr: IDLAttribute, kind: str) -> str:
+        """The call of `OnSet…` or `OnDelete…` on the converted item, and the exception that it returns."""
+        native = MakeNativeName(attr.identifier.name)
+        return (
+            f"if let Err(e) = this.On{kind}{native}(cx, decl, index) {{\n"
+            "    let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));\n"
+            "    <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);\n"
+            "    return false;\n"
+            "}\n"
+        )
+
+    def functions(self) -> list[str]:
+        descriptor = self.descriptor
+        concrete = descriptor.concreteType
+        functions: list[str] = []
+        for _, attr in self.attrs:
+            stem = f"observable_{descriptor.internalNameFor(attr.identifier.name)}"
+
+            def indented(text: str, level: int) -> str:
+                return CGIndenter(CGGeneric(text), level).define().rstrip("\n")
+
+            delete_body = self.conversion(attr, True) + self.call(attr, "Delete") + "true\n"
+            functions.append(
+                f"fn {stem}_delete_steps<D: DomTypes>(\n"
+                "    cx: &mut JSContext,\n"
+                f"    this: &{concrete},\n"
+                "    value: HandleValue,\n"
+                "    index: u32,\n"
+                ") -> bool {\n"
+                f"{indented(delete_body, 4)}\n"
+                "}\n"
+            )
+            functions.append(
+                f"fn {stem}_delete<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    owner: &{JS_OBJECT},\n"
+                f"    value: &{JS_VALUE},\n"
+                "    index: u32,\n"
+                f") -> {JS_RESULT}<()> {{\n"
+                f"    crate::observablearray::generic_observable_delete::<{concrete}>(context, owner, value, |cx, this, value| {{\n"
+                f"        {stem}_delete_steps::<D>(cx, this, value, index)\n"
+                "    })\n"
+                "}\n"
+            )
+            set_body = (
+                self.conversion(attr, False) + "if let Some(old) = replaced\n"
+                f"    && !{stem}_delete_steps::<D>(cx, this, old, index)\n"
+                "{\n"
+                "    return false;\n"
+                "}\n"
+                "decl.to_jsval(cx, stored.reborrow());\n" + self.call(attr, "Set") + "true\n"
+            )
+            functions.append(
+                f"fn {stem}_set<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    owner: &{JS_OBJECT},\n"
+                f"    value: &{JS_VALUE},\n"
+                "    index: u32,\n"
+                f"    replaced: Option<&{JS_VALUE}>,\n"
+                f") -> {JS_RESULT}<{JS_VALUE}> {{\n"
+                f"    crate::observablearray::generic_observable_set::<{concrete}>(\n"
+                "        context,\n"
+                "        owner,\n"
+                "        value,\n"
+                "        replaced,\n"
+                "        |cx, this, value, replaced, mut stored| {\n"
+                f"{indented(set_body, 12)}\n"
+                "        },\n"
+                "    )\n"
+                "}\n"
+            )
+        return functions
+
+    def tables(self) -> list[str]:
+        """The associated constants of `BindingTables`: one table for each attribute."""
+        descriptor = self.descriptor
+        name = descriptor.interface.identifier.name
+        tables = []
+        for index, attr in self.attrs:
+            stem = f"observable_{descriptor.internalNameFor(attr.identifier.name)}"
+            tables.append(
+                f"    /// The observable array `{attr.identifier.name}` (issue 20): the two algorithms of the attribute and the\n"
+                "    /// key of the world's cache of its arrays.\n"
+                f"    pub const {observable_array_constant(attr)}: &'static js::dom::observable_array::ObservableArrayOperations =\n"
+                "        &js::dom::observable_array::ObservableArrayOperations {\n"
+                f"            prototype_id: PrototypeList::ID::{name} as u16,\n"
+                f"            index: {index},\n"
+                f"            on_set: {stem}_set::<D>,\n"
+                f"            on_delete: {stem}_delete::<D>,\n"
+                "        };\n"
+            )
+        return tables
+
+
+class CGBoaMembers(CGThing):
+    """The entry points and the tables of one interface: one `NativeFunctionPointer` for each getter, each setter
+    and each operation that step a writes (issue 9); `BindingTables::<D>::MEMBERS`, the table that
+    `js::dom::interface::prototype_object` makes a prototype from, in the order of SpiderMonkey's tables (the
+    operations in the order of the interface, then the attributes; an alias of an attribute is another row for the
+    same functions); `BindingTables::<D>::CONSTANTS`, the constants in groups that share a condition; and the
+    functions that the conditions of rows and groups point at (issue 10)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+
+    def method_rows(self, method: IDLMethod, conditions: BoaConditions, attributes: str, functions: list[str]) -> str:
+        """The row of an operation, and its entry point in `functions`."""
+        functions.append(CGBoaMethod(self.descriptor, method).define())
+        name = method.identifier.name
+        condition = conditions.reference(member_condition(self.descriptor, method))
+        return (
+            "        js::dom::interface::Member {\n"
+            f'            name: "{name}",\n'
+            f"            length: {methodLength(method)},\n"
+            f"            function: js::dom::interface::Function::Method({entry_name(method)}::<D>),\n"
+            f"            attributes: js::dom::interface::Attributes::{attributes},\n"
+            f"            condition: {condition},\n"
+            "        },\n"
+        )
+
+    def attribute_rows(
+        self, attr: IDLAttribute, conditions: BoaConditions, attributes: str, functions: list[str]
+    ) -> str:
+        """The rows of an attribute (one for each of its names), and its entry points in `functions`."""
+        descriptor = self.descriptor
+        internal = descriptor.internalNameFor(attr.identifier.name)
+        functions.append(CGBoaGetter(descriptor, attr).define())
+        setter = "None"
+        if not attr.readonly:
+            functions.append(CGBoaSetter(descriptor, attr).define())
+            setter = f"Some(set_{internal}::<D>)"
+        condition = conditions.reference(member_condition(descriptor, attr))
+        return "".join(
+            "        js::dom::interface::Member {\n"
+            f'            name: "{name}",\n'
+            "            length: 0,\n"
+            "            function: js::dom::interface::Function::Accessor {\n"
+            f"                getter: get_{internal}::<D>,\n"
+            f"                setter: {setter},\n"
+            "            },\n"
+            f"            attributes: js::dom::interface::Attributes::{attributes},\n"
+            f"            condition: {condition},\n"
+            "        },\n"
+            for name in [attr.identifier.name, *attr.bindingAliases]
+        )
+
+    def define(self) -> str:
+        descriptor = self.descriptor
+        conditions = BoaConditions()
+        functions: list[str] = []
+        rows: list[str] = []
+        unforgeable_rows: list[str] = []
+        if has_entry_points(descriptor):
+            methods, attrs = prototype_members(descriptor)
+            for method in methods:
+                if method_issue(descriptor, method) is None:
+                    rows.append(self.method_rows(method, conditions, "OPERATION", functions))
+            for attr in attrs:
+                if attribute_issue(descriptor, attr) is None:
+                    rows.append(self.attribute_rows(attr, conditions, "ATTRIBUTE", functions))
+            # The holder's table (issue 16): the attributes, then the operations, as `InitLegacyUnforgeable
+            # PropertiesOnHolder` defines them.
+            unforgeable_methods, unforgeable_attrs = written_unforgeable_members(descriptor)
+            for attr in unforgeable_attrs:
+                unforgeable_rows.append(self.attribute_rows(attr, conditions, "UNFORGEABLE_ATTRIBUTE", functions))
+            for method in unforgeable_methods:
+                unforgeable_rows.append(self.method_rows(method, conditions, "UNFORGEABLE_OPERATION", functions))
+        groups: list[str] = []
+        proxy = BoaProxy(descriptor) if has_proxy_glue(descriptor) else None
+        if proxy is not None:
+            # The indexed and named properties (issue 20): the operations as functions, and the traps over them.
+            functions.extend(proxy.functions())
+        observables = BoaObservableArrays(descriptor) if has_entry_points(descriptor) else None
+        if observables is not None:
+            # The attributes of an observable array type (issue 20): the two algorithms of each, as functions.
+            functions.extend(observables.functions())
+        if has_interface_objects(descriptor):
+            constants = [m for m in descriptor.interface.members if m.isConst()]
+            for group, members in groupby(constants, key=lambda m: member_condition(descriptor, m)):
+                values = "".join(
+                    f'                js::dom::interface::Constant {{ name: "{m.identifier.name}", '
+                    f"value: {constant_value(m)} }},\n"
+                    for m in members
+                )
+                groups.append(
+                    "        js::dom::interface::ConstantGroup {\n"
+                    f"            condition: {conditions.reference(group)},\n"
+                    f"            constants: &[\n{values}            ],\n"
+                    "        },\n"
+                )
+        factories: list[str] = []
+        for ctor in written_constructors(descriptor):
+            functions.append(CGBoaConstructor(descriptor, ctor).define())
+            if ctor.identifier.name != "constructor":
+                factories.append(
+                    "        js::dom::interface::FactoryFunction {\n"
+                    f'            name: "{ctor.identifier.name}",\n'
+                    f"            length: {methodLength(ctor)},\n"
+                    f"            function: {constructor_name(ctor)}::<D>,\n"
+                    "        },\n"
+                )
+        items = []
+        if rows:
+            items.append(
+                "    /// The members of the interface's prototype object that step a writes, in the order of\n"
+                "    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).\n"
+                "    pub const MEMBERS: &'static [js::dom::interface::Member] = &[\n"
+                f"{''.join(rows)}"
+                "    ];\n"
+            )
+        if unforgeable_rows:
+            items.append(
+                "    /// The `[LegacyUnforgeable]` members: the properties that every wrapper of the interface has as its own,\n"
+                "    /// not configurable, copied from the holder that each realm makes once\n"
+                "    /// (`create_unforgeable_holder`). The attributes, then the operations.\n"
+                "    pub const UNFORGEABLE_MEMBERS: &'static [js::dom::interface::Member] = &[\n"
+                f"{''.join(unforgeable_rows)}"
+                "    ];\n"
+            )
+        if groups:
+            items.append(
+                "    /// The constants, in groups that share a condition, as SpiderMonkey's `sConstants`.\n"
+                "    pub const CONSTANTS: &'static [js::dom::interface::ConstantGroup] = &[\n"
+                f"{''.join(groups)}"
+                "    ];\n"
+            )
+        if factories:
+            items.append(
+                "    /// The `[LegacyFactoryFunction]`s, which are defined on the global by their own names.\n"
+                "    pub const FACTORY_FUNCTIONS: &'static [js::dom::interface::FactoryFunction] = &[\n"
+                f"{''.join(factories)}"
+                "    ];\n"
+            )
+        if conditions.lists:
+            items.append(conditions.constants())
+        if proxy is not None:
+            items.extend(proxy.tables())
+        if observables is not None:
+            items.extend(observables.tables())
+        if not (functions or has_interface_objects(descriptor)):
+            return ""
+        table = "pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);\n"
+        if items:
+            table += "\nimpl<D: DomTypes> BindingTables<D> {\n" + "\n".join(items) + "}\n"
+        return "\n".join([*functions, *conditions.functions(), table])
+
+
+class CGBoaConstructorEnabled(CGConstructorEnabled):
+    """`ConstructorEnabled`, as SpiderMonkey's text has it, with the one difference that Boa's `is_exposed_in` needs
+    the context (it asks the realm's world what it is exposed as)."""
+
+    def define(self) -> str:
+        return super().define().replace("is_exposed_in(aObj, ", "is_exposed_in(cx, aObj, ")
+
+
+class CGBoaCreateInterfaceObjects(CGThing):
+    """`CreateInterfaceObjects`: makes the objects of one interface in the realm of `global`, and that is all that
+    SpiderMonkey's text of that name does, less the classes, the cache in the global's reserved slot and the
+    hooks. The tables are `BindingTables::<D>`'s (`CGBoaMembers`); the parent's prototype object and interface
+    object are made first, by the parent's own `GetProtoObject` and `GetConstructorObject`; what is made, and where
+    it is kept, is `js::dom::interface::create_interface`'s (the world's tables)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+
+    def define(self) -> str:
+        descriptor = self.descriptor
+        interface = descriptor.interface
+        name = interface.identifier.name
+        head = "fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {\n"
+        constants = "BindingTables::<D>::CONSTANTS" if interface.hasConstants() else "&[]"
+        if interface.isNamespace():
+            members = "&[]"
+            return (
+                f"{head}"
+                "    create_namespace_interface_objects(\n"
+                "        cx,\n"
+                "        NamespaceInit {\n"
+                f"            members: {members},\n"
+                f"            constants: {constants},\n"
+                f"            constructor_name: PrototypeList::Constructor::{MakeNativeName(name)},\n"
+                f'            name: "{name}",\n'
+                "        },\n"
+                "        global,\n"
+                "    );\n"
+                "}\n"
+            )
+        if interface.isCallback():
+            return (
+                f"{head}"
+                "    create_callback_interface_objects(\n"
+                "        cx,\n"
+                "        CallbackInit {\n"
+                f"            constants: {constants},\n"
+                f"            constructor_name: PrototypeList::Constructor::{name},\n"
+                f'            name: "{name}",\n'
+                "        },\n"
+                "        global,\n"
+                "    );\n"
+                "}\n"
+            )
+        parent = descriptor.getParentName()
+        body = ""
+        parent_prototype = parent_interface = "None"
+        if parent:
+            namespace = toBindingNamespace(parent)
+            body += (
+                "    rooted!(&in(cx) let mut parent_prototype = ptr::null_mut::<JSObject>());\n"
+                f"    {namespace}::GetProtoObject::<D>(cx, global, parent_prototype.handle_mut());\n"
+            )
+            parent_prototype = "Some(parent_prototype.handle())"
+            if interface.hasInterfaceObject():
+                body += (
+                    "    rooted!(&in(cx) let mut parent_interface = ptr::null_mut::<JSObject>());\n"
+                    f"    {namespace}::GetConstructorObject::<D>(cx, global, parent_interface.handle_mut());\n"
+                )
+                parent_interface = "Some(parent_interface.handle())"
+        base = "Error" if interface.getExtendedAttribute("ExceptionClass") else "Object"
+        ctor = interface.ctor()
+        length = methodLength(ctor) if ctor else 0
+        has_members = has_entry_points(descriptor) and bool(self.members_written())
+        members = "BindingTables::<D>::MEMBERS" if has_members else "&[]"
+        constructor_id = (
+            f"Some(PrototypeList::Constructor::{MakeNativeName(name)})"
+            if interface.hasInterfaceObject() and descriptor.shouldCacheConstructor()
+            else "None"
+        )
+        written = written_constructors(descriptor)
+        constructor = f"Some({constructor_name(ctor)}::<D>)" if ctor and ctor in written else "None"
+        factories = (
+            "BindingTables::<D>::FACTORY_FUNCTIONS"
+            if any(c.identifier.name != "constructor" for c in written)
+            else "&[]"
+        )
+        holder = ""
+        if has_proxy_glue(descriptor):
+            # The handler of the interface's proxies in this realm: `wrap` makes a proxy around the wrapper of an
+            # object of the interface when the world has one (issue 20).
+            holder += (
+                "    create_proxy_handler(\n"
+                "        cx,\n"
+                f"        PrototypeList::ID::{name},\n"
+                "        BindingTables::<D>::PROXY_TRAPS,\n"
+                "    );\n"
+            )
+        if has_entry_points(descriptor) and any(written_unforgeable_members(descriptor)):
+            # After the interface's own objects, and so before a wrapper of the interface can exist: the
+            # holder is the world's for this interface, and `wrap` copies its properties to each new wrapper.
+            holder += (
+                "    create_unforgeable_holder(\n"
+                "        cx,\n"
+                "        global,\n"
+                f"        PrototypeList::ID::{name},\n"
+                "        BindingTables::<D>::UNFORGEABLE_MEMBERS,\n"
+                "    );\n"
+            )
+        return (
+            f"{head}"
+            f"{body}"
+            "    create_interface(\n"
+            "        cx,\n"
+            "        global,\n"
+            "        InterfaceInit {\n"
+            f'            name: "{name}",\n'
+            f"            base: js::dom::interface::PrototypeBase::{base},\n"
+            f"            parent_prototype: {parent_prototype},\n"
+            f"            parent_interface: {parent_interface},\n"
+            f"            prototype_id: PrototypeList::ID::{name},\n"
+            f"            constructor_id: {constructor_id},\n"
+            f"            has_interface_object: {'true' if interface.hasInterfaceObject() else 'false'},\n"
+            f"            length: {length},\n"
+            f"            constructor: {constructor},\n"
+            f"            factory_functions: {factories},\n"
+            f"            members: {members},\n"
+            "            static_members: &[],\n"
+            f"            constants: {constants},\n"
+            "        },\n"
+            "    );\n"
+            f"{holder}"
+            "}\n"
+        )
+
+    def members_written(self) -> list[IDLInterfaceMember]:
+        """The members that `CGBoaMembers` puts in the table: the operations and attributes that step a writes."""
+        methods, attrs = prototype_members(self.descriptor)
+        return [m for m in methods if method_issue(self.descriptor, m) is None] + [
+            a for a in attrs if attribute_issue(self.descriptor, a) is None
+        ]
+
+
+class CGBoaWrap(CGThing):
+    """`Wrap`: the page world's wrapper of a new DOM object, from the global it is made for. It is what
+    `DomObjectWrap::WRAP` of the concrete bindings points at, and what `reflect_dom_object` calls.
+
+    It is `js::dom::reflect_dom_object` (`utils.rs`, `wrap_dom_object`), which makes the wrapper with the
+    the prototype that the world has for the interface's id (issue 10 fills it), and nothing else yet: the class and
+    the proxy handler of SpiderMonkey's `Wrap` have no counterpart. The unforgeable members are the library's too:
+    `wrap` copies the properties of the world's holder for the interface (`create_unforgeable_holder`, which
+    `CreateInterfaceObjects` calls), as `CopyLegacyUnforgeablePropertiesToInstance` does; and a prototype from
+    `new.target` is `get_desired_proto`'s (issue 11), which `CGBoaConstructor` calls."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+
+    def define(self) -> str:
+        descriptor = self.descriptor
+        wrapped = f"{'Rc' if descriptor.weakReferenceable else 'Box'}<{descriptor.concreteType}>"
+        function = "wrap_dom_rc" if descriptor.weakReferenceable else "wrap_dom_object"
+        return (
+            "/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.\n"
+            "///\n"
+            "/// # Safety\n"
+            "/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.\n"
+            "#[cfg_attr(crown, allow(crown::unrooted_must_root))]\n"
+            f"pub unsafe fn Wrap<D: DomTypes>(\n"
+            "    cx: &mut JSContext,\n"
+            "    scope: &D::GlobalScope,\n"
+            "    given_proto: Option<HandleObject>,\n"
+            f"    object: {wrapped},\n"
+            f") -> DomRoot<{descriptor.concreteType}> {{\n"
+            f"    unsafe {{ crate::utils::{function}(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }}\n"
+            "}\n"
+        )
+
+
+class CGBoaWrapGlobal(CGThing):
+    """`Wrap` of a global interface: the signature that `CGWrapGlobalMethod` writes, and a stub until issue 22
+    makes a realm and its global (the concrete bindings name it, and `DomObjectWrap` is not written for a global)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        CGThing.__init__(self)
+        self.descriptor = descriptor
+
+    def define(self) -> str:
+        return (
+            "#[allow(clippy::boxed_local)]\n"
+            f"pub fn Wrap<D: DomTypes>(\n"
+            "    cx: &mut JSContext,\n"
+            "    origin: &servo_url::MutableOrigin,\n"
+            f"    object: Box<{self.descriptor.concreteType}>,\n"
+            f") -> DomRoot<{self.descriptor.concreteType}> {{\n"
+            '    js::boa_stub!("the wrapper of a global object", "issue 22")\n'
+            "}\n"
+        )
+
+
+def has_boa_wrap(descriptor: Descriptor) -> bool:
+    """Whether the Boa back end writes `Wrap` for an interface: a concrete interface that is not a global (issue
+    22) and not an iterator interface (issue 21)."""
+    interface = descriptor.interface
+    return (
+        descriptor.concrete
+        and not interface.isCallback()
+        and not descriptor.isGlobal()
+        and not interface.isIteratorInterface()
+    )
+
+
+class CGBoaDomTypes(CGThing):
+    """`DomTypes.rs` with one more bound on the type of each interface that has an identity: the three traits of
+    `js::dom` that the generated glue needs of `D::Node` (the generic accessors unwrap a `this` by the prototype
+    id of `js::dom::HasPrototype`, ask `derives` of `js::dom::DomObject`, and `Wrap` reflects through
+    `js::dom::PrototypeInitializer`). The crate's own traits of the same names are in the bound already, and are
+    not the same traits (milestone 3, issue 6: `bridge!`); the generated identity of each concrete interface
+    (issue 8) implements both."""
+
+    BOUND = re.compile(r"^(\s*type (\w+): )(.*)(crate::reflector::HasPrototype)(.*;)$", re.MULTILINE)
+
+    def __init__(self, thing: CGThing, config: Configuration) -> None:
+        CGThing.__init__(self)
+        self.thing = thing
+        self.config = config
+
+    def define(self) -> str:
+        def add(match: re.Match[str]) -> str:
+            if not has_identity(self.config.getDescriptor(match.group(2))):
+                return match.group(0)
+            return (
+                f"{match.group(1)}{match.group(3)}{match.group(4)} + js::dom::DomObject + js::dom::HasPrototype"
+                f" + js::dom::PrototypeInitializer{match.group(5)}"
+            )
+
+        return self.BOUND.sub(add, self.thing.define())
 
 
 class BoaBackend(Backend):
@@ -188,6 +1922,53 @@ class BoaBackend(Backend):
 
     def __init__(self) -> None:
         self.missing = load_missing_names()
+
+    def identity_in_bindings(self, generic: bool) -> bool:
+        # The identity of an interface is in `ConcreteInheritTypes.rs`, where the test build can compile it (the
+        # files of `ConcreteBindings/` need `Wrap`, which is issue 9). The sub-crates' versions (`generic`) keep
+        # `CGAssertInheritance` and `CGIDLInterface` where they were: what they import is theirs.
+        return generic
+
+    def prototype_list_things(
+        self, config: Configuration, protos: list[str], proto_ranges: dict[str, tuple[int, int]]
+    ) -> list[CGThing]:
+        return [CGAncestors(config, protos, proto_ranges)]
+
+    def concrete_inherit_types(
+        self,
+        config: Configuration,
+        only_interfaces: set[str],
+        generic: bool,
+        imports: Sequence[CGThing],
+        typeIdCode: Sequence[CGThing],
+        allprotos: Sequence[CGThing],
+    ) -> list[CGThing]:
+        """`ConcreteInheritTypes.rs` for Boa: the identity of each interface, the impls that SpiderMonkey's file has
+        for `Castable` and `DerivedFrom`, and `Inherits` for each pair of an interface and one of its ancestors."""
+        descriptors = [
+            d
+            for d in config.getDescriptors(register=True, isCallback=False)
+            if d.name in only_interfaces and has_identity(d)
+        ]
+        things: list[CGThing] = [
+            CGGeneric(
+                "use crate::dom::bindings::conversions::{DerivedFrom, IDLInterface};\n"
+                "use crate::dom::bindings::inheritance::{Castable, HasParent};\n"
+                "use crate::dom::types::*;\n"
+                "use script_bindings::codegen::PrototypeList;\n"
+                "use script_bindings::reflector::Reflector;\n"
+                "use script_bindings::utils::DOMClass;\n\n"
+            )
+        ]
+        if typeIdCode:
+            things.insert(0, CGGeneric("use script_bindings::codegen::InheritTypes::*;\n"))
+            things += boa_type_ids(config, only_interfaces, generic)
+        for descriptor in descriptors:
+            things.append(CGBoaIdentity(descriptor, generic))
+        things += list(allprotos)
+        for descriptor in descriptors:
+            things.append(CGBoaInherits(descriptor, generic))
+        return things
 
     def descriptor_root(
         self, cgDescriptor: CGThing, descriptor: Descriptor, config: Configuration, soleDescriptor: bool
@@ -198,6 +1979,16 @@ class BoaBackend(Backend):
         reexports = []
         notes = "\n".join(f"// boa: not yet written: {what} ({issue})" for what, issue in glue_not_written(descriptor))
         things: list[CGThing] = [CGGeneric(notes)]
+
+        # Step a (issues 9 and 10 of the milestone's document): the entry points of the members, the tables that the
+        # prototype object and the interface object are made from, `Wrap`, and the objects of the interface.
+        things.append(CGBoaMembers(descriptor))
+        if has_boa_wrap(descriptor):
+            things.append(CGBoaWrap(descriptor))
+            reexports.append("Wrap")
+        elif descriptor.concrete and descriptor.isGlobal() and not descriptor.interface.isCallback():
+            things.append(CGBoaWrapGlobal(descriptor))
+            reexports.append("Wrap")
 
         # The same as `CGDescriptor` does: no module for constants if there are none.
         constMembers = [CGConstant(m) for m in descriptor.interface.members if m.isConst()]
@@ -216,6 +2007,24 @@ class BoaBackend(Backend):
             # A callback interface with constants (`NodeFilter`) ends with their module, whose last line is a
             # comment: without a line after it, the namespace's closing brace is part of the comment.
             things.append(CGGeneric("\n"))
+
+        # The objects of the interface (issue 10): `GetProtoObject`, `GetConstructorObject`, `DefineDOMInterface`
+        # and `ConstructorEnabled` are SpiderMonkey's text, over the world's tables; `CreateInterfaceObjects` is
+        # Boa's.
+        if has_interface_objects(descriptor):
+            interface = descriptor.interface
+            if not interface.isCallback() and not interface.isNamespace():
+                things.append(CGGetProtoObjectMethod(descriptor))
+                reexports.append("GetProtoObject")
+            if interface.hasInterfaceObject():
+                if descriptor.shouldHaveGetConstructorObjectMethod():
+                    things.append(CGGetConstructorObjectMethod(descriptor))
+                    reexports.append("GetConstructorObject")
+                if descriptor.register:
+                    things.append(CGDefineDOMInterfaceMethod(descriptor))
+                    reexports.append("DefineDOMInterface")
+                    things.append(CGBoaConstructorEnabled(descriptor))
+            things.append(CGBoaCreateInterfaceObjects(descriptor))
 
         root: CGThing = CGImports(
             CGList(things, "\n"),
@@ -244,14 +2053,16 @@ class BoaBackend(Backend):
         return root
 
     def shared(self, kind: str, name: str, thing: CGThing) -> CGThing:
-        return BoaConversions(kind, name, thing, self.missing)
+        return BoaConversions(kind, name, thing, self)
 
     def registration_things(self, config: Configuration) -> list[CGThing]:
-        # Boa has no static tables and no proxy handlers to register before an interface is defined. Issue 10
-        # (interface objects, defined eagerly in each realm) and issue 20 (proxies) say what they need.
+        # Boa has no static tables to set up and no proxy handlers to register before an interface is defined:
+        # interface objects are made in each realm (D7, issue 10), and so is the handler of each proxy
+        # (`create_proxy_handler`, issue 20).
         return [
             CGGeneric(
-                "// boa: not yet written: the registration of proxy handlers (issue 20)\n"
+                "// Boa has no handlers to register: each interface that has indexed or named properties makes its\n"
+                "// own in each realm (`create_proxy_handler`, issue 20).\n"
                 "pub fn RegisterProxyHandlers<D: DomTypes>() {}\n\n"
                 "/// Boa has no static data to set up: interface objects are made in each realm (decision D7).\n"
                 "pub fn InitAllStatics<D: DomTypes>() {}\n"
@@ -259,12 +2070,12 @@ class BoaBackend(Backend):
         ]
 
     def global_root(self, name: str, config: Configuration) -> CGThing | None:
-        if name == "InterfaceObjectMapData":
-            # The map of the names that a global resolves lazily. Boa defines every interface in a realm when
-            # it is made (D7), and has no `DefineDOMInterface` yet, so the map is empty.
-            return CGGeneric("{}\n")
         if name == "UnionTypes":
             from codegen import GlobalGenRoots
 
             return WithoutMissingImports(GlobalGenRoots.UnionTypes(config), self.missing)
+        if name == "DomTypes":
+            from codegen import GlobalGenRoots
+
+            return CGBoaDomTypes(GlobalGenRoots.DomTypes(config), config)
         return None

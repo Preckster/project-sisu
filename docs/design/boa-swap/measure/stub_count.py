@@ -19,8 +19,9 @@ things are counted, the first two in the `.rs` files below it:
   objects, `Wrap`, proxies).
 
 * **library not yet ported** (issue 5): a comment `// not yet ported: issue N` (or `// not yet ported: 6e`)
-  in a `.rs` file of the crate's own code (the files directly in `components/script_bindings`, and `boa/`
-  below it), which marks a file or an item that is left out of the build with `--features boa` because it
+  in a `.rs` file of the crate's own code (the files directly in `components/script_bindings`, in `boa/` below it,
+  and in `tests/generator_tests/`, which is the test build of issue 7), which marks a file or an
+  item that is left out of the build with `--features boa` because it
   names something that Boa does not have. The directory is `components/script_bindings` of the checkout that
   this script is in, unless `--library <directory>` says another, or `--no-library` leaves these out.
 * **library stubs** (issue 5): a `js::boa_stub!("<what>", "<issue>")` in those same files, which the crate
@@ -44,6 +45,9 @@ PORTED = re.compile(r"// not yet ported: (issue \d+|6[ae])\b")
 LIBRARY = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "components", "script_bindings"
 )
+# The directories of the crate's own Rust code that are counted, below the crate's: its files, the Boa versions of
+# some of them, and the test build of issue 7 (the root of its test and the files that the root includes).
+LIBRARY_DIRECTORIES = ((), ("boa",), ("tests", "generator_tests"))
 
 
 def issue_key(issue: str) -> tuple[int, int, str]:
@@ -82,14 +86,16 @@ def count_library(
 ) -> tuple[collections.Counter[str], collections.Counter[str], collections.Counter[str]]:
     """The markers `// not yet ported: issue N` and the `js::boa_stub!`s in the crate's own files.
 
-    Returns the markers by issue, the stubs by issue, and both by file. Only the files directly in `library`
-    and in its `boa/` directory are read: the generator, its tests and the WebIDL files are not part of the
-    crate's code, and `codegen/boa_missing_names.txt` is not Rust. A stub in a comment is not a stub.
+    Returns the markers by issue, the stubs by issue, and both by file. Only the files directly in `library`, in
+    its `boa/` directory and in its test build (`tests/generator_tests/`, issue 7) are read: the
+    generator, its tests and the WebIDL files are not part of the crate's code, and `codegen/boa_missing_names.txt`
+    is not Rust. A stub in a comment is not a stub.
     """
     by_issue: collections.Counter[str] = collections.Counter()
     stubs: collections.Counter[str] = collections.Counter()
     by_file: collections.Counter[str] = collections.Counter()
-    for directory in (library, os.path.join(library, "boa")):
+    for directory in LIBRARY_DIRECTORIES:
+        directory = os.path.join(library, *directory)
         if not os.path.isdir(directory):
             continue
         for name in sorted(os.listdir(directory)):

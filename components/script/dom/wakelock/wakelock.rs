@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 use dom_struct::dom_struct;
-use embedder_traits::{AllowOrDeny, EmbedderMsg};
+use embedder_traits::{EmbedderMsg, PermissionAnswer};
 use js::context::JSContext;
 use js::realm::CurrentRealm;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
@@ -21,6 +21,7 @@ use crate::dom::bindings::error::Error;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::permissions::permission_source;
 use crate::dom::promise::{Promise, RootedPromise};
 use crate::dom::wakelock::wakelocksentinel::WakeLockSentinel;
 use crate::routed_promise::{RoutedPromiseListener, callback_promise};
@@ -88,6 +89,7 @@ impl WakeLockMethods<crate::DomTypeHolder> for WakeLock {
         global.send_to_embedder(EmbedderMsg::RequestPermission(
             webview_id,
             embedder_traits::PermissionFeature::ScreenWakeLock(self.type_.get().convert()),
+            permission_source(&global),
             callback,
         ));
 
@@ -95,12 +97,17 @@ impl WakeLockMethods<crate::DomTypeHolder> for WakeLock {
     }
 }
 
-impl RoutedPromiseListener<crate::DomTypeHolder, AllowOrDeny> for WakeLock {
+impl RoutedPromiseListener<crate::DomTypeHolder, PermissionAnswer> for WakeLock {
     /// <https://w3c.github.io/screen-wake-lock/#the-request-method>
-    fn handle_response(&self, cx: &mut JSContext, response: AllowOrDeny, promise: &RootedPromise) {
+    fn handle_response(
+        &self,
+        cx: &mut JSContext,
+        response: PermissionAnswer,
+        promise: &RootedPromise,
+    ) {
         match response {
             // Step 7a. If permission is denied, reject with NotAllowedError.
-            AllowOrDeny::Deny => {
+            PermissionAnswer::Deny | PermissionAnswer::NotNow => {
                 promise.reject_error(
                     cx,
                     Error::NotAllowed(Some(
@@ -109,7 +116,7 @@ impl RoutedPromiseListener<crate::DomTypeHolder, AllowOrDeny> for WakeLock {
                 );
             },
             // Step 7b-7c. Acquire the lock and resolve with a WakeLockSentinel.
-            AllowOrDeny::Allow => {
+            PermissionAnswer::Allow => {
                 let global = self.global();
                 global.as_window().send_to_constellation(
                     ScriptToConstellationMessage::AcquireWakeLock(self.type_.get().convert()),

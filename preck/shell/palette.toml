@@ -37,6 +37,11 @@ panel_padding = 8.0
 # The size of the text in the toolbar, and of the text in the tab and the status panel.
 text = 16.0
 small_text = 13.0
+# The tabs of the row share its width and are between these two widths (rule TB2 of
+# docs/design/ux/tabs.md); the bar on the tab that is shown is this high.
+tab_min_width = 96.0
+tab_max_width = 220.0
+tab_bar = 3.0
 # The height that the tab row, the toolbar and the padding take from the window, used only to
 # guess the size of the page before the window has reported the real one.
 chrome_height = 116

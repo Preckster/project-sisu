@@ -56,6 +56,7 @@ use crate::connector::{
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
+use crate::download::DownloadSplitter;
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::{FetchParams, SharedPreloadedResources};
@@ -775,6 +776,8 @@ pub struct CoreResourceManager {
     sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
     filemanager: FileManager,
     request_interceptor: RequestInterceptor,
+    /// Where an answer that is a file goes (`download.rs`).
+    embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
     preloaded_resources: SharedPreloadedResources,
@@ -795,7 +798,8 @@ impl CoreResourceManager {
             devtools_sender,
             sw_managers: Default::default(),
             filemanager: FileManager::new(embedder_proxy.clone(), blob_token_communicator),
-            request_interceptor: RequestInterceptor::new(embedder_proxy),
+            request_interceptor: RequestInterceptor::new(embedder_proxy.clone()),
+            embedder_proxy,
             ca_certificates,
             ignore_certificate_errors,
             preloaded_resources: Default::default(),
@@ -848,7 +852,7 @@ impl CoreResourceManager {
         &self,
         request_builder: RequestBuilder,
         res_init_: Option<ResponseInit>,
-        mut sender: Target,
+        sender: Target,
         http_state: &Arc<HttpState>,
         cancellation_listener: Arc<CancellationListener>,
         backpressure_listener: Option<BackpressureListener>,
@@ -859,6 +863,13 @@ impl CoreResourceManager {
         let devtools_chan = self.devtools_sender.clone();
         let filemanager = self.filemanager.clone();
         let request_interceptor = self.request_interceptor.clone();
+        // An answer to a navigation of a tab that is a file, not a page, goes to the embedder
+        // (`download.rs`); every other answer goes on to the target as it is.
+        let mut sender = DownloadSplitter::new(
+            sender,
+            self.embedder_proxy.clone(),
+            cancellation_listener.clone(),
+        );
 
         let timing_type = match request_builder.destination {
             Destination::Document => ResourceTimingType::Navigation,

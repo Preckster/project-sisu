@@ -49,7 +49,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype.** On the `dev` branch today:
 
-- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has one tab, and the keyboard does not reach the page yet, so a form cannot be typed into ([docs/shell.md](docs/shell.md)).
+- **A first browser window, `preck-shell`,** written in [Iced](https://iced.rs), with an address bar and Back, Forward and Reload. It shows pages and follows links. It has tabs in a row along the top, and a page can be typed into, but not tabbed through ([docs/shell.md](docs/shell.md)).
 - **A headless program, `preck-headless`,** which loads real pages with no window, writes a screenshot and the page's text, and can be driven over WebDriver ([docs/headless.md](docs/headless.md)).
 - **Six automated checks on every pull request,** among them a build and the tests on Linux and on Windows ([docs/checks.md](docs/checks.md)).
 - **The first steps of the move to Rust:** the groundwork for replacing the JavaScript engine, and text shaping in Rust ([how it is built](#how-it-is-built)).
@@ -180,7 +180,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 
 ## Limitations
 
-- **It is not a browser yet.** The window of ours on `dev` is a first slice: one tab, no typing into pages, no search, no dialogs, and no message of its own when a page fails to load. There are no bookmarks, settings, downloads or ad blocking ([docs/shell.md, What is there and what is not](docs/shell.md#what-is-there-and-what-is-not)).
+- **It is not a browser yet.** The window of ours on `dev` is a first slice: no typing into pages, no search, no dialogs, and no message of its own when a page fails to load. There are no bookmarks, settings, downloads or ad blocking ([docs/shell.md, What is there and what is not](docs/shell.md#what-is-there-and-what-is-not)).
 - **Nobody has used the window on a real screen.** It was tried in a virtual display on Linux, and its self-check runs in the automated checks on Linux and on Windows. A real screen, a graphics card, Wayland, a high-resolution display and Windows by hand are not tested ([docs/shell.md, Where it was tested](docs/shell.md#where-it-was-tested)).
 - **There is nothing to download.** Release 0.1.0 is a tag and a release note. No builds and no installer are published.
 - **It is not all Rust yet.** JavaScript still runs on SpiderMonkey (C++), and fonts on Linux, graphics and media still use C and C++ libraries ([the table below](#the-move-to-rust)).
@@ -253,6 +253,7 @@ All of them are in the folder [docs/design/](docs/design). The main ones:
 - [docs/design/first-run.md](docs/design/first-run.md): the specification of the screen before first use: the privacy notice and the terms, and the choice between the two protection modes.
 - [docs/design/own-requests.md](docs/design/own-requests.md): the specification of the requests the browser makes on its own, the check for updates and the updating of the blocker's lists: what each contains, when it is made, and how a test shows that it carries no identifier.
 - [docs/design/blocker-lists.md](docs/design/blocker-lists.md): the specification of the blocker's lists: which lists, what each publisher says about passing its list on, the form of the lists file, what the browser checks before it uses one, the job that builds it, and what the blocker is asked about the requests the engine adds to a page.
+- [docs/design/updater.md](docs/design/updater.md): the specification of the updater: the threats, the three kinds of key and how each is kept and replaced, the signed index and what the browser checks before it uses one, how it can be found out that somebody was given another index, the package and how a version is put in place, and what the host must serve.
 - [docs/design/user-agent.md](docs/design/user-agent.md): what the engine says about itself to sites, the five strings tried on the 200 target sites, and where the string is set.
 - [docs/design/ux/settings.md](docs/design/ux/settings.md): the specification of Settings: the seven categories, what each setting says, its usual value in each protection mode and what leaves the computer because of it, how the search finds a setting, and how everything is put back.
 - [docs/design/accessibility-route.md](docs/design/accessibility-route.md) and [docs/design/accessibility-page-content.md](docs/design/accessibility-page-content.md): how a screen reader reaches the interface and the page on Windows, and what a page gives it today.

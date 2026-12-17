@@ -72,6 +72,32 @@ pub const SAID_ONCE: &str = "Allowed this time for {host}: {row}.";
 pub const SAID_ALWAYS: &str = "Always allowed for {host}: {row}.";
 pub const SAID_NOT_NOW: &str = "Question closed for {host}. Nothing was remembered.";
 pub const SAID_GONE: &str = "Question closed. The page changed.";
+/// The name of a tab whose page is using something (rule PI3): the tab's name, then what is in use,
+/// as "Blue room, camera and microphone in use" (rule TB10 of `docs/design/ux/tabs.md`).
+pub const TAB_IN_USE: &str = "{title}, {what} in use";
+pub const IN_USE_AND: &str = " and ";
+pub const IN_USE_COMMA: &str = ", ";
+
+/// The name of a tab whose page is using the things in `kinds`: "Blue room, camera and microphone
+/// in use". `kinds` are the words of the things, in lower case (`Kind::what`).
+pub fn tab_in_use(title: &str, kinds: &[&str]) -> String {
+    let what = match kinds {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [init @ .., last] => format!("{}{IN_USE_AND}{last}", init.join(IN_USE_COMMA)),
+    };
+    fill(TAB_IN_USE, &[("title", title), ("what", &what)])
+}
+
+/// The words of the card that shows a notification that a page was allowed to show (issue #333,
+/// section 15.1 of the specification). The first line is the window's own and names the host; the
+/// title and the text under it are the page's.
+pub const N_FROM: &str = "Notification from {host}";
+pub const N_SAID: &str = "{host} shows a notification: {title}";
+pub const N_CLOSE: &str = "Close";
+pub const N_CLOSE_NAME: &str = "Close the notification from {host}";
+pub const N_WAITING_ONE: &str = "1 more notification is waiting.";
+pub const N_WAITING_MANY: &str = "{count} more notifications are waiting.";
 
 /// What the panel's row for a kind is named when its button is, for an assistive tool: the word
 /// that is drawn, then what it is for (the form of `stop_name` of the table).
@@ -128,6 +154,13 @@ pub const ALL: &[(&str, &str)] = &[
     ("said_always", SAID_ALWAYS),
     ("said_not_now", SAID_NOT_NOW),
     ("said_gone", SAID_GONE),
+    ("tab_in_use", TAB_IN_USE),
+    ("n_from", N_FROM),
+    ("n_said", N_SAID),
+    ("n_close", N_CLOSE),
+    ("n_close_name", N_CLOSE_NAME),
+    ("n_waiting_one", N_WAITING_ONE),
+    ("n_waiting_many", N_WAITING_MANY),
 ];
 
 #[cfg(test)]
@@ -162,6 +195,19 @@ mod tests {
         assert_eq!(Q_SENTENCE_LOCATION, "{host} wants to know your location.");
         assert_eq!(ROW_LOCATION, "Use your location");
         assert_eq!(BTN_REMOVE, "Remove");
+    }
+
+    #[test]
+    fn the_name_of_a_tab_in_use_ends_with_what_is_in_use() {
+        assert_eq!(
+            tab_in_use("Blue room", &["camera", "microphone"]),
+            "Blue room, camera and microphone in use"
+        );
+        assert_eq!(tab_in_use("Map", &["location"]), "Map, location in use");
+        assert_eq!(
+            tab_in_use("Call", &["location", "camera", "microphone"]),
+            "Call, location, camera and microphone in use"
+        );
     }
 
     #[test]

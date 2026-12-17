@@ -37,6 +37,8 @@
 
 <li><a href="#Storage">Storage</a></li>
 
+<li><a href="#TestArguments">TestArguments</a></li>
+
 <li><a href="#TestAttributeExtras">TestAttributeExtras</a></li>
 
 <li><a href="#TestBuffers">TestBuffers</a></li>
@@ -47,6 +49,8 @@
 
 <li><a href="#TestEnums">TestEnums</a></li>
 
+<li><a href="#TestIndexed">TestIndexed</a></li>
+
 <li><a href="#TestLegacyAlias">TestLegacyAlias</a></li>
 
 <li><a href="#TestMaplike">TestMaplike</a></li>
@@ -55,21 +59,31 @@
 
 <li><a href="#TestMemberExtras">TestMemberExtras</a></li>
 
+<li><a href="#TestNamed">TestNamed</a></li>
+
 <li><a href="#TestNoInterfaceObject">TestNoInterfaceObject</a></li>
+
+<li><a href="#TestObservableArray">TestObservableArray</a></li>
 
 <li><a href="#TestObserver">TestObserver</a></li>
 
 <li><a href="#TestOverloads">TestOverloads</a></li>
 
+<li><a href="#TestOverride">TestOverride</a></li>
+
 <li><a href="#TestPromises">TestPromises</a></li>
 
 <li><a href="#TestSequences">TestSequences</a></li>
 
-<li><a href="#TestSetlike">TestSetlike</a></li>
+<li><a href="#TestSetOfNames">TestSetOfNames</a></li>
 
-<li><a href="#TestSetlikeSetlike">TestSetlikeSetlike</a></li>
+<li><a href="#TestSetOfNamesSetlike">TestSetOfNamesSetlike</a></li>
+
+<li><a href="#TestUnforgeable">TestUnforgeable</a></li>
 
 <li><a href="#TestUnions">TestUnions</a></li>
+
+<li><a href="#UIEvent">UIEvent</a></li>
 
 <li><a href="#URL">URL</a></li>
 
@@ -224,6 +238,40 @@
 
 </table>
 
+<table id="TestArguments">
+<tr>
+<th>TestArguments</th>
+</tr>
+<tr>
+  <td>fail()</td>
+</tr>
+
+<tr>
+  <td>limit</td>
+</tr>
+
+<tr>
+  <td>sum()</td>
+</tr>
+
+<tr>
+  <td>greet()</td>
+</tr>
+
+<tr>
+  <td>scale()</td>
+</tr>
+
+<tr>
+  <td>clamped()</td>
+</tr>
+
+<tr>
+  <td>enforced()</td>
+</tr>
+
+</table>
+
 <table id="TestAttributeExtras">
 <tr>
 <th>TestAttributeExtras</th>
@@ -260,6 +308,26 @@
 
 <tr>
   <td>bytes()</td>
+</tr>
+
+<tr>
+  <td>byteLength()</td>
+</tr>
+
+<tr>
+  <td>transfer()</td>
+</tr>
+
+<tr>
+  <td>keep()</td>
+</tr>
+
+<tr>
+  <td>kept()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 <tr>
@@ -310,6 +378,24 @@
 
 <tr>
   <td>resolve()</td>
+</tr>
+
+</table>
+
+<table id="TestIndexed">
+<tr>
+<th>TestIndexed</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>item()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>
@@ -406,12 +492,48 @@
 
 </table>
 
+<table id="TestNamed">
+<tr>
+<th>TestNamed</th>
+</tr>
+<tr>
+  <td>namedItem()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
 <table id="TestNoInterfaceObject">
 <tr>
 <th>TestNoInterfaceObject</th>
 </tr>
 <tr>
   <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestObservableArray">
+<tr>
+<th>TestObservableArray</th>
+</tr>
+<tr>
+  <td>names</td>
+</tr>
+
+<tr>
+  <td>targets</td>
+</tr>
+
+<tr>
+  <td>count</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>
@@ -436,6 +558,20 @@
 
 </table>
 
+<table id="TestOverride">
+<tr>
+<th>TestOverride</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
 <table id="TestPromises">
 <tr>
 <th>TestPromises</th>
@@ -450,6 +586,10 @@
 
 <tr>
   <td>ready</td>
+</tr>
+
+<tr>
+  <td>measure()</td>
 </tr>
 
 </table>
@@ -474,11 +614,31 @@
   <td>describe()</td>
 </tr>
 
+<tr>
+  <td>echo()</td>
+</tr>
+
+<tr>
+  <td>keep()</td>
+</tr>
+
+<tr>
+  <td>continue()</td>
+</tr>
+
+<tr>
+  <td>adopt()</td>
+</tr>
+
+<tr>
+  <td>gather()</td>
+</tr>
+
 </table>
 
-<table id="TestSetlike">
+<table id="TestSetOfNames">
 <tr>
-<th>TestSetlike</th>
+<th>TestSetOfNames</th>
 </tr>
 <tr>
   <td>__setlike</td>
@@ -522,12 +682,34 @@
 
 </table>
 
-<table id="TestSetlikeSetlike">
+<table id="TestSetOfNamesSetlike">
 <tr>
-<th>TestSetlikeSetlike</th>
+<th>TestSetOfNamesSetlike</th>
 </tr>
 <tr>
   <td>next()</td>
+</tr>
+
+</table>
+
+<table id="TestUnforgeable">
+<tr>
+<th>TestUnforgeable</th>
+</tr>
+<tr>
+  <td>id</td>
+</tr>
+
+<tr>
+  <td>label</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
+  <td>ordinary</td>
 </tr>
 
 </table>
@@ -546,6 +728,20 @@
 
 <tr>
   <td>find()</td>
+</tr>
+
+</table>
+
+<table id="UIEvent">
+<tr>
+<th>UIEvent</th>
+</tr>
+<tr>
+  <td>detail</td>
+</tr>
+
+<tr>
+  <td>isTrusted</td>
 </tr>
 
 </table>

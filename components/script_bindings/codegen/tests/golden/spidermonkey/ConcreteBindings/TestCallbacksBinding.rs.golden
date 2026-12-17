@@ -28,8 +28,8 @@ impl IDLInterface for TestCallbacks {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestCallbacks;
 
-    const PROTO_FIRST: u16 = 10;
-    const PROTO_LAST: u16 = 10;
+    const PROTO_FIRST: u16 = 12;
+    const PROTO_LAST: u16 = 12;
 }
 
 
@@ -54,6 +54,4 @@ impl Drop for TestCallbacks {
 pub(crate) use self::TestCallbacks_Binding::TestCallbacksMethods as TestCallbacksMethods;
 
 pub(crate) use self::TestCallbacks_Binding::Wrap;
-
-pub(crate) type TestObserver = crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestObserver<crate::DomTypeHolder>;
 

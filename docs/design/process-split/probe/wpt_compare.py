@@ -57,6 +57,8 @@ def load(paths: str, only: set[str] | None = None) -> dict[str, Result]:
                     continue
                 if action == "test_status":
                     subtests.setdefault(test, {})[entry["subtest"]] = entry["status"]
+                elif action == "test_result":  # the digest of wpt_digest.py
+                    results[test] = (entry["status"], entry["subtests"], entry["passed"])
                 elif action == "test_end":
                     statuses = list(subtests.pop(test, {}).values())
                     results[test] = (entry["status"], len(statuses), statuses.count("PASS"))

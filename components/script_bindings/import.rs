@@ -107,7 +107,7 @@ pub(crate) mod module {
         CallbackInit, InitType, InterfaceInit, NamespaceInit, call_default_constructor,
         create_callback_interface_objects, create_interface, create_namespace_interface_objects,
     };
-    #[cfg(feature = "testbinding")]
+    #[cfg(any(feature = "testbinding", feature = "generator-tests"))]
     pub(crate) use crate::conversions::native_from_handlevalue;
     pub(crate) use crate::conversions::{
         StringificationBehavior, is_array_like, jsid_to_string, native_from_object_static,
@@ -132,7 +132,7 @@ pub(crate) mod module {
     };
     pub(crate) use crate::namespace::NamespaceObjectClass;
     pub(crate) use crate::proxyhandler::{get_expando_object, set_property_descriptor};
-    #[cfg(feature = "testbinding")]
+    #[cfg(any(feature = "testbinding", feature = "generator-tests"))]
     pub(crate) use crate::root::{Dom, DomSlice};
     pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
     pub(crate) use crate::utils::{
@@ -162,31 +162,35 @@ pub(crate) mod base {
     #[allow(unused_imports)]
     pub(crate) use js::realm::{AutoRealm, CurrentRealm};
     pub(crate) use js::rust::{
-        HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue,
+        CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle, MutableHandleObject,
+        MutableHandleValue,
     };
-
-    pub(crate) use crate::buffer_source::CustomAutoRooterGuard;
-    // The names of the buffer sources, with nothing behind them until issue 19.
-    pub(crate) use crate::buffer_source::typedarray;
-    pub(crate) use crate::buffer_source::typedarray::{
+    pub(crate) use js::typedarray;
+    pub(crate) use js::typedarray::{
         HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
         HeapUint8ClampedArray,
     };
+
+    // The buffer sources are `js::typedarray`'s, as on SpiderMonkey (issue 19).
     pub(crate) use crate::callback::{
         CallbackContainer, CallbackFunction, CallbackInterface, CallbackObject, ExceptionHandling,
         HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback,
     };
     pub(crate) use crate::codegen::DomTypes::DomTypes;
     pub(crate) use crate::codegen::GenericUnionTypes;
-    pub(crate) use crate::conversions::StringificationBehavior;
+    pub(crate) use crate::conversions::{
+        StringificationBehavior, is_array_like, native_from_handlevalue, root_from_handlevalue,
+    };
     pub(crate) use crate::error::Error::JSFailed;
     pub(crate) use crate::error::Fallible;
     pub(crate) use crate::interfaces::*;
+    pub(crate) use crate::js::JS_NewObject;
     pub(crate) use crate::lock::ThreadUnsafeOnceLock;
     pub(crate) use crate::num::Finite;
     pub(crate) use crate::root::{Dom, DomRoot};
     pub(crate) use crate::str::{ByteString, DOMString, USVString};
     pub(crate) use crate::trace::RootedTraceableBox;
+    pub(crate) use crate::utils::{get_dictionary_property, set_dictionary_property};
 }
 
 #[cfg(not(feature = "spidermonkey"))]
@@ -203,8 +207,16 @@ pub(crate) mod module {
     pub(crate) use crate::codegen::Globals::Globals;
     pub(crate) use crate::codegen::{PrototypeList, RegisterBindings};
     pub(crate) use crate::constant::{ConstantSpec, ConstantVal};
+    pub(crate) use crate::constructor::call_default_constructor;
     pub(crate) use crate::error::{Error, ErrorResult};
+    pub(crate) use crate::guard::{Condition, Guard};
     pub(crate) use crate::inheritance::Castable;
+    pub(crate) use crate::interface::{
+        CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
+        create_callback_interface_objects, create_interface, create_namespace_interface_objects,
+        create_proxy_handler, create_unforgeable_holder, define_dom_interface,
+        get_per_interface_object_handle, is_exposed_in,
+    };
     // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]
     pub(crate) use crate::iterable::IterableIterator;
@@ -213,5 +225,13 @@ pub(crate) mod module {
     pub(crate) use crate::mem::{
         malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,
     };
-    pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
+    pub(crate) use crate::proxyhandler::{
+        generic_proxy_deleter, generic_proxy_getter, generic_proxy_length, generic_proxy_names,
+        generic_proxy_setter,
+    };
+    pub(crate) use crate::root::{DomSlice, MaybeUnreflectedDom, Root};
+    pub(crate) use crate::utils::{
+        generic_constructor, generic_getter, generic_method, generic_promise_getter,
+        generic_promise_method, generic_setter,
+    };
 }

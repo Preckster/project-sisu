@@ -21,8 +21,8 @@ use embedder_traits::user_contents::{
 };
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, InputEventAndId, JavaScriptEvaluationId,
-    MediaSessionActionType, NewWebViewDetails, PaintHitTestResult, Theme, TraversalId, UrlRequest,
-    ViewportDetails, WebDriverCommandMsg,
+    MediaSessionActionType, NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme,
+    TraversalId, UrlRequest, ViewportDetails, WebDriverCommandMsg,
 };
 pub use from_script_message::*;
 use malloc_size_of_derive::MallocSizeOf;
@@ -131,6 +131,9 @@ pub enum EmbedderToConstellationMessage {
     SetNetworkOnlineState(bool),
     /// Stores the http cache to disk and sends a message back when it is done.
     StoreCacheToDisk(GenericSender<()>),
+    /// Make every document of the `WebView` that is fully active forget what it was told about a
+    /// permission, so that the next request for it asks the embedder again.
+    ResetPermission(WebViewId, PermissionFeature),
 }
 
 pub enum UserContentManagerAction {

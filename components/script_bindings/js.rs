@@ -8,17 +8,15 @@ use std::ptr;
 
 use bitflags::bitflags;
 use js::context::JSContext;
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
-    ExceptionStackBehavior, JSPROP_ENUMERATE, JSPROP_PERMANENT, JSPROP_READONLY,
-    MutableHandleIdVector, PropertyDescriptor, jsid,
+    ExceptionStackBehavior, JSClass, JSObject, MutableHandleIdVector, PropertyDescriptor, jsid,
 };
-use js::jsapi::{JSClass, JSObject};
-// not yet ported: issue 9
+// SpiderMonkey's: the attributes of its property API, which `as_jsprop_flags` writes.
 #[cfg(feature = "spidermonkey")]
-use js::rust::HandleId;
-use js::rust::{HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue};
+use js::jsapi::{JSPROP_ENUMERATE, JSPROP_PERMANENT, JSPROP_READONLY};
+use js::rust::{
+    HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue,
+};
 
 bitflags! {
     /// Flags for property definitions in JavaScript.
@@ -34,7 +32,8 @@ bitflags! {
 }
 
 impl PropertyFlags {
-    // not yet ported: issue 9
+    // SpiderMonkey's: the `JSPROP_*` attributes of its property API. Boa's interfaces define their properties with
+    // `js::dom::interface::define_value`, which takes a property descriptor.
     #[cfg(feature = "spidermonkey")]
     /// Convert the flags to the underlying SpiderMonkey `JSPROP_*` attributes.
     pub fn as_jsprop_flags(&self) -> u32 {
@@ -52,7 +51,7 @@ impl PropertyFlags {
     }
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: it defines a property through `JS_DefineProperty`. Its callers are the SpiderMonkey paths of `constant.rs`, `interface.rs` and `utils.rs` and some files of `script`, which is milestone 4's; Boa's generated glue does not use it.
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_DefineProperty`].
 #[allow(non_snake_case)]
@@ -68,8 +67,6 @@ pub fn JS_DefineProperty(
     unsafe { js::rust::wrappers2::JS_DefineProperty(cx, obj, name.as_ptr(), value, attrs) }
 }
 
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_SetPendingException`].
 #[allow(non_snake_case)]
 #[inline]
@@ -88,8 +85,81 @@ pub fn JS_IsExceptionPending(cx: &mut JSContext) -> bool {
     unsafe { js::rust::wrappers2::JS_IsExceptionPending(cx) }
 }
 
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
+/// Safe wrapper around [`js::rust::wrappers2::JS_GetPendingException`]: the pending exception in `vp`, which
+/// stays pending; false, with `vp` as it was, if none is.
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_GetPendingException(cx: &mut JSContext, vp: MutableHandleValue) -> bool {
+    unsafe { js::rust::wrappers2::JS_GetPendingException(cx, vp) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::JS_ClearPendingException`].
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_ClearPendingException(cx: &mut JSContext) {
+    unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::CallOriginalPromiseReject`]: a new promise of the current realm,
+/// rejected with `value` (`Promise.reject` with the realm's original `Promise`), or null with an exception
+/// pending.
+///
+/// The result is not rooted: root it before anything else can allocate.
+#[allow(non_snake_case)]
+#[inline]
+pub fn CallOriginalPromiseReject(cx: &mut JSContext, value: HandleValue) -> *mut JSObject {
+    unsafe { js::rust::wrappers2::CallOriginalPromiseReject(cx, value) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::CallOriginalPromiseResolve`]: `Promise.resolve(value)` with the
+/// current realm's original `Promise` (the value itself if it is such a promise), or null with an exception
+/// pending. What `script`'s `Promise` does to convert a `Promise<T>` argument; the test build's does the same.
+///
+/// The result is not rooted: root it before anything else can allocate.
+#[cfg(feature = "generator-tests")]
+#[allow(non_snake_case)]
+#[inline]
+pub fn CallOriginalPromiseResolve(cx: &mut JSContext, value: HandleValue) -> *mut JSObject {
+    unsafe { js::rust::wrappers2::CallOriginalPromiseResolve(cx, value) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::NewPromiseObject`] without an executor: a pending promise of the
+/// current realm, for the test build's promises (the test files make no call of the engine's API of their own,
+/// `etc/ci/check_engine_calls.py`).
+///
+/// The result is not rooted: root it before anything else can allocate.
+#[cfg(feature = "generator-tests")]
+#[allow(non_snake_case)]
+pub fn NewPromiseObject(cx: &mut JSContext) -> *mut JSObject {
+    js::rooted!(&in(cx) let executor = ptr::null_mut::<JSObject>());
+    unsafe { js::rust::wrappers2::NewPromiseObject(cx, executor.handle()) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::ResolvePromise`], for the test build's promises.
+#[cfg(feature = "generator-tests")]
+#[allow(non_snake_case)]
+#[inline]
+pub fn ResolvePromise(cx: &mut JSContext, promise: HandleObject, value: HandleValue) -> bool {
+    unsafe { js::rust::wrappers2::ResolvePromise(cx, promise, value) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::RejectPromise`], for the test build's promises.
+#[cfg(feature = "generator-tests")]
+#[allow(non_snake_case)]
+#[inline]
+pub fn RejectPromise(cx: &mut JSContext, promise: HandleObject, value: HandleValue) -> bool {
+    unsafe { js::rust::wrappers2::RejectPromise(cx, promise, value) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::GetPromiseState`], for the test build's promises. `promise`
+/// must be a promise.
+#[cfg(feature = "generator-tests")]
+#[allow(non_snake_case)]
+#[inline]
+pub fn GetPromiseState(promise: HandleObject) -> js::jsapi::PromiseState {
+    unsafe { js::rust::wrappers2::GetPromiseState(promise) }
+}
+
 /// Safe wrapper around [`js::rust::wrappers2::JS_IdToValue`].
 #[allow(non_snake_case)]
 #[inline]
@@ -97,8 +167,6 @@ pub fn JS_IdToValue(cx: &mut JSContext, id: jsid, vp: MutableHandleValue) -> boo
     unsafe { js::rust::wrappers2::JS_IdToValue(cx, id, vp) }
 }
 
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetPropertyById`].
 #[allow(non_snake_case)]
 #[inline]
@@ -120,7 +188,8 @@ pub fn JS_NewObject(cx: &mut JSContext, clasp: Option<&'static JSClass>) -> *mut
     unsafe { js::rust::wrappers2::JS_NewObject(cx, clasp) }
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: the object of a class with a given prototype, which `wrap.rs` and the unscopables of `interface.rs`
+// make. Boa makes a wrapper with `js::dom::wrap` and the unscopables of an interface in issue 13.
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_NewObjectWithGivenProto`].
 /// Passing `None` for `clasp` creates a plain object.
@@ -147,7 +216,15 @@ pub fn JS_GetProperty(
     unsafe { js::rust::wrappers2::JS_GetProperty(cx, obj, name.as_ptr(), vp) }
 }
 
-// not yet ported: issue 9
+/// Safe wrapper around [`js::rust::wrappers2::JS_SetProperty`]. It is on both engines: the generated glue's
+/// tests (`tests/generator_tests/`) put the objects that they make on the page's global with it.
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_SetProperty(cx: &mut JSContext, obj: HandleObject, name: &CStr, v: HandleValue) -> bool {
+    unsafe { js::rust::wrappers2::JS_SetProperty(cx, obj, name.as_ptr(), v) }
+}
+
+// SpiderMonkey's: its proxy machinery (the prototype of an object, which its traps ask for); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetPrototype`].
 #[allow(non_snake_case)]
@@ -156,8 +233,6 @@ pub fn JS_GetPrototype(cx: &mut JSContext, obj: HandleObject, result: MutableHan
     unsafe { js::rust::wrappers2::JS_GetPrototype(cx, obj, result) }
 }
 
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::GetPropertyKeys`].
 #[allow(non_snake_case)]
 #[inline]
@@ -170,8 +245,6 @@ pub fn GetPropertyKeys(
     unsafe { js::rust::wrappers2::GetPropertyKeys(cx, obj, flags, props) }
 }
 
-// not yet ported: issue 9
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetOwnPropertyDescriptorById`].
 #[allow(non_snake_case)]
 #[inline]
@@ -185,6 +258,57 @@ pub fn JS_GetOwnPropertyDescriptorById(
     unsafe { js::rust::wrappers2::JS_GetOwnPropertyDescriptorById(cx, obj, id, desc, is_none) }
 }
 
+/// For the test build (the feature `generator-tests`, issue 7 of `docs/design/boa-swap/milestone-3.md`): a new
+/// global object of the simple class, with the context's realm options, which is where every test of generated
+/// glue starts. A safe wrapper around [`js::rust::wrappers2::JS_NewGlobalObject`], so that the test files make
+/// no call of the engine's API of their own (`etc/ci/check_engine_calls.py`).
+///
+/// The result is not rooted: root it before anything else can allocate.
+#[cfg(feature = "generator-tests")]
+#[allow(non_snake_case)]
+pub fn JS_NewSimpleGlobal(cx: &mut JSContext) -> *mut JSObject {
+    let options = js::rust::RealmOptions::default();
+    unsafe {
+        js::rust::wrappers2::JS_NewGlobalObject(
+            cx,
+            &js::rust::SIMPLE_GLOBAL_CLASS,
+            ptr::null_mut(),
+            js::jsapi::OnNewGlobalHookOption::FireOnNewGlobalHook,
+            &*options,
+        )
+    }
+}
+
+/// The type of the principals' callbacks that `DomHelpers::principals_callbacks` gives, for the test build's
+/// `DomHelpers`, which cannot name `js::glue` without being on the list of `etc/ci/check_engine_calls.py`.
+#[cfg(all(feature = "generator-tests", feature = "spidermonkey"))]
+pub type PrincipalsCallbacks = js::glue::JSPrincipalsCallbacks;
+
+/// For the test build's runtime on SpiderMonkey, which makes a DOM global with the generated `Wrap` (its realm
+/// holds the principals that `ServoJSPrincipals` makes): the callback that frees those principals, which `script`'s
+/// `Runtime::new` sets and which the engine calls, through a null pointer if it is not set, when the last
+/// reference to them is dropped. A safe wrapper, like `JS_NewSimpleGlobal`.
+#[cfg(all(feature = "generator-tests", feature = "spidermonkey"))]
+#[allow(non_snake_case)]
+pub fn JS_InitTestPrincipalsCallbacks(cx: &mut JSContext) {
+    unsafe extern "C" fn destroy_principals(principals: *mut js::jsapi::JSPrincipals) {
+        // SAFETY: the engine gives the principals that `ServoJSPrincipals::new` made, whose private data is the
+        // `Box<MutableOrigin>` that it leaked.
+        unsafe {
+            drop(Box::from_raw(
+                js::glue::GetRustJSPrincipalsPrivate(principals) as *mut servo_url::MutableOrigin,
+            ));
+            js::glue::DestroyRustJSPrincipals(principals);
+        }
+    }
+    // SAFETY: `cx` is a context, and the callback is a function that lives as long as the process.
+    unsafe {
+        js::rust::wrappers2::JS_InitDestroyPrincipalsCallback(cx, Some(destroy_principals));
+    }
+}
+
+// SpiderMonkey's: the test of `as_jsprop_flags`.
+#[cfg(feature = "spidermonkey")]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,16 +21,24 @@
 //! wrapped in both (an object that is moved from one window to another needs its wrappers
 //! made again; milestone 4 settles that).
 //!
+//! A world also has the interface objects of the realm (a table from a constructor id to the
+//! object that script finds by the interface's name) and the set of globals it is exposed as
+//! (an integer that the binding generator's `Globals` flags are made from), which is what
+//! `Exposed=` is checked against. Both are filled when the interfaces are defined in the
+//! realm (`js::dom::interface`, issue 10 of `docs/design/boa-swap/milestone-3.md`).
+//!
 //! Anything of Boa's that a world's host data holds is traced by the realm, so a world's
-//! prototypes and document live as long as its realm does.
+//! prototypes, interface objects and document live as long as its realm does.
 
 use std::ops::DerefMut;
 
 use boa_engine::Context;
 use boa_engine::object::JsObject;
+use boa_engine::object::builtins::JsWeakMap;
 use boa_gc::{Finalize, GcRefCell, Trace};
 
 use super::handle::{Dom, DomRoot};
+use super::proxy::Reflect;
 use super::reflector::{DomObject, ReflectorBase};
 use crate::boa::context::JSContext;
 use crate::boa::realm::{AutoRealm, CurrentRealm};
@@ -83,7 +91,43 @@ pub(super) struct WorldData {
     #[unsafe_ignore_trace]
     pub(super) number: u32,
     prototypes: GcRefCell<Vec<Prototype>>,
+    /// The interface objects (and the objects of callback interfaces and namespaces), by constructor id.
+    interfaces: GcRefCell<Vec<Prototype>>,
+    /// The holders of `[LegacyUnforgeable]` members, by prototype id: one object for each interface that has
+    /// such members, made once for the realm. Every wrapper of that interface in this world gets its own
+    /// properties from the one holder (issue 16 of `docs/design/boa-swap/milestone-3.md`).
+    holders: GcRefCell<Vec<Prototype>>,
+    /// The handlers of the proxies of interfaces that have indexed or named properties, by prototype id: one object
+    /// for each such interface, made once for the realm (issue 20), and the functions of `Reflect` that its traps
+    /// hand ordinary work to.
+    handlers: GcRefCell<Vec<Prototype>>,
+    /// The functions of `Reflect` that the traps of proxies and observable arrays hand ordinary work to, taken
+    /// when the world is made so that script cannot change them.
+    reflect: Reflect,
+    /// The observable arrays of the realm (issue 20): the traps that every array of the world shares, and for
+    /// each observable array attribute the cache from an object to its array.
+    pub(super) observables: GcRefCell<Observables>,
+    #[unsafe_ignore_trace]
+    exposure: std::cell::Cell<u32>,
     document: GcRefCell<Option<Dom<ReflectorBase>>>,
+}
+
+/// What the world keeps for its observable arrays (`observable_array.rs`), made when the first array is.
+#[derive(Trace, Finalize, Default)]
+pub(super) struct Observables {
+    /// The object that is the prototype of every array's handler, with the eight traps as its properties.
+    pub(super) traps: Option<JsObject>,
+    /// One cache for each observable array attribute: a `WeakMap` from the object that script sees to its array.
+    pub(super) caches: Vec<ObservableCache>,
+}
+
+/// The cache of one observable array attribute.
+#[derive(Trace, Finalize)]
+pub(super) struct ObservableCache {
+    /// The prototype id of the interface and the index of the attribute among its observable arrays.
+    #[unsafe_ignore_trace]
+    pub(super) key: (u16, u16),
+    pub(super) map: JsWeakMap,
 }
 
 impl WorldData {
@@ -95,6 +139,29 @@ impl WorldData {
             .find(|row| row.id == proto_id)
             .map(|row| row.object.clone())
     }
+
+    /// The holder of the unforgeable members of the interface `proto_id`, if it has any.
+    pub(super) fn unforgeable_holder(&self, proto_id: u16) -> Option<JsObject> {
+        self.holders
+            .borrow()
+            .iter()
+            .find(|row| row.id == proto_id)
+            .map(|row| row.object.clone())
+    }
+
+    /// The handler of the proxies of the interface `proto_id`, if it has indexed or named properties.
+    pub(super) fn proxy_handler(&self, proto_id: u16) -> Option<JsObject> {
+        self.handlers
+            .borrow()
+            .iter()
+            .find(|row| row.id == proto_id)
+            .map(|row| row.object.clone())
+    }
+
+    /// The functions of `Reflect` that the traps use.
+    pub(super) fn reflect(&self) -> Reflect {
+        self.reflect.clone()
+    }
 }
 
 /// Makes the current realm a world, with number `number`.
@@ -103,9 +170,16 @@ impl WorldData {
 /// If the current realm is a world already.
 pub fn install_world(cx: &mut impl ContextAccess, number: u32) {
     let ctx = cx.boa_context();
+    let reflect = Reflect::new(ctx);
     let replaced = ctx.realm().host_defined_mut().insert(WorldData {
         number,
         prototypes: GcRefCell::new(Vec::new()),
+        interfaces: GcRefCell::new(Vec::new()),
+        holders: GcRefCell::new(Vec::new()),
+        handlers: GcRefCell::new(Vec::new()),
+        reflect,
+        observables: GcRefCell::new(Observables::default()),
+        exposure: std::cell::Cell::new(0),
         document: GcRefCell::new(None),
     });
     assert!(replaced.is_none(), "the current realm is a world already");
@@ -146,6 +220,137 @@ pub fn world_prototype(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsO
     let ctx = cx.boa_context();
     let host = ctx.realm().host_defined();
     host.get::<WorldData>()?.prototype(proto_id)
+}
+
+/// Sets the holder of the `[LegacyUnforgeable]` members of the interface `proto_id` in the current world, in place
+/// of an earlier one. A wrapper of that interface that is made in this world after the call has the holder's
+/// properties as its own (`wrap`); one that was made before it has not, so the holder is made with the interface's
+/// other objects, before any wrapper of the interface can exist.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16, holder: &JsObject) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    let mut rows = world.holders.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == proto_id) {
+        Some(row) => row.object = holder.clone(),
+        None => rows.push(Prototype {
+            id: proto_id,
+            object: holder.clone(),
+        }),
+    }
+}
+
+/// The holder of the `[LegacyUnforgeable]` members of the interface `proto_id` in the current world, if the
+/// interface has any and its objects have been made.
+pub fn world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()?.unforgeable_holder(proto_id)
+}
+
+/// Sets the handler of the proxies of the interface `proto_id` in the current world (what `create_proxy_handler`
+/// calls). A wrapper of that interface that is made in this world after the call is a proxy with this handler
+/// (`wrap`); one that was made before it is not.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub(super) fn set_world_proxy_handler(
+    cx: &mut impl ContextAccess,
+    proto_id: u16,
+    handler: &JsObject,
+) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    let mut rows = world.handlers.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == proto_id) {
+        Some(row) => row.object = handler.clone(),
+        None => rows.push(Prototype {
+            id: proto_id,
+            object: handler.clone(),
+        }),
+    }
+}
+
+/// The handler of the proxies of the interface `proto_id` in the current world, if the interface has indexed or
+/// named properties and its objects have been made.
+pub fn world_proxy_handler(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()?.proxy_handler(proto_id)
+}
+
+/// Sets the interface object (or the object of a callback interface or a namespace) with the constructor id
+/// `constructor_id` in the current world, in place of an earlier one. `GetConstructorObject` of the generated
+/// bindings reads it.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_interface_object(
+    cx: &mut impl ContextAccess,
+    constructor_id: u16,
+    object: &JsObject,
+) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    let mut rows = world.interfaces.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == constructor_id) {
+        Some(row) => row.object = object.clone(),
+        None => rows.push(Prototype {
+            id: constructor_id,
+            object: object.clone(),
+        }),
+    }
+}
+
+/// The interface object with the constructor id `constructor_id` in the current world, if it has been made.
+pub fn world_interface_object(
+    cx: &mut impl ContextAccess,
+    constructor_id: u16,
+) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host.get::<WorldData>()?;
+    world
+        .interfaces
+        .borrow()
+        .iter()
+        .find(|row| row.id == constructor_id)
+        .map(|row| row.object.clone())
+}
+
+/// Says which globals the current world is exposed as: the bits of the generator's `Globals` flags, as a number.
+/// `Exposed=` of an interface is checked against it (`Globals::contains`), as SpiderMonkey checks the `global` of
+/// the class of the global object. A world that has not been told has none, and exposes no interface.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_exposure(cx: &mut impl ContextAccess, globals: u32) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    world.exposure.set(globals);
+}
+
+/// The globals that the current world is exposed as (see [`set_world_exposure`]), or 0 if the realm is not a
+/// world.
+pub fn world_exposure(cx: &mut impl ContextAccess) -> u32 {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()
+        .map_or(0, |world| world.exposure.get())
 }
 
 /// Sets the document of the current world: the DOM object that its global's `document` is.

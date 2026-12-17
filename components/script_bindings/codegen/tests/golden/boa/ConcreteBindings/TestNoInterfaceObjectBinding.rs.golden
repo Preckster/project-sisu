@@ -8,30 +8,6 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestNoInterfaceOb
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding as TestNoInterfaceObject_Binding;
 
 
-    impl TestNoInterfaceObject {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-
-
-
-impl IDLInterface for TestNoInterfaceObject {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { &crate::dom::bindings::codegen::GenericBindings::TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding::Class.get().dom_class })
-    }
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestNoInterfaceObject;
-
-    const PROTO_FIRST: u16 = 17;
-    const PROTO_LAST: u16 = 17;
-}
-
-
-
 impl DomObjectWrap<crate::DomTypeHolder> for TestNoInterfaceObject {
     const WRAP: unsafe fn(
         &mut JSContext,

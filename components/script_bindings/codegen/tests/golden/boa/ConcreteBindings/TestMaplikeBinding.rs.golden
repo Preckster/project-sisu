@@ -8,30 +8,6 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestMaplikeBindin
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestMaplikeBinding::TestMaplike_Binding as TestMaplike_Binding;
 
 
-    impl TestMaplike {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-
-
-
-impl IDLInterface for TestMaplike {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { &crate::dom::bindings::codegen::GenericBindings::TestMaplikeBinding::TestMaplike_Binding::Class.get().dom_class })
-    }
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMaplike;
-
-    const PROTO_FIRST: u16 = 14;
-    const PROTO_LAST: u16 = 14;
-}
-
-
-
 impl DomObjectWrap<crate::DomTypeHolder> for TestMaplike {
     const WRAP: unsafe fn(
         &mut JSContext,

@@ -15,8 +15,9 @@
 //! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear data", every permission and the list of answers, the suggestions of the
 //! search engine, the colours, the bookmarks bar, motion, the stronger focus outline, contrast,
-//! "Check now", the default browser, "What is new", the two legal texts and the page of
-//! licences, and "Report a problem". Each is a line of the follow-ups of the pull request.
+//! "Check now", the default browser, "What is new", the two legal texts, and "Report a
+//! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is
+//! shown: it opens the page that `--licences` opens, in the window (issue #179).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -37,13 +38,24 @@ pub const SHOWN: &[&str] = &[
     "blocking.enabled",
     "blocking.off_for_sites",
     "blocking.update_lists",
+    "history.keep",
+    "clear data",
     "search.engine",
     "appearance.text_size",
     "keys.changed",
     "accessibility.zoom",
+    "location.place",
     "the version",
     "updates.automatic",
+    "licences",
 ];
+
+/// The button of About that opens the page of licences and notices.
+pub const LICENCES: &str = "licences";
+
+/// The button of Privacy and protection that clears what has been stored: it opens the history
+/// page with the form that clears browsing data (rule CL1 of `docs/design/ux/history.md`).
+pub const CLEAR_DATA: &str = "clear data";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
@@ -164,23 +176,22 @@ impl Loaded {
         }
     }
 
-    /// Remembers the address of the page on screen, for the setting `startup.open`. Only while
-    /// the setting asks for the tabs of last time: otherwise nothing of them is kept on disk, and
-    /// a file left from a time when it did is taken away. Nothing is touched where the file of the
-    /// settings could not be read.
-    pub fn remember_tab(&self, address: &str) {
+    /// Remembers the addresses of the tabs that show a page of the web, in the order of the row,
+    /// for the setting `startup.open` (rule TB11 of `docs/design/ux/tabs.md`). Only while the
+    /// setting asks for the tabs of last time: otherwise nothing of them is kept on disk, and a
+    /// file left from a time when it did is taken away, as it is when there is no tab to keep.
+    /// Nothing is touched where the file of the settings could not be read.
+    pub fn remember_tabs(&self, addresses: &[String]) {
         let Some(store) = &self.store else {
             return;
         };
         if self.unreadable.is_some() {
             return;
         }
-        if !opens_last_tabs(&self.profile, &context()) {
+        if !opens_last_tabs(&self.profile, &context()) || addresses.is_empty() {
             self.forget_tabs();
-        } else if address != "about:blank" &&
-            let Err(error) = store.write_last_tabs(&[address.to_owned()])
-        {
-            eprintln!("preck-shell: the tab could not be remembered: {error}");
+        } else if let Err(error) = store.write_last_tabs(addresses) {
+            eprintln!("preck-shell: the tabs could not be remembered: {error}");
         }
     }
 
@@ -252,10 +263,63 @@ pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "startup.open") == "last_tabs"
 }
 
+/// Whether the browser adds the pages that are visited to the history (the switch
+/// `history.keep`, rule HI3 of `docs/design/ux/history.md`).
+pub fn keeps_history(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "history.keep") != "off"
+}
+
+/// Whether each download waits for the person to choose Save (the switch `downloads.ask`).
+pub fn asks_where_to_save(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "downloads.ask") == "on"
+}
+
+/// The folder that downloads go to, if the person (or the file beside the program) chose one
+/// (the setting `downloads.folder`); none means the system's folder for downloads.
+pub fn downloads_folder(profile: &Profile, _context: &Context) -> Option<std::path::PathBuf> {
+    let chosen = profile
+        .fixed
+        .get("downloads.folder")
+        .or_else(|| profile.own.get("downloads.folder"))?;
+    let chosen = chosen.trim();
+    (!chosen.is_empty()).then(|| std::path::PathBuf::from(chosen))
+}
+
+/// The place that sites that are allowed to know the location are told, if the profile holds one
+/// that can be read (the setting `location.place`; rule LP1 of `docs/design/location.md`).
+pub fn place(profile: &Profile, context: &Context) -> Option<crate::permission::location::Place> {
+    super::place::place_of(profile, context)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::tree::thing;
+
+    #[test]
+    fn licences_is_shown_in_about_and_pressing_it_asks_the_window_to_open_the_page() {
+        use crate::settings::page::{OpenAt, Page, Stop};
+        use crate::settings::tree::Cat;
+        let context = context();
+        let mut page = Page::open(
+            context.clone(),
+            keymap(),
+            Profile::new(&context),
+            Facts::default(),
+            OpenAt::Menu,
+        );
+        page.show_category(Cat::About);
+        assert!(
+            page.stops().contains(&Stop::Thing(LICENCES)),
+            "About does not show the button"
+        );
+        assert!(page.take_pressed().is_empty());
+        page.click(Stop::Thing(LICENCES));
+        assert_eq!(page.take_pressed(), vec![LICENCES]);
+        // The press is taken once; the profile is not touched by it.
+        assert!(page.take_pressed().is_empty());
+        assert_eq!(page.profile, Profile::new(&context));
+    }
 
     #[test]
     fn every_setting_the_window_shows_is_a_thing_of_the_specification() {
@@ -299,10 +363,10 @@ mod tests {
         let context = context();
         let keymap = keymap();
         let profile = Profile::new(&context);
-        let result = keymap.give_key(&profile, "settings.open", "Ctrl+J", false);
+        let result = keymap.give_key(&profile, "settings.open", "Ctrl+Alt+J", false);
         assert!(result.ok, "{:?}", result.line);
         assert_eq!(
-            command_for_keys(&result.profile, "Ctrl+J"),
+            command_for_keys(&result.profile, "Ctrl+Alt+J"),
             Some(Command::OpenSettings)
         );
         // A command can have several keys: its own stay.

@@ -16,14 +16,20 @@
 //! * [`access`] is the accessibility tree: the name and role of every control of the window.
 //! * [`address`] reads what is typed in the address bar.
 //! * [`appearance`] reads what the system says about colours: whether a contrast theme is on.
+//! * [`bookmarks`] is what is kept as bookmarks, the file in the profile, the suggestions of the
+//!   address field and the bookmarks page as a machine that takes keys.
 //! * [`broken`] is what the window says when a site does not work: the line under the toolbar,
 //!   the pages for a load that failed, the two warnings and the report, as data and rules.
-//! * [`check`] is the self-check script behind `preck-shell --check`.
+//! * [`check`] is the self-check script behind `preck-shell --check`, and [`check_tabs`] the page
+//!   test of the tabs.
 //! * [`cli`] reads the command line.
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
 //! * [`counter`] counts what the blocker stopped on a page, and keeps the list behind "Show".
 //! * [`field`] is how the address field's text is counted, and where its caret is.
+//! * [`find`] is find in the page: the find bar as a machine, and the script that searches a page.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
+//! * [`history`] is the pages that were visited, the file in the profile and the history page as a
+//!   machine that takes keys.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`notice`] is what the window says when a site does not work: the page for a load that
@@ -42,34 +48,57 @@
 //! * [`site_view`] draws the button and its panel (built with the window).
 //! * [`start_page`] is the new tab page and the welcome page, as data and rules.
 //! * [`switch`] is the switch that turns blocking off for a site, and the list of such sites.
-//! * [`tab`] is a tab, and the list of them (one long, for now).
+//! * [`tab`] is a tab, and the list of them: opening, closing, moving, and the closed tabs that can be
+//!   opened again.
+//! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
+//!   scroll, and what dragging one does.
 //! * [`strings`] has every word the window shows.
+//! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
 //! * [`stats`] is the report of `--stats`.
+//! * [`zoom`] is the zoom of pages: the steps, what is kept for each site, and the file.
 //!
 //! The rest is built with the `window` feature, which is on by default:
 //!
 //! * [`engine`] is the only code that touches the embedding API.
+//! * [`keys`] decides which key presses go to the page and which are the window's, and makes the
+//!   engine's key from Iced's.
+//! * [`tab_view`] draws the row of tabs.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
+//! * [`press_watch`] says that the left button was pressed over a part of the window, whatever
+//!   that part did with it.
 //! * [`paint`] gives every widget its style, from the colours of [`look`].
 //! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
+//! * [`bookmarks_view`] draws the bookmarks page, the star in the address field and the
+//!   suggestions under it.
 //! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
 //!   Automation, through AccessKit's adapter).
 
 pub mod access;
 pub mod address;
 pub mod appearance;
+pub mod bookmarks;
 pub mod broken;
 pub mod check;
+pub mod check_downloads;
+pub mod check_place;
+pub mod check_tabs;
 pub mod cli;
 pub mod commands;
 pub mod counter;
+pub mod download;
+pub mod download_list;
+pub mod download_page;
+pub mod download_transfer;
 pub mod field;
+pub mod find;
 pub mod focus;
+pub mod history;
 pub mod licences;
 pub mod loading;
 pub mod look;
 pub mod notice;
+pub mod notification;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
@@ -83,21 +112,40 @@ pub mod site_state;
 pub mod start_page;
 pub mod stats;
 pub mod strings;
+pub mod suggest;
 pub mod switch;
 pub mod tab;
+pub mod tab_row;
+pub mod zoom;
 
 #[cfg(feature = "window")]
 pub mod app;
 #[cfg(feature = "window")]
+pub mod bookmarks_view;
+#[cfg(feature = "window")]
 pub mod bridge;
+#[cfg(feature = "window")]
+pub mod check_location;
+#[cfg(feature = "window")]
+pub mod download_manager;
+#[cfg(feature = "window")]
+pub mod download_view;
 #[cfg(feature = "window")]
 pub mod engine;
 #[cfg(feature = "window")]
+pub mod history_view;
+#[cfg(feature = "window")]
+pub mod keys;
+#[cfg(feature = "window")]
 pub mod notice_view;
+#[cfg(feature = "window")]
+pub mod notification_view;
 #[cfg(feature = "window")]
 pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod press_watch;
 #[cfg(feature = "window")]
 pub mod question_view;
 #[cfg(feature = "window")]
@@ -108,5 +156,7 @@ pub mod settings_view;
 pub mod site_view;
 #[cfg(feature = "window")]
 pub mod start_view;
+#[cfg(feature = "window")]
+pub mod tab_view;
 #[cfg(feature = "window")]
 pub mod watch;

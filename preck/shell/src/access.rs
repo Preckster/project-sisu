@@ -48,18 +48,25 @@ use accesskit::{
     TreeInfo, TreeUpdate,
 };
 
+use crate::bookmarks::describe::{Item as BookmarkItem, Kind as BookmarkKind};
 use crate::commands::Command;
+use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
 use crate::field::{self, Caret};
+use crate::find::Facts as FindFacts;
 use crate::focus::{Focus, QuestionStop};
+use crate::history::describe::Item as HistoryItem;
 use crate::notice::{Row as LineRow, Screen};
+use crate::notification::Shown as NotificationCard;
 use crate::panel::{Control, Panel, Row, View};
 use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
 use crate::strings::{
-    self, Control as Kind, broken as strings_broken, permission as strings_permission,
+    self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
+    find as strings_find, permission as strings_permission,
 };
+use crate::zoom::Indicator as ZoomIndicator;
 
 /// The window itself: the root of the tree.
 pub const WINDOW: NodeId = NodeId(1);
@@ -73,6 +80,19 @@ pub const ADDRESS: NodeId = NodeId(13);
 /// SB1): its name, its description and whether its panel is open are all that is said of it. The
 /// words "Not secure" and the number beside its shape are part of it (rule SA3), not nodes.
 pub const SITE_BUTTON: NodeId = NodeId(14);
+/// The button at the end of the row of tabs, which opens a tab: a child of the list of tabs.
+pub const NEW_TAB: NodeId = NodeId(15);
+/// The find bar (`docs/design/ux/find-and-zoom.md`, rule FP3): a group between the toolbar and the
+/// page that holds its field, the count and three buttons; and the zoom indicator, a button
+/// inside the address field (rule PZ5).
+pub const FIND_BAR: NodeId = NodeId(20);
+pub const FIND_FIELD: NodeId = NodeId(21);
+const FIND_COUNT: NodeId = NodeId(22);
+const FIND_COUNT_TEXT: NodeId = NodeId(23);
+pub const FIND_PREVIOUS: NodeId = NodeId(24);
+pub const FIND_NEXT: NodeId = NodeId(25);
+pub const FIND_CLOSE: NodeId = NodeId(26);
+pub const ZOOM: NodeId = NodeId(27);
 /// The area of the window where the page is: a group named "Page". The page's own tree hangs
 /// below it, at [`PAGE_GRAFT`], when there is one.
 pub const PAGE: NodeId = NodeId(30);
@@ -126,6 +146,33 @@ pub const QUESTION: NodeId = NodeId(90);
 pub const QUESTION_ALERT: NodeId = NodeId(91);
 pub const QUESTION_SENTENCE: NodeId = NodeId(92);
 pub const BLOCKED: NodeId = NodeId(93);
+/// The card that shows a notification a page was allowed to show (`notification.rs`): a dialog
+/// named by its first line, the alert that says it appeared, the title, the text, the count of
+/// those waiting, and the button that closes it.
+pub const NOTIFICATION: NodeId = NodeId(94);
+const NOTIFICATION_ALERT: NodeId = NodeId(95);
+const NOTIFICATION_TITLE: NodeId = NodeId(96);
+const NOTIFICATION_BODY: NodeId = NodeId(97);
+const NOTIFICATION_WAITING: NodeId = NodeId(98);
+pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
+/// The downloads button, after the address field (rule DL5 of `docs/design/ux/downloads.md`), and
+/// what hangs from it. The panel is a dialog with a list of rows, "Show all downloads" and "Clear
+/// the list"; the page `about:downloads` is a document with the same list. The rows of each are
+/// numbered from their own base, and the buttons of the panel are `DOWNLOAD_PANEL_STOP + the
+/// number of the stop`; the buttons of the page are the nodes of [`ours_button_node`], since the
+/// keyboard goes through the stops of a page of the window's own in the same way (`Focus::Stop`).
+pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
+pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
+const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
+pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
+const DOWNLOADS_PAGE_LIST: NodeId = NodeId(87);
+const DOWNLOADS_PANEL_EMPTY: NodeId = NodeId(88);
+const DOWNLOADS_PAGE_EMPTY: NodeId = NodeId(89);
+const DOWNLOAD_PANEL_ROW: u64 = 800_000;
+const DOWNLOAD_PANEL_TEXT: u64 = 810_000;
+const DOWNLOAD_PANEL_STOP: u64 = 820_000;
+const DOWNLOAD_PAGE_ROW: u64 = 830_000;
+const DOWNLOAD_PAGE_TEXT: u64 = 840_000;
 /// The three answers, `QUESTION_ANSWER + the number of the answer`, and the lines under the
 /// sentence, `QUESTION_TEXT + the number of the line`.
 const QUESTION_ANSWER: u64 = 400_000;
@@ -141,6 +188,18 @@ const PANEL_OTHER: u64 = 5000;
 /// The items of the settings page are the nodes from this one on: `SETTINGS_FIRST + the place of
 /// the item in the list that `settings/describe.rs` makes`.
 pub const SETTINGS_FIRST: u64 = 20_000;
+/// The items of the bookmarks page are the nodes from this one on: `BOOKMARKS_FIRST + the place
+/// of the item in the list that `bookmarks/describe.rs` makes`.
+pub const BOOKMARKS_FIRST: u64 = 50_000;
+/// The items of the history page are the nodes from this one on: `HISTORY_FIRST + the place of
+/// the item in the list that `history/describe.rs` makes`.
+pub const HISTORY_FIRST: u64 = 900_000;
+/// The rows of the address field's suggestions: `SUGGESTION_FIRST + the number of the row`.
+pub const SUGGESTION_FIRST: u64 = 60_000;
+/// The star in the address field (`docs/design/ux/bookmarks.md`, rule BK1), and the list of
+/// suggestions under it (rule BK11).
+pub const STAR: NodeId = NodeId(16);
+pub const SUGGESTIONS: NodeId = NodeId(17);
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
 pub const TAB_FIRST: u64 = 100;
 /// The text of the address field is in nodes of its own, from this one on: one for every
@@ -158,11 +217,16 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
         Focus::Site => SITE_BUTTON,
         Focus::Address => ADDRESS,
+        Focus::Star => STAR,
+        Focus::Find => FIND_FIELD,
         Focus::Page | Focus::Stop(_) => PAGE,
         Focus::Line(index) => line_button_node(index),
         Focus::Heading => PANEL_HEADING,
         Focus::Panel(control) => control_node(control),
         Focus::Blocked => BLOCKED,
+        Focus::Notification => NOTIFICATION_CLOSE,
+        Focus::Downloads => DOWNLOADS_BUTTON,
+        Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
         Focus::Question(QuestionStop::Answer(answer)) => answer_node(answer),
     }
@@ -191,6 +255,19 @@ pub fn line_button_node(index: usize) -> NodeId {
 /// The node of the button of the page of ours with this number.
 pub fn ours_button_node(index: usize) -> NodeId {
     NodeId(OURS_BUTTON + index as u64)
+}
+
+/// The node of the stop with this number of the open downloads panel.
+pub fn download_panel_stop_node(index: usize) -> NodeId {
+    NodeId(DOWNLOAD_PANEL_STOP + index as u64)
+}
+
+/// The number of the stop of the downloads panel that a node stands for, if it is one.
+pub fn download_panel_stop_of(node: NodeId) -> Option<usize> {
+    let index = node.0.checked_sub(DOWNLOAD_PANEL_STOP)?;
+    (index < DOWNLOAD_PAGE_ROW - DOWNLOAD_PANEL_STOP)
+        .then(|| usize::try_from(index).ok())
+        .flatten()
 }
 
 /// The number of the button of the line that a node stands for, if it is one.
@@ -281,6 +358,12 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     if node == SITE_BUTTON {
         return Some(Focus::Site);
     }
+    if node == STAR {
+        return Some(Focus::Star);
+    }
+    if node == FIND_FIELD {
+        return Some(Focus::Find);
+    }
     if node == PAGE {
         return Some(Focus::Page);
     }
@@ -289,6 +372,15 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if node == BLOCKED {
         return Some(Focus::Blocked);
+    }
+    if node == NOTIFICATION_CLOSE {
+        return Some(Focus::Notification);
+    }
+    if node == DOWNLOADS_BUTTON {
+        return Some(Focus::Downloads);
+    }
+    if let Some(index) = download_panel_stop_of(node) {
+        return Some(Focus::Download(index));
     }
     if node == QUESTION_SENTENCE {
         return Some(Focus::Question(QuestionStop::Sentence));
@@ -331,6 +423,11 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::Back => Some(BACK),
         Command::Forward => Some(FORWARD),
         Command::Reload => Some(RELOAD),
+        Command::NewTab => Some(NEW_TAB),
+        Command::FindPrevious => Some(FIND_PREVIOUS),
+        Command::FindNext => Some(FIND_NEXT),
+        Command::FindClose => Some(FIND_CLOSE),
+        Command::ZoomReset => Some(ZOOM),
         Command::GoToAddress |
         Command::FocusAddress |
         Command::Cancel |
@@ -340,7 +437,23 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::PressFocused |
         Command::ShowSiteInformation |
         Command::ToggleBlocking |
-        Command::OpenSettings => None,
+        Command::OpenSettings |
+        Command::BookmarkPage |
+        Command::ShowBookmarks |
+        Command::ShowHistory |
+        Command::ClearBrowsingData |
+        Command::CloseTab |
+        Command::NextTab |
+        Command::PreviousTab |
+        Command::ReopenTab |
+        Command::MoveTabLeft |
+        Command::MoveTabRight |
+        Command::GoToTab(_) |
+        Command::OpenDownloads |
+        Command::GoToLastTab |
+        Command::Find |
+        Command::ZoomIn |
+        Command::ZoomOut => None,
     }
 }
 
@@ -348,6 +461,13 @@ pub fn button_node(command: Command) -> Option<NodeId> {
 pub fn command_of(node: NodeId) -> Option<Command> {
     BUTTONS
         .into_iter()
+        .chain([
+            Command::NewTab,
+            Command::FindPrevious,
+            Command::FindNext,
+            Command::FindClose,
+            Command::ZoomReset,
+        ])
         .find(|command| button_node(*command) == Some(node))
 }
 
@@ -372,6 +492,20 @@ pub enum Part {
     /// The item with this number of the settings page's list. Only the items that are drawn as
     /// widgets have a place of their own.
     Settings(usize),
+    /// The star in the address field.
+    Star,
+    /// The find bar, its field, and one of its buttons; the zoom indicator in the address field.
+    Find,
+    FindField,
+    FindButton(Command),
+    Zoom,
+    /// The item with this number of the bookmarks page's list, as for the settings page.
+    Bookmarks(usize),
+    /// The item with this number of the history page's list, as for the bookmarks page.
+    History(usize),
+    /// The list of suggestions under the address field, and its row with this number.
+    Suggestions,
+    Suggestion(usize),
     /// The line under the toolbar, and its button with this number.
     Line,
     LineButton(usize),
@@ -381,6 +515,17 @@ pub enum Part {
     QuestionSentence,
     QuestionAnswer(Answer),
     Blocked,
+    /// The card that shows a notification, and its button that closes it.
+    Notification,
+    NotificationClose,
+    /// The downloads button, and its panel with one of its buttons by its number among the
+    /// panel's stops; the page of downloads with one of its buttons by its number among the
+    /// page's stops.
+    Downloads,
+    DownloadsPanel,
+    DownloadsPanelStop(usize),
+    DownloadsPage,
+    DownloadsPageStop(usize),
     /// The page of ours for a failed load, and its button with this number.
     Ours,
     OursButton(usize),
@@ -438,9 +583,104 @@ pub fn settings_item_of(node: NodeId) -> Option<usize> {
         .and_then(|index| usize::try_from(index).ok())
 }
 
+/// The bookmarks page, when a tab shows it: the list of what it holds, and the item that has the
+/// keyboard (`bookmarks/describe.rs`), as for the settings page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookmarksTree {
+    pub items: Vec<BookmarkItem>,
+    pub keyboard: Option<usize>,
+}
+
+/// The node of an item of the bookmarks page.
+pub fn bookmarks_node(index: usize) -> NodeId {
+    NodeId(BOOKMARKS_FIRST + index as u64)
+}
+
+/// The item of the bookmarks page that a node stands for, if it is one.
+pub fn bookmarks_item_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(BOOKMARKS_FIRST)
+        .filter(|index| *index < SUGGESTION_FIRST - BOOKMARKS_FIRST)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+/// The node of a row of the suggestions.
+pub fn suggestion_node(index: usize) -> NodeId {
+    NodeId(SUGGESTION_FIRST + index as u64)
+}
+
+/// The history page, when a tab shows it: the list of what it holds, and the item that has the
+/// keyboard (`history/describe.rs`), as for the bookmarks page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryTree {
+    pub items: Vec<HistoryItem>,
+    pub keyboard: Option<usize>,
+}
+
+/// The node of an item of the history page.
+pub fn history_node(index: usize) -> NodeId {
+    NodeId(HISTORY_FIRST + index as u64)
+}
+
+/// The item of the history page that a node stands for, if it is one.
+pub fn history_item_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(HISTORY_FIRST)
+        .filter(|index| *index < 10_000)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+/// The row of the suggestions that a node stands for, if it is one.
+pub fn suggestion_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(SUGGESTION_FIRST)
+        .filter(|index| *index < 1000)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+/// The star of the address field: whether it can be pressed (the page is of a kind that is kept)
+/// and whether the page is kept (rule BK1).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Star {
+    pub available: bool,
+    pub kept: bool,
+}
+
+impl Star {
+    /// The name of the star: it changes with the page being kept, and never with its being
+    /// available (rule BK1); what it cannot do is in its description.
+    pub fn name(self) -> &'static str {
+        if self.kept {
+            strings::bookmarks::STAR_EDIT
+        } else {
+            strings::bookmarks::STAR_ADD
+        }
+    }
+}
+
+/// The suggestions under the address field while they are open (rule BK11): the name of each
+/// row, and the one that is highlighted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SuggestionList {
+    pub rows: Vec<String>,
+    pub highlighted: Option<usize>,
+}
+
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
+    /// The star in the address field.
+    pub star: Star,
+    /// The find bar, while it is open (`docs/design/ux/find-and-zoom.md`, rule FP3).
+    pub find: Option<FindFacts>,
+    /// The zoom indicator in the address field, while the page is not at the default (rule PZ5).
+    pub zoom: Option<ZoomIndicator>,
+    /// The suggestions under the address field, while they are open.
+    pub suggestions: Option<SuggestionList>,
+    /// The bookmarks page, while a tab shows it.
+    pub bookmarks: Option<BookmarksTree>,
+    /// The history page, while a tab shows it.
+    pub history: Option<HistoryTree>,
     /// The title of the window.
     pub title: String,
     /// The label of each tab, and the number of the active one.
@@ -487,6 +727,14 @@ pub struct State {
     /// The label that stands beside the site button after a blocked request that followed a
     /// click or key press: "Location blocked" (rule PA6). Not while a question is open.
     pub blocked: Option<String>,
+    /// The notification that a page was allowed to show, while one is shown
+    /// (`notification.rs`).
+    pub notification: Option<NotificationCard>,
+    /// The downloads button, once the window has had a download, and its panel while it is open
+    /// (`download_page.rs`).
+    pub downloads: Option<DownloadBar>,
+    /// The page of downloads, while the tab shows it. Its stops are the stops of the page.
+    pub downloads_page: Option<DownloadScreen>,
 }
 
 impl State {
@@ -496,6 +744,7 @@ impl State {
             Command::Back => self.can_go_back,
             Command::Forward => self.can_go_forward,
             Command::Reload => self.can_reload,
+            Command::NewTab => true,
             Command::GoToAddress |
             Command::FocusAddress |
             Command::Cancel |
@@ -505,7 +754,31 @@ impl State {
             Command::PressFocused |
             Command::ShowSiteInformation |
             Command::ToggleBlocking |
-            Command::OpenSettings => false,
+            Command::OpenSettings |
+            Command::BookmarkPage |
+            Command::ShowBookmarks |
+            Command::ShowHistory |
+            Command::ClearBrowsingData |
+            Command::CloseTab |
+            Command::NextTab |
+            Command::PreviousTab |
+            Command::ReopenTab |
+            Command::MoveTabLeft |
+            Command::MoveTabRight |
+            Command::GoToTab(_) |
+            Command::OpenDownloads |
+            Command::GoToLastTab |
+            Command::Find |
+            Command::ZoomIn |
+            Command::ZoomOut => false,
+            // The buttons of the find bar are there while it is open: the two that step have
+            // something to step through when there is text in the field.
+            Command::FindNext | Command::FindPrevious => self
+                .find
+                .as_ref()
+                .is_some_and(|find| !find.query.is_empty()),
+            Command::FindClose => self.find.is_some(),
+            Command::ZoomReset => self.zoom.is_some(),
         }
     }
 }
@@ -542,10 +815,17 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         window.set_transform(Affine::scale(layout.scale));
     }
     let mut window_children = vec![TAB_LIST, TOOLBAR];
+    if state.suggestions.is_some() {
+        window_children.push(SUGGESTIONS);
+    }
     // The line stands between the toolbar and the page, and the page of ours is the page's
     // neighbour, where the engine's page is hidden (rule NA2 of the broken-site specification).
     if state.line.is_some() {
         window_children.push(LINE);
+    }
+    // The find bar is the next row, between the line and the page (rule FP2).
+    if state.find.is_some() {
+        window_children.push(FIND_BAR);
     }
     window_children.push(PAGE);
     if state.ours.is_some() {
@@ -554,12 +834,25 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.report.is_some() {
         window_children.push(REPORT);
     }
+    if state.downloads_page.is_some() {
+        window_children.push(DOWNLOADS_PAGE);
+    }
     window_children.push(STATUS);
     if state.panel.is_some() {
         window_children.push(PANEL);
     }
+    if state
+        .downloads
+        .as_ref()
+        .is_some_and(|bar| bar.panel.is_some())
+    {
+        window_children.push(DOWNLOADS_PANEL);
+    }
     if state.question.is_some() {
         window_children.push(QUESTION);
+    }
+    if state.notification.is_some() {
+        window_children.push(NOTIFICATION);
     }
     window.set_children(window_children);
     let mut nodes = vec![(WINDOW, window)];
@@ -567,26 +860,46 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     // The row of tabs. The name of each tab is the words drawn on it.
     let mut tab_list = Node::new(Role::TabList);
     tab_list.set_label(strings::TABS);
+    // The size of the set is the list's, and the place of each tab in it is the tab's, counted
+    // from zero (the adapters add one), as for the categories of the settings.
+    tab_list.set_size_of_set(state.tabs.len());
     let tab_nodes: Vec<NodeId> = (0..state.tabs.len())
         .map(|index| NodeId(TAB_FIRST + index as u64))
         .collect();
-    tab_list.set_children(tab_nodes.clone());
+    // The button that opens a tab is the last child of the list: it is at the end of the row.
+    tab_list.set_children(
+        tab_nodes
+            .iter()
+            .copied()
+            .chain([NEW_TAB])
+            .collect::<Vec<_>>(),
+    );
     // The row of tabs is where its tabs are, from the first one's left edge to the last one's
-    // right edge; Iced's row has no place of its own to ask for.
+    // right edge, and the button after them; Iced's row has no place of its own to ask for.
     let tab_places: Vec<Rect> = (0..state.tabs.len())
         .filter_map(|index| layout.parts.get(&Part::Tab(index)).copied())
+        .chain(layout.parts.get(&Part::Button(Command::NewTab)).copied())
         .collect();
     if let Some(first) = tab_places.first() {
         tab_list.set_bounds(tab_places.iter().fold(*first, |row, tab| row.union(*tab)));
     }
     nodes.push((TAB_LIST, tab_list));
+    let mut new_tab = Node::new(Role::Button);
+    new_tab.set_label(Command::NewTab.label());
+    set_bounds(&mut new_tab, layout, Part::Button(Command::NewTab));
+    new_tab.add_action(Action::Click);
+    new_tab.add_action(Action::Focus);
+    nodes.push((NEW_TAB, new_tab));
     for (index, (id, label)) in tab_nodes.into_iter().zip(&state.tabs).enumerate() {
         let mut tab = Node::new(role_named(strings::TAB));
         tab.set_label(label.clone());
         tab.set_selected(index == state.active_tab);
+        tab.set_position_in_set(index);
         set_bounds(&mut tab, layout, Part::Tab(index));
-        // A tab can take the keyboard (Tab moves to it), and says so.
+        // A tab can take the keyboard (Tab moves to it), and says so. Choosing it, as a screen
+        // reader does with the SelectionItem pattern, shows it (rule TB6).
         tab.add_action(Action::Focus);
+        tab.add_action(Action::Click);
         nodes.push((id, tab));
     }
 
@@ -601,9 +914,38 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .chain([SITE_BUTTON])
         .chain(state.blocked.is_some().then_some(BLOCKED))
         .chain([ADDRESS])
+        .chain(state.zoom.map(|_| ZOOM))
+        .chain([STAR])
+        .chain(state.downloads.is_some().then_some(DOWNLOADS_BUTTON))
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
+
+    // The zoom indicator (rule PZ5): a button that is there while the page is not at the
+    // default, named for the zoom and saying what pressing it does.
+    if let Some(indicator) = state.zoom {
+        let mut zoom = Node::new(Role::Button);
+        zoom.set_label(indicator.name());
+        zoom.set_description(indicator.description());
+        zoom.add_action(Action::Click);
+        zoom.add_action(Action::Focus);
+        set_bounds(&mut zoom, layout, Part::Zoom);
+        nodes.push((ZOOM, zoom));
+    }
+
+    // The star (rule BK1): a button named for what it does now. A page that is not kept by
+    // the browser has a disabled star, which says why.
+    let mut star = Node::new(Role::Button);
+    star.set_label(state.star.name());
+    set_bounds(&mut star, layout, Part::Star);
+    if state.star.available {
+        star.add_action(Action::Click);
+        star.add_action(Action::Focus);
+    } else {
+        star.set_disabled();
+        star.set_description(strings::bookmarks::STAR_NONE);
+    }
+    nodes.push((STAR, star));
 
     for command in BUTTONS {
         let Some(id) = button_node(command) else {
@@ -685,12 +1027,33 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.settings.is_some() {
         page_children.push(settings_node(0));
     }
+    if state.bookmarks.is_some() {
+        page_children.push(bookmarks_node(0));
+    }
+    if state.history.is_some() {
+        page_children.push(history_node(0));
+    }
     if !page_children.is_empty() {
         page.set_children(page_children);
     }
     nodes.push((PAGE, page));
     if let Some(settings) = &state.settings {
         settings_nodes(settings, layout, &mut nodes);
+    }
+    if let Some(bookmarks) = &state.bookmarks {
+        bookmarks_nodes(bookmarks, layout, &mut nodes);
+    }
+    if let Some(history) = &state.history {
+        page_nodes(
+            &history.items,
+            HISTORY_FIRST,
+            Part::History,
+            layout,
+            &mut nodes,
+        );
+    }
+    if let Some(list) = &state.suggestions {
+        suggestion_nodes(list, layout, &mut nodes);
     }
     if let Some(tree) = state.page_tree {
         let mut holder = Node::new(Role::GenericContainer);
@@ -727,7 +1090,10 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         panel_nodes(panel, layout, &mut nodes);
     }
     question_nodes(state, layout, &mut nodes);
+    notification_nodes(state, layout, &mut nodes);
+    downloads_nodes(state, layout, &mut nodes);
     notice_nodes(state, layout, &mut nodes);
+    find_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);
 
     TreeUpdate {
@@ -899,6 +1265,225 @@ fn settings_item_node(item: &SettingsItem) -> Node {
     }
 }
 
+/// The nodes of the bookmarks page: one for each item of the list, in the order it is read, put
+/// inside the item above that stands one step less far in (section 3 of
+/// `docs/design/ux/bookmarks.md`), as for the settings page.
+fn bookmarks_nodes(tree: &BookmarksTree, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    page_nodes(&tree.items, BOOKMARKS_FIRST, Part::Bookmarks, layout, nodes);
+}
+
+/// What the tree needs of an item of a page of the window's own that is a list: the bookmarks
+/// page and the history page are both made of items like these.
+trait PageItem {
+    fn depth(&self) -> u8;
+    fn kind(&self) -> BookmarkKind;
+    fn name(&self) -> &str;
+    fn value(&self) -> &str;
+    fn description(&self) -> &[String];
+    fn place(&self) -> Option<(usize, usize)>;
+    fn has_stop(&self) -> bool;
+    /// Whether a choice is chosen or a box ticked (the history page's form).
+    fn checked(&self) -> bool {
+        false
+    }
+}
+
+impl PageItem for BookmarkItem {
+    fn depth(&self) -> u8 {
+        self.depth
+    }
+    fn kind(&self) -> BookmarkKind {
+        self.kind
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn value(&self) -> &str {
+        &self.value
+    }
+    fn description(&self) -> &[String] {
+        &self.description
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        self.place
+    }
+    fn has_stop(&self) -> bool {
+        self.stop.is_some()
+    }
+}
+
+impl PageItem for HistoryItem {
+    fn depth(&self) -> u8 {
+        self.depth
+    }
+    fn kind(&self) -> BookmarkKind {
+        self.kind
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn value(&self) -> &str {
+        &self.value
+    }
+    fn description(&self) -> &[String] {
+        &self.description
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        self.place
+    }
+    fn has_stop(&self) -> bool {
+        self.stop.is_some()
+    }
+    fn checked(&self) -> bool {
+        self.checked
+    }
+}
+
+/// The nodes of a list page: the nodes are numbered from `first`, and the place of an item that
+/// the window found is `part(its number)`.
+fn page_nodes<I: PageItem>(
+    items: &[I],
+    first: u64,
+    part: fn(usize) -> Part,
+    layout: &Layout,
+    nodes: &mut Vec<(NodeId, Node)>,
+) {
+    let node_of = |index: usize| NodeId(first + index as u64);
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+    let mut open: Vec<(u8, usize)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        while open.last().is_some_and(|(depth, _)| *depth >= item.depth()) {
+            open.pop();
+        }
+        if let Some((_, parent)) = open.last() {
+            children[*parent].push(index);
+        }
+        open.push((item.depth(), index));
+    }
+    let page = layout.parts.get(&Part::Page).copied();
+    let mut places: Vec<Option<Rect>> = vec![None; items.len()];
+    for index in (0..items.len()).rev() {
+        let own = layout.parts.get(&part(index)).copied();
+        let within = children[index]
+            .iter()
+            .filter_map(|child| places[*child])
+            .reduce(|a, b| a.union(b));
+        places[index] = if matches!(items[index].kind(), BookmarkKind::Document) {
+            page
+        } else {
+            own.or(within).or(page)
+        };
+    }
+    for (index, item) in items.iter().enumerate() {
+        let mut node = page_item_node(item);
+        if !item.description().is_empty() {
+            node.set_description(item.description().join(" "));
+        }
+        if !children[index].is_empty() {
+            node.set_children(
+                children[index]
+                    .iter()
+                    .map(|child| node_of(*child))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if let Some((place, _)) = item.place() {
+            node.set_position_in_set(place.saturating_sub(1));
+        }
+        if let Some((_, of)) = children[index]
+            .iter()
+            .find_map(|child| items[*child].place())
+        {
+            node.set_size_of_set(of);
+        }
+        if let Some(rect) = places[index] {
+            node.set_bounds(rect);
+        }
+        if item.has_stop() {
+            node.add_action(Action::Focus);
+            if !matches!(item.kind(), BookmarkKind::Search | BookmarkKind::Field) {
+                node.add_action(Action::Click);
+            }
+        }
+        nodes.push((node_of(index), node));
+    }
+}
+
+fn page_item_node(item: &impl PageItem) -> Node {
+    let named = |role: Role| {
+        let mut node = Node::new(role);
+        node.set_label(item.name().to_owned());
+        node
+    };
+    match item.kind() {
+        BookmarkKind::Document => named(Role::Document),
+        BookmarkKind::Heading => {
+            let mut node = named(Role::Heading);
+            node.set_level(1);
+            node
+        },
+        BookmarkKind::Text | BookmarkKind::Name => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name().to_owned());
+            node
+        },
+        BookmarkKind::Status => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name().to_owned());
+            node.set_live(Live::Polite);
+            node
+        },
+        BookmarkKind::Search => {
+            let mut node = named(Role::SearchInput);
+            node.set_value(item.value().to_owned());
+            node
+        },
+        BookmarkKind::Field => {
+            let mut node = named(Role::TextInput);
+            node.set_value(item.value().to_owned());
+            node
+        },
+        BookmarkKind::Button => named(Role::Button),
+        BookmarkKind::Radio | BookmarkKind::Check => {
+            let mut node = named(if item.kind() == BookmarkKind::Radio {
+                Role::RadioButton
+            } else {
+                Role::CheckBox
+            });
+            node.set_toggled(Toggled::from(item.checked()));
+            node
+        },
+        BookmarkKind::List => named(Role::List),
+        BookmarkKind::Row => named(Role::ListItem),
+        BookmarkKind::Group => named(Role::Group),
+    }
+}
+
+/// The list of suggestions under the address field (rule BK11): a list box named
+/// "Suggestions", and an option for each row, named as rule A4 of the address field says.
+fn suggestion_nodes(list: &SuggestionList, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let mut node = Node::new(Role::ListBox);
+    node.set_label(strings::bookmarks::SUGGESTIONS);
+    node.set_children(
+        (0..list.rows.len())
+            .map(suggestion_node)
+            .collect::<Vec<_>>(),
+    );
+    node.set_size_of_set(list.rows.len());
+    set_bounds(&mut node, layout, Part::Suggestions);
+    nodes.push((SUGGESTIONS, node));
+    for (index, name) in list.rows.iter().enumerate() {
+        let mut row = Node::new(Role::ListBoxOption);
+        row.set_label(name.clone());
+        row.set_position_in_set(index);
+        row.set_size_of_set(list.rows.len());
+        row.set_selected(list.highlighted == Some(index));
+        row.add_action(Action::Click);
+        set_bounds(&mut row, layout, Part::Suggestion(index));
+        nodes.push((suggestion_node(index), row));
+    }
+}
+
 /// The nodes of the question that a site's request brought up, and of the label that stands beside
 /// the site button after a blocked request (section 12 of
 /// `docs/design/ux/permission-prompts.md`, rules PS1 to PS3 and PS6).
@@ -958,6 +1543,203 @@ fn question_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)
         button.add_action(Action::Focus);
         set_bounds(&mut button, layout, Part::Blocked);
         nodes.push((BLOCKED, button));
+    }
+}
+
+/// The nodes of the card that shows a notification that a page was allowed to show (issue #333,
+/// section 15.1 of `docs/design/ux/permission-prompts.md`).
+///
+/// Like the question, the card is a dialog that is not modal, named by its first line, which is the
+/// window's own and names the host. An alert inside it says the host and the title when the card
+/// appears, and the keyboard does not move. The title, the text and the count of those waiting are
+/// text. "Close" is a button, named by what it closes, and can take the keyboard.
+fn notification_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let Some(card) = &state.notification else {
+        return;
+    };
+    let mut dialog = Node::new(Role::Dialog);
+    dialog.set_label(card.label());
+    dialog.set_description(card.description());
+    set_bounds(&mut dialog, layout, Part::Notification);
+    let mut children = vec![NOTIFICATION_ALERT, NOTIFICATION_TITLE];
+
+    let mut alert = Node::new(Role::Alert);
+    alert.set_label(card.said_when_shown());
+    alert.set_live(Live::Assertive);
+    set_bounds(&mut alert, layout, Part::Notification);
+    nodes.push((NOTIFICATION_ALERT, alert));
+
+    let mut title = Node::new(Role::Label);
+    title.set_value(card.title.clone());
+    set_bounds(&mut title, layout, Part::Notification);
+    nodes.push((NOTIFICATION_TITLE, title));
+
+    if !card.body.is_empty() {
+        let mut body = Node::new(Role::Label);
+        body.set_value(card.body.clone());
+        set_bounds(&mut body, layout, Part::Notification);
+        nodes.push((NOTIFICATION_BODY, body));
+        children.push(NOTIFICATION_BODY);
+    }
+    if let Some(waiting) = card.waiting_line() {
+        let mut line = Node::new(Role::Label);
+        line.set_value(waiting);
+        set_bounds(&mut line, layout, Part::Notification);
+        nodes.push((NOTIFICATION_WAITING, line));
+        children.push(NOTIFICATION_WAITING);
+    }
+
+    let mut close = Node::new(Role::Button);
+    close.set_label(card.close_name());
+    close.add_action(Action::Click);
+    close.add_action(Action::Focus);
+    set_bounds(&mut close, layout, Part::NotificationClose);
+    nodes.push((NOTIFICATION_CLOSE, close));
+    children.push(NOTIFICATION_CLOSE);
+
+    dialog.set_children(children);
+    nodes.push((NOTIFICATION, dialog));
+}
+
+/// Where the nodes of a list of downloads are numbered from, and which parts of the window give
+/// them their places: one for the panel and one for the page.
+struct DownloadIds {
+    list: NodeId,
+    empty: NodeId,
+    row: u64,
+    text: u64,
+    stop: fn(usize) -> NodeId,
+    whole: Part,
+    stop_part: fn(usize) -> Part,
+}
+
+/// The nodes of the rows of a list of downloads, and of the buttons after them ("Show all
+/// downloads", "Clear the list"). Answers the children of whatever holds the list.
+fn download_list(
+    screen: &DownloadScreen,
+    layout: &Layout,
+    nodes: &mut Vec<(NodeId, Node)>,
+    ids: &DownloadIds,
+) -> Vec<NodeId> {
+    let stops = screen.stops();
+    let mut children = Vec::new();
+    let mut stop_at = 0;
+    if let Some(words) = screen.empty_words() {
+        let mut empty = Node::new(Role::Label);
+        empty.set_value(words);
+        set_bounds(&mut empty, layout, ids.whole);
+        nodes.push((ids.empty, empty));
+        children.push(ids.empty);
+    } else {
+        let mut list = Node::new(Role::List);
+        list.set_label(strings_downloads::LIST_NAME);
+        list.set_size_of_set(screen.rows.len());
+        set_bounds(&mut list, layout, ids.whole);
+        let mut rows = Vec::new();
+        for (index, row) in screen.rows.iter().enumerate() {
+            let row_id = NodeId(ids.row + index as u64);
+            let text_id = NodeId(ids.text + index as u64);
+            let mut item = Node::new(Role::ListItem);
+            item.set_label(row.name.clone());
+            item.set_description(row.description());
+            item.set_position_in_set(index);
+            set_bounds(&mut item, layout, ids.whole);
+            let mut text = Node::new(Role::Label);
+            text.set_value(row.description());
+            set_bounds(&mut text, layout, ids.whole);
+            nodes.push((text_id, text));
+            let mut kids = vec![text_id];
+            for button in 0..row.buttons.len() {
+                let id = (ids.stop)(stop_at);
+                let mut node = Node::new(Role::Button);
+                node.set_label(screen.name_of(DownloadStop::Row { row: index, button }));
+                node.add_action(Action::Click);
+                node.add_action(Action::Focus);
+                set_bounds(&mut node, layout, (ids.stop_part)(stop_at));
+                nodes.push((id, node));
+                kids.push(id);
+                stop_at += 1;
+            }
+            item.set_children(kids);
+            nodes.push((row_id, item));
+            rows.push(row_id);
+        }
+        list.set_children(rows);
+        nodes.push((ids.list, list));
+        children.push(ids.list);
+    }
+    // The buttons that are not a row's.
+    for stop in stops.iter().skip(stop_at) {
+        let id = (ids.stop)(stop_at);
+        let mut node = Node::new(Role::Button);
+        node.set_label(screen.name_of(*stop));
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        set_bounds(&mut node, layout, (ids.stop_part)(stop_at));
+        nodes.push((id, node));
+        children.push(id);
+        stop_at += 1;
+    }
+    children
+}
+
+/// The nodes of the downloads button, of its panel while it is open, and of the page of
+/// downloads while a tab shows it (rules DL5 to DL8 of `docs/design/ux/downloads.md`). The panel
+/// is a dialog, and the page a document, named "Downloads"; each holds the same list, made from
+/// the same data that the window draws it from.
+fn downloads_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    if let Some(bar) = &state.downloads {
+        let mut button = Node::new(Role::Button);
+        button.set_label(bar.name.clone());
+        button.set_expanded(bar.panel.is_some());
+        button.add_action(Action::Expand);
+        button.add_action(Action::Collapse);
+        button.add_action(Action::Click);
+        button.add_action(Action::Focus);
+        set_bounds(&mut button, layout, Part::Downloads);
+        nodes.push((DOWNLOADS_BUTTON, button));
+        if let Some(screen) = &bar.panel {
+            let mut dialog = Node::new(Role::Dialog);
+            dialog.set_label(screen.heading());
+            set_bounds(&mut dialog, layout, Part::DownloadsPanel);
+            let children = download_list(
+                screen,
+                layout,
+                nodes,
+                &DownloadIds {
+                    list: DOWNLOADS_PANEL_LIST,
+                    empty: DOWNLOADS_PANEL_EMPTY,
+                    row: DOWNLOAD_PANEL_ROW,
+                    text: DOWNLOAD_PANEL_TEXT,
+                    stop: download_panel_stop_node,
+                    whole: Part::DownloadsPanel,
+                    stop_part: Part::DownloadsPanelStop,
+                },
+            );
+            dialog.set_children(children);
+            nodes.push((DOWNLOADS_PANEL, dialog));
+        }
+    }
+    if let Some(screen) = &state.downloads_page {
+        let mut document = Node::new(Role::Document);
+        document.set_label(screen.heading());
+        set_bounds(&mut document, layout, Part::DownloadsPage);
+        let children = download_list(
+            screen,
+            layout,
+            nodes,
+            &DownloadIds {
+                list: DOWNLOADS_PAGE_LIST,
+                empty: DOWNLOADS_PAGE_EMPTY,
+                row: DOWNLOAD_PAGE_ROW,
+                text: DOWNLOAD_PAGE_TEXT,
+                stop: ours_button_node,
+                whole: Part::DownloadsPage,
+                stop_part: Part::DownloadsPageStop,
+            },
+        );
+        document.set_children(children);
+        nodes.push((DOWNLOADS_PAGE, document));
     }
 }
 
@@ -1314,6 +2096,18 @@ fn keyboard_node(state: &State) -> NodeId {
     {
         return settings_node(index);
     }
+    if focus == Focus::Page &&
+        let Some(bookmarks) = &state.bookmarks &&
+        let Some(index) = bookmarks.keyboard
+    {
+        return bookmarks_node(index);
+    }
+    if focus == Focus::Page &&
+        let Some(history) = &state.history &&
+        let Some(index) = history.keyboard
+    {
+        return history_node(index);
+    }
     // A stop of the page of ours is one of its buttons, and a stop of the report page is one of
     // its controls.
     if let Focus::Stop(index) = focus &&
@@ -1337,6 +2131,64 @@ fn keyboard_node(state: &State) -> NodeId {
 fn set_bounds(node: &mut Node, layout: &Layout, part: Part) {
     if let Some(rect) = layout.parts.get(&part) {
         node.set_bounds(*rect);
+    }
+}
+
+/// The find bar (rule FP3 of `docs/design/ux/find-and-zoom.md`): a group named "Find in page"
+/// that holds the field, the count (a polite status, so that a screen reader says "2 of 3" when
+/// it changes, with the text a child as for the line) and the buttons "Previous match", "Next
+/// match" and "Close find bar".
+fn find_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
+    let Some(find) = &state.find else {
+        return;
+    };
+    let mut bar = Node::new(Role::Group);
+    bar.set_label(strings_find::BAR);
+    set_bounds(&mut bar, layout, Part::Find);
+    bar.set_children(vec![
+        FIND_FIELD,
+        FIND_COUNT,
+        FIND_PREVIOUS,
+        FIND_NEXT,
+        FIND_CLOSE,
+    ]);
+    nodes.push((FIND_BAR, bar));
+
+    let mut field = Node::new(Role::TextInput);
+    field.set_label(strings_find::FIELD);
+    field.set_value(find.query.clone());
+    field.set_placeholder(strings_find::PLACEHOLDER);
+    field.add_action(Action::Focus);
+    set_bounds(&mut field, layout, Part::FindField);
+    nodes.push((FIND_FIELD, field));
+
+    let mut count = Node::new(Role::Status);
+    count.set_label(strings_find::COUNT);
+    count.set_live(Live::Polite);
+    set_bounds(&mut count, layout, Part::Find);
+    if !find.count.is_empty() {
+        count.set_children(vec![FIND_COUNT_TEXT]);
+        let mut text = Node::new(Role::Label);
+        text.set_value(find.count.clone());
+        set_bounds(&mut text, layout, Part::Find);
+        nodes.push((FIND_COUNT_TEXT, text));
+    }
+    nodes.push((FIND_COUNT, count));
+
+    for command in [Command::FindPrevious, Command::FindNext, Command::FindClose] {
+        let Some(id) = button_node(command) else {
+            continue;
+        };
+        let mut button = Node::new(Role::Button);
+        button.set_label(command.label());
+        set_bounds(&mut button, layout, Part::FindButton(command));
+        if state.enabled(command) {
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+        } else {
+            button.set_disabled();
+        }
+        nodes.push((id, button));
     }
 }
 
@@ -1513,6 +2365,15 @@ mod tests {
             settings: None,
             question: None,
             blocked: None,
+            notification: None,
+            downloads: None,
+            downloads_page: None,
+            star: Star::default(),
+            find: None,
+            zoom: None,
+            suggestions: None,
+            bookmarks: None,
+            history: None,
         }
     }
 
@@ -1644,13 +2505,44 @@ mod tests {
                 Command::PressFocused,
                 Command::ShowSiteInformation,
                 Command::ToggleBlocking,
-                Command::OpenSettings
+                Command::OpenSettings,
+                Command::BookmarkPage,
+                Command::ShowBookmarks,
+                Command::ShowHistory,
+                Command::ClearBrowsingData,
+                Command::CloseTab,
+                Command::NextTab,
+                Command::PreviousTab,
+                Command::ReopenTab,
+                Command::MoveTabLeft,
+                Command::MoveTabRight,
+                Command::GoToTab(1),
+                Command::GoToTab(2),
+                Command::GoToTab(3),
+                Command::GoToTab(4),
+                Command::GoToTab(5),
+                Command::GoToTab(6),
+                Command::GoToTab(7),
+                Command::GoToTab(8),
+                Command::GoToLastTab,
+                Command::Find,
+                Command::ZoomIn,
+                Command::ZoomOut,
+                Command::OpenDownloads
             ]
         );
         for command in Command::ALL {
             assert_eq!(
                 button_node(command).is_some(),
-                BUTTONS.contains(&command),
+                BUTTONS.contains(&command) ||
+                    [
+                        Command::NewTab,
+                        Command::FindPrevious,
+                        Command::FindNext,
+                        Command::FindClose,
+                        Command::ZoomReset
+                    ]
+                    .contains(&command),
                 "{command:?}"
             );
         }
@@ -1662,8 +2554,89 @@ mod tests {
             let node = button_node(command).expect("a button");
             assert_eq!(command_of(node), Some(command));
         }
+        for command in [
+            Command::FindPrevious,
+            Command::FindNext,
+            Command::FindClose,
+            Command::ZoomReset,
+        ] {
+            let node = button_node(command).expect("a button");
+            assert_eq!(command_of(node), Some(command));
+            assert_eq!(focus_of(node, 1), Some(Focus::Button(command)));
+        }
+        assert_eq!(focus_of(FIND_FIELD, 1), Some(Focus::Find));
+        assert_eq!(node_of(Focus::Find), FIND_FIELD);
         assert_eq!(command_of(ADDRESS), None);
         assert_eq!(command_of(PAGE), None);
+    }
+
+    /// A page of the web with the find bar open and the page zoomed to 150%
+    /// (`docs/design/ux/find-and-zoom.md`, rules FP3 and PZ5).
+    fn find_state() -> State {
+        State {
+            title: "Find page - Preck".to_owned(),
+            tabs: vec!["Find page".to_owned()],
+            address: "http://127.0.0.1:8733/find.html".to_owned(),
+            focus: Focus::Find,
+            find: Some(FindFacts {
+                query: "needle".to_owned(),
+                count: "2 of 3".to_owned(),
+            }),
+            zoom: Some(ZoomIndicator {
+                percent: 150,
+                default_percent: 100,
+            }),
+            ..plain_state()
+        }
+    }
+
+    #[test]
+    fn the_find_bar_and_the_zoom_indicator_are_in_the_tree() {
+        let update = build(&find_state(), &Layout::default());
+        let text = uia_lines(&update);
+        let expected = include_str!("../uia-expected-find-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the find bar differs from preck/shell/uia-expected-find-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+        // The zoom button says what it does, the field has the keyboard, and the count is a
+        // polite status.
+        let found = build(&find_state(), &Layout::default());
+        let zoom = node_named(&found, Role::Button, "Zoom 150%");
+        assert_eq!(zoom.description(), Some("Press to go back to 100%"));
+        assert_eq!(keyboard_node(&find_state()), FIND_FIELD);
+        let count = node_named(&found, Role::Status, strings_find::COUNT);
+        assert_eq!(count.live(), Some(Live::Polite));
+        // With no text typed there is nothing to count and the steps cannot be pressed.
+        let mut empty = find_state();
+        empty.find = Some(FindFacts::default());
+        let tree = build(&empty, &Layout::default());
+        assert!(node_named(&tree, Role::Button, strings_find::NEXT).is_disabled());
+        assert!(!node_named(&tree, Role::Button, strings_find::CLOSE).is_disabled());
+        assert_eq!(
+            Focus::order(&empty)
+                .into_iter()
+                .filter(|focus| matches!(focus, Focus::Find | Focus::Button(_)))
+                .collect::<Vec<_>>(),
+            [
+                Focus::Button(Command::NewTab),
+                Focus::Button(Command::ZoomReset),
+                Focus::Find,
+                Focus::Button(Command::FindClose),
+            ]
+        );
+        // Closed again, neither is in the tree.
+        let none = build(&plain_state(), &Layout::default());
+        assert!(
+            none.nodes
+                .iter()
+                .all(|(id, _)| *id != FIND_BAR && *id != ZOOM)
+        );
     }
 
     #[test]
@@ -1768,7 +2741,7 @@ mod tests {
                 "the words are not an element of their own"
             );
         }
-        // The toolbar's order: Back, Forward, Reload, the site button, the address field.
+        // The toolbar's order: Back, Forward, Reload, the site button, the address field, the star.
         let toolbar = update
             .nodes
             .iter()
@@ -1776,7 +2749,7 @@ mod tests {
             .expect("the toolbar");
         assert_eq!(
             toolbar.1.children(),
-            [BACK, FORWARD, RELOAD, SITE_BUTTON, ADDRESS]
+            [BACK, FORWARD, RELOAD, SITE_BUTTON, ADDRESS, STAR]
         );
         // Whatever the page, the tree is one AccessKit's reader accepts.
         read(&state, &layout());
@@ -2023,7 +2996,8 @@ mod tests {
                 Role::Button,
                 Role::Button,
                 Role::Button,
-                Role::TextInput
+                Role::TextInput,
+                Role::Button
             ]
         );
     }
@@ -2088,6 +3062,7 @@ mod tests {
         let expected = [
             (Focus::Tab(0), "Page one"),
             (Focus::Tab(1), "New tab"),
+            (Focus::Button(Command::NewTab), "Open a new tab"),
             (Focus::Button(Command::Back), "Back"),
             (Focus::Button(Command::Forward), "Forward"),
             (Focus::Button(Command::Reload), "Reload"),
@@ -2602,6 +3577,15 @@ mod tests {
             settings: Some(SettingsTree { items, keyboard }),
             question: None,
             blocked: None,
+            notification: None,
+            downloads: None,
+            downloads_page: None,
+            star: Star::default(),
+            find: None,
+            zoom: None,
+            suggestions: None,
+            bookmarks: None,
+            history: None,
         }
     }
 
@@ -2621,6 +3605,111 @@ mod tests {
             "the tree of the page of settings differs from preck/shell/uia-expected-settings-tree.txt; \
              this is what the tree says:\n{text}"
         );
+    }
+
+    /// A window with nothing on its page, to build the states of the tests of bookmarks from.
+    fn plain_state() -> State {
+        State {
+            settings: None,
+            ..settings_state()
+        }
+    }
+
+    /// The window as the Windows run starts it for the page of bookmarks, with a new profile
+    /// folder: no bookmarks yet (`preck-shell.exe --profile FOLDER about:bookmarks`, issue #345).
+    fn bookmarks_state() -> State {
+        use crate::bookmarks::describe::{describe, keyboard_index};
+        use crate::bookmarks::model::Bookmarks;
+        use crate::bookmarks::page::Page;
+        let page = Page::new(Bookmarks::default(), None);
+        let items = describe(&page);
+        let keyboard = keyboard_index(&page, &items);
+        State {
+            title: "Bookmarks - Preck".to_owned(),
+            tabs: vec!["Bookmarks".to_owned()],
+            address: "about:bookmarks".to_owned(),
+            focus: Focus::Page,
+            bookmarks: Some(BookmarksTree { items, keyboard }),
+            ..plain_state()
+        }
+    }
+
+    #[test]
+    fn the_page_of_bookmarks_is_a_document_in_the_page_group_with_its_search_and_its_list() {
+        let update = build(&bookmarks_state(), &Layout::default());
+        let text = uia_lines(&update);
+        // What the Windows run compares with what UI Automation reports of the window
+        // (`preck/shell/uia-expected-bookmarks-tree.txt`, issue #345).
+        let expected = include_str!("../uia-expected-bookmarks-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the page of bookmarks differs from preck/shell/uia-expected-bookmarks-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+    }
+
+    /// The window as the Windows run starts it for the page of history, with a profile folder
+    /// that has no list yet (`preck-shell.exe --profile FOLDER about:history`, issue #358).
+    fn history_state() -> State {
+        use crate::history::describe::{describe, keyboard_index};
+        use crate::history::page::Page;
+        let page = Page::new(Default::default(), None);
+        let items = describe(&page);
+        let keyboard = keyboard_index(&page, &items);
+        State {
+            title: "History - Preck".to_owned(),
+            tabs: vec!["History".to_owned()],
+            address: "about:history".to_owned(),
+            focus: Focus::Page,
+            history: Some(HistoryTree { items, keyboard }),
+            ..plain_state()
+        }
+    }
+
+    #[test]
+    fn the_page_of_history_is_a_document_in_the_page_group_with_its_search_and_its_list() {
+        let update = build(&history_state(), &Layout::default());
+        let text = uia_lines(&update);
+        // What the Windows run compares with what UI Automation reports of the window
+        // (`preck/shell/uia-expected-history-tree.txt`, issue #358).
+        let expected = include_str!("../uia-expected-history-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the page of history differs from preck/shell/uia-expected-history-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+    }
+
+    /// A page of the web that is kept has a star that says it can be edited, and one that is not
+    /// kept says it can be added; a page that cannot be kept has a star that is not pressable.
+    #[test]
+    fn the_star_is_named_for_what_it_does_and_is_off_for_a_page_that_cannot_be_kept() {
+        let mut state = State {
+            address: "https://example.org/".to_owned(),
+            star: Star {
+                available: true,
+                kept: false,
+            },
+            ..plain_state()
+        };
+        let add = build(&state, &Layout::default());
+        assert!(!node_named(&add, Role::Button, strings::bookmarks::STAR_ADD).is_disabled());
+        state.star.kept = true;
+        let edit = build(&state, &Layout::default());
+        assert!(!node_named(&edit, Role::Button, strings::bookmarks::STAR_EDIT).is_disabled());
+        state.star = Star::default();
+        let none = build(&state, &Layout::default());
+        let star = node_named(&none, Role::Button, strings::bookmarks::STAR_ADD);
+        assert!(star.is_disabled());
+        assert_eq!(star.description(), Some(strings::bookmarks::STAR_NONE));
     }
 
     /// The window as the Windows run starts it for the question: a page of a server on the
@@ -2710,6 +3799,246 @@ mod tests {
             assert!(nodes[&answer_node(answer)].supports_action(Action::Click));
             assert!(!nodes[&answer_node(answer)].is_selected().unwrap_or(false));
         }
+    }
+
+    /// The window as the Windows run starts it for a notification: a page of a server on the
+    /// loopback address that was allowed to show notifications (a profile with an "Always allow"
+    /// for it) and shows one when it loads.
+    fn notification_state() -> State {
+        State {
+            title: "Notification page - Preck".to_owned(),
+            tabs: vec!["Notification page".to_owned()],
+            address: "http://127.0.0.1:8731/notification.html".to_owned(),
+            site: crate::site_button::button(Connection::ThisComputer, Some(Blocking::On), 0),
+            notification: Some(NotificationCard {
+                host: "127.0.0.1:8731".to_owned(),
+                title: "Notification shown".to_owned(),
+                body: "The page was allowed to show this.".to_owned(),
+                waiting: 0,
+            }),
+            focus: Focus::Page,
+            status: None,
+            ..state()
+        }
+    }
+
+    /// The window as the Windows run reads it after a file came from the loopback server: the
+    /// button after the address field, and the page of downloads with the one row.
+    fn downloads_state(panel: bool, page: bool) -> State {
+        use crate::download::{Entry, State as Row};
+        use crate::download_list::List;
+        use crate::download_page::{Bar, Screen};
+
+        let mut list = List::in_memory();
+        list.add(Entry {
+            id: 0,
+            name: "download-sample.bin".to_owned(),
+            folder: "/tmp".to_owned(),
+            url: "http://127.0.0.1:8732/download-sample.bin".to_owned(),
+            ask_url: String::new(),
+            host: "127.0.0.1:8732".to_owned(),
+            state: Row::Finished,
+            received: 56,
+            total: Some(56),
+            accepts_ranges: false,
+            validator: None,
+            referrer: None,
+            repeatable: true,
+            started: 0,
+        });
+        let screen = Screen::page(&list);
+        State {
+            title: "Downloads - Preck".to_owned(),
+            tabs: vec!["Downloads".to_owned()],
+            address: "about:downloads".to_owned(),
+            status: None,
+            page_stops: if page { screen.stops().len() } else { 0 },
+            downloads: Bar::of(&list, panel),
+            downloads_page: page.then_some(screen),
+            focus: Focus::Page,
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_page_of_downloads_is_a_document_with_the_row_its_buttons_and_the_one_that_clears() {
+        // What the Windows run compares with the window is
+        // preck/shell/uia-expected-tree-downloads.txt: the same file, read here as UI Automation
+        // would name each control.
+        let update = build(&downloads_state(false, true), &Layout::default());
+        let text = uia_lines(&update);
+        let expected = include_str!("../uia-expected-tree-downloads.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        // The address field holds `about:downloads` there, as it does in the file, and the
+        // tab is named for the page.
+        assert_eq!(
+            text, expected,
+            "the tree of the page of downloads differs from preck/shell/uia-expected-tree-downloads.txt; \
+             this is what the tree says:\n{text}"
+        );
+        // The keyboard reaches each button of the page: they are the stops of a page of ours.
+        let stops = crate::download_page::Screen::page(&{
+            let mut list = crate::download_list::List::in_memory();
+            list.add(crate::download::Entry {
+                id: 0,
+                name: "a".to_owned(),
+                folder: "/tmp".to_owned(),
+                url: "http://example.org/a".to_owned(),
+                ask_url: String::new(),
+                host: "example.org".to_owned(),
+                state: crate::download::State::Finished,
+                received: 1,
+                total: Some(1),
+                accepts_ranges: false,
+                validator: None,
+                referrer: None,
+                repeatable: true,
+                started: 0,
+            });
+            list
+        })
+        .stops()
+        .len();
+        assert_eq!(stops, 4, "Open, Show in folder, Remove, Clear the list");
+        assert_eq!(ours_button_of(ours_button_node(3)), Some(3));
+    }
+
+    #[test]
+    fn the_downloads_button_and_its_panel_are_a_button_that_expands_and_a_dialog_with_a_list() {
+        // Without the panel: a button after the address field that can be opened.
+        let closed = build(&downloads_state(false, false), &Layout::default());
+        let button = node_named(&closed, Role::Button, "Downloads");
+        assert!(button.supports_action(Action::Click));
+        assert!(button.supports_action(Action::Focus));
+        assert_eq!(button.is_expanded(), Some(false));
+        assert!(
+            !closed
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Dialog && node.label() == Some("Downloads")),
+            "no panel while it is shut"
+        );
+        // With it: a dialog named for the button, holding the list, the buttons of the row named
+        // for what they do and to which file, then "Show all downloads" and "Clear the list".
+        let open = build(&downloads_state(true, false), &Layout::default());
+        assert_eq!(
+            node_named(&open, Role::Button, "Downloads").is_expanded(),
+            Some(true)
+        );
+        let text = uia_lines(&open);
+        for line in [
+            "Window \"Downloads\"",
+            "List \"Downloads\"",
+            "ListItem \"download-sample.bin\"",
+            "Text \"56 B, finished. From 127.0.0.1:8732\"",
+            "Button \"Open: download-sample.bin\"",
+            "Button \"Show in folder: download-sample.bin\"",
+            "Button \"Remove from the list: download-sample.bin\"",
+            "Button \"Show all downloads\"",
+            "Button \"Clear the list\"",
+        ] {
+            assert!(text.contains(line), "{line} is not in\n{text}");
+        }
+        // The keyboard is on the panel's buttons by their number, and on the button.
+        assert_eq!(focus_of(DOWNLOADS_BUTTON, 1), Some(Focus::Downloads));
+        assert_eq!(node_of(Focus::Downloads), DOWNLOADS_BUTTON);
+        for index in 0..5 {
+            assert_eq!(
+                focus_of(download_panel_stop_node(index), 1),
+                Some(Focus::Download(index))
+            );
+            assert_eq!(
+                node_of(Focus::Download(index)),
+                download_panel_stop_node(index)
+            );
+            assert_eq!(
+                download_panel_stop_of(download_panel_stop_node(index)),
+                Some(index)
+            );
+        }
+        assert_eq!(download_panel_stop_of(ours_button_node(0)), None);
+    }
+
+    #[test]
+    fn a_notification_is_a_dialog_with_its_alert_its_title_its_text_and_a_close_button() {
+        // Section 15.1 of docs/design/ux/permission-prompts.md, as UI Automation reports it. What
+        // the Windows run compares with the window is preck/shell/uia-expected-notification-tree.txt.
+        let update = build(&notification_state(), &Layout::default());
+        let text = uia_lines(&update);
+        let expected = include_str!("../uia-expected-notification-tree.txt")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            text, expected,
+            "the tree of the notification differs from preck/shell/uia-expected-notification-tree.txt; \
+             this is what the tree says:\n{text}"
+        );
+        let nodes: HashMap<NodeId, &Node> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        let dialog = nodes[&NOTIFICATION];
+        assert_eq!(dialog.role(), Role::Dialog);
+        assert_eq!(dialog.label(), Some("Notification from 127.0.0.1:8731"));
+        assert_eq!(
+            dialog.description(),
+            Some("Notification shown The page was allowed to show this.")
+        );
+        // The alert is announced and the keyboard does not move to the card.
+        let alert = nodes[&NOTIFICATION_ALERT];
+        assert_eq!(alert.role(), Role::Alert);
+        assert_eq!(alert.live(), Some(Live::Assertive));
+        assert_eq!(
+            alert.label(),
+            Some("127.0.0.1:8731 shows a notification: Notification shown")
+        );
+        assert_eq!(update.focus, PAGE);
+        // Close is a button that takes the keyboard, and is named by what it closes; the words
+        // that are drawn on it are at the start of its name.
+        let close = nodes[&NOTIFICATION_CLOSE];
+        assert_eq!(close.role(), Role::Button);
+        assert!(close.supports_action(Action::Click));
+        assert!(close.supports_action(Action::Focus));
+        assert!(
+            close
+                .label()
+                .is_some_and(|name| name.starts_with(strings_permission::N_CLOSE)),
+            "the name of the button begins with the word on it"
+        );
+        assert_eq!(focus_of(NOTIFICATION_CLOSE, 1), Some(Focus::Notification));
+        assert_eq!(node_of(Focus::Notification), NOTIFICATION_CLOSE);
+    }
+
+    #[test]
+    fn the_keyboard_on_the_close_button_of_a_notification_is_reported_on_its_node() {
+        let state = State {
+            focus: Focus::Notification,
+            ..notification_state()
+        };
+        assert_eq!(build(&state, &Layout::default()).focus, NOTIFICATION_CLOSE);
+    }
+
+    #[test]
+    fn a_notification_with_others_waiting_says_how_many_and_with_no_text_has_no_line_for_it() {
+        let state = State {
+            notification: Some(NotificationCard {
+                host: "example.org".to_owned(),
+                title: "Title".to_owned(),
+                body: String::new(),
+                waiting: 2,
+            }),
+            ..notification_state()
+        };
+        let text = uia_lines(&build(&state, &Layout::default()));
+        assert!(
+            text.contains("Text \"2 more notifications are waiting.\""),
+            "{text}"
+        );
+        assert!(!text.contains("The page was allowed"), "{text}");
+        assert_eq!(text.matches("Text \"Title\"").count(), 1, "{text}");
     }
 
     #[test]

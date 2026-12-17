@@ -42,7 +42,8 @@ pub struct GeolocationRequestOptions {
 /// <https://www.w3.org/TR/geolocation/#dfn-acquire-a-position>
 #[derive(Clone, Deserialize, MallocSizeOf, PartialEq, Serialize)]
 pub struct GeolocationPositionData {
-    /// The accuracy, in meters, at the 95% confidence level. Must not be negative.
+    /// The accuracy, in meters, at the 68% confidence level (one standard deviation), as the
+    /// specification says. Must not be negative.
     pub accuracy: f64,
     /// Degrees north of the Equator.
     pub latitude: f64,
@@ -50,8 +51,8 @@ pub struct GeolocationPositionData {
     pub longitude: f64,
     /// Meters above the WGS84 ellipsoid, or `None` if not available.
     pub altitude: Option<f64>,
-    /// Accuracy of [`Self::altitude`] in meters at the 95% confidence level, or `None` if not
-    /// available. Must not be negative.
+    /// Accuracy of [`Self::altitude`] in meters at the 68% confidence level (one standard
+    /// deviation), or `None` if not available. Must not be negative.
     pub altitude_accuracy: Option<f64>,
     /// Direction of travel in degrees clockwise from true north, or `None` if not available.
     /// Servo reports `None` to script whenever [`Self::speed`] is zero, so an embedder does not

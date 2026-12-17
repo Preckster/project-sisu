@@ -17,8 +17,60 @@ impl EventInit {
 
     pub fn new(cx: &mut JSContext, val: HandleValue)
                       -> Result<ConversionResult<EventInit>, ()> {
-    js::boa_stub!("dictionary EventInit: new", "issue 14")
-}
+            let object = if val.get().is_null_or_undefined() {
+                ptr::null_mut()
+            } else if val.get().is_object() {
+                val.get().to_object()
+            } else {
+                return Ok(ConversionResult::Failure(c"Value is not an object.".into()));
+            };
+            rooted!(&in(cx) let object = object);
+        let dictionary = EventInit {
+                bubbles: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: bool = if get_dictionary_property(cx, object.handle(), c"bubbles", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            false
+                    };
+                    value
+                },
+                cancelable: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: bool = if get_dictionary_property(cx, object.handle(), c"cancelable", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            false
+                    };
+                    value
+                },
+        };
+            Ok(ConversionResult::Success(dictionary))
+        }
 }
 
 impl FromJSValConvertible for EventInit {
@@ -32,31 +84,218 @@ impl FromJSValConvertible for EventInit {
 impl EventInit {
     #[allow(clippy::wrong_self_convention)]
     pub fn to_jsobject(&self, cx: &mut JSContext, mut obj: MutableHandleObject) {
-    js::boa_stub!("dictionary EventInit: to_jsobject", "issue 14")
-}
+        let bubbles = &self.bubbles;
+        rooted!(&in(cx) let mut bubbles_js = UndefinedValue());
+        bubbles.to_jsval(cx, bubbles_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"bubbles", bubbles_js.handle()).unwrap();
+        let cancelable = &self.cancelable;
+        rooted!(&in(cx) let mut cancelable_js = UndefinedValue());
+        cancelable.to_jsval(cx, cancelable_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"cancelable", cancelable_js.handle()).unwrap();
+    }
 }
 
 impl ToJSValConvertible for EventInit {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
-    js::boa_stub!("dictionary EventInit: to_jsval", "issue 14")
-}
+        rooted!(&in(cx) let mut obj = JS_NewObject(cx, None));
+        self.to_jsobject(cx, obj.handle_mut());
+        rval.set(ObjectOrNullValue(obj.get()))
+    }
 }
 
 
-pub use self::Event_Binding::{EventMethods};
+pub use self::Event_Binding::{Wrap, EventMethods, GetProtoObject, GetConstructorObject, DefineDOMInterface};
 pub mod Event_Binding {
 pub(crate) use crate::codegen::GenericBindings::EventBinding::EventInit;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 9)
-// boa: not yet written: Wrap (issue 9)
-// boa: not yet written: interface object and prototype object (issue 10)
-// boa: not yet written: constructors (issue 11)
-// boa: not yet written: unforgeable members (issue 16)
+fn get_type<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::Event>(this, args, context, |cx, this, rval| {
+        let result: DOMString = this.Type();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn get_isTrusted<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::Event>(this, args, context, |cx, this, rval| {
+        let result: bool = this.IsTrusted();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn _constructor<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_constructor(this, args, context, "Event", 2, |cx, new_target, args, rval| {
+        let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+        call_default_constructor::<D::GlobalScope>(
+            cx,
+            new_target,
+            &global,
+            PrototypeList::ID::Event,
+            CreateInterfaceObjects::<D>,
+            |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {
+            let argc = args.argc();
+            if argc < 1 {
+                throw_type_error(cx, c"Not enough arguments to \"Event.constructor\".");
+                return false;
+            }
+            let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+            ;
+            let arg1: crate::codegen::GenericBindings::EventBinding::EventInit = if args.get(1).is_undefined() {
+                crate::codegen::GenericBindings::EventBinding::EventInit::empty()
+            } else {
+                match FromJSValConvertible::from_jsval(cx, args.get(1), ()) {
+                    Ok(ConversionResult::Success(value)) => value,
+                    Ok(ConversionResult::Failure(error)) => {
+                        throw_type_error(cx, error.as_ref());
+                return false;
+
+                    }
+                    _ => {
+                        return false;
+
+                    },
+                }
+
+            };
+            let result: DomRoot<D::Event> = <D::Event>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), arg0, &arg1);
+
+            (result).to_jsval(cx, rval);
+            return true;
+            },
+        )
+    })
+}
+
+pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "type",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_type::<D>,
+                setter: None,
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+    ];
+
+    /// The `[LegacyUnforgeable]` members: the properties that every wrapper of the interface has as its own,
+    /// not configurable, copied from the holder that each realm makes once
+    /// (`create_unforgeable_holder`). The attributes, then the operations.
+    pub const UNFORGEABLE_MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "isTrusted",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_isTrusted::<D>,
+                setter: None,
+            },
+            attributes: js::dom::interface::Attributes::UNFORGEABLE_ATTRIBUTE,
+            condition: None,
+        },
+    ];
+}
+
+/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
+///
+/// # Safety
+/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub unsafe fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    given_proto: Option<HandleObject>,
+    object: Box<D::Event>,
+) -> DomRoot<D::Event> {
+    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+}
+
 pub trait EventMethods<D: DomTypes> {
     fn Type(&self, ) -> DOMString;
     fn IsTrusted(&self, ) -> bool;
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#type_: DOMString, r#eventInitDict: &crate::codegen::GenericBindings::EventBinding::EventInit) -> DomRoot<D::Event>;
-}} // mod Event_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::Event), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn GetConstructorObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface object for this class.  This will create the object as
+       needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::Constructor(PrototypeList::Constructor::Event), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::Event),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "Event",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::Event,
+            constructor_id: Some(PrototypeList::Constructor::Event),
+            has_interface_object: true,
+            length: 1,
+            constructor: Some(_constructor::<D>),
+            factory_functions: &[],
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+    create_unforgeable_holder(
+        cx,
+        global,
+        PrototypeList::ID::Event,
+        BindingTables::<D>::UNFORGEABLE_MEMBERS,
+    );
+}
+} // mod Event_Binding
 
 

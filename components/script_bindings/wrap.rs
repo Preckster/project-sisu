@@ -4,40 +4,40 @@
 use std::ffi::c_void;
 use std::ptr;
 
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
 use js::gc::{HandleObject, MutableHandleObject};
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use js::glue::SetProxyReservedSlot;
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{JS_SetReservedSlot, JSAutoRealm};
 use js::jsapi::{JSClass, JSObject};
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use js::jsval::PrivateValue;
 use js::jsval::UndefinedValue;
 use js::rust::Handle;
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     JS_InitializePropertiesFromCompatibleNativeObject, JS_WrapObject, NewProxyObject,
 };
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use js::rust::{get_context_realm, get_object_class, get_object_realm};
 
 use crate::conversions::DOM_OBJECT_SLOT;
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use crate::import::module::JS_GetReservedSlot;
-// not yet ported: issue 9
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_NewObjectWithGivenProto;
-// not yet ported: issue 20
+// SpiderMonkey's: for `wrap` below (Boa's is `js::dom::wrap`, issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 use crate::proxyhandler::ensure_expando_object;
 use crate::root::{DomRoot, MaybeUnreflectedDom, Root};
@@ -57,7 +57,7 @@ pub(crate) struct WrapConfig {
     pub(crate) has_legacy_unforgeable_members: bool,
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's: its `wrap` puts the proxy handler and the holder in reserved slots; Boa's is `js::dom::wrap` (issues 16 and 20).
 #[cfg(feature = "spidermonkey")]
 #[cfg_attr(crown, allow(crown::unrooted_must_root))]
 pub(crate) unsafe fn wrap<T: MutDomObject, D: DomTypes>(
@@ -81,7 +81,7 @@ pub(crate) unsafe fn wrap<T: MutDomObject, D: DomTypes>(
     }
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's: the non-generic half of `wrap`.
 #[cfg(feature = "spidermonkey")]
 // `wrap` is instantiated many times, so we move most of the code into this non-generic helper.
 unsafe fn wrap_object(

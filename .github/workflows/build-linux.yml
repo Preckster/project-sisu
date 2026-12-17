@@ -170,6 +170,46 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
 
+      # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
+      # window, three tabs are opened on three pages with the keys that Firefox and Chrome share
+      # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
+      # one is closed (Ctrl+W) and opened again in its place (Ctrl+Shift+T), and one is moved
+      # (Ctrl+Shift+Page Down). The program is then started again on the same profile folder, with
+      # "the tabs from last time" on, and must find all three, in the order they were left. The
+      # pages are files, and nothing is fetched.
+      - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          profile="$RUNNER_TEMP/preck-tabs-profile"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
+
+      # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
+      # server of the program's own on the loopback address sends a file slowly; the window takes
+      # it into the folder it was given, the button appears, Enter on the button opens the panel
+      # (a picture), Escape closes it, Ctrl+J opens the page (a picture), Tab reaches "Clear the
+      # list", and Back leaves the page. The file must have the bytes the server sent.
+      - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          profile="$RUNNER_TEMP/preck-downloads-profile"
+          files="$RUNNER_TEMP/preck-downloads-files"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-downloads --profile "$profile" --downloads-folder "$files" --screenshot "$RUNNER_TEMP/preck-shell-check-downloads.png"
+
+      # The page test of the place in Settings (issue #373, docs/design/location.md,
+      # docs/checks.md): a server of the program's own on the loopback address sends a page that
+      # watches the position. Settings is opened at the place in the tab of the page, a latitude
+      # beyond 90 is refused, coordinates are kept as three decimals (in the profile, in its file
+      # and in the engine), the page, which Settings is in front of, is told nothing meanwhile,
+      # and Back shows the page, which is then told the place. It is not put under `strace`: its
+      # server is a connection to the loopback address (the run of --check-location, which is, is
+      # the proof that answering a position sends nothing).
+      - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          profile="$RUNNER_TEMP/preck-place-profile"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
+
       # The second asks the kernel: `strace` records every network system call of the program and
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do
@@ -180,12 +220,23 @@ jobs:
       # The page of settings (issue #285, test ET2 of docs/design/ux/settings.md) is opened by its
       # address with a profile folder of its own, so that opening it, with its settings read from
       # the folder, must not need the network either.
+      # The page test of the tabs (issue #344) is run twice, the second time as the start after it,
+      # with its pages as files: three tabs opened, switched, closed, opened again and restored
+      # must not need the network either.
+      # The page of downloads (issue #348) is opened by its address, `about:downloads`, in the same
+      # way: showing it, with its list read from the profile folder, asks the engine for nothing and
+      # must not need the network either.
+      # The page of bookmarks (issue #345) is opened in the same way, with a new profile folder.
+      # The page of history (issue #358) is opened in the same way, with a profile folder that
+      # already holds two pages that were visited, so that its list is read from the folder.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue report licences settings; do
+          mkdir -p "$RUNNER_TEMP/preck-history-profile"
+          printf '{"form":1,"pages":[{"url":"https://example.org/a","title":"A page","visits":[1800000000]},{"url":"https://example.org/b","title":"Another","visits":[1800000100,1800000200]}]}' > "$RUNNER_TEMP/preck-history-profile/history.json"
+          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again downloads; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -193,6 +244,11 @@ jobs:
               report) args="about:report --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               settings) args="--profile $RUNNER_TEMP/preck-settings-profile about:settings --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              bookmarks) args="--profile $RUNNER_TEMP/preck-bookmarks-profile about:bookmarks --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              history) args="--profile $RUNNER_TEMP/preck-history-profile about:history --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
+              tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
+              downloads) args="--profile $RUNNER_TEMP/preck-downloads-strace-profile about:downloads --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"
             # shellcheck disable=SC2086
@@ -203,6 +259,62 @@ jobs:
               exit 1
             fi
           done
+
+      # The same question for a notification (issue #333): a page of a small server on the loopback
+      # address, allowed to show notifications by the profile's file, shows one; the program waits
+      # until its window shows the card and takes a picture (`--after-notification`). The kernel
+      # is asked again: every internet address that the program or anything it started connected
+      # to, sent to or bound must be the loopback address (the page's own server), and a connection
+      # to that server must be there, so that the run is known to have looked. Showing the
+      # notification sends nothing anywhere else.
+      - name: No network call but the page's own while a notification is shown (strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          profile="$RUNNER_TEMP/preck-notification-profile"
+          mkdir -p "$profile"
+          printf '{"form":1,"mode":"user-friendly","lists":{"the answers":[{"host":"127.0.0.1:8731","what":"Show notifications","state":"always allowed","last_use":"%s"}]}}' "$(date +%F)" > "$profile/settings.json"
+          python3 -m http.server 8731 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/notification-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 2
+          trace="$RUNNER_TEMP/preck-shell-notification.strace"
+          xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --profile "$profile" http://127.0.0.1:8731/notification.html --after-notification --screenshot "$RUNNER_TEMP/preck-shell-notification.png"
+          test -s "$RUNNER_TEMP/preck-shell-notification.png"
+          echo "notification: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the page itself was fetched from the loopback server.
+          grep -q 'htons(8731), sin_addr=inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::showing a notification made a network call to an address other than the loopback address"
+            exit 1
+          fi
+
+      # The page test of the location (issue #372, test LT2 of docs/design/location.md,
+      # docs/checks.md): the engine runs with no window, a server of its own on the loopback
+      # address serves pages that ask for the position, and the engine is given a place. The
+      # program fails unless each page is told what the place says and nothing else, and unless
+      # the engine's own source (its test position is switched on to show it) is never reached.
+      # `strace` then shows what the program did on the network: it reached the loopback server,
+      # no internet address other than the loopback address was used, and no unix socket of D-Bus,
+      # where the engine's own source asks GeoClue, was connected to.
+      - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          trace="$RUNNER_TEMP/preck-shell-location.strace"
+          strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-location
+          echo "location: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the pages themselves were fetched from the loopback server.
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::answering a position made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
+            exit 1
+          fi
 
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
@@ -335,6 +447,29 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test blocker_page
 
+      # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
+      # site that set a cookie and kept a value in `localStorage` and `sessionStorage` sees none
+      # of them after they are cleared, and a cached resource is asked for again after the cache
+      # is cleared. It needs no display.
+      - name: Clearing cookies, site data and the cache (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test clear_page
+
+      # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
+      # server on the loopback address sends files of known bytes slowly, and the engine hands
+      # each to the window's download code as it does for the window. A download starts and shows
+      # progress while the tab stays on its page; one is cancelled and leaves nothing; one is
+      # paused and goes on from the byte where it stopped (the second request carries the range);
+      # one fails in the middle and is started again with the right bytes; each ends in the
+      # chosen folder; and a page that is not a file is still a page. It needs no display.
+      - name: Downloads from a server on the loopback address (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test downloads_page
+
       # The page test of the broken-site flow's engine side (issue #291, docs/checks.md): a host
       # that cannot be found, a connection that is refused and a certificate that has expired
       # (a TLS server on the loopback address) are each read from the engine's own page, and a
@@ -344,6 +479,37 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test failure_pages
+
+      # The page test of find in the page and zoom (issue #365, docs/checks.md): a word that
+      # appears three times is found in the engine and stepped through, the bar is closed, a site
+      # is zoomed to 150%, the zoom is read again from the profile folder as at a start, the word
+      # is found at 150%, and the zoom is reset. It needs no display.
+      - name: Find in the page and zoom (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test find_page
+
+      # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
+      # page that asks for the position once and a page that watches are told, by the engine
+      # with no window, the place that it is given and nothing else; a page that watches is told
+      # only while it is on screen; the engine's own source is never reached. It needs no display.
+      - name: The location on pages that ask for it and watch it (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_page
+
+      # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
+      # from a server on the loopback address, after it was refused (no click first, and "Block")
+      # and after it was allowed ("Always allow", and again after the window is started again from
+      # the same profile folder). The engine hands the window nothing for the refused page, and the
+      # notification of the allowed page with the origin of the page. It needs no display.
+      - name: Notifications on a page that asks for them and makes one (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test notification_page
 
       # The page test of permission questions (issue #322, docs/checks.md): a page asks for
       # notifications from a server on the loopback address, with no click first and refused, then
@@ -364,6 +530,49 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test site_button_page
+
+      # The page test of the tabs on the engine (issue #344, docs/checks.md): three tabs on three
+      # pages from a server on the loopback address, each a page of its own in the engine, switched,
+      # one closed and opened again in its place; what the site button counted belongs to the tab
+      # it was counted in; and the addresses of the tabs are written for the next start and read
+      # again. It needs no display.
+      - name: Three tabs on three pages (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test tabs_page
+
+      # The page test of typing (issue #331, docs/checks.md): a page with a text field is typed
+      # into with the window's own code for key presses, and a key that the table of commands owns
+      # does not reach the page. It needs no display.
+      - name: Typing into a page with a text field (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test typing_page
+
+      # The tests of generated glue (issue #301, docs/checks.md): a build of `servo-script-bindings`
+      # with the small set of WebIDL files (the feature `generator-tests`), and a harness that
+      # starts a runtime with a global and runs script in it. The same test runs with each engine,
+      # and with Boa also in the mode that collects at every allocation. Each step builds the
+      # crate again, with the features it names.
+      - name: Tests of generated glue with SpiderMonkey (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p servo-script-bindings --features generator-tests
+
+      - name: Tests of generated glue with Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests
+
+      - name: Tests of generated glue with Boa, collecting at every allocation (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
 
       - name: Report disk and memory use
         if: ${{ always() }}

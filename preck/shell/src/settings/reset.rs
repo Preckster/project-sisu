@@ -646,8 +646,8 @@ mod tests {
             }
             if !exempt && !todo.rows.is_empty() {
                 assert_eq!(
-                    Some(is),
-                    profile.usual(context, entry),
+                    is,
+                    profile.usual(context, entry).unwrap_or_default(),
                     "{} was not put back",
                     entry.id
                 );

@@ -29,6 +29,8 @@
 //! | `lazy`    | The other way to decide D4: no wrapper is made until script reaches the node, and one node in ten is reached, as above. |
 //! | `objects` | `none`, then one `JsObject` with the data of a wrapper for each node, held outside the collector, with no box and no table: what a wrapper would cost if `*mut JSObject` were the object itself (the topic `raw-handles`). The figures are the difference over the tree that was built before. |
 //! | `boxed`   | As `objects`, but each wrapper also has one box and one entry in a table of weak handles, as the stand-in had until #150 (`ObjBox` and `OBJECT_BOXES` of `preck/js/src/boa/object.rs` at `dev` `ef100dc7`, before that issue; they are copied here because the stand-in no longer has them). The difference between the two modes is what the boxes cost, and `eager` is now close to `none` plus `objects`. |
+//! | `events`  | Issue 16 of milestone 3. `n` events (a model of `Event` in the types of `js::dom`: a reflector, the type, the flags, the time stamp, the target and the current target as handles), each with its page wrapper made when it is reflected, in a world whose interface has no unforgeable member. Not a tree, so the figures are bytes for each event. |
+//! | `events-unforgeable` | `events` in a world whose interface has `[LegacyUnforgeable] readonly attribute boolean isTrusted`, as `Event` has: the world has the holder that `js::dom::interface::create_unforgeable_holder` makes, and `wrap` gives each wrapper its property. The difference from `events` is the bytes that the property costs (the program asserts that the wrapper has it here, and has not in `events`). |
 //!
 //! Each run is a process of its own (the program starts itself for each run), so that the memory
 //! of one run is not in the next one's baseline and the allocator starts from nothing each
@@ -42,7 +44,8 @@
 //! ```
 //!
 //! Options (the default of each is the first value): `--sizes 10000,100000,1000000`,
-//! `--runs 5`, `--modes eager,none,lazy,objects,boxed`, and `--raw` (print every run's line too).
+//! `--runs 5`, `--modes eager,none,lazy,objects,boxed` (the two modes of events are asked for by name:
+//! `--modes events,events-unforgeable --sizes 100000`), and `--raw` (print every run's line too).
 
 fn main() {
     #[cfg(all(
@@ -79,9 +82,11 @@ mod measure {
     use boa_engine::gc::{Finalize, Gc, Trace, WeakGc, control, empty_trace, force_collect};
     use boa_engine::object::JsObject;
     use boa_engine::realm::Realm;
-    use boa_engine::{Context, JsData, JsValue, js_string};
+    use boa_engine::{Context, JsData, JsResult, JsValue, js_string};
+    use js::context::in_native_function;
+    use js::dom::interface::{Attributes, Function, Member, create_unforgeable_holder};
     use js::dom::{
-        Dom, DomObject, DomRefCell, DomRoot, DomStruct, HasPrototype, Inherits,
+        ContextAccess, Dom, DomObject, DomRefCell, DomRoot, DomStruct, HasPrototype, Inherits,
         MaybeUnreflectedDom, MutNullableDom, PAGE_WORLD, PrototypeInitializer, Reflector,
         install_world, live_objects, live_wrappers, set_world_prototype, shut_down_thread,
         wrap_object,
@@ -91,6 +96,7 @@ mod measure {
 
     const NODE_ID: u16 = 1;
     const DOCUMENT_ID: u16 = 2;
+    const EVENT_ID: u16 = 3;
 
     /// What a node's `handlers` hold when there are any (an `EventListenerMap` in Servo). No node
     /// of the tree has any, as in a parsed page: the field is `None`.
@@ -262,6 +268,84 @@ mod measure {
         }
     }
 
+    // --- The model of an event (issue 16 of milestone 3) --------------------------------------
+
+    /// Servo's `Event`, as far as its size goes: a reflector, the two targets as handles, the type, the flags, the
+    /// time stamp and the phase (`components/script/dom/event/event.rs`). It is a model: the figure that matters
+    /// is the difference between a world that has an unforgeable member for it and one that has none.
+    #[repr(C)]
+    #[derive(Trace, Finalize)]
+    #[allow(dead_code)]
+    struct Event {
+        reflector: Reflector,
+        target: MutNullableDom<Node>,
+        current_target: MutNullableDom<Node>,
+        #[unsafe_ignore_trace]
+        type_: [u64; 2],
+        #[unsafe_ignore_trace]
+        flags: Cell<u32>,
+        #[unsafe_ignore_trace]
+        time_stamp: u64,
+        #[unsafe_ignore_trace]
+        phase: Cell<u16>,
+    }
+
+    // SAFETY: `#[repr(C)]`, aligned to 8, starts with a `Reflector`, and is only made by `event_value` and put
+    // in the collector at once.
+    unsafe impl DomStruct for Event {}
+
+    // SAFETY: see above; no interface derives from `Event` here.
+    unsafe impl DomObject for Event {
+        type ReflectorType = ();
+
+        fn reflector(&self) -> &Reflector {
+            &self.reflector
+        }
+
+        fn derives(proto_id: u16) -> bool {
+            proto_id == EVENT_ID
+        }
+    }
+
+    impl PrototypeInitializer for Event {
+        fn set_proto_id(&mut self, id: u16) {
+            PrototypeInitializer::set_proto_id(&mut self.reflector, id);
+        }
+    }
+
+    impl HasPrototype for Event {
+        const PROTOTYPE_ID: u16 = EVENT_ID;
+    }
+
+    fn event_value() -> Event {
+        Event {
+            reflector: Reflector::new(),
+            target: MutNullableDom::new(None),
+            current_target: MutNullableDom::new(None),
+            type_: [0; 2],
+            flags: Cell::new(0),
+            time_stamp: 0,
+            phase: Cell::new(0),
+        }
+    }
+
+    /// The getter of `isTrusted`: what a generated entry point is, with nothing to convert.
+    fn is_trusted(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+        Ok(JsValue::from(true))
+    }
+
+    /// `BindingTables::<D>::UNFORGEABLE_MEMBERS` of `Event`.
+    const UNFORGEABLE_MEMBERS: &[Member] = &[Member {
+        name: "isTrusted",
+        length: 0,
+        function: Function::Accessor {
+            getter: is_trusted,
+            setter: None,
+        },
+        attributes: Attributes::UNFORGEABLE_ATTRIBUTE,
+        condition: None,
+    }];
+
     // --- The boxes of the stand-in as they were until #150, copied ---------------------------
 
     /// What `*mut JSObject` pointed at on the stand-in until #150: `ObjBox` of
@@ -325,15 +409,19 @@ mod measure {
         Lazy,
         Objects,
         Boxed,
+        Events,
+        EventsUnforgeable,
     }
 
     impl Mode {
-        const ALL: [Mode; 5] = [
+        const ALL: [Mode; 7] = [
             Mode::Eager,
             Mode::Bare,
             Mode::Lazy,
             Mode::Objects,
             Mode::Boxed,
+            Mode::Events,
+            Mode::EventsUnforgeable,
         ];
 
         fn name(self) -> &'static str {
@@ -343,6 +431,8 @@ mod measure {
                 Mode::Lazy => "lazy",
                 Mode::Objects => "objects",
                 Mode::Boxed => "boxed",
+                Mode::Events => "events",
+                Mode::EventsUnforgeable => "events-unforgeable",
             }
         }
 
@@ -502,8 +592,101 @@ mod measure {
         }
     }
 
+    /// One run of `events` or `events-unforgeable`, in this process: `n` events, each with its page wrapper, in a
+    /// world whose prototype table has the interface's prototype and, for the second mode, the holder of the
+    /// interface's unforgeable member (`create_unforgeable_holder`, which the generated `CreateInterfaceObjects`
+    /// calls). Prints a line of the same keys as `child`, so that the parent reads both.
+    fn child_events(mode: Mode, n: usize) {
+        let unforgeable = mode == Mode::EventsUnforgeable;
+        let mut context = Context::default();
+        install_world(&mut context, PAGE_WORLD);
+        let prototype = JsObject::with_object_proto(context.intrinsics());
+        set_world_prototype(&mut context, EVENT_ID, &prototype);
+        if unforgeable {
+            in_native_function(&mut context, |cx| {
+                let global = cx.boa_context().global_object();
+                create_unforgeable_holder(cx, &global, EVENT_ID, UNFORGEABLE_MEMBERS);
+            })
+            .expect("the holder is made");
+        }
+        // The events are held in a vector of 8 bytes for each, which `held` tells the parent to take off the
+        // resident memory. It is reserved before the snapshot, so that `malloc` counts it in the baseline.
+        let held: u64 = 8;
+        let mut events: Vec<DomRoot<Event>> = Vec::with_capacity(n);
+        force_collect();
+        let start = snapshot();
+
+        let wall = Instant::now();
+        for _ in 0..n {
+            events.push(
+                MaybeUnreflectedDom::from_box(Box::new(event_value()))
+                    .reflect_in_realm(&mut context),
+            );
+        }
+        let tree_ms = wall.elapsed().as_secs_f64() * 1000.0;
+        let built = snapshot();
+        let live_before = live_objects().unwrap_or(0);
+        let wrappers_before = live_wrappers().unwrap_or(0);
+
+        // The mode is what it says: the wrapper has the property in one and not in the other.
+        let wrapper = wrap_object(&*events[0], &mut context);
+        let has = wrapper
+            .has_own_property(js_string!("isTrusted"), &mut context)
+            .expect("the wrapper is an ordinary object");
+        assert_eq!(
+            has, unforgeable,
+            "the wrapper has isTrusted exactly when the world has a holder"
+        );
+        drop(wrapper);
+
+        let mut pauses = Vec::new();
+        for _ in 0..5 {
+            pauses.push(pause());
+        }
+        let after = snapshot();
+
+        drop(events);
+        let free_ms = pause();
+        let left = snapshot();
+        let live_after = live_objects().unwrap_or(usize::MAX);
+        let wrappers_after = live_wrappers().unwrap_or(usize::MAX);
+        let allocations_after = control::live_allocations() as u64;
+        drop(prototype);
+        // SAFETY: the events are dropped above and nothing else holds a handle; the context is handed over.
+        let report = unsafe { shut_down_thread(Some(context)) };
+
+        let signed = |a: u64, b: u64| a as i64 - b as i64;
+        println!(
+            "RESULT mode={} n={n} tree_ms={tree_ms:.1} rss_kib={} malloc_b={} gc_b={} gc_allocs={} \
+             collections={} held={held} peak_kib={} pauses={} free_ms={free_ms:.2} \
+             live_before={live_before} wrappers_before={wrappers_before} live_after={live_after} \
+             wrappers_after={wrappers_after} allocations_left={} malloc_left_b={} \
+             teardown_clean={} rss_after_kib={}",
+            mode.name(),
+            signed(built.rss_kib, start.rss_kib),
+            signed(built.malloc_bytes, start.malloc_bytes),
+            signed(built.gc_bytes, start.gc_bytes),
+            signed(built.gc_allocations, start.gc_allocations),
+            built.collections - start.collections,
+            built.peak_kib,
+            pauses
+                .iter()
+                .map(|p| format!("{p:.3}"))
+                .collect::<Vec<_>>()
+                .join(","),
+            signed(allocations_after, start.gc_allocations),
+            signed(left.malloc_bytes, start.malloc_bytes),
+            report.is_clean(),
+            signed(after.rss_kib, start.rss_kib),
+        );
+    }
+
     /// One run, in this process: prints one line, `RESULT key=value ...`.
     fn child(mode: Mode, n: usize) {
+        if matches!(mode, Mode::Events | Mode::EventsUnforgeable) {
+            child_events(mode, n);
+            return;
+        }
         let mut context = Context::default();
         install_world(&mut context, PAGE_WORLD);
         let prototype = JsObject::with_object_proto(context.intrinsics());

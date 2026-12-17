@@ -38,7 +38,7 @@ for variant in "plain:" "mach-flag:--multiprocess" "binary-arg:--binary-arg=--mu
         {
             echo "-- ${name}: the command line of the first servoshell the runner started:"
             echo "${line}"
-            echo "-- ${name}: processes with --content-process ten seconds later: $(pgrep -fc -- '[-]-content-process' || true)"
+            echo "-- ${name}: processes with --content-process ten seconds later: $(pgrep -fc -- "^${OUT}/bin/servoshell .*[-]-content-process" || true)"
         } > "${OUT}/${name}.ps"
     ) &
     bash "${here}/run_slice.sh" "${name}" "${flags}" cookies webstorage

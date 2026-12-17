@@ -1,7 +1,8 @@
 pub(crate) use crate::DomTypes;
 pub(crate) use crate::codegen::GenericBindings;
 
-// boa: not yet written: the registration of proxy handlers (issue 20)
+// Boa has no handlers to register: each interface that has indexed or named properties makes its
+// own in each realm (`create_proxy_handler`, issue 20).
 pub fn RegisterProxyHandlers<D: DomTypes>() {}
 
 /// Boa has no static data to set up: interface objects are made in each realm (decision D7).

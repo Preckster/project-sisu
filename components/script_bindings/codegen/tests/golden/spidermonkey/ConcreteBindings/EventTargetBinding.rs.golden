@@ -26,8 +26,8 @@ impl IDLInterface for EventTarget {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::EventTarget;
 
-    const PROTO_FIRST: u16 = 3;
-    const PROTO_LAST: u16 = 4;
+    const PROTO_FIRST: u16 = 4;
+    const PROTO_LAST: u16 = 5;
 }
 
 

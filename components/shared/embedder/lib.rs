@@ -501,8 +501,12 @@ pub enum EmbedderMsg {
     AllowUnload(WebViewId, GenericSender<AllowOrDeny>),
     /// Inform embedder to clear the clipboard
     ClearClipboard(WebViewId),
-    /// Gets system clipboard contents
-    GetClipboardText(WebViewId, GenericCallback<Result<String, String>>),
+    /// Gets system clipboard contents, for the reader named.
+    GetClipboardText(
+        WebViewId,
+        ClipboardReader,
+        GenericCallback<Result<String, String>>,
+    ),
     /// Sets system clipboard contents
     SetClipboardText(WebViewId, String),
     /// Changes the cursor.
@@ -524,11 +528,14 @@ pub enum EmbedderMsg {
         Vec<BluetoothDeviceDescription>,
         GenericSender<Option<String>>,
     ),
-    /// Open interface to request permission specified by prompt.
-    PromptPermission(WebViewId, PermissionFeature, GenericSender<AllowOrDeny>),
     /// Request permission without blocking the script thread. The callback is invoked with the user's
-    /// decision once it is known.
-    RequestPermission(WebViewId, PermissionFeature, GenericCallback<AllowOrDeny>),
+    /// decision once it is known. The [`PermissionSource`] says which document asked.
+    RequestPermission(
+        WebViewId,
+        PermissionFeature,
+        PermissionSource,
+        GenericCallback<PermissionAnswer>,
+    ),
     /// Request a single geographic position fix. The callback is invoked exactly once.
     RequestGeolocationPosition(
         WebViewId,
@@ -659,6 +666,35 @@ pub enum PermissionFeature {
     PersistentStorage,
     ScreenWakeLock(WakeLockType),
     Gamepad,
+}
+
+/// The document that asks for a permission: the origin it runs in, as the web serialises it
+/// (scheme, host and port, or `null` for an opaque origin), and whether it is a frame of the page
+/// in the view (an `iframe`) or the page itself.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PermissionSource {
+    pub origin: String,
+    pub is_frame: bool,
+}
+
+/// Who reads the system clipboard: the person, by pasting (in a field, or by a paste event that
+/// the browser made), or a page, by `navigator.clipboard.readText()`, which names the document
+/// that reads. The embedder may decide for a page, as the standard asks for a permission and a
+/// click first; it need not for the person, who did it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ClipboardReader {
+    Person,
+    Page(PermissionSource),
+}
+
+/// What the embedder answers to a request for a permission. `NotNow` refuses this one request
+/// and is not remembered: the document's state for the feature stays what it was, so that the
+/// page may ask again.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PermissionAnswer {
+    Allow,
+    Deny,
+    NotNow,
 }
 
 /// Used to specify the kind of input method editor appropriate to edit a field.
@@ -862,6 +898,12 @@ pub enum LoadStatus {
 /// when the [Notification API](<https://notifications.spec.whatwg.org/#notifications>) is called.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Notification {
+    /// The origin of the page that made the notification, as the notifications specification
+    /// serialises it (the scheme, `://`, the host, and the port if there is one; the word `null`
+    /// for an origin that has no name). It is
+    /// the page's own origin, which the embedder cannot always tell from the address of the tab:
+    /// a frame of another site may be the one that shows a notification.
+    pub origin: String,
     /// Title of the notification.
     pub title: String,
     /// Body string of the notification.

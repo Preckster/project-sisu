@@ -36,6 +36,8 @@ mime = { workspace = true }
 memmap2 = { workspace = true }
 once_cell = { workspace = true }
 parking_lot = { workspace = true }
+# Only for the impls of `MallocSizeOf` for the memory model of the Boa build (`boa.rs`); see the features.
+preck-js = { workspace = true, optional = true }
 resvg = { workspace = true }
 serde_core = { workspace = true }
 servo-allocator = { workspace = true }
@@ -62,6 +64,14 @@ wr_malloc_size_of = { workspace = true }
 
 [dev-dependencies]
 servo-allocator = { workspace = true }
+
+# The engine of the build, as `servo-script-bindings` has it: it turns on the feature of the same name here
+# (docs/design/boa-swap/milestone-3.md, issue 6). With `boa` the impls of `MallocSizeOf` for the types of
+# `js::dom` are in `boa.rs`; with `spidermonkey` as well they are not, because `preck-js` then offers
+# SpiderMonkey only. Neither is on for any other crate.
+[features]
+boa = ["dep:preck-js", "preck-js/boa"]
+spidermonkey = ["preck-js?/spidermonkey"]
 
 [lints]
 workspace = true

@@ -76,9 +76,23 @@ name = "dom_nodes"
 path = "../../docs/design/boa-swap/measure/dom_nodes.rs"
 required-features = ["boa"]
 
+# The time and bytes of defining every interface of a realm eagerly (issue 10 of milestone 3, decision D7): the shapes
+# of the 589 WebIDL files in a page's realm, a second one and a worker's. Run it with `--release`.
+[[example]]
+name = "define_interfaces"
+path = "../../docs/design/boa-swap/measure/define_interfaces.rs"
+required-features = ["boa"]
+
 # The cost of `js::dom::WeakRef`: bytes and time of 100,000 weak references. Run it with `--release`.
 [[example]]
 name = "weak_refs"
+required-features = ["boa"]
+
+# The cost of a read through a DOM proxy (issue 20 of milestone 3, decision D6): a million `list[i]` reads of an
+# object with an indexed getter against a million reads of a plain object. Run it with `--release`.
+[[example]]
+name = "proxy_reads"
+path = "../../docs/design/boa-swap/measure/proxy_reads.rs"
 required-features = ["boa"]
 
 [lints]

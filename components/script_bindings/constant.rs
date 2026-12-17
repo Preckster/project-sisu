@@ -11,7 +11,8 @@ use js::jsval::{BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, UInt32V
 use js::rooted;
 use js::rust::HandleObject;
 
-// not yet ported: issue 9
+// SpiderMonkey's: constants are defined through `JS_DefineProperty`. Boa defines them with
+// `js::dom::interface::define_constants` (issue 10), from the table of `Constant`s that the generator writes.
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_DefineProperty;
 use crate::js::PropertyFlags;
@@ -54,7 +55,7 @@ impl ConstantSpec {
     }
 }
 
-// not yet ported: issue 9
+// SpiderMonkey's: see the import above. Boa has `js::dom::interface::define_constants` (issue 10).
 #[cfg(feature = "spidermonkey")]
 /// Defines constants on `obj`.
 /// Fails on JSAPI failure.

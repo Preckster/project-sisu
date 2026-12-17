@@ -1,0 +1,395 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The downloads of the window: takes the files that the engine hands over, writes them to the
+//! folder, and does what each button of a row asks (`docs/design/ux/downloads.md`, rules DL1 to
+//! DL13). The window shows [`Manager::list`]; it calls [`Manager::tick`] on every turn.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use crate::download::{
+    Action, Entry, Head, State, default_folder, file_name, part_path, unique_path,
+};
+use crate::download_list::List;
+use crate::download_transfer::{Job, Outcome, Transfer};
+use crate::engine::{Engine, Offered, Source};
+use crate::strings::downloads as words;
+
+/// Called, on any thread, when a transfer has something to tell the window.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A word for the folder that cannot be made (rule DL2).
+const FOLDER_GONE: &str = words::WHY_FOLDER_GONE;
+
+pub struct Manager {
+    pub list: List,
+    folder: PathBuf,
+    ask: bool,
+    transfers: HashMap<u64, Transfer>,
+    wake: Wake,
+    /// Set when a row changed in a way that the window shows.
+    changed: bool,
+    /// What the window said last for a screen reader (rule DL13's announcements): the rows that
+    /// ended since the last [`Manager::take_said`].
+    said: Vec<String>,
+}
+
+impl Manager {
+    /// `profile` is the profile folder, whose `downloads.json` keeps the list (rule DL13); with
+    /// none, the list is in memory only.
+    pub fn new(profile: Option<&Path>, folder: Option<PathBuf>, ask: bool, wake: Wake) -> Self {
+        Manager {
+            list: match profile {
+                Some(folder) => List::open(folder),
+                None => List::in_memory(),
+            },
+            folder: folder.unwrap_or_else(default_folder),
+            ask,
+            transfers: HashMap::new(),
+            wake,
+            changed: false,
+            said: Vec::new(),
+        }
+    }
+
+    /// The folder that the next download goes to (rule DL2).
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Changes the folder for the downloads that start from now on.
+    pub fn set_folder(&mut self, folder: Option<PathBuf>) {
+        self.folder = folder.unwrap_or_else(default_folder);
+    }
+
+    /// Changes whether each new download waits for the person (rule DL3).
+    pub fn set_ask(&mut self, ask: bool) {
+        self.ask = ask;
+    }
+
+    /// Takes a file that the engine offers (rule DL1): it goes to the folder at once, or waits
+    /// for "Save" if the person asked to be asked (rule DL3). Answers the number of its row.
+    pub fn accept(&mut self, offered: Offered) -> u64 {
+        let head = offered.head.clone();
+        let id = self.add_row(
+            &head,
+            if self.ask {
+                State::Waiting
+            } else {
+                State::Running
+            },
+        );
+        if self.ask {
+            // Nothing is fetched while it waits (rule DL3): the transfer is stopped by dropping
+            // the file, and asked for again after "Save".
+            drop(offered);
+        } else {
+            let job = self.job_for(id, 0, false, false);
+            self.start(id, job, offered.into_source());
+        }
+        id
+    }
+
+    /// The names that the rows of `folder` hold, apart from the row `except`: a row that has not
+    /// ended with a file (finished) or with nothing (cancelled) has its name, with or without a
+    /// `.part` on the disk yet (rule DL2).
+    fn held_names(&self, folder: &str, except: Option<u64>) -> Vec<String> {
+        self.list
+            .all()
+            .filter(|row| {
+                Some(row.id) != except &&
+                    row.folder == folder &&
+                    !matches!(row.state, State::Finished | State::Cancelled)
+            })
+            .map(|row| row.name.clone())
+            .collect()
+    }
+
+    fn add_row(&mut self, head: &Head, state: State) -> u64 {
+        let name = file_name(head.disposition.as_deref(), &head.url);
+        let mut entry = Entry::new(head, &self.folder, name, state);
+        match std::fs::create_dir_all(&self.folder) {
+            Ok(()) => {
+                let held = self.held_names(&entry.folder, None);
+                let path = unique_path(&self.folder, &entry.name, &held);
+                if let Some(unique) = path.file_name() {
+                    entry.name = unique.to_string_lossy().into_owned();
+                }
+            },
+            Err(_) => entry.state = State::Failed(FOLDER_GONE.to_string()),
+        }
+        self.changed = true;
+        let started = entry.name.clone();
+        let id = self.list.add(entry);
+        if self.list.get(id).is_some_and(|entry| entry.is_running()) {
+            self.said
+                .push(words::fill(words::SAID_STARTED, &[("name", &started)]));
+        }
+        self.list.save();
+        id
+    }
+
+    fn job_for(&self, id: u64, start_at: u64, expect_answer: bool, partial: bool) -> Job {
+        let entry = self
+            .list
+            .get(id)
+            .expect("the row of a download that starts");
+        Job {
+            part: entry.part_path(),
+            path: entry.path(),
+            start_at,
+            address: entry.url.clone(),
+            expect_answer,
+            partial,
+            total: entry.total,
+        }
+    }
+
+    fn start(&mut self, id: u64, job: Job, source: Source) {
+        let wake = self.wake.clone();
+        let transfer = Transfer::spawn(job, source, move || wake());
+        self.transfers.insert(id, transfer);
+        if let Some(entry) = self.list.get_mut(id) {
+            entry.state = State::Running;
+        }
+        self.changed = true;
+    }
+
+    /// Does what a button of a row says (rule DL8). A press on a row that is gone, or on a button
+    /// that the row's state does not have, does nothing.
+    pub fn press(&mut self, engine: &Engine, id: u64, action: Action) {
+        let Some(entry) = self.list.get(id).cloned() else {
+            return;
+        };
+        if action != Action::Remove && !entry.actions().contains(&action) {
+            return;
+        }
+        match action {
+            Action::Save => {
+                // The name may be taken by now.
+                self.take_a_free_name(id, &entry);
+                self.fetch(engine, id, 0);
+            },
+            Action::Resume => {
+                let from = std::fs::metadata(entry.part_path())
+                    .map(|meta| meta.len())
+                    .unwrap_or(0)
+                    .min(entry.received);
+                self.fetch(engine, id, from);
+            },
+            Action::Retry => {
+                // Again from the start: what the earlier try left is taken away first, so that
+                // the name is the same.
+                let _ = std::fs::remove_file(entry.part_path());
+                if let Some(row) = self.list.get_mut(id) {
+                    row.received = 0;
+                }
+                // A cancelled row does not hold its name: another file may have it by now.
+                self.take_a_free_name(id, &entry);
+                self.fetch(engine, id, 0);
+            },
+            Action::Pause => {
+                if let Some(transfer) = self.transfers.get(&id) {
+                    transfer.stop();
+                }
+                self.set_state(id, State::Paused);
+            },
+            Action::Cancel => {
+                if let Some(transfer) = self.transfers.get(&id) {
+                    transfer.stop();
+                } else {
+                    let _ = std::fs::remove_file(entry.part_path());
+                }
+                self.set_state(id, State::Cancelled);
+                if let Some(row) = self.list.get_mut(id) {
+                    row.received = 0;
+                }
+            },
+            Action::Open => open_file(&entry.path()),
+            Action::ShowInFolder => show_in_folder(&entry.path()),
+            Action::Remove => {
+                if let Some(transfer) = self.transfers.remove(&id) {
+                    transfer.stop();
+                    let _ = std::fs::remove_file(entry.part_path());
+                }
+                self.list.remove(id);
+                self.changed = true;
+            },
+        }
+        self.list.save();
+    }
+
+    /// "Clear the list" (rule DL13).
+    pub fn clear(&mut self) {
+        self.list.clear();
+        self.changed = true;
+        self.list.save();
+    }
+
+    /// Clears the rows that started in the time the form chose (rule CL2 of
+    /// `docs/design/ux/history.md`); the files stay, and so does a download that is running.
+    pub fn clear_since(&mut self, since: Option<u64>) {
+        if self.list.clear_since(since) > 0 {
+            self.changed = true;
+        }
+        self.list.save();
+    }
+
+    /// Gives the row a name that nothing and no other row has (rule DL2), when its own is taken:
+    /// before a file is asked for from the start, so that no two rows write one `.part`.
+    fn take_a_free_name(&mut self, id: u64, entry: &Entry) {
+        let held = self.held_names(&entry.folder, Some(id));
+        let path = unique_path(Path::new(&entry.folder), &entry.name, &held);
+        self.rename(id, &path);
+    }
+
+    fn rename(&mut self, id: u64, path: &Path) {
+        if let (Some(entry), Some(name)) = (self.list.get_mut(id), path.file_name()) {
+            entry.name = name.to_string_lossy().into_owned();
+        }
+    }
+
+    fn set_state(&mut self, id: u64, state: State) {
+        if let Some(entry) = self.list.get_mut(id) {
+            entry.state = state;
+        }
+        self.changed = true;
+    }
+
+    /// Asks for the file (again), from `from` on, and starts writing it.
+    fn fetch(&mut self, engine: &Engine, id: u64, from: u64) {
+        let Some(entry) = self.list.get(id).cloned() else {
+            return;
+        };
+        let range = (from > 0).then_some(from);
+        let ask_url = if entry.ask_url.is_empty() {
+            &entry.url
+        } else {
+            &entry.ask_url
+        };
+        match engine.fetch_download(
+            ask_url,
+            entry.referrer.as_deref(),
+            range,
+            if from > 0 {
+                entry.validator.as_deref()
+            } else {
+                None
+            },
+        ) {
+            Ok(source) => {
+                if let Some(row) = self.list.get_mut(id) {
+                    row.received = from;
+                }
+                let job = self.job_for(id, from, true, from > 0);
+                self.start(id, job, source);
+            },
+            Err(why) => self.set_state(id, State::Failed(why)),
+        }
+    }
+
+    /// Reads how far the transfers are, and the ones that ended. Answers whether anything
+    /// changed that the window shows.
+    pub fn tick(&mut self) -> bool {
+        let mut changed = std::mem::take(&mut self.changed);
+        let mut ended = Vec::new();
+        for (id, transfer) in &self.transfers {
+            let progress = transfer.progress();
+            if let Some(entry) = self.list.get_mut(*id) &&
+                entry.received != progress.received
+            {
+                entry.received = progress.received;
+                changed = true;
+            }
+            if let Some(outcome) = progress.outcome {
+                ended.push((*id, outcome, progress.received, progress.moved_to));
+            }
+        }
+        for (id, outcome, received, moved_to) in ended {
+            self.transfers.remove(&id);
+            let Some(entry) = self.list.get_mut(id) else {
+                continue;
+            };
+            entry.received = received;
+            // The name was taken while the file arrived: it took another (rule DL2).
+            if let Some(name) = moved_to.as_deref().and_then(Path::file_name) {
+                entry.name = name.to_string_lossy().into_owned();
+            }
+            let name = entry.name.clone();
+            match (outcome, entry.state.clone()) {
+                (Outcome::Finished, _) => {
+                    entry.state = State::Finished;
+                    entry.total = Some(received);
+                    self.said
+                        .push(words::fill(words::SAID_FINISHED, &[("name", &name)]));
+                },
+                (Outcome::Failed(why), State::Running) => {
+                    entry.state = State::Failed(why);
+                    self.said
+                        .push(words::fill(words::SAID_FAILED, &[("name", &name)]));
+                },
+                // Stopped on purpose: the row already says what the person asked for. A part
+                // file that was cancelled is taken away now that the thread has let go of it.
+                (_, State::Cancelled) => {
+                    entry.received = 0;
+                    let _ = std::fs::remove_file(part_path(&entry.path()));
+                },
+                _ => {},
+            }
+            changed = true;
+            self.list.save();
+        }
+        changed
+    }
+
+    /// The announcements for a screen reader that were made since the last call.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// Whether a transfer is going (the window must keep turning).
+    pub fn is_busy(&self) -> bool {
+        !self.transfers.is_empty()
+    }
+
+    /// Stops every transfer, at the end of the window (rule DL10); the rows keep their part
+    /// files, and the list is written.
+    pub fn stop_all(&mut self) {
+        for transfer in self.transfers.values() {
+            transfer.stop();
+        }
+        self.list.save();
+    }
+}
+
+/// Asks the system to open a file as it would from its own file manager (rule DL8). A file is
+/// never opened by itself.
+fn open_file(path: &Path) {
+    #[cfg(windows)]
+    let _ = Command::new("explorer.exe").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(path).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
+/// Asks the system to show a file in its folder (rule DL8).
+fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    let _ = Command::new("explorer.exe")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let folder = path.parent().unwrap_or(path);
+        let _ = Command::new("xdg-open").arg(folder).spawn();
+    }
+}

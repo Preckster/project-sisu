@@ -66,7 +66,7 @@ use std::sync::{Arc, Mutex, Weak};
 use boa_gc::{Finalize, Trace, empty_trace};
 
 use super::handle::DomRoot;
-use super::reflector::DomObject;
+use super::inherit::DomStruct;
 
 /// What other threads know of the thread that owns a table: a number that names it, and the
 /// way to tell it that an entry's count is zero.
@@ -191,7 +191,7 @@ impl LiveReferences {
         count
     }
 
-    fn addref<T: DomObject>(&self, object: &T) -> Arc<TrustedReference> {
+    fn addref<T: DomStruct>(&self, object: &T) -> Arc<TrustedReference> {
         self.sweep();
         let address = Address(std::ptr::from_ref(object).cast());
         let epoch = self.owner.epoch.load(Ordering::Acquire);
@@ -239,7 +239,7 @@ thread_local! {
 /// [`root`](Trusted::root) on the same thread to get a usable handle. Dropping it, or the last
 /// of its clones, is allowed on any thread; the object is given back by the owner's next sweep
 /// ([`sweep_trusted`]).
-pub struct Trusted<T: DomObject> {
+pub struct Trusted<T: DomStruct> {
     /// The address of the object, counted. Void, so that `Trusted<T>` may be sent whatever
     /// `T` is.
     refcount: Arc<TrustedReference>,
@@ -248,7 +248,7 @@ pub struct Trusted<T: DomObject> {
     phantom: PhantomData<*const T>,
 }
 
-impl<T: DomObject> fmt::Debug for Trusted<T> {
+impl<T: DomStruct> fmt::Debug for Trusted<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("...")
     }
@@ -258,9 +258,9 @@ impl<T: DomObject> fmt::Debug for Trusted<T> {
 // dereferences the address on its own: `root` does, on the thread that owns the object, and
 // checks that it is on that thread. Dropping it on another thread only tells the owner. This is
 // the promise that Servo's `Trusted` makes, whatever `T` is.
-unsafe impl<T: DomObject> Send for Trusted<T> {}
+unsafe impl<T: DomStruct> Send for Trusted<T> {}
 
-impl<T: DomObject> Trusted<T> {
+impl<T: DomStruct> Trusted<T> {
     /// Makes a `Trusted<T>` from an object of the calling thread. The object is kept alive for
     /// as long as this or one of its clones is. It also sweeps the table of this thread.
     ///
@@ -297,7 +297,7 @@ impl<T: DomObject> Trusted<T> {
     }
 }
 
-impl<T: DomObject> Clone for Trusted<T> {
+impl<T: DomStruct> Clone for Trusted<T> {
     fn clone(&self) -> Trusted<T> {
         Trusted {
             refcount: Arc::clone(&self.refcount),
@@ -306,11 +306,11 @@ impl<T: DomObject> Clone for Trusted<T> {
     }
 }
 
-impl<T: DomObject> Finalize for Trusted<T> {}
+impl<T: DomStruct> Finalize for Trusted<T> {}
 
 // SAFETY: a `Trusted` holds no handle of the collector: its handle is in the table, which is
 // outside the heap and is not reported by anything. Reporting nothing is what Servo's does too.
-unsafe impl<T: DomObject> Trace for Trusted<T> {
+unsafe impl<T: DomStruct> Trace for Trusted<T> {
     empty_trace!();
 }
 

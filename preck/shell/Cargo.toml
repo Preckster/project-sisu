@@ -149,9 +149,57 @@ required-features = ["window"]
 name = "failure_pages"
 required-features = ["window"]
 
+# The page test of notifications (issue #333): a page makes a notification after it was refused
+# and after it was allowed; the engine hands the window nothing for the first, and the
+# notification with the origin of the page for the second.
+[[test]]
+name = "notification_page"
+required-features = ["window"]
+
 # The page test of permission questions (issue #322): a page asks for notifications with no click
 # and is refused; after a click the question comes, and each of the three answers is kept as it
 # should be, also after the window is started again from the same profile folder.
 [[test]]
 name = "permission_page"
+required-features = ["window"]
+
+# The page test of typing (issue #331): a page with a text field is typed into with the window's
+# own code for key presses; a key that the table of commands owns does not reach the page, and the
+# page's own count of keys that went down and came up is that of the keys it was given.
+[[test]]
+name = "typing_page"
+required-features = ["window"]
+
+# The page test of the tabs (issue #344): three tabs on three pages, each a page of its own in the
+# engine, switched, one closed and opened again, and the tabs written for the next start.
+[[test]]
+name = "tabs_page"
+required-features = ["window"]
+
+# The page test of find in the page and zoom (issue #365): a word that appears three times is found
+# in the engine and stepped through, and the zoom of a site is kept in the profile folder across a
+# restart and reset.
+[[test]]
+name = "find_page"
+required-features = ["window"]
+
+# The page test of clearing cookies, site data and the cache (issue #358): a site no longer sees
+# its cookie or its storage after `Engine::clear_cookies_and_site_data`, and a cached resource is
+# asked for again after `Engine::clear_cache`.
+[[test]]
+name = "clear_page"
+required-features = ["window"]
+
+# The page test of downloads (issue #348): a server of its own sends files slowly; a download
+# starts and shows progress, one is cancelled, one is paused and resumed, one that failed in the
+# middle is started again, and each file ends with the bytes the server sent.
+[[test]]
+name = "downloads_page"
+required-features = ["window"]
+
+# The page test of the location (issue #372): the engine is given a place, and pages of a server
+# on the loopback address that ask for the position are told it. The same run as
+# `preck-shell --check-location`, which the automated checks run on Linux and on Windows.
+[[test]]
+name = "location_page"
 required-features = ["window"]

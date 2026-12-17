@@ -2,6 +2,8 @@
 
 #![allow(non_camel_case_types,non_upper_case_globals,unsafe_op_in_unsafe_fn,unused_imports,unused_variables,unused_assignments,unused_mut,clippy::approx_constant,clippy::enum_variant_names,clippy::let_unit_value,clippy::needless_return,clippy::too_many_arguments,clippy::unnecessary_cast,clippy::upper_case_acronyms)]
 
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirection;
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirectionValues;
 pub(crate) use crate::import::base::*;
 
 #[derive(JSTraceable)]
@@ -26,8 +28,60 @@ impl TestBaseOptions {
 
     pub fn new(cx: &mut JSContext, val: HandleValue)
                       -> Result<ConversionResult<TestBaseOptions>, ()> {
-    js::boa_stub!("dictionary TestBaseOptions: new", "issue 14")
-}
+            let object = if val.get().is_null_or_undefined() {
+                ptr::null_mut()
+            } else if val.get().is_object() {
+                val.get().to_object()
+            } else {
+                return Ok(ConversionResult::Failure(c"Value is not an object.".into()));
+            };
+            rooted!(&in(cx) let object = object);
+        let dictionary = TestBaseOptions {
+                enabled: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: bool = if get_dictionary_property(cx, object.handle(), c"enabled", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            true
+                    };
+                    value
+                },
+                name: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: DOMString = if get_dictionary_property(cx, object.handle(), c"name", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), StringificationBehavior::Default) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            DOMString::from_static("")
+                    };
+                    value
+                },
+        };
+            Ok(ConversionResult::Success(dictionary))
+        }
 }
 
 impl FromJSValConvertible for TestBaseOptions {
@@ -41,14 +95,23 @@ impl FromJSValConvertible for TestBaseOptions {
 impl TestBaseOptions {
     #[allow(clippy::wrong_self_convention)]
     pub fn to_jsobject(&self, cx: &mut JSContext, mut obj: MutableHandleObject) {
-    js::boa_stub!("dictionary TestBaseOptions: to_jsobject", "issue 14")
-}
+        let enabled = &self.enabled;
+        rooted!(&in(cx) let mut enabled_js = UndefinedValue());
+        enabled.to_jsval(cx, enabled_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"enabled", enabled_js.handle()).unwrap();
+        let name = &self.name;
+        rooted!(&in(cx) let mut name_js = UndefinedValue());
+        name.to_jsval(cx, name_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"name", name_js.handle()).unwrap();
+    }
 }
 
 impl ToJSValConvertible for TestBaseOptions {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
-    js::boa_stub!("dictionary TestBaseOptions: to_jsval", "issue 14")
-}
+        rooted!(&in(cx) let mut obj = JS_NewObject(cx, None));
+        self.to_jsobject(cx, obj.handle_mut());
+        rval.set(ObjectOrNullValue(obj.get()))
+    }
 }
 
 
@@ -57,6 +120,7 @@ impl ToJSValConvertible for TestBaseOptions {
 pub struct TestOptions {
     pub parent: crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions,
     pub count: i32,
+    pub direction: TestDirection,
     pub extra: Box<Heap<JSVal>>,
     pub nested: Option<crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions>,
     pub ratio: Finite<f64>,
@@ -66,8 +130,120 @@ impl TestOptions {
 
     pub fn new(cx: &mut JSContext, val: HandleValue)
                       -> Result<ConversionResult<RootedTraceableBox<TestOptions>>, ()> {
-    js::boa_stub!("dictionary TestOptions: new", "issue 14")
-}
+            let object = if val.get().is_null_or_undefined() {
+                ptr::null_mut()
+            } else if val.get().is_object() {
+                val.get().to_object()
+            } else {
+                return Ok(ConversionResult::Failure(c"Value is not an object.".into()));
+            };
+            rooted!(&in(cx) let object = object);
+        let dictionary = RootedTraceableBox::new(TestOptions {
+                parent: {
+                    match crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions::new(cx, val)? {
+                        ConversionResult::Success(v) => v,
+                        ConversionResult::Failure(error) => {
+                            throw_type_error(cx, error.as_ref());
+                            return Err(());
+                        }
+                    }
+                },
+                count: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: i32 = if get_dictionary_property(cx, object.handle(), c"count", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ConversionBehavior::Default) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            throw_type_error(cx, c"Missing required member \"count\".");
+                            return Err(());
+                    };
+                    value
+                },
+                direction: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: TestDirection = if get_dictionary_property(cx, object.handle(), c"direction", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref()); return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            TestDirection::Rtl
+                    };
+                    value
+                },
+                extra: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Box<Heap<JSVal>> = if get_dictionary_property(cx, object.handle(), c"extra", rval.handle_mut())? && !rval.is_undefined() {
+                            Heap::boxed(rval.handle().get())
+                    } else {
+                            Heap::boxed(UndefinedValue())
+                    };
+                    value
+                },
+                nested: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions> = if get_dictionary_property(cx, object.handle(), c"nested", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+                            )
+                    } else {
+                            None
+                    };
+                    value
+                },
+                ratio: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Finite<f64> = if get_dictionary_property(cx, object.handle(), c"ratio", rval.handle_mut())? && !rval.is_undefined() {
+                            match FromJSValConvertible::from_jsval(cx, rval.handle(), ()) {
+                                Ok(ConversionResult::Success(value)) => value,
+                                Ok(ConversionResult::Failure(error)) => {
+                                    throw_type_error(cx, error.as_ref());
+                            return Err(());
+
+                                }
+                                _ => {
+                                    return Err(());
+
+                                },
+                            }
+
+                    } else {
+                            Finite::wrap(0.5)
+                    };
+                    value
+                },
+        });
+            Ok(ConversionResult::Success(dictionary))
+        }
 }
 
 impl FromJSValConvertible for RootedTraceableBox<TestOptions> {
@@ -81,31 +257,213 @@ impl FromJSValConvertible for RootedTraceableBox<TestOptions> {
 impl TestOptions {
     #[allow(clippy::wrong_self_convention)]
     pub fn to_jsobject(&self, cx: &mut JSContext, mut obj: MutableHandleObject) {
-    js::boa_stub!("dictionary TestOptions: to_jsobject", "issue 14")
-}
+        self.parent.to_jsobject(cx, obj.reborrow());
+        let count = &self.count;
+        rooted!(&in(cx) let mut count_js = UndefinedValue());
+        count.to_jsval(cx, count_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"count", count_js.handle()).unwrap();
+        let direction = &self.direction;
+        rooted!(&in(cx) let mut direction_js = UndefinedValue());
+        direction.to_jsval(cx, direction_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"direction", direction_js.handle()).unwrap();
+        let extra = &self.extra;
+        rooted!(&in(cx) let mut extra_js = UndefinedValue());
+        extra.to_jsval(cx, extra_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"extra", extra_js.handle()).unwrap();
+        if let Some(ref nested) = self.nested {
+            rooted!(&in(cx) let mut nested_js = UndefinedValue());
+            nested.to_jsval(cx, nested_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"nested", nested_js.handle()).unwrap();
+        }
+        let ratio = &self.ratio;
+        rooted!(&in(cx) let mut ratio_js = UndefinedValue());
+        ratio.to_jsval(cx, ratio_js.handle_mut());
+        set_dictionary_property(cx, obj.handle(), c"ratio", ratio_js.handle()).unwrap();
+    }
 }
 
 impl ToJSValConvertible for TestOptions {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
-    js::boa_stub!("dictionary TestOptions: to_jsval", "issue 14")
-}
+        rooted!(&in(cx) let mut obj = JS_NewObject(cx, None));
+        self.to_jsobject(cx, obj.handle_mut());
+        rval.set(ObjectOrNullValue(obj.get()))
+    }
 }
 
 
-pub use self::TestDictionaries_Binding::{TestDictionariesMethods};
+pub use self::TestDictionaries_Binding::{Wrap, TestDictionariesMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestDictionaries_Binding {
 pub(crate) use crate::codegen::GenericBindings::TestDictionariesBinding::TestBaseOptions;
 pub(crate) use crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions;
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirection;
+pub(crate) use crate::codegen::GenericBindings::TestEnumsBinding::TestDirectionValues;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 9)
-// boa: not yet written: Wrap (issue 9)
-// boa: not yet written: interface object and prototype object (issue 10)
-// boa: not yet written: constructors (issue 11)
+fn getOptions<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestDictionaries>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        let result: RootedTraceableBox<TestOptions> = this.GetOptions();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn setOptions<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestDictionaries>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestDictionaries.setOptions\".");
+            return false;
+        }
+        let arg0: RootedTraceableBox<crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions> = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.SetOptions(&arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn _constructor<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_constructor(this, args, context, "TestDictionaries", 1, |cx, new_target, args, rval| {
+        let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+        call_default_constructor::<D::GlobalScope>(
+            cx,
+            new_target,
+            &global,
+            PrototypeList::ID::TestDictionaries,
+            CreateInterfaceObjects::<D>,
+            |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {
+            let argc = args.argc();
+            if argc < 1 {
+                throw_type_error(cx, c"Not enough arguments to \"TestDictionaries.constructor\".");
+                return false;
+            }
+            let arg0: RootedTraceableBox<crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions> = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+            ;
+            let result: DomRoot<D::TestDictionaries> = <D::TestDictionaries>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto), &arg0);
+
+            (result).to_jsval(cx, rval);
+            return true;
+            },
+        )
+    })
+}
+
+pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "getOptions",
+            length: 0,
+            function: js::dom::interface::Function::Method(getOptions::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "setOptions",
+            length: 1,
+            function: js::dom::interface::Function::Method(setOptions::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+    ];
+}
+
+/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
+///
+/// # Safety
+/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub unsafe fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    given_proto: Option<HandleObject>,
+    object: Box<D::TestDictionaries>,
+) -> DomRoot<D::TestDictionaries> {
+    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+}
+
 pub trait TestDictionariesMethods<D: DomTypes> {
     fn GetOptions(&self, ) -> RootedTraceableBox<TestOptions>;
     fn SetOptions(&self, r#options: &crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions);
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#options: &crate::codegen::GenericBindings::TestDictionariesBinding::TestOptions) -> DomRoot<D::TestDictionaries>;
-}} // mod TestDictionaries_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestDictionaries), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestDictionaries),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestDictionaries",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestDictionaries,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 1,
+            constructor: Some(_constructor::<D>),
+            factory_functions: &[],
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestDictionaries_Binding
 
 

@@ -7,9 +7,11 @@
 #![cfg_attr(crown, register_tool(crown))]
 // On Boa the files that do not compile yet are left out, and what is left leaves some of its imports and
 // helpers without a user until the issue named by each marker above a `cfg` ports them back. The
-// check on Boa (docs/checks.md) is about errors until then; the warnings come back with the files.
+// check on Boa (docs/checks.md) is about errors until then; the warnings come back with the files. The test
+// build (the feature `generator-tests`, issue 7) is in the same case with either engine: the small set
+// has no user for most of what the 589 files import.
 #![cfg_attr(
-    not(feature = "spidermonkey"),
+    any(not(feature = "spidermonkey"), feature = "generator-tests"),
     allow(unused_imports, dead_code, unused_variables, unused_mut)
 )]
 
@@ -23,32 +25,46 @@ extern crate log;
 extern crate malloc_size_of_derive;
 
 pub mod assert;
-// not yet ported: issue 19
-#[cfg(feature = "spidermonkey")]
-pub mod buffer_source;
-// The names of the buffer sources, with nothing behind them, so that what mentions them compiles (issue 19).
-#[cfg(not(feature = "spidermonkey"))]
-#[path = "boa/buffer_source.rs"]
 pub mod buffer_source;
 pub mod callback;
+#[cfg(feature = "spidermonkey")]
+pub mod cell;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/cell.rs"]
 pub mod cell;
 mod constant;
-// not yet ported: issue 11
+// What a generated constructor does around the call of the interface's `Constructor` (milestone 3, issue 11).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/constructor.rs"]
+pub mod constructor;
 #[cfg(feature = "spidermonkey")]
 mod constructor;
 pub mod conversions;
+#[cfg(feature = "spidermonkey")]
+pub mod dom;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/dom.rs"]
 pub mod dom;
 pub mod domstring;
 pub mod error;
+#[cfg(feature = "spidermonkey")]
 mod finalize;
-mod guard;
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/finalize.rs"]
+mod finalize;
+pub mod guard;
 mod import;
 pub mod inheritance;
 // not yet ported: issue 22
 #[cfg(feature = "spidermonkey")]
 mod init;
-// not yet ported: issue 10
 #[cfg(feature = "spidermonkey")]
+pub mod interface;
+// The interface objects and prototype objects of a realm, made eagerly (milestone 3, issue 10).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/interface.rs"]
 pub mod interface;
 pub mod interfaces;
 pub mod iterable;
@@ -60,20 +76,43 @@ mod mem;
 #[cfg(feature = "spidermonkey")]
 mod namespace;
 pub mod num;
-// not yet ported: issue 20
+// The observable arrays (milestone 3, issue 20): the attribute's getter and setter and the two algorithms that the
+// generated glue calls; the arrays themselves are `js::dom::observable_array`'s.
 #[cfg(feature = "spidermonkey")]
 pub mod observablearray;
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/observablearray.rs"]
+pub mod observablearray;
+#[cfg(feature = "spidermonkey")]
+pub mod permanent_root;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/permanent_root.rs"]
 pub mod permanent_root;
 // not yet ported: issue 22
 #[cfg(feature = "spidermonkey")]
 pub mod principals;
-// not yet ported: issue 20
+// The proxies of interfaces with indexed or named properties (milestone 3, issue 20): the five functions that the
+// generated operations are written around; the traps are `js::dom::proxy`'s.
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/proxyhandler.rs"]
+pub mod proxyhandler;
 #[cfg(feature = "spidermonkey")]
 pub mod proxyhandler;
 pub mod realms;
 pub mod record;
+#[cfg(feature = "spidermonkey")]
+pub mod refcounted;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/refcounted.rs"]
 pub mod refcounted;
 pub mod reflector;
+#[cfg(feature = "spidermonkey")]
+pub mod root;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/root.rs"]
 pub mod root;
 pub mod routed_promise;
 pub mod script_runtime;
@@ -85,6 +124,11 @@ pub mod tasks;
 pub mod trace;
 pub mod traits;
 pub mod utils;
+#[cfg(feature = "spidermonkey")]
+pub mod weakref;
+// The memory files, over `js::dom` (milestone 3, issue 6).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/weakref.rs"]
 pub mod weakref;
 pub mod wrap;
 

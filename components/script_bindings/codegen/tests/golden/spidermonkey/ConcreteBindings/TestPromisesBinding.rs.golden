@@ -26,8 +26,8 @@ impl IDLInterface for TestPromises {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestPromises;
 
-    const PROTO_FIRST: u16 = 19;
-    const PROTO_LAST: u16 = 19;
+    const PROTO_FIRST: u16 = 25;
+    const PROTO_LAST: u16 = 25;
 }
 
 

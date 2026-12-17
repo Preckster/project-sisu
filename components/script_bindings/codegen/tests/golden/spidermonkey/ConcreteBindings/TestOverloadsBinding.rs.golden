@@ -26,8 +26,8 @@ impl IDLInterface for TestOverloads {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestOverloads;
 
-    const PROTO_FIRST: u16 = 18;
-    const PROTO_LAST: u16 = 18;
+    const PROTO_FIRST: u16 = 23;
+    const PROTO_LAST: u16 = 23;
 }
 
 

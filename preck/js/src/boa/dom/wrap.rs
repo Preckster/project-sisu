@@ -18,6 +18,21 @@
 //! has in that world if it has one, and otherwise makes it with the prototype that the world
 //! has for the object's prototype id. A wrapper made for one world is never handed to another.
 //!
+//! `wrap_with_proto` and `reflect_dom_object_with_proto` make the wrapper with a prototype that
+//! the caller gives: the `prototype` of the `new.target` of a constructor, so that an object that
+//! script made with `new A()` for a `class A extends Foo {}` has `A.prototype` and not
+//! `Foo.prototype` (decision D4 of milestone 2, milestone 3 issue 11). `None` is `wrap`.
+//!
+//! # Unforgeable members (milestone 3, issue 16)
+//!
+//! An interface that has `[LegacyUnforgeable]` members (`Event.isTrusted`) gives each wrapper those members as
+//! own properties that are not configurable. The world has one holder for the interface, made once when the
+//! interface's objects are (`interface::create_unforgeable_holder`), and a new wrapper is given the holder's
+//! properties as it is made: the same getter and setter function objects for every wrapper of the interface in the
+//! world, and a property storage of the wrapper's own. The holder is the one of the object's own interface (its
+//! prototype id), not of the `new.target` that gave the prototype, as SpiderMonkey's
+//! `CopyLegacyUnforgeablePropertiesToInstance` takes the canonical prototype's.
+//!
 //! # The realm of a wrapper
 //!
 //! The stand-in cannot say which realm an object of Boa belongs to (`stand-in-slice-1.md`, row 7)
@@ -31,13 +46,14 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use boa_engine::Context;
-use boa_engine::object::JsObject;
+use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::realm::Realm;
 use boa_engine::value::JsValue;
 use boa_gc::{Finalize, Trace};
 
 use super::handle::{Dom, DomRoot};
 use super::live;
+use super::proxy::{make_proxy, proxy_target};
 use super::reflector::{DomObject, HasPrototype, PAGE_WORLD, PrototypeInitializer, ReflectorBase};
 use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
@@ -95,39 +111,91 @@ impl WrapperData {
 }
 
 /// The pointer to the wrapper that `dom` has in the world of the current realm, made if it has
-/// none.
-fn wrapper_in<T: DomObject>(ctx: &mut Context, dom: &T) -> NonNull<JSObject> {
+/// none. `given` is the prototype of the wrapper if it is made: the `prototype` of the `new.target` of a
+/// constructor (`class A extends Foo {}` makes `A.prototype`, which has `Foo.prototype` in its chain); `None` is
+/// the world's prototype for the interface. A wrapper that exists is returned as it is.
+fn wrapper_in<T: DomObject>(
+    ctx: &mut Context,
+    dom: &T,
+    given: Option<&JsObject>,
+) -> NonNull<JSObject> {
     let base: &ReflectorBase = dom.reflector().base();
-    let (number, prototype) = {
+    let (number, prototype, holder, handler) = {
         let host = ctx.realm().host_defined();
         let world = host.get::<WorldData>().expect(
             "the current realm is not a world: `install_world` makes a realm one, before an object is wrapped in it",
         );
-        (world.number, world.prototype(base.proto_id()))
+        (
+            world.number,
+            world.prototype(base.proto_id()),
+            world.unforgeable_holder(base.proto_id()),
+            world.proxy_handler(base.proto_id()),
+        )
     };
     if let Some(existing) = NonNull::new(base.wrapper(number)) {
         return existing;
     }
-    let prototype = prototype.unwrap_or_else(|| {
-        panic!(
-            "world {number} has no prototype for the interface {}: `set_world_prototype` first",
-            base.proto_id()
-        )
-    });
+    let prototype = match given {
+        Some(given) => given.clone(),
+        None => prototype.unwrap_or_else(|| {
+            panic!(
+                "world {number} has no prototype for the interface {}: `set_world_prototype` first",
+                base.proto_id()
+            )
+        }),
+    };
 
     let handle = Dom::from_ref(dom);
     // SAFETY: a DOM object starts with its `Reflector`, which starts with a `ReflectorBase`
     // (`DomObject`), both aligned to 8, and the allocation is traced as what it was made as.
     let base_handle = unsafe { Dom::cast_unchecked::<ReflectorBase>(handle) };
     let realm = ctx.realm().clone();
-    let object = JsObject::from_proto_and_data(
-        prototype,
+    // On a shared shape (the one of an ordinary object with this prototype), not on a shape of its own: a
+    // wrapper that has own properties, the unforgeable members of its interface or what script puts on it, then
+    // pays for their slots, and the key table of the shape is shared by every wrapper that has the same ones.
+    // `from_proto_and_data` makes a shape for each object, with a table that costs about 320 bytes once the
+    // first property is defined (`docs/design/boa-swap/unforgeable-members.md`).
+    let object = ObjectInitializer::with_native_data_and_proto(
         WrapperData::new(base_handle, realm.clone(), number),
-    );
-    // The object's own address is the pointer; its data records the world's realm (`object.rs`).
-    let pointer = object_to_raw(&object);
+        prototype,
+        ctx,
+    )
+    .build();
+    // The object's own address is the pointer; its data records the world's realm (`object.rs`). An interface
+    // with indexed or named properties has a proxy around the wrapper (issue 20): script sees the proxy, which
+    // is the pointer, and the wrapper is its target, which holds the DOM object, the unforgeable members and
+    // whatever script puts on the object.
+    if let Some(holder) = holder {
+        copy_unforgeable_properties(ctx, &holder, &object);
+    }
+    let pointer = match handler {
+        Some(handler) => object_to_raw(&make_proxy(ctx, &object, &handler)),
+        None => object_to_raw(&object),
+    };
     base.set_wrapper(number, pointer);
     NonNull::new(pointer).expect("an object's address is not null")
+}
+
+/// Gives `wrapper` the properties of `holder`, in the holder's order, each with the attributes that the holder
+/// has: what SpiderMonkey's `CopyLegacyUnforgeablePropertiesToInstance` does with
+/// `JS_InitializePropertiesFromCompatibleNativeObject`. The properties are not configurable, so script cannot
+/// delete or redefine them; the functions of an accessor are the holder's, so every wrapper of the interface in
+/// the world has the same getter object. The wrapper is new and ordinary, and the holder has only the properties
+/// that `create_unforgeable_holder` defined on it, so no step can fail.
+fn copy_unforgeable_properties(ctx: &mut Context, holder: &JsObject, wrapper: &JsObject) {
+    let keys = holder
+        .own_property_keys(ctx)
+        .expect("the holder is an ordinary object");
+    for key in keys {
+        let descriptor = holder
+            .borrow()
+            .properties()
+            .get(&key)
+            .expect("a key of the holder is a property of it");
+        wrapper
+            .define_property_or_throw(key, descriptor, ctx)
+            .expect("a new wrapper is an ordinary object that can have these properties");
+    }
 }
 
 /// The wrapper of `dom` for the world of the current realm, as the pointer that the rest of the
@@ -141,12 +209,33 @@ fn wrapper_in<T: DomObject>(ctx: &mut Context, dom: &T) -> NonNull<JSObject> {
 /// If the current realm is not a world (`install_world`), or the world has no prototype for the
 /// object's prototype id (`set_world_prototype`).
 pub fn wrap<T: DomObject>(dom: &T, cx: &mut impl ContextAccess) -> *mut JSObject {
-    wrapper_in(cx.boa_context(), dom).as_ptr()
+    wrapper_in(cx.boa_context(), dom, None).as_ptr()
 }
 
 /// The same as [`wrap`], as Boa's own object, for code that is written for Boa.
 pub fn wrap_object<T: DomObject>(dom: &T, cx: &mut impl ContextAccess) -> JsObject {
-    let pointer = wrapper_in(cx.boa_context(), dom);
+    wrap_object_with_proto(dom, None, cx)
+}
+
+/// [`wrap`] with the prototype of the wrapper given: what a constructor passes when script made the object with
+/// `new` on a class that extends the interface (`new.target.prototype`), and `None` for the world's prototype of
+/// the interface, as `wrap` has it. If the object has a wrapper in this world already, that wrapper is returned and
+/// `proto` is not read: the prototype of a wrapper is decided when it is made.
+pub fn wrap_with_proto<T: DomObject>(
+    dom: &T,
+    proto: Option<&JsObject>,
+    cx: &mut impl ContextAccess,
+) -> *mut JSObject {
+    wrapper_in(cx.boa_context(), dom, proto).as_ptr()
+}
+
+/// The same as [`wrap_with_proto`], as Boa's own object.
+pub fn wrap_object_with_proto<T: DomObject>(
+    dom: &T,
+    proto: Option<&JsObject>,
+    cx: &mut impl ContextAccess,
+) -> JsObject {
+    let pointer = wrapper_in(cx.boa_context(), dom, proto);
     // SAFETY: the DOM object holds the wrapper in its reflector, and the caller holds the DOM
     // object (it has a reference to it).
     unsafe { object_from_raw(pointer) }
@@ -158,8 +247,19 @@ pub fn wrap_object<T: DomObject>(dom: &T, cx: &mut impl ContextAccess) -> JsObje
 /// `T` can be an ancestor of the object's own interface: a `Node` method that is called on the
 /// wrapper of an `Element` gets the element as a `Node`.
 pub fn unwrap_dom<T: DomObject>(object: &JsObject) -> Option<DomRoot<T>> {
-    let base = object.downcast_ref::<WrapperData>()?.base.clone();
+    let base = with_wrapper_data(object, |data| data.base.clone())?;
     downcast_base(base)
+}
+
+/// Reads the data of the wrapper that `object` is, or of the wrapper that is the target of the proxy that it is
+/// (an interface with indexed or named properties, issue 20): no trap runs.
+fn with_wrapper_data<R>(object: &JsObject, read: impl FnOnce(&WrapperData) -> R) -> Option<R> {
+    if let Some(data) = object.downcast_ref::<WrapperData>() {
+        return Some(read(&data));
+    }
+    let target = proxy_target(object)?;
+    let data = target.downcast_ref::<WrapperData>()?;
+    Some(read(&data))
 }
 
 /// The same as [`unwrap_dom`], for a value that script passed.
@@ -168,14 +268,14 @@ pub fn unwrap_dom_value<T: DomObject>(value: &JsValue) -> Option<DomRoot<T>> {
     unwrap_dom(&object)
 }
 
-/// The number of the world that `object` was made a wrapper in, if it is a wrapper.
+/// The number of the world that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_world(object: &JsObject) -> Option<u32> {
-    Some(object.downcast_ref::<WrapperData>()?.world)
+    with_wrapper_data(object, |data| data.world)
 }
 
-/// The realm that `object` was made a wrapper in, if it is a wrapper.
+/// The realm that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_realm(object: &JsObject) -> Option<Realm> {
-    Some(object.downcast_ref::<WrapperData>()?.realm.clone())
+    with_wrapper_data(object, |data| data.realm.clone())
 }
 
 /// A DOM object that has been put into the collector and may not have a wrapper yet. Servo's
@@ -240,6 +340,16 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
     /// # Panics
     /// If the current realm is not the page world, or the object has a wrapper in it.
     pub fn reflect_in_realm(self, cx: &mut impl ContextAccess) -> DomRoot<T> {
+        self.reflect_in_realm_with_proto(cx, None)
+    }
+
+    /// [`MaybeUnreflectedDom::reflect_in_realm`] with the prototype of the wrapper given
+    /// (`new.target.prototype` of a constructor); `None` is the world's prototype of the interface.
+    pub fn reflect_in_realm_with_proto(
+        self,
+        cx: &mut impl ContextAccess,
+        proto: Option<&JsObject>,
+    ) -> DomRoot<T> {
         let ctx = cx.boa_context();
         assert_eq!(
             world_number(ctx),
@@ -250,7 +360,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             self.dom.reflector().base().wrapper(PAGE_WORLD).is_null(),
             "the object is reflected already"
         );
-        wrapper_in(ctx, &*self.dom);
+        wrapper_in(ctx, &*self.dom, proto);
         self.dom.reflector().count_memory(&*self.dom);
         self.dom.into()
     }
@@ -258,9 +368,26 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
     /// Enters the realm of `global`, which must be the page world's global, and reflects the
     /// object there (see [`MaybeUnreflectedDom::reflect_in_realm`]).
     pub fn reflect_in(self, cx: &mut JSContext, global: HandleObject<'_>) -> DomRoot<T> {
+        self.reflect_in_with_proto(cx, global, None)
+    }
+
+    /// [`MaybeUnreflectedDom::reflect_in`] with the prototype of the wrapper given: Servo's
+    /// `reflect_with_proto`, the object of `new.target.prototype` that `get_desired_proto` found, or `None` for
+    /// the world's prototype of the interface.
+    pub fn reflect_in_with_proto(
+        self,
+        cx: &mut JSContext,
+        global: HandleObject<'_>,
+        proto: Option<HandleObject<'_>>,
+    ) -> DomRoot<T> {
         let target = NonNull::new(global.get()).expect("the global is not null");
+        let proto = proto.map(|proto| {
+            let pointer = NonNull::new(proto.get()).expect("the prototype is not null");
+            // SAFETY: the handle holds an object that something keeps alive.
+            unsafe { object_from_raw(pointer) }
+        });
         let mut realm = AutoRealm::new(cx, target);
-        self.reflect_in_realm(&mut realm)
+        self.reflect_in_realm_with_proto(&mut realm, proto.as_ref())
     }
 
     /// The object as a root, with no wrapper. For an object that is wrapped in a world later,
@@ -281,4 +408,19 @@ where
     T: DomObject + PrototypeInitializer + HasPrototype,
 {
     MaybeUnreflectedDom::from_box(obj).reflect_in(cx, global)
+}
+
+/// [`reflect_dom_object`] with the prototype of the wrapper given: Servo's `reflect_dom_object_with_proto`, which
+/// a constructor calls with the `prototype` of its `new.target` so that `class A extends Foo {}` gives an object
+/// whose prototype is `A.prototype`. `None` is the world's prototype of the interface.
+pub fn reflect_dom_object_with_proto<T>(
+    cx: &mut JSContext,
+    obj: Box<T>,
+    global: HandleObject<'_>,
+    proto: Option<HandleObject<'_>>,
+) -> DomRoot<T>
+where
+    T: DomObject + PrototypeInitializer + HasPrototype,
+{
+    MaybeUnreflectedDom::from_box(obj).reflect_in_with_proto(cx, global, proto)
 }

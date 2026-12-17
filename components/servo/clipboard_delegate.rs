@@ -2,16 +2,34 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use embedder_traits::ClipboardReader;
 use servo_base::generic_channel::GenericCallback;
 
 use crate::WebView;
 
 pub struct StringRequest {
     pub(crate) result_sender: GenericCallback<Result<String, String>>,
+    reader: ClipboardReader,
     response_sent: bool,
 }
 
 impl StringRequest {
+    pub(crate) fn new(
+        result_sender: GenericCallback<Result<String, String>>,
+        reader: ClipboardReader,
+    ) -> Self {
+        Self {
+            result_sender,
+            reader,
+            response_sent: false,
+        }
+    }
+
+    /// Who reads: the person, by pasting, or a page, which names the document that reads.
+    pub fn reader(&self) -> &ClipboardReader {
+        &self.reader
+    }
+
     pub fn success(mut self, string: String) {
         let _ = self.result_sender.send(Ok(string));
         self.response_sent = true;
@@ -25,10 +43,7 @@ impl StringRequest {
 
 impl From<GenericCallback<Result<String, String>>> for StringRequest {
     fn from(result_sender: GenericCallback<Result<String, String>>) -> Self {
-        Self {
-            result_sender,
-            response_sent: false,
-        }
+        Self::new(result_sender, ClipboardReader::Person)
     }
 }
 
@@ -59,7 +74,10 @@ pub trait ClipboardDelegate {
     fn set_text(&self, _webview: WebView, _new_contents: String) {}
 }
 
-pub(crate) struct DefaultClipboardDelegate;
+/// The delegate that a web view has when the embedder gives none: the system's clipboard, or a
+/// text that only this process shares if there is no clipboard to reach. An embedder that decides
+/// for pages (issue #334) wraps it, and answers the person's own paste with it.
+pub struct DefaultClipboardDelegate;
 
 impl ClipboardDelegate for DefaultClipboardDelegate {
     fn clear(&self, _webview: WebView) {

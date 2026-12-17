@@ -48,6 +48,14 @@ pub enum Focus {
     /// `docs/design/ux/site-button.md`).
     Site,
     Address,
+    /// The star at the right end of the address field (rule BK1 of
+    /// `docs/design/ux/bookmarks.md`): after the field in the order of Tab. A page that is not
+    /// kept has a star that cannot be pressed, which Tab skips.
+    Star,
+    /// The field of the find bar (`docs/design/ux/find-and-zoom.md`, rule FP3). Its buttons are
+    /// [`Focus::Button`]s of their commands. The bar is between the line and the page in the
+    /// order of Tab, and the field has the keyboard when the bar opens.
+    Find,
     /// The heading of the site button's panel, which has the keyboard when the panel opens (rule
     /// SK1). It is not a control: Tab leaves it and does not come back to it (rule SK2).
     Heading,
@@ -74,6 +82,17 @@ pub enum Focus {
     /// PK1); F6 goes to it (rule PK2) and Tab goes round its three answers (rule PK4), and it is
     /// not in the round of Tab otherwise.
     Question(QuestionStop),
+    /// The button that closes the card that shows a notification (`notification.rs`). The card
+    /// does not take the keyboard when it appears; F6 goes to it from the page, and it stands
+    /// after the line and before the page in the round of Tab.
+    Notification,
+    /// The downloads button, after the address field (rule DL5 of `docs/design/ux/downloads.md`),
+    /// there from the first download of the window.
+    Downloads,
+    /// A button of the open downloads panel, by its place among the panel's stops
+    /// (`download_page::Screen::stops`). While the panel is open Tab goes round them and nothing
+    /// else, as it does in the site button's panel (rule DL6).
+    Download(usize),
 }
 
 impl Focus {
@@ -88,8 +107,13 @@ impl Focus {
                 .chain(panel.controls().into_iter().map(Focus::Panel))
                 .collect();
         }
+        // While the downloads panel is open, Tab stays inside it (rule DL6).
+        if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {
+            return (0..screen.stops().len()).map(Focus::Download).collect();
+        }
         (0..state.tabs.len())
             .map(Focus::Tab)
+            .chain([Focus::Button(Command::NewTab)])
             .chain(
                 BUTTONS
                     .into_iter()
@@ -99,7 +123,19 @@ impl Focus {
             .chain([Focus::Site])
             .chain(state.blocked.is_some().then_some(Focus::Blocked))
             .chain([Focus::Address])
+            .chain(state.zoom.map(|_| Focus::Button(Command::ZoomReset)))
+            .chain(state.star.available.then_some(Focus::Star))
+            .chain(state.downloads.is_some().then_some(Focus::Downloads))
             .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
+            // The find bar: its field, then its buttons that can be pressed (rule FP3).
+            .chain(state.find.as_ref().map(|_| Focus::Find))
+            .chain(
+                [Command::FindPrevious, Command::FindNext, Command::FindClose]
+                    .into_iter()
+                    .filter(|command| state.enabled(*command))
+                    .map(Focus::Button),
+            )
+            .chain(state.notification.is_some().then_some(Focus::Notification))
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
             } else {
@@ -134,7 +170,20 @@ impl Focus {
                 .find(|focus| matches!(focus, Focus::Tab(_)))
                 .copied()
                 .unwrap_or(Focus::Address),
-            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Stop(_) => Focus::Address,
+            // A button of the find bar that can no longer be pressed, or has gone with the bar:
+            // the keyboard is in the field while the bar is there, and in the page when it is not.
+            Focus::Button(Command::FindPrevious | Command::FindNext | Command::FindClose) => {
+                if state.find.is_some() {
+                    Focus::Find
+                } else {
+                    Focus::Page
+                }
+            },
+            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star | Focus::Stop(_) => {
+                Focus::Address
+            },
+            // The bar has been closed under the field: the keyboard is in the page.
+            Focus::Find => Focus::Page,
             // The label that stood beside the site button has gone: the keyboard is on the
             // button, which is where it can go next.
             Focus::Blocked => Focus::Site,
@@ -142,6 +191,21 @@ impl Focus {
             // The line has gone (it was closed, or the tab shows another document): the keyboard
             // is in the page (rule NK5), where a button that is gone cannot keep it.
             Focus::Line(_) => Focus::Page,
+            // The card has gone (it was closed): the keyboard is in the page.
+            Focus::Notification => Focus::Page,
+            // The downloads panel changed under the keyboard: it goes to the first button; if
+            // the panel is shut, the keyboard is on the downloads button, and if the button has
+            // gone (it is only there while the window has had a download), in the address field.
+            Focus::Download(_) | Focus::Downloads
+                if state
+                    .downloads
+                    .as_ref()
+                    .is_some_and(|bar| bar.panel.is_some()) =>
+            {
+                Focus::Download(0)
+            },
+            Focus::Download(_) | Focus::Downloads if state.downloads.is_some() => Focus::Downloads,
+            Focus::Download(_) | Focus::Downloads => Focus::Address,
             // The panel has changed under the keyboard: it goes back to the heading, and if the
             // panel has gone, to the site button (rule SK3).
             Focus::Heading | Focus::Panel(_) if state.panel.is_some() => Focus::Heading,
@@ -180,6 +244,21 @@ impl Focus {
             Focus::Page if state.page_stops > 0 => Focus::Address,
             here => here,
         };
+        // With the downloads panel open the round is its buttons: from anywhere else Tab goes to
+        // the first and Shift+Tab to the last.
+        if !order.is_empty() &&
+            !order.contains(&here) &&
+            state
+                .downloads
+                .as_ref()
+                .is_some_and(|bar| bar.panel.is_some())
+        {
+            return if by > 0 {
+                order[0]
+            } else {
+                order[order.len() - 1]
+            };
+        }
         if state.panel.is_some() {
             // The heading is where the keyboard starts, and is not in the round: Tab goes to the
             // first control, Shift+Tab to the last, and from the last Tab goes to the first.
@@ -232,16 +311,26 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::PreviousControl => Some(here.previous(state)),
         Command::SwitchPane => Some(match here {
             // With a question open, F6 goes page, question, toolbar, page (rule PK2): from the
-            // question to the toolbar, and from the page to the question's sentence.
-            Focus::Question(_) => Focus::Address,
+            // question to the toolbar, and from the page to the question's sentence. With a card
+            // that shows a notification it goes on from the question to the card, and from the
+            // page to the card when no question is open, and from the card to the toolbar.
+            Focus::Question(_) if state.notification.is_some() => Focus::Notification,
+            Focus::Question(_) | Focus::Notification => Focus::Address,
             Focus::Page | Focus::Stop(_) if state.question.is_some() => {
                 Focus::Question(QuestionStop::Sentence)
             },
+            Focus::Page | Focus::Stop(_) if state.notification.is_some() => Focus::Notification,
             // With a line shown, F6 goes toolbar, line, page (rule NK6).
-            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address
+            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star
                 if state.line.is_some() =>
             {
                 Focus::Line(0)
+            },
+            // From the interface to the page it goes through the find bar, if one is open.
+            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star
+                if state.find.is_some() =>
+            {
+                Focus::Find
             },
             _ => match here.switched() {
                 // On one of the window's own pages the keyboard goes to its first stop.
@@ -258,7 +347,28 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::PressFocused |
         Command::ShowSiteInformation |
         Command::ToggleBlocking |
-        Command::OpenSettings => None,
+        Command::OpenSettings |
+        Command::BookmarkPage |
+        Command::ShowBookmarks |
+        Command::ShowHistory |
+        Command::ClearBrowsingData |
+        Command::NewTab |
+        Command::CloseTab |
+        Command::NextTab |
+        Command::PreviousTab |
+        Command::ReopenTab |
+        Command::MoveTabLeft |
+        Command::MoveTabRight |
+        Command::GoToTab(_) |
+        Command::OpenDownloads |
+        Command::GoToLastTab |
+        Command::Find |
+        Command::FindNext |
+        Command::FindPrevious |
+        Command::FindClose |
+        Command::ZoomIn |
+        Command::ZoomOut |
+        Command::ZoomReset => None,
     }
 }
 
@@ -305,7 +415,7 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Tab(0);
         let mut visited = vec![state.focus];
-        for _ in 0..6 {
+        for _ in 0..7 {
             key(&mut state, press(false, Key::Tab));
             visited.push(state.focus);
         }
@@ -313,6 +423,7 @@ mod tests {
             visited,
             [
                 Focus::Tab(0),
+                Focus::Button(Command::NewTab),
                 Focus::Button(Command::Back),
                 Focus::Button(Command::Forward),
                 Focus::Button(Command::Reload),
@@ -336,13 +447,13 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Page;
         let mut visited = vec![state.focus];
-        for _ in 0..6 {
+        for _ in 0..7 {
             key(&mut state, press(true, Key::Tab));
             visited.push(state.focus);
         }
         let mut forwards = Focus::order(&state);
         forwards.reverse();
-        assert_eq!(visited, forwards[..7]);
+        assert_eq!(visited, forwards[..8]);
         // And before the first control comes the page.
         key(&mut state, press(true, Key::Tab));
         assert_eq!(state.focus, Focus::Page);
@@ -409,6 +520,8 @@ mod tests {
         state.can_go_forward = false;
         state.focus = Focus::Tab(0);
         key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Button(Command::NewTab));
+        key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::Button(Command::Reload));
         assert!(!Focus::order(&state).contains(&Focus::Button(Command::Back)));
         assert!(!Focus::order(&state).contains(&Focus::Button(Command::Forward)));
@@ -469,6 +582,10 @@ mod tests {
             Command::ShowSiteInformation,
             Command::ToggleBlocking,
             Command::OpenSettings,
+            Command::BookmarkPage,
+            Command::ShowBookmarks,
+            Command::ShowHistory,
+            Command::ClearBrowsingData,
         ] {
             assert_eq!(after(command, &state), None, "{command:?}");
         }
@@ -568,6 +685,7 @@ mod tests {
             Focus::order(&state),
             [
                 Focus::Tab(0),
+                Focus::Button(Command::NewTab),
                 Focus::Site,
                 Focus::Address,
                 Focus::Stop(0),
@@ -642,7 +760,13 @@ mod tests {
         };
         assert_eq!(
             Focus::order(&state),
-            [Focus::Tab(0), Focus::Site, Focus::Address, Focus::Page]
+            [
+                Focus::Tab(0),
+                Focus::Button(Command::NewTab),
+                Focus::Site,
+                Focus::Address,
+                Focus::Page
+            ]
         );
     }
 
@@ -671,6 +795,7 @@ mod tests {
             Focus::order(&state),
             [
                 Focus::Tab(0),
+                Focus::Button(Command::NewTab),
                 Focus::Button(Command::Back),
                 Focus::Button(Command::Forward),
                 Focus::Button(Command::Reload),
@@ -902,5 +1027,72 @@ mod tests {
         assert_eq!(state.focus.settled(&state), Focus::Site);
         // Without the label the order is as it was.
         assert!(!Focus::order(&state).contains(&Focus::Blocked));
+    }
+
+    /// The window with a notification shown, and the keyboard in the page.
+    fn with_notification() -> State {
+        State {
+            notification: Some(crate::notification::Shown {
+                host: "example.org".to_owned(),
+                title: "Hello".to_owned(),
+                body: String::new(),
+                waiting: 0,
+            }),
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_notification_does_not_take_the_keyboard_and_stands_before_the_page_in_the_round_of_tab()
+    {
+        let mut state = with_notification();
+        assert_eq!(state.focus.settled(&state), Focus::Page);
+        let order = Focus::order(&state);
+        assert_eq!(order[order.len() - 2], Focus::Notification);
+        assert_eq!(order[order.len() - 1], Focus::Page);
+        state.focus = Focus::Address;
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::Tab));
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Notification);
+        // Without a notification the order is as it was.
+        state.notification = None;
+        assert!(!Focus::order(&state).contains(&Focus::Notification));
+    }
+
+    #[test]
+    fn f6_goes_from_the_page_to_the_notification_then_to_the_toolbar_then_to_the_page() {
+        let mut state = with_notification();
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Page);
+    }
+
+    #[test]
+    fn f6_with_a_question_and_a_notification_goes_to_the_question_first() {
+        let mut state = State {
+            question: with_question().question,
+            ..with_notification()
+        };
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, at(QuestionStop::Sentence));
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Notification);
+        key(&mut state, press(false, Key::F6));
+        assert_eq!(state.focus, Focus::Address);
+    }
+
+    #[test]
+    fn a_notification_that_is_closed_gives_the_keyboard_to_the_page() {
+        let mut state = with_notification();
+        state.focus = Focus::Notification;
+        assert_eq!(state.focus.settled(&state), Focus::Notification);
+        state.notification = None;
+        assert_eq!(state.focus.settled(&state), Focus::Page);
     }
 }

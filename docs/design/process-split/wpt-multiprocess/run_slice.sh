@@ -29,6 +29,16 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
+# Something on the shared build machine wipes /dev/shm now and then, also in the middle of a run (seen in
+# 4 of 76 slices). The test runner keeps its named semaphores there, and when they go it cannot start
+# new browsers: "FileNotFoundError ... sem_unlink", "Max restarts exceeded", and the rest of the slice's
+# tests are never run, in one process as well as in several. So the slice runs in a mount namespace with
+# a /dev/shm of its own (an unprivileged user namespace; root there is the build user outside).
+if [[ -z "${PRIVATE_SHM:-}" ]]; then
+    exec env PRIVATE_SHM=1 unshare --user --map-root-user --mount \
+        bash -c 'mount -t tmpfs tmpfs /dev/shm && exec bash "${0}" "${@}"' "${0}" "${@}"
+fi
+
 name=${1}
 flags=${2}
 shift 2
@@ -40,7 +50,9 @@ rm -f "${logs}/${name}".*
 
 (
     while true; do
-        pgrep -f -- '[-]-content-process' > "${logs}/${name}.now" || true
+        # Anchored to the servoshell that is being tested, so that no other command that only
+        # mentions the option (a grep, another sampler) is counted.
+        pgrep -f -- "^${OUT}/bin/servoshell .*[-]-content-process" > "${logs}/${name}.now" || true
         wc -l < "${logs}/${name}.now" >> "${logs}/${name}.processes"
         cat "${logs}/${name}.now" >> "${logs}/${name}.pids"
         sleep 1
@@ -52,7 +64,7 @@ start=$(date +%s)
 # A run that does not end (the runner has been seen to hang near its end) is stopped.
 status=0
 # shellcheck disable=SC2086
-timeout -k 30 "${SLICE_TIMEOUT:-1800}" ./mach test-wpt --processes 8 --binary "${OUT}/bin/servoshell" ${flags} \
+timeout -k 30 "${SLICE_TIMEOUT:-1800}" ./mach test-wpt --processes 8 --bin "${OUT}/bin/servoshell" --binary "${OUT}/bin/servoshell" ${flags} \
     --log-raw "${logs}/${name}.raw" "${@}" > "${logs}/${name}.out" 2>&1 || status=${?}
 echo $(($(date +%s) - start)) > "${logs}/${name}.time"
 echo "${status}" > "${logs}/${name}.status"

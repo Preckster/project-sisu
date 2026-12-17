@@ -48,6 +48,51 @@ pub enum Command {
     /// Open the page of settings in this tab (`docs/design/ux/settings.md`, rule EL1). It has no
     /// key of its own until the person gives it one on the page (rule EK2).
     OpenSettings,
+    /// Keep the page on screen as a bookmark, or open its bookmark to edit if it is kept
+    /// (`docs/design/ux/bookmarks.md`, rules BK1 to BK3). The star in the address field sends it.
+    BookmarkPage,
+    /// Open the bookmarks page (`about:bookmarks`) in this tab (rule BK5).
+    ShowBookmarks,
+    /// Open the history page (`about:history`) in this tab (`docs/design/ux/history.md`, rule
+    /// HI4).
+    ShowHistory,
+    /// Open the history page with the form that clears browsing data open (`docs/design/ux/history.md`,
+    /// rule CL1).
+    ClearBrowsingData,
+    /// Open a new tab, after the last, and show it (`docs/design/ux/tabs.md`, rule TB4).
+    NewTab,
+    /// Close the tab that is shown (rule TB5).
+    CloseTab,
+    /// Show the next tab, and from the last the first (rule TB6).
+    NextTab,
+    /// Show the previous tab, and from the first the last (rule TB6).
+    PreviousTab,
+    /// Open the tab that was closed last, in its place (rule TB8).
+    ReopenTab,
+    /// Move the tab that is shown one place to the left, or one to the right (rule TB7): the
+    /// keys that do what dragging does.
+    MoveTabLeft,
+    MoveTabRight,
+    /// Show the tab with this number, from 1 to 8 (rule TB6).
+    GoToTab(u8),
+    /// Show the last tab, whatever its number (rule TB6).
+    GoToLastTab,
+    /// Open the find bar for the page that is shown (`docs/design/ux/find-and-zoom.md`, rule
+    /// FP1).
+    Find,
+    /// Go to the next match of the find bar, or to the previous one (rule FP5). Either opens the
+    /// bar if it is closed.
+    FindNext,
+    FindPrevious,
+    /// Close the find bar (rule FP6). Escape in its field does the same and is the field's own.
+    FindClose,
+    /// Zoom the page in or out by one step, or back to the default (rules PZ1 and PZ4).
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    /// Open the page of all downloads in this tab (`docs/design/ux/downloads.md`, rule DL7). The
+    /// downloads button and the panel's "Show all downloads" send it too.
+    OpenDownloads,
 }
 
 /// A key that is not a letter or a digit.
@@ -65,8 +110,13 @@ pub enum Key {
     Escape,
     Tab,
     Space,
+    F3,
+    F4,
     F5,
     F6,
+    PageUp,
+    PageDown,
+    Delete,
 }
 
 /// A key with the modifiers that must be held down with it, and only those: Ctrl+L is not
@@ -106,6 +156,15 @@ const fn alt(key: Key) -> Shortcut {
     }
 }
 
+const fn ctrl_shift(key: Key) -> Shortcut {
+    Shortcut {
+        ctrl: true,
+        alt: false,
+        shift: true,
+        key,
+    }
+}
+
 const fn shift(key: Key) -> Shortcut {
     Shortcut {
         ctrl: false,
@@ -131,10 +190,59 @@ const PRESS_KEYS: [Shortcut; 1] = [plain(Key::Space)];
 const SETTINGS_KEYS: [Shortcut; 1] = [ctrl(Key::Char(','))];
 /// The commands of the site button have no key of their own (section 9.1 of its specification).
 const NO_KEYS: [Shortcut; 0] = [];
+/// Ctrl+D, which Firefox and Chrome both have for "Bookmark this page"
+/// (`docs/design/ux/commands.md`, section 5).
+const BOOKMARK_KEYS: [Shortcut; 1] = [ctrl(Key::Char('d'))];
+/// Ctrl+Shift+O, which opens the place where bookmarks are managed in both.
+const SHOW_BOOKMARKS_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('o'))];
+/// Ctrl+H, which opens the history in both Firefox and Chrome (`docs/design/ux/commands.md`,
+/// note 19).
+const SHOW_HISTORY_KEYS: [Shortcut; 1] = [ctrl(Key::Char('h'))];
+/// Ctrl+Shift+Delete, which clears browsing data in both Firefox and Chrome
+/// (`docs/design/ux/commands.md`, note 20).
+const CLEAR_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Delete)];
+// The keys of the tabs are the ones that Firefox and Chrome both list for Windows (and Chrome
+// for Linux): `docs/design/ux/commands.md`, section 2, and the notes there.
+const NEW_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('t'))];
+const CLOSE_TAB_KEYS: [Shortcut; 2] = [ctrl(Key::Char('w')), ctrl(Key::F4)];
+const NEXT_TAB_KEYS: [Shortcut; 2] = [ctrl(Key::Tab), ctrl(Key::PageDown)];
+const PREVIOUS_TAB_KEYS: [Shortcut; 2] = [ctrl_shift(Key::Tab), ctrl(Key::PageUp)];
+const REOPEN_TAB_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('t'))];
+const MOVE_LEFT_KEYS: [Shortcut; 1] = [ctrl_shift(Key::PageUp)];
+const MOVE_RIGHT_KEYS: [Shortcut; 1] = [ctrl_shift(Key::PageDown)];
+static GO_TO_TAB_KEYS: [[Shortcut; 1]; 8] = [
+    [ctrl(Key::Char('1'))],
+    [ctrl(Key::Char('2'))],
+    [ctrl(Key::Char('3'))],
+    [ctrl(Key::Char('4'))],
+    [ctrl(Key::Char('5'))],
+    [ctrl(Key::Char('6'))],
+    [ctrl(Key::Char('7'))],
+    [ctrl(Key::Char('8'))],
+];
+const LAST_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('9'))];
+// The keys of find in the page: the ones that Firefox, Chrome and Edge list
+// (`docs/design/ux/find-and-zoom.md`, section 6). F3 does not open the bar, as it does in Chrome:
+// it is Firefox's "next match".
+const FIND_KEYS: [Shortcut; 1] = [ctrl(Key::Char('f'))];
+const FIND_NEXT_KEYS: [Shortcut; 2] = [plain(Key::F3), ctrl(Key::Char('g'))];
+const FIND_PREVIOUS_KEYS: [Shortcut; 2] = [shift(Key::F3), ctrl_shift(Key::Char('g'))];
+// Zoom: Ctrl+Plus, and Ctrl+= for a keyboard where a plus needs Shift (the Shift that types a
+// plus is not counted: `keys::shortcut`), Ctrl+Minus and Ctrl+0.
+const ZOOM_IN_KEYS: [Shortcut; 2] = [ctrl(Key::Char('+')), ctrl(Key::Char('='))];
+const ZOOM_OUT_KEYS: [Shortcut; 1] = [ctrl(Key::Char('-'))];
+const ZOOM_RESET_KEYS: [Shortcut; 1] = [ctrl(Key::Char('0'))];
+/// Downloads has Ctrl+J, the key that both Firefox (on Windows) and Chrome list for it
+/// (`docs/design/ux/commands.md`, note 16).
+const DOWNLOADS_KEYS: [Shortcut; 1] = [ctrl(Key::Char('j'))];
+
+/// How many tabs have a command of their own by number: the first eight (rule TB6). The last tab
+/// has one more.
+pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 13] = [
+    pub const ALL: [Command; 41] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -148,6 +256,34 @@ impl Command {
         Command::ShowSiteInformation,
         Command::ToggleBlocking,
         Command::OpenSettings,
+        Command::BookmarkPage,
+        Command::ShowBookmarks,
+        Command::ShowHistory,
+        Command::ClearBrowsingData,
+        Command::NewTab,
+        Command::CloseTab,
+        Command::NextTab,
+        Command::PreviousTab,
+        Command::ReopenTab,
+        Command::MoveTabLeft,
+        Command::MoveTabRight,
+        Command::GoToTab(1),
+        Command::GoToTab(2),
+        Command::GoToTab(3),
+        Command::GoToTab(4),
+        Command::GoToTab(5),
+        Command::GoToTab(6),
+        Command::GoToTab(7),
+        Command::GoToTab(8),
+        Command::GoToLastTab,
+        Command::Find,
+        Command::FindNext,
+        Command::FindPrevious,
+        Command::FindClose,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
+        Command::OpenDownloads,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -166,6 +302,36 @@ impl Command {
             Command::ShowSiteInformation => "site.information",
             Command::ToggleBlocking => "site.blocking",
             Command::OpenSettings => "settings.open",
+            Command::BookmarkPage => "bookmark.add",
+            Command::ShowBookmarks => "bookmark.show",
+            Command::ShowHistory => "history.show",
+            Command::ClearBrowsingData => "history.clear",
+            Command::NewTab => "tabs.new",
+            Command::CloseTab => "tabs.close",
+            Command::NextTab => "tabs.next",
+            Command::PreviousTab => "tabs.previous",
+            Command::ReopenTab => "tabs.reopen",
+            Command::MoveTabLeft => "tabs.move_left",
+            Command::MoveTabRight => "tabs.move_right",
+            Command::GoToTab(1) => "tabs.go_to_1",
+            Command::GoToTab(2) => "tabs.go_to_2",
+            Command::GoToTab(3) => "tabs.go_to_3",
+            Command::GoToTab(4) => "tabs.go_to_4",
+            Command::GoToTab(5) => "tabs.go_to_5",
+            Command::GoToTab(6) => "tabs.go_to_6",
+            Command::GoToTab(7) => "tabs.go_to_7",
+            Command::GoToTab(8) => "tabs.go_to_8",
+            // A number that has no command: none is made (`Command::ALL`).
+            Command::GoToTab(_) => "tabs.go_to_none",
+            Command::GoToLastTab => "tabs.go_to_last",
+            Command::Find => "find.open",
+            Command::FindNext => "find.next",
+            Command::FindPrevious => "find.previous",
+            Command::FindClose => "find.close",
+            Command::ZoomIn => "zoom.in",
+            Command::ZoomOut => "zoom.out",
+            Command::ZoomReset => "zoom.reset",
+            Command::OpenDownloads => "downloads.open",
         }
     }
 
@@ -185,6 +351,27 @@ impl Command {
             Command::ShowSiteInformation => strings::SHOW_SITE_INFORMATION,
             Command::ToggleBlocking => strings::TOGGLE_BLOCKING,
             Command::OpenSettings => strings::OPEN_SETTINGS,
+            Command::BookmarkPage => strings::bookmarks::BOOKMARK_PAGE,
+            Command::ShowBookmarks => strings::bookmarks::SHOW_BOOKMARKS,
+            Command::ShowHistory => strings::history::SHOW_HISTORY,
+            Command::ClearBrowsingData => strings::history::CLEAR_COMMAND,
+            Command::NewTab => strings::NEW_TAB_COMMAND,
+            Command::CloseTab => strings::CLOSE_TAB_COMMAND,
+            Command::NextTab => strings::NEXT_TAB_COMMAND,
+            Command::PreviousTab => strings::PREVIOUS_TAB_COMMAND,
+            Command::ReopenTab => strings::REOPEN_TAB_COMMAND,
+            Command::MoveTabLeft => strings::MOVE_TAB_LEFT_COMMAND,
+            Command::MoveTabRight => strings::MOVE_TAB_RIGHT_COMMAND,
+            Command::GoToTab(number) => strings::go_to_tab(number),
+            Command::GoToLastTab => strings::GO_TO_LAST_TAB_COMMAND,
+            Command::Find => strings::find::OPEN_COMMAND,
+            Command::FindNext => strings::find::NEXT,
+            Command::FindPrevious => strings::find::PREVIOUS,
+            Command::FindClose => strings::find::CLOSE,
+            Command::ZoomIn => strings::find::ZOOM_IN,
+            Command::ZoomOut => strings::find::ZOOM_OUT,
+            Command::ZoomReset => strings::find::ZOOM_RESET,
+            Command::OpenDownloads => strings::OPEN_DOWNLOADS,
         }
     }
 
@@ -203,6 +390,35 @@ impl Command {
             Command::PressFocused => &PRESS_KEYS,
             Command::ShowSiteInformation | Command::ToggleBlocking => &NO_KEYS,
             Command::OpenSettings => &SETTINGS_KEYS,
+            Command::BookmarkPage => &BOOKMARK_KEYS,
+            Command::ShowBookmarks => &SHOW_BOOKMARKS_KEYS,
+            Command::ShowHistory => &SHOW_HISTORY_KEYS,
+            Command::ClearBrowsingData => &CLEAR_KEYS,
+            Command::NewTab => &NEW_TAB_KEYS,
+            Command::CloseTab => &CLOSE_TAB_KEYS,
+            Command::NextTab => &NEXT_TAB_KEYS,
+            Command::PreviousTab => &PREVIOUS_TAB_KEYS,
+            Command::ReopenTab => &REOPEN_TAB_KEYS,
+            Command::MoveTabLeft => &MOVE_LEFT_KEYS,
+            Command::MoveTabRight => &MOVE_RIGHT_KEYS,
+            Command::GoToTab(number) => {
+                match usize::from(number)
+                    .checked_sub(1)
+                    .and_then(|index| GO_TO_TAB_KEYS.get(index))
+                {
+                    Some(keys) => keys,
+                    None => &NO_KEYS,
+                }
+            },
+            Command::GoToLastTab => &LAST_TAB_KEYS,
+            Command::Find => &FIND_KEYS,
+            Command::FindNext => &FIND_NEXT_KEYS,
+            Command::FindPrevious => &FIND_PREVIOUS_KEYS,
+            Command::FindClose => &NO_KEYS,
+            Command::ZoomIn => &ZOOM_IN_KEYS,
+            Command::ZoomOut => &ZOOM_OUT_KEYS,
+            Command::ZoomReset => &ZOOM_RESET_KEYS,
+            Command::OpenDownloads => &DOWNLOADS_KEYS,
         }
     }
 
@@ -211,6 +427,50 @@ impl Command {
         Command::ALL
             .into_iter()
             .find(|command| command.shortcuts().contains(&shortcut))
+    }
+
+    /// Whether a key of this command is the window's when the keyboard is on the page of the web
+    /// (issue #331), and not the page's. Every key of the table is, except those that do nothing
+    /// from the page: Enter and Space belong to the page (Enter sends a form, Space types a space
+    /// or scrolls), and so does Escape, unless it has something to do (`escape_has_work`: the
+    /// address field was edited, or the window said something about the address, and Escape puts
+    /// the address back). A command that is added has to be placed here: there is no `_`.
+    pub fn kept_from_page(self, escape_has_work: bool) -> bool {
+        match self {
+            Command::GoToAddress | Command::PressFocused => false,
+            Command::Cancel => escape_has_work,
+            Command::Back |
+            Command::Forward |
+            Command::Reload |
+            Command::FocusAddress |
+            Command::NextControl |
+            Command::PreviousControl |
+            Command::SwitchPane |
+            Command::ShowSiteInformation |
+            Command::ToggleBlocking |
+            Command::OpenSettings |
+            Command::BookmarkPage |
+            Command::ShowBookmarks |
+            Command::ShowHistory |
+            Command::ClearBrowsingData |
+            Command::NewTab |
+            Command::CloseTab |
+            Command::NextTab |
+            Command::PreviousTab |
+            Command::ReopenTab |
+            Command::MoveTabLeft |
+            Command::MoveTabRight |
+            Command::GoToTab(_) |
+            Command::GoToLastTab |
+            Command::Find |
+            Command::FindNext |
+            Command::FindPrevious |
+            Command::FindClose |
+            Command::ZoomIn |
+            Command::ZoomOut |
+            Command::ZoomReset => true,
+            Command::OpenDownloads => true,
+        }
     }
 
     /// The label and the first key, for a tooltip: `Back (Alt+Left)`.
@@ -226,6 +486,9 @@ impl Shortcut {
     /// How a person writes the key: `Ctrl+L`, `Alt+Left`, `F5`.
     pub fn describe(self) -> String {
         let key = match self.key {
+            // A plus and a minus are written as words: the table joins the keys with a plus.
+            Key::Char('+') => "Plus".to_string(),
+            Key::Char('-') => "Minus".to_string(),
             Key::Char(letter) => letter.to_ascii_uppercase().to_string(),
             Key::Left => "Left".to_string(),
             Key::Right => "Right".to_string(),
@@ -235,8 +498,13 @@ impl Shortcut {
             Key::Escape => "Escape".to_string(),
             Key::Tab => "Tab".to_string(),
             Key::Space => "Space".to_string(),
+            Key::F3 => "F3".to_string(),
+            Key::F4 => "F4".to_string(),
             Key::F5 => "F5".to_string(),
             Key::F6 => "F6".to_string(),
+            Key::PageUp => "Page Up".to_string(),
+            Key::PageDown => "Page Down".to_string(),
+            Key::Delete => "Delete".to_string(),
         };
         let mut text = String::new();
         if self.ctrl {
@@ -288,9 +556,20 @@ mod tests {
             "Escape" => Key::Escape,
             "Tab" => Key::Tab,
             "Space" => Key::Space,
+            "F3" => Key::F3,
+            "F4" => Key::F4,
             "F5" => Key::F5,
             "F6" => Key::F6,
+            "Page Up" => Key::PageUp,
+            "Page Down" => Key::PageDown,
+            "Delete" => Key::Delete,
             "," => Key::Char(','),
+            "Plus" => Key::Char('+'),
+            "Minus" => Key::Char('-'),
+            "=" => Key::Char('='),
+            digit if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) => {
+                Key::Char(digit.chars().next().unwrap())
+            },
             letter if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_uppercase()) => {
                 Key::Char(letter.to_ascii_lowercase().chars().next().unwrap())
             },
@@ -513,6 +792,66 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_of_the_tabs_are_those_of_firefox_and_chrome() {
+        let find = |ctrl, shift, key| {
+            Command::for_shortcut(Shortcut {
+                ctrl,
+                alt: false,
+                shift,
+                key,
+            })
+        };
+        assert_eq!(find(true, false, Key::Char('t')), Some(Command::NewTab));
+        assert_eq!(find(true, false, Key::Char('w')), Some(Command::CloseTab));
+        assert_eq!(find(true, false, Key::F4), Some(Command::CloseTab));
+        assert_eq!(find(true, false, Key::Tab), Some(Command::NextTab));
+        assert_eq!(find(true, false, Key::PageDown), Some(Command::NextTab));
+        assert_eq!(find(true, true, Key::Tab), Some(Command::PreviousTab));
+        assert_eq!(find(true, false, Key::PageUp), Some(Command::PreviousTab));
+        assert_eq!(find(true, true, Key::Char('t')), Some(Command::ReopenTab));
+        assert_eq!(find(true, true, Key::PageUp), Some(Command::MoveTabLeft));
+        assert_eq!(find(true, true, Key::PageDown), Some(Command::MoveTabRight));
+        for number in 1..=NUMBERED_TABS {
+            let digit = char::from_digit(u32::from(number), 10).expect("a digit");
+            assert_eq!(
+                find(true, false, Key::Char(digit)),
+                Some(Command::GoToTab(number))
+            );
+        }
+        assert_eq!(
+            find(true, false, Key::Char('9')),
+            Some(Command::GoToLastTab)
+        );
+        // No key for a tab that has no command, and a digit without Ctrl is the page's.
+        assert!(Command::GoToTab(9).shortcuts().is_empty());
+        assert!(Command::GoToTab(0).shortcuts().is_empty());
+        assert_eq!(find(false, false, Key::Char('1')), None);
+        // Tab and Shift+Tab are still the keyboard's, and Ctrl+Tab is not Tab.
+        assert_eq!(
+            Command::for_shortcut(plain(Key::Tab)),
+            Some(Command::NextControl)
+        );
+    }
+
+    #[test]
+    fn the_tab_commands_have_their_words_and_a_hint_with_the_first_key() {
+        assert_eq!(Command::NewTab.hint(), "Open a new tab (Ctrl+T)");
+        assert_eq!(Command::CloseTab.hint(), "Close the tab (Ctrl+W)");
+        assert_eq!(Command::GoToTab(3).hint(), "Go to tab 3 (Ctrl+3)");
+        assert_eq!(Command::GoToLastTab.hint(), "Go to the last tab (Ctrl+9)");
+        assert_eq!(
+            Command::MoveTabLeft.hint(),
+            "Move the tab to the left (Ctrl+Shift+Page Up)"
+        );
+        // Every number that has a command has a name and a label of its own.
+        let names: Vec<&str> = (1..=NUMBERED_TABS)
+            .map(|number| Command::GoToTab(number).name())
+            .collect();
+        assert_eq!(names.len(), usize::from(NUMBERED_TABS));
+        assert!(!names.contains(&"tabs.go_to_none"));
+    }
+
+    #[test]
     fn shift_tab_is_the_other_way_and_shift_changes_no_other_key() {
         let with_shift = |key| {
             Command::for_shortcut(Shortcut {
@@ -549,10 +888,15 @@ mod tests {
             }
         }
         // The two commands of the site button have no key of their own, and say so in the table
-        // (section 9.1 of its specification proposes none).
+        // (section 9.1 of its specification proposes none). "Close find bar" is the bar's button:
+        // the key of the bar's field is Escape, which is not a key of the table (rule FP6).
         assert_eq!(
             without_a_key,
-            [Command::ShowSiteInformation, Command::ToggleBlocking]
+            [
+                Command::ShowSiteInformation,
+                Command::ToggleBlocking,
+                Command::FindClose
+            ]
         );
     }
 
@@ -574,5 +918,29 @@ mod tests {
             Command::PreviousControl.hint(),
             "Go to the previous control (Shift+Tab)"
         );
+    }
+
+    #[test]
+    fn the_page_gets_enter_space_and_escape_that_has_no_work() {
+        // With the keyboard on the page, Enter, Space and Escape are the page's (a form is sent
+        // with Enter, a space is typed with Space); every other key of the table is the window's.
+        let page_gets: Vec<&str> = Command::ALL
+            .into_iter()
+            .filter(|command| !command.kept_from_page(false))
+            .map(Command::name)
+            .collect();
+        assert_eq!(page_gets, ["address.go", "address.cancel", "focus.press"]);
+        // Escape has something to do when the address was edited or a message is shown.
+        assert!(Command::Cancel.kept_from_page(true));
+        // The other commands do not depend on it.
+        for command in Command::ALL {
+            if command != Command::Cancel {
+                assert_eq!(
+                    command.kept_from_page(true),
+                    command.kept_from_page(false),
+                    "{command:?}"
+                );
+            }
+        }
     }
 }

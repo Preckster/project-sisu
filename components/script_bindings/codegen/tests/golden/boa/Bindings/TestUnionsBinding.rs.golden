@@ -7,19 +7,218 @@ pub(crate) use crate::import::base::*;
 
 pub use self::GenericUnionTypes::StringOrLong as TestStringOrNumber;
 
-pub use self::TestUnions_Binding::{TestUnionsMethods};
+pub use self::TestUnions_Binding::{Wrap, TestUnionsMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestUnions_Binding {
 pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 9)
-// boa: not yet written: Wrap (issue 9)
-// boa: not yet written: interface object and prototype object (issue 10)
+fn set<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestUnions>(this, args, context, 2, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestUnions.set\".");
+            return false;
+        }
+        let arg0: GenericUnionTypes::StringOrNode::<D> = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let arg1: Option<GenericUnionTypes::BooleanOrDouble > = if args.get(1).is_undefined() {
+            None
+        } else {
+            match FromJSValConvertible::from_jsval(cx, args.get(1), ()) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+
+        };
+        let result: () = this.Set(arg0, arg1);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn find<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestUnions>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestUnions.find\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: Option<GenericUnionTypes::NodeOrString::<D>> = this.Find(arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn get_value<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::TestUnions>(this, args, context, |cx, this, rval| {
+        let result: GenericUnionTypes::StringOrLong = this.Value();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn set_value<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_setter::<D::TestUnions>(this, args, context, |cx, this, args| {
+        let arg0: GenericUnionTypes::StringOrLong = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.SetValue(arg0);
+
+        true
+    })
+}
+
+pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "set",
+            length: 1,
+            function: js::dom::interface::Function::Method(set::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "find",
+            length: 1,
+            function: js::dom::interface::Function::Method(find::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "value",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_value::<D>,
+                setter: Some(set_value::<D>),
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+    ];
+}
+
+/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
+///
+/// # Safety
+/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub unsafe fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    given_proto: Option<HandleObject>,
+    object: Box<D::TestUnions>,
+) -> DomRoot<D::TestUnions> {
+    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+}
+
 pub trait TestUnionsMethods<D: DomTypes> {
     fn Value(&self, ) -> GenericUnionTypes::StringOrLong;
     fn SetValue(&self, r#value: GenericUnionTypes::StringOrLong);
     fn Set(&self, r#target: GenericUnionTypes::StringOrNode::<D>, r#flag: Option<GenericUnionTypes::BooleanOrDouble >);
     fn Find(&self, r#name: DOMString) -> Option<GenericUnionTypes::NodeOrString::<D>>;
-}} // mod TestUnions_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestUnions), CreateInterfaceObjects::<D>, rval)
+}
+
+pub fn DefineDOMInterface<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject){
+    define_dom_interface(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestUnions),CreateInterfaceObjects::<D>, ConstructorEnabled::<D>)
+}
+
+pub fn ConstructorEnabled<D: DomTypes>
+(cx: &mut JSContext, aObj: HandleObject) -> bool{
+    is_exposed_in(cx, aObj, Globals::WINDOW)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestUnions",
+            base: js::dom::interface::PrototypeBase::Object,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestUnions,
+            constructor_id: None,
+            has_interface_object: true,
+            length: 0,
+            constructor: None,
+            factory_functions: &[],
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestUnions_Binding
 
 
