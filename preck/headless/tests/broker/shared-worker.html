@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A shared worker asks for a file: address</title>
+<!-- The smoke test's check that the manager of a shared worker is a process whose requests the
+     first process checks (issue #95): the worker, which is an http origin's, asks for a file:
+     address. The first process does not pass that request on, logs it under the worker
+     manager's name, and answers with a network error, so that the worker goes on and tells this
+     page. The test reads the text. -->
+<pre id="state">worker: waiting</pre>
+<script>
+  function show(what) {
+    document.getElementById("state").textContent = "worker: " + what;
+  }
+  try {
+    var worker = new SharedWorker("/shared-worker.js");
+    worker.port.onmessage = function (event) { show(event.data); };
+    worker.port.start();
+  } catch (error) {
+    show("no worker: " + error);
+  }
+</script>

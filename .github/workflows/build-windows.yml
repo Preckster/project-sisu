@@ -981,6 +981,17 @@ jobs:
           cargo test --locked -p preck-blocker
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-blocker failed' }
 
+      # What the first process checks of what a content process asks for (issue #95,
+      # docs/design/process-broker.md). Its tests start a real content process that asks for
+      # what it was not given, so this is also a test of the transport on Windows.
+      - name: Unit tests of preck-broker (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-broker -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-broker failed' }
+
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child, so this is also a test of
       # the transport that starts content processes on Windows. Among them are the tests of the
