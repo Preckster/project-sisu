@@ -233,18 +233,27 @@ impl LineItemLayout<'_, '_> {
         &self,
         mut line_items: Vec<LineItem>,
     ) -> impl Iterator<Item = LineItem> + use<> {
-        let iterator = |line_items: Vec<LineItem>| {
+        let iterator = |mut line_items: Vec<LineItem>| {
             // `BidiInfo::reorder_visual` will reorder the contents of the line so that they
             // are in the correct order as if one was looking at the line from left-to-right.
             // During this layout we do not lay out from left to right. Instead we lay out
             // from inline-start to inline-end. If the overall line contents have been flipped
             // for BiDi, flip them again so that they are in line start-to-end order rather
             // than left-to-right order.
-            if self.containing_block().style.writing_mode.is_bidi_ltr() {
-                Either::Left(line_items.into_iter())
-            } else {
-                Either::Right(line_items.into_iter().rev())
+            // However, other browsers seem to avoid flipping leading and trailing abspos boxes.
+            // TODO: This logic doesn't make much sense.
+            if !self.containing_block().style.writing_mode.is_bidi_ltr() {
+                let is_not_abspos =
+                    |item: &LineItem| !matches!(item, LineItem::AbsolutelyPositioned(..));
+                if let Some(reverse_start) = line_items.iter().position(is_not_abspos) {
+                    let reverse_end = line_items
+                        .iter()
+                        .rposition(is_not_abspos)
+                        .expect("We already know that there is some non-abspos");
+                    line_items[reverse_start..reverse_end + 1].reverse()
+                }
             }
+            line_items.into_iter()
         };
 
         if !self.layout.ifc.has_right_to_left_content {
@@ -571,13 +580,13 @@ impl LineItemLayout<'_, '_> {
         // The block start of the TextRun is often zero (meaning it has the same font metrics as the
         // inline box's strut), but for children of the inline formatting context root or for
         // fallback fonts that use baseline relative alignment, it might be different.
-        let metrics_type = text_item
+        let typographic_mode = text_item
             .text_fragment_run_data
             .inline_styles
             .style
             .borrow()
-            .font_metrics_type();
-        let font_metrics = text_item.info.font_info.font.metrics(metrics_type);
+            .typographic_mode();
+        let font_metrics = text_item.info.font_info.font.metrics(typographic_mode);
         let start_corner = LogicalVec2 {
             inline: self.current_state.inline_advance,
             block: self.current_state.baseline_offset -
@@ -596,6 +605,7 @@ impl LineItemLayout<'_, '_> {
         let font_key = font.key(
             self.layout.layout_context.painter_id,
             &self.layout.layout_context.font_context,
+            text_item.info.orientation.webrender_font_instance_flags(),
         );
 
         self.current_state.inline_advance += inline_advance;
@@ -607,10 +617,12 @@ impl LineItemLayout<'_, '_> {
                     run_data: text_item.text_fragment_run_data,
                     font,
                     font_key,
+                    orientation: text_item.info.orientation,
                     shaped_text_slice: text_item.shaped_text_slice,
                     justification_adjustment: self.justification_adjustment,
                     character_range_in_dom_node: text_item.character_range_in_dom_node,
                     is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
+                    synthetic_oblique: text_item.info.font_info.font.synthetic_oblique(),
                 })),
                 content_rect,
             ));

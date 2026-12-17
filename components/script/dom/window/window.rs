@@ -45,12 +45,13 @@ use js::rust::{
     CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandleObject, MutableHandleValue,
 };
 use layout_api::{
-    AccessibilityActionRequest, AxesOverflow, BoxAreaType, CSSPixelRectVec, ContainerTimingRecord,
-    FragmentType, HitTestFlags, LCPCandidate, Layout, LayoutImageDestination, PendingImage,
-    PendingImageState, PendingRasterizationImage, PhysicalSides, QueryMsg, ReflowGoal,
-    ReflowPhasesRun, ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle,
-    ReflowStatistics, RestyleReason, ScrollContainerQueryFlags, ScrollContainerResponse,
-    SegmentGranularity, TrustedNodeAddress, combine_id_with_fragment_type,
+    AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
+    ContainerTimingRecord, FragmentType, HitTestFlags, LCPCandidate, Layout,
+    LayoutImageDestination, PendingImage, PendingImageState, PendingRasterizationImage,
+    PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
+    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowStatistics, RestyleReason,
+    ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
+    combine_id_with_fragment_type,
 };
 use malloc_size_of::MallocSizeOf;
 use media::WindowGLContext;
@@ -1613,11 +1614,16 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         // Note: check the length of the "session history", as opposed to the joint session history?
         // see https://github.com/whatwg/html/issues/3734
         if let Ok(history_length) = self.History(cx).GetLength() {
+            // Keep this check for windows moved across ScriptThreads after a cross-site
+            // navigation. Their new WindowProxy doesn't carry is_created_by_web_content
+            // yet, but they always have an opener.
             let is_auxiliary = window_proxy.is_auxiliary();
+            let is_created_by_web_content = window_proxy.is_created_by_web_content();
 
             // https://html.spec.whatwg.org/multipage/#script-closable
             let is_script_closable = (self.is_top_level() && history_length == 1) ||
                 is_auxiliary ||
+                is_created_by_web_content ||
                 pref!(dom_allow_scripts_to_close_windows);
 
             // TODO: rest of Step 3:
@@ -3148,14 +3154,6 @@ impl Window {
         self.reflow(cx, ReflowGoal::LayoutQuery(query_msg));
     }
 
-    /// Trigger a reflow that is required by a certain queries.
-    #[expect(unsafe_code)]
-    pub(crate) fn layout_reflow_deprecated(&self, query_msg: QueryMsg) {
-        // TODO https://github.com/servo/servo/issues/44499
-        let mut cx = unsafe { script_bindings::script_runtime::temp_cx() };
-        self.reflow(&mut cx, ReflowGoal::LayoutQuery(query_msg));
-    }
-
     /// Trigger a reflow in preparation for subsequent queries that don't perform a reflow.
     pub(crate) fn reflow_for_non_flushing_update_the_rendering_queries(&self, cx: &mut JSContext) {
         self.reflow(
@@ -3350,11 +3348,12 @@ impl Window {
 
     pub(crate) fn resolved_style_query(
         &self,
+        cx: &mut JSContext,
         element: TrustedNodeAddress,
         pseudo: Option<PseudoElement>,
         property: PropertyId,
     ) -> DOMString {
-        self.layout_reflow_deprecated(QueryMsg::ResolvedStyleQuery(property.clone()));
+        self.layout_reflow(cx, QueryMsg::ResolvedStyleQuery(property.clone()));
 
         let document = self.Document();
         let animations = document.animation_manager().sets();
@@ -3561,12 +3560,14 @@ impl Window {
             let address = UntrustedNodeAddress(node.0 as *const c_void);
             unsafe { from_untrusted_node_address(address) }
         };
+        let node = from_opaque_node(item.node);
         Some(HitTestResult {
-            node: from_opaque_node(item.node),
+            node,
             dom_position_for_selection: result.dom_position_for_selection.map(|(node, offset)| {
                 RootedSelectionBoundary::new_with_utf32_offset(from_opaque_node(node), offset)
             }),
-            cursor: item.cursor,
+            named_cursor: item.named_cursor,
+            custom_cursors: item.custom_cursors,
             point_in_node: item.point_in_target,
             point_in_frame,
             point_relative_to_initial_containing_block,
@@ -3642,12 +3643,21 @@ impl Window {
     /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
     /// triggering a reflow if any change occurred.
     pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
+        let viewport_size_changed = self.viewport_details.get().size != viewport_details.size;
         self.viewport_details.set(viewport_details);
         if !self.layout_mut().set_viewport_details(viewport_details) {
             return;
         }
-        self.Document()
-            .add_restyle_reason(RestyleReason::ViewportChanged);
+        let document = self.Document();
+        document.add_restyle_reason(RestyleReason::ViewportChanged);
+        if viewport_size_changed && document.accessibility_active() {
+            document
+                .accessibility_data_mut()
+                .add_pending_accessibility_damage_for_node(
+                    document.upcast(),
+                    AccessibilityDamage::Layout,
+                );
+        }
     }
 
     pub(crate) fn viewport_details(&self) -> ViewportDetails {
@@ -4566,7 +4576,7 @@ impl Window {
                     this.upcast(),
                     this.upcast(),
                     message_clone.handle(),
-                    Some(source_origin.ascii_serialization().as_ref()),
+                    Some(source_origin.ascii_serialization()),
                     Some(&*source),
                     ports,
                 );

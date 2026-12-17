@@ -2665,6 +2665,10 @@ def DOMClass(descriptor: Descriptor) -> str:
         globals_ = camel_to_upper_snake(descriptor.name)
     else:
         globals_ = "EMPTY"
+    if descriptor.weakReferenceable:
+        downgradeWeak = f"Some(crate::weakref::downgrade_erased::<{descriptor.concreteType}> as unsafe fn(_) -> _)"
+    else:
+        downgradeWeak = "None"
     return f"""
 DOMClass {{
     interface_chain: [ {prototypeChainString} ],
@@ -2672,6 +2676,7 @@ DOMClass {{
     type_id: {DOMClassTypeId(descriptor)},
     malloc_size_of: {mallocSizeOf} as unsafe fn(&mut _, _) -> _,
     global: Globals::{globals_},
+    downgrade_weak: {downgradeWeak},
 }}"""
 
 
@@ -4585,7 +4590,9 @@ class CGPerSignatureCall(CGThing):
         elif isinstance(idlNode, IDLAttribute) and methodType == MethodType.Setter and idlNode.type.isObservableArray():
             cgThings.append(CGObservableArraySetterGenerator(descriptor, idlNode))
         else:
-            hasCEReactions = idlNode.getExtendedAttribute("CEReactions") or False
+            # Per https://html.spec.whatwg.org/multipage/#cereactions,
+            # [CEReactions] on an attribute applies only to its setter, never its getter.
+            hasCEReactions = methodType != MethodType.Getter and bool(idlNode.getExtendedAttribute("CEReactions"))
             context = self.descriptor.contextForMember(idlNode, nativeMethodName, methodType)
             cgThings.append(
                 CGCallGenerator(
