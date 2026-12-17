@@ -475,11 +475,7 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
             if builder.mode == RequestMode::NoCors =>
         {
-            match watching(
-                record,
-                callback.clone(),
-                Watching::NoCors(Box::default()),
-            ) {
+            match watching(record, callback.clone(), Watching::NoCors(Box::default())) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),

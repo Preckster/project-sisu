@@ -127,13 +127,30 @@ Each check must fail its own test when it alone is taken out. One piece was take
 | Check 7, a client whose own origin is `Origin::Client`: not refused (either shape: the request's origin is the client's, or its own) | `check_7_…` | passes (the child's requests have no such client) |
 | Check 6, the `DeleteCookie` arm of `check` made `cookies_of` again (a site that is held is allowed) | `check_6_a_content_process_cannot_delete_a_cookie_even_of_a_site_it_holds`, `check_6_every_arm_that_only_the_first_process_sends_…`, `check_6_what_only_…` | passes: the child deletes no cookie of its own site |
 | An IP-address origin has no site (`site_of_origin`) | `check_7_…`, `an_origin_with_an_ip_host_is_held_by_the_host` (unit test of `src/record.rs`) | passes |
-| Check 8: `navigation_to_a_held_site` always allows | `check_8_a_navigation_to_a_page_…` | fails |
+| Check 8: `navigation_to_a_named_address` always allows (#395) | `check_8_a_navigation_to_a_page_…`, `check_8_a_redirect_is_followed_only_if_…`, `check_8_a_redirect_that_the_process_chose_…` | fails: the navigation to a page of its own site that it was not given gets through |
+| Check 8, the redirect: `redirect_that_the_network_answered` always allows (#395) | `check_8_a_redirect_is_followed_only_if_…`, `check_8_a_redirect_that_the_process_chose_…`, `check_8_a_redirect_to_a_file_address_…` | fails: the redirect that the network did not answer with gets through |
+| Check 8, the redirect: the request need not be a navigation (#395) | `check_8_a_redirect_is_followed_only_if_…` | passes: the child sends no redirect for another kind of request |
+| Check 8 and check 4: `addresses` reads `url` and not the request's address list (#395) | `check_4_a_file_request_…`, `check_8_a_navigation_to_a_page_…` | passes: the child makes no request with a list |
+| Check 4: `file_request` reads `url` only (#395) | `check_4_a_file_request_…` | passes (as above) |
+| Check 8: the fragment is part of the address that is named (#395) | `check_8_a_navigation_to_a_page_…`, `a_navigation_is_for_a_named_address_…` (unit test of `src/record.rs`) | passes |
+| The answers to a navigation are not watched (`note_answer` does nothing) | `check_8_a_redirect_that_the_process_chose_…` (the process is not given the site that the answer led to) | fails: the navigation to the site that the redirect led to is refused |
+| The answers to a redirect that the process follows are not watched | `check_8_a_redirect_that_the_process_chose_…` (the further redirect) | passes |
+| Check 8: `hold_answer` gives a `file:` page for a `file:` address (#395) | `check_8_a_redirect_to_a_file_address_gives_no_file_page`, `an_answer_that_is_not_http_gives_no_file_page_and_no_address` (unit test) | passes |
+| Check 12: `orb::judge` always allows (#395) | `check_12_a_cookie_bearing_cross_site_answer_…`, 9 unit tests of `src/orb.rs` | fails: the JSON page of another site reaches the child |
+| Check 12: `orb::judge` always blocks (#395) | `check_12_…`, 9 unit tests of `src/orb.rs` | fails: the image of another site does not |
+| Check 12: the cookies that the other site set are not taken out of an allowed answer | `check_12_…`, `an_allowed_answer_is_passed_on_in_order_without_the_cookies_it_set` | fails: the child sees `Set-Cookie` in the headers of the image |
+| Check 12: the bytes are not waited for (an answer is judged by its headers alone) | `check_12_…`, `the_bytes_are_waited_for_only_when_the_name_does_not_say`, 2 more unit tests | fails |
+| Check 12: a safelisted type (JavaScript, CSS, SVG) is not allowed by its name | `script_style_and_svg_are_allowed_whatever_they_hold` and 2 more unit tests | passes: the child asks for no script |
+| Check 12: `nosniff` is not read | `nosniff_turns_a_wrong_name_into_a_block`, `the_bytes_are_waited_for_…` | passes |
+| Check 12: a type that is never sniffed is not blocked | `a_type_that_is_never_sniffed_is_blocked_…`, `the_bytes_are_waited_for_…` | passes |
+| Check 12: an image is not recognised by its bytes | `check_12_…`, 4 unit tests | fails |
+| Check 12: the end of the answer does not end the wait for 1024 bytes | `check_12_…`, `a_blocked_answer_is_a_network_error_…` | fails |
+| Check 12: a `no-cors` request is not watched (`watch`) | `check_12_…` | fails |
 | Check 9: `mediator_for_a_held_origin` always allows | `check_9_a_mediator_for_an_origin_…` | passes: the child sends no `NetworkMediator` |
 | Check 10: `worker_origin` always allows | `check_10_a_shared_worker_of_an_origin_…` | passes: it is not a message of the channels that the child has |
-| The answer to a navigation is not watched (`observe_navigation`) | passes: the rules do not see it | fails: the process's navigation to the site that the redirect led to is refused |
 | A worker's record holds nothing (`ProcessRecord::for_origin` does not hold the origin) | `a_worker_process_is_refused_the_cookies_…`, `check_1_a_content_process_cannot_read_…` (through its channel), `a_worker_manager_holds_the_site_of_its_origin_…` (unit test) | passes: it does not use `admit_worker` |
 
-With nothing removed all pass: 8 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 15 in `rules.rs`.
+With nothing removed all pass: 24 unit tests (11 in `src/record.rs`, 13 in `src/orb.rs`), 3 in `arms.rs`, 1 in `asks.rs`, 19 in `rules.rs`. (Before #395: 8, 3, 1, 15.)
 
 ### 4.2 One arm at a time
 
@@ -153,11 +170,13 @@ The same was done to the engine, with the whole of servoshell rebuilt and `preck
 
 | Piece taken out | The smoke test |
 | --- | --- |
-| The answer to a navigation is not watched | 11 passed, 1 failed: *broker: a page that a redirect leads to another site has its cookies and storage* |
+| The answers to a navigation are not watched (`note_answer` does nothing) | 13 passed, 1 failed: *broker: a page that a redirect leads to another site has its cookies and storage*; the first process refuses the redirect (#395: the refusal is of `FetchRedirect`, which no answer led to) |
+| Check 12 out (a `no-cors` request is not watched) (#395) | 13 passed, 1 failed: *broker: another site's image, script and style load; its opaque JSON does not reach the process* (the page says `json: opaque`, where it says `json: rejected` with the check) |
+| Check 8 out (`navigation_to_a_named_address` always allows) (#395) | 14 passed, 0 failed: **no engine test shows it**. A page does not navigate to an address that nobody named; only a content process that has been taken over does, and that is what `check_8_…` and `asks.rs` do. The page's navigation, with its redirect, works with the check on and off |
 | Check 4 (`file_request` always allows) | 11 passed, 1 failed: *broker: a file: request from an http page is refused, logged and answered* |
 | The shared worker manager is given the ungated channels (`Constellation::shared_worker_threads` returns the shared ones) | 12 passed, 1 failed: *broker: a file: request from a shared worker is refused under its manager's name* |
 
-With nothing removed: default 13 passed, `--single-process` 7 passed, `--sandbox` 15 passed, and `./mach clippy --locked -- -- --deny warnings` on the whole workspace is clean. In the runs with several processes the refusal of the `file:` request is in servoshell's log as `preck-broker: content process ScriptEventLoopId(2): refused resource::Fetch: it asked for file:///preck-smoke-no-such-file, and it holds no file: page`, and that of the shared worker as `preck-broker: content process SharedWorkerManager(http://127.0.0.1:<port>): refused resource::Fetch: …`.
+With nothing removed: default 14 passed, `--single-process` 7 passed, `--sandbox` 16 passed (#395; before it: 13, 7 and 15), and `./mach clippy --locked -- -- --deny warnings` on the whole workspace is clean. In the runs with several processes the refusal of the `file:` request is in servoshell's log as `preck-broker: content process ScriptEventLoopId(2): refused resource::Fetch: it asked for file:///preck-smoke-no-such-file, and it holds no file: page`, and that of the shared worker as `preck-broker: content process SharedWorkerManager(http://127.0.0.1:<port>): refused resource::Fetch: …`.
 
 **What no run shows.** Check 10 is called by `connect_shared_worker` (`EventLoop::may_start_worker_of`), and the service worker manager's channels are made by `service_worker_resource_threads`. A page cannot be made to name another origin in the smoke test, and service workers are off by default, so neither call is run by an engine test: they were read and compiled. The rule that the first one calls is shown by `check_10_…`.
 
