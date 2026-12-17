@@ -65,6 +65,7 @@ from codegen import (
     GetConstructorNameForReporting,
     MemberCondition,
     PropertyDefiner,
+    camel_to_upper_snake,
     convertConstIDLValueToJSVal,
     fill,
     getJSToNativeConversionInfo,
@@ -109,13 +110,17 @@ SINGLE_USE = re.compile(
     r"^[ \t]*(?:pub(?:\([a-z]+\))? )?use (?:[A-Za-z0-9_]+::)+([A-Za-z0-9_]+);[ \t]*\n", re.MULTILINE
 )
 
+# The issues of the milestone, as numbers, so that the latest of several can be found. `6e` is later than all of them.
+LATER_THAN_ALL = 99
+
 # What a conversion of a union waits for when it names something that is not on Boa: the issue that brings the
 # name. A callback is taken if `IsCallable` says so (issue 17), and a `WindowProxy` is read from a proxy's slot
-# (issue 22); the buffer sources are `js::typedarray`'s since issue 19. A name that is not here leaves the stub
-# with the label of the kind (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real set.
+# (6e: `WindowProxy` is the browsing context's proxy, decision D11); the buffer sources are `js::typedarray`'s
+# since issue 19. A name that is not here leaves the stub with the label of the kind (`CONVERSION_ISSUES`), and
+# `test_boa.py` fails on the real set.
 UNION_NAME_ISSUES = {
     "IsCallable": 17,
-    "windowproxy_from_handlevalue": 22,
+    "windowproxy_from_handlevalue": LATER_THAN_ALL,
 }
 
 # The conversions that are stubbed whatever they name: a callback converts to a JavaScript value through its
@@ -238,8 +243,10 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         pieces.append(("proxy handler", "6e"))
     if interface.maplikeOrSetlikeOrIterable:
         pieces.append(("iterable, maplike or setlike methods", "issue 21"))
-    if descriptor.isGlobal():
-        pieces.append(("global object", "issue 22"))
+    if descriptor.hasNamedPropertiesObject():
+        # The object between a global's prototype object and its parent's (`Window` has the names of its frames and
+        # of the named elements of its document), which is a host object like the global's own proxy (D11).
+        pieces.append(("named properties object", "6e"))
     return pieces
 
 
@@ -459,14 +466,10 @@ unsafe impl{decl} js::dom::Inherits<{parent}> for {ty} {{
         return "".join(parts)
 
 
-# The issues of the milestone, as numbers, so that the latest of several can be found. `6e` is later than all of them.
-LATER_THAN_ALL = 99
-
 # What each issue is about, for the note of an interface that still has members waiting for it.
 ISSUE_FEATURES = {
     17: "callbacks",
     21: "iterable, maplike or setlike",
-    22: "globals or namespaces",
     LATER_THAN_ALL: "other origins",
 }
 
@@ -519,7 +522,7 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
         if inner.isCallback():
             return 17
         if inner.identifier.name == "WindowProxy":
-            return 22
+            return LATER_THAN_ALL
         if provider is None:
             # A member of a dictionary: the interface itself says whether it is an iterator interface.
             return 21 if inner.isIteratorInterface() else None
@@ -554,8 +557,6 @@ def unforgeable_issue(descriptor: Descriptor) -> int | None:
     `CGPrototypeJSClass` says."""
     if descriptor.interface.hasCrossOriginMembers:
         return LATER_THAN_ALL
-    if descriptor.isGlobal():
-        return 22
     return None
 
 
@@ -757,12 +758,11 @@ class CGBoaConstructor(CGThing):
 
 def has_entry_points(descriptor: Descriptor) -> bool:
     """Whether the Boa back end writes entry points and a member table for an interface: not for a callback
-    interface (it has no members of its own that script calls), a namespace and a global (issue 22), or an
-    iterator interface (issue 21)."""
+    interface (it has no members of its own that script calls) or an iterator interface (issue 21). A namespace's
+    members are all static (the table is `STATIC_MEMBERS`, which `NamespaceInit` takes), and a global's are the
+    properties of its global object (`MEMBERS`, which `Wrap` defines on it; issue 22)."""
     interface = descriptor.interface
-    return not (
-        interface.isCallback() or interface.isNamespace() or interface.isIteratorInterface() or descriptor.isGlobal()
-    )
+    return not (interface.isCallback() or interface.isIteratorInterface())
 
 
 def prototype_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
@@ -870,12 +870,11 @@ def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     the members wait for, or none if every member is written."""
     interface = descriptor.interface
     if not has_entry_points(descriptor):
-        # Nothing is written here for the interface: a global or a namespace waits for issue 22, an iterator
-        # interface for issue 21, and a callback interface has no entry points on either engine.
+        # Nothing is written here for the interface: an iterator interface waits for issue 21, and a callback
+        # interface has no entry points on either engine.
         if interface.isCallback() or not any(m.isMethod() or m.isAttr() for m in interface.members):
             return []
-        issue = 21 if interface.isIteratorInterface() else 22
-        return [("entry points and member tables", issue_name(issue))]
+        return [("entry points and member tables", issue_name(21))]
     methods, attrs = prototype_members(descriptor)
     unforgeable_methods, unforgeable_attrs = unforgeable_members(descriptor)
     static_methods, static_attrs = static_members(descriptor)
@@ -1978,7 +1977,8 @@ class CGBoaMembers(CGThing):
             items.append(
                 "    /// The `[LegacyUnforgeable]` members: the properties that every wrapper of the interface has as its own,\n"
                 "    /// not configurable, copied from the holder that each realm makes once\n"
-                "    /// (`create_unforgeable_holder`). The attributes, then the operations.\n"
+                "    /// (`create_unforgeable_holder`), or, on a global, defined on the global object by `Wrap`. The\n"
+                "    /// attributes, then the operations.\n"
                 "    pub const UNFORGEABLE_MEMBERS: &'static [js::dom::interface::Member] = &[\n"
                 f"{''.join(unforgeable_rows)}"
                 "    ];\n"
@@ -2045,7 +2045,8 @@ class CGBoaCreateInterfaceObjects(CGThing):
         head = "fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {\n"
         constants = "BindingTables::<D>::CONSTANTS" if interface.hasConstants() else "&[]"
         if interface.isNamespace():
-            members = "&[]"
+            # The members of a namespace are all static: its table is `STATIC_MEMBERS` (issue 22).
+            members = "BindingTables::<D>::STATIC_MEMBERS" if has_static_members(descriptor) else "&[]"
             return (
                 f"{head}"
                 "    create_namespace_interface_objects(\n"
@@ -2093,7 +2094,9 @@ class CGBoaCreateInterfaceObjects(CGThing):
         base = "Error" if interface.getExtendedAttribute("ExceptionClass") else "Object"
         ctor = interface.ctor()
         length = methodLength(ctor) if ctor else 0
-        has_members = has_entry_points(descriptor) and bool(self.members_written())
+        # A global's members are properties of its global object, not of its prototype object (`Wrap` defines them,
+        # as SpiderMonkey's does, and `proto_properties` of `CGCreateInterfaceObjectsMethod` is empty).
+        has_members = has_entry_points(descriptor) and not descriptor.isGlobal() and bool(self.members_written())
         members = "BindingTables::<D>::MEMBERS" if has_members else "&[]"
         constructor_id = (
             f"Some(PrototypeList::Constructor::{MakeNativeName(name)})"
@@ -2118,7 +2121,7 @@ class CGBoaCreateInterfaceObjects(CGThing):
                 "        BindingTables::<D>::PROXY_TRAPS,\n"
                 "    );\n"
             )
-        if has_entry_points(descriptor) and any(written_unforgeable_members(descriptor)):
+        if has_entry_points(descriptor) and not descriptor.isGlobal() and any(written_unforgeable_members(descriptor)):
             # After the interface's own objects, and so before a wrapper of the interface can exist: the
             # holder is the world's for this interface, and `wrap` copies its properties to each new wrapper.
             holder += (
@@ -2220,22 +2223,58 @@ class CGBoaWrap(CGThing):
 
 
 class CGBoaWrapGlobal(CGThing):
-    """`Wrap` of a global interface: the signature that `CGWrapGlobalMethod` writes, and a stub until issue 22
-    makes a realm and its global (the concrete bindings name it, and `DomObjectWrap` is not written for a global)."""
+    """`Wrap` of a global interface (`CGWrapGlobalMethod`): the same signature, and the same steps as SpiderMonkey's,
+    over the library's (issue 22). `create_global_object` makes a realm whose global object is the wrapper of the DOM
+    object, a world with its exposure; then, in that realm, every interface that the global exposes is defined
+    (`define_all_exposed_interfaces`: the eager definition that replaces the resolve hook, D7), the global's
+    prototype is its interface's prototype object, and the global's own properties are defined on it: the members
+    of the interface, its constants and its `[LegacyUnforgeable]` members, which are not on the prototype object of
+    a global and not in a holder. `origin` is not kept (Boa has no principals; the checks that read them are 6e's)."""
 
     def __init__(self, descriptor: Descriptor) -> None:
         CGThing.__init__(self)
         self.descriptor = descriptor
 
     def define(self) -> str:
+        descriptor = self.descriptor
+        members = (
+            "BindingTables::<D>::MEMBERS" if CGBoaCreateInterfaceObjects(descriptor).members_written() else "&[]"
+        )
+        constants = "BindingTables::<D>::CONSTANTS" if descriptor.interface.hasConstants() else "&[]"
+        unforgeable = (
+            "BindingTables::<D>::UNFORGEABLE_MEMBERS" if any(written_unforgeable_members(descriptor)) else "&[]"
+        )
+        globals = f"Globals::{camel_to_upper_snake(descriptor.name)}"
         return (
             "#[allow(clippy::boxed_local)]\n"
-            f"pub fn Wrap<D: DomTypes>(\n"
+            "#[cfg_attr(crown, allow(crown::unrooted_must_root))]\n"
+            "pub fn Wrap<D: DomTypes>(\n"
             "    cx: &mut JSContext,\n"
             "    origin: &servo_url::MutableOrigin,\n"
-            f"    object: Box<{self.descriptor.concreteType}>,\n"
-            f") -> DomRoot<{self.descriptor.concreteType}> {{\n"
-            '    js::boa_stub!("the wrapper of a global object", "issue 22")\n'
+            f"    object: Box<{descriptor.concreteType}>,\n"
+            f") -> DomRoot<{descriptor.concreteType}> {{\n"
+            "    rooted!(&in(cx) let mut obj = ptr::null_mut::<JSObject>());\n"
+            f"    let root = create_global_object(cx, object, {globals}, obj.handle_mut());\n"
+            "    assert!(!obj.is_null());\n"
+            "\n"
+            "    let mut cx = AutoRealm::new_from_handle(cx, obj.handle());\n"
+            "    let cx = &mut cx;\n"
+            "\n"
+            "    define_all_exposed_interfaces::<D>(cx, obj.handle());\n"
+            "\n"
+            "    rooted!(&in(cx) let mut canonical_proto = ptr::null_mut::<JSObject>());\n"
+            "    GetProtoObject::<D>(cx, obj.handle(), canonical_proto.handle_mut());\n"
+            "    set_global_prototype(cx, obj.handle(), canonical_proto.handle());\n"
+            "\n"
+            "    define_global_properties(\n"
+            "        cx,\n"
+            "        obj.handle(),\n"
+            f"        {members},\n"
+            f"        {constants},\n"
+            f"        {unforgeable},\n"
+            "    );\n"
+            "\n"
+            "    root\n"
             "}\n"
         )
 

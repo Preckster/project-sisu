@@ -322,7 +322,7 @@ DOMClass {
 }
 
 pub trait HeadersMethods<D: DomTypes> {
-    fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>) -> DomRoot<D::Headers>;
+    fn Constructor(r#cx: &mut JSContext, r#global: &D::GlobalScope, r#proto: Option<HandleObject>) -> DomRoot<D::Headers>;
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -363,7 +363,7 @@ impl<D: DomTypes> BindingTables<D> {
         selfHostedName: ptr::null()
     }]
 ];
-    const sMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sMethods_specs)[0])];
+    const sMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::TEST_WORKER_GLOBAL_SCOPE),Condition::Exposed(Globals::WINDOW)], (Self::sMethods_specs)[0])];
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -422,7 +422,7 @@ unsafe extern "C" fn _constructor<D: DomTypes>
                         "Headers",
                         CreateInterfaceObjects::<D>,
                         |cx: &mut JSContext, args: &CallArgs, global: &D::GlobalScope, desired_proto: HandleObject| {
-                            let result: DomRoot<D::Headers> = <D::Headers>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto));
+                            let result: DomRoot<D::Headers> = <D::Headers>::Constructor(cx, global, Some(desired_proto));
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
         return true;
@@ -452,7 +452,7 @@ pub fn DefineDOMInterface<D: DomTypes>
 
 pub fn ConstructorEnabled<D: DomTypes>
 (cx: &mut JSContext, aObj: HandleObject) -> bool{
-    is_exposed_in(aObj, Globals::WINDOW)
+    is_exposed_in(aObj, Globals::TEST_WORKER_GLOBAL_SCOPE | Globals::WINDOW)
 }
 
 unsafe fn CreateInterfaceObjects<D: DomTypes>
@@ -657,7 +657,7 @@ impl<D: DomTypes> BindingTables<D> {
         selfHostedName: ptr::null()
     }]
 ];
-    const sMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sMethods_specs)[0])];
+    const sMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::TEST_WORKER_GLOBAL_SCOPE),Condition::Exposed(Globals::WINDOW)], (Self::sMethods_specs)[0])];
 }
 
 impl<D: DomTypes> BindingTables<D> {

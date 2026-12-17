@@ -17,7 +17,6 @@ unsafe extern "C" fn log<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let args = CallArgs::from_vp(vp, argc);
         let global = D::GlobalScope::from_object(args.callee());
-        let global = DomRoot::downcast::<D::Window>(global).unwrap();
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
         let args = CallArgs::from_vp(vp, argc);
@@ -44,7 +43,6 @@ unsafe extern "C" fn count<D: DomTypes>
     wrap_panic(&mut || result = (|| {
         let args = CallArgs::from_vp(vp, argc);
         let global = D::GlobalScope::from_object(args.callee());
-        let global = DomRoot::downcast::<D::Window>(global).unwrap();
         let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
         let cx = &mut cx;
         let args = CallArgs::from_vp(vp, argc);
@@ -74,8 +72,8 @@ unsafe extern "C" fn count<D: DomTypes>
 }
 
 pub trait consoleMethods<D: DomTypes> {
-    fn Log(r#global: &D::Window, r#messages: Vec<HandleValue>);
-    fn Count(r#global: &D::Window, r#label: DOMString);
+    fn Log(r#global: &D::GlobalScope, r#messages: Vec<HandleValue>);
+    fn Count(r#global: &D::GlobalScope, r#label: DOMString);
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -102,7 +100,7 @@ impl<D: DomTypes> BindingTables<D> {
         selfHostedName: ptr::null()
     }]
 ];
-    const sStaticMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sStaticMethods_specs)[0])];
+    const sStaticMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::TEST_WORKER_GLOBAL_SCOPE),Condition::Exposed(Globals::WINDOW)], (Self::sStaticMethods_specs)[0])];
 }
 
 
@@ -123,7 +121,7 @@ pub fn DefineDOMInterface<D: DomTypes>
 
 pub fn ConstructorEnabled<D: DomTypes>
 (cx: &mut JSContext, aObj: HandleObject) -> bool{
-    is_exposed_in(aObj, Globals::WINDOW)
+    is_exposed_in(aObj, Globals::TEST_WORKER_GLOBAL_SCOPE | Globals::WINDOW)
 }
 
 unsafe fn CreateInterfaceObjects<D: DomTypes>

@@ -132,6 +132,24 @@ impl JSContext {
         }
     }
 
+    /// The context of this thread, if it has one: SpiderMonkey's `JSContext::get_from_thread`. It is the context
+    /// of the innermost native function that [`in_native_function`] runs (and has that function's depth), or the
+    /// runtime's if none runs; `None` without a runtime.
+    ///
+    /// # Safety
+    /// As [`JSContext::from_ptr`]: no other `&mut JSContext` for the context may be used while the result is.
+    /// The caller does what SpiderMonkey's caller does with it: enters a realm and reads, without calling script
+    /// that could use the native function's own `JSContext`.
+    #[must_use]
+    pub unsafe fn get_from_thread() -> Option<JSContext> {
+        let ptr = CURRENT.get().or_else(super::rust::Runtime::get)?;
+        Some(JSContext {
+            ptr,
+            depth: NATIVE_DEPTH.get(),
+            no_gc: NoGC(()),
+        })
+    }
+
     /// A second `JSContext` with the same pointer and the same depth, for `AutoRealm`, which
     /// keeps the one it was made from borrowed for as long as it lives.
     ///

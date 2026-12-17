@@ -62,6 +62,7 @@ use crate::dom::bindings::codegen::GenericBindings::{
     TestSetOfNamesBinding::TestSetOfNames_Binding::TestSetOfNamesMethods,
     TestUnforgeableBinding::TestUnforgeable_Binding::TestUnforgeableMethods,
     TestUnionsBinding::TestUnions_Binding::TestUnionsMethods,
+    TestWorkerGlobalScopeBinding::TestWorkerGlobalScope_Binding::TestWorkerGlobalScopeMethods,
     UIEventBinding::UIEvent_Binding::UIEventMethods, URLBinding::URL_Binding::URLMethods,
     WindowBinding::Window_Binding::WindowMethods,
 };
@@ -611,6 +612,12 @@ impl TestUnionsMethods<DomTypeHolder> for TestUnions {
         unused()
     }
     fn Find(&self, _name: DOMString) -> Option<GenericUnionTypes::NodeOrString<DomTypeHolder>> {
+        unused()
+    }
+}
+
+impl TestWorkerGlobalScopeMethods<DomTypeHolder> for TestWorkerGlobalScope {
+    fn Label(&self) -> DOMString {
         unused()
     }
 }

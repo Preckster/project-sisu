@@ -57,7 +57,9 @@ mod finalize;
 pub mod guard;
 mod import;
 pub mod inheritance;
-// not yet ported: issue 22
+// SpiderMonkey's: the `JSClass` of an interface and of a global (`init_domjs_class`). Boa has no classes (D5): what a
+// global's class gives it (`JSCLASS_DOM_GLOBAL`, the table of prototypes, the hooks) is `create_global_object`'s,
+// a realm that is a world (issue 22, `docs/design/boa-swap/globals.md`).
 #[cfg(feature = "spidermonkey")]
 mod init;
 #[cfg(feature = "spidermonkey")]
@@ -72,7 +74,9 @@ pub mod js;
 pub mod like;
 mod lock;
 mod mem;
-// not yet ported: issue 22
+// SpiderMonkey's: `create_namespace_object` and `create_namespace_interface_objects`. Boa's are in `boa/interface.rs`
+// (`create_namespace_interface_objects`, over `js::dom::interface::create_namespace_object`), which writes the
+// members of a namespace as well since issue 22.
 #[cfg(feature = "spidermonkey")]
 mod namespace;
 pub mod num;
@@ -89,7 +93,7 @@ pub mod permanent_root;
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "boa/permanent_root.rs"]
 pub mod permanent_root;
-// not yet ported: issue 22
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 pub mod principals;
 // The proxies of interfaces with indexed or named properties (milestone 3, issue 20): the five functions that the

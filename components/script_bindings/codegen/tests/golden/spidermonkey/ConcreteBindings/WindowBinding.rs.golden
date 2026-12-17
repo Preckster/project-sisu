@@ -26,8 +26,8 @@ impl IDLInterface for Window {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::Window;
 
-    const PROTO_FIRST: u16 = 35;
-    const PROTO_LAST: u16 = 35;
+    const PROTO_FIRST: u16 = 36;
+    const PROTO_LAST: u16 = 36;
 }
 
 
@@ -41,4 +41,6 @@ impl Drop for Window {
 pub(crate) use self::Window_Binding::WindowMethods as WindowMethods;
 
 pub(crate) use self::Window_Binding::Wrap;
+
+pub(crate) use crate::dom::bindings::codegen::GenericBindings::WindowBinding::WindowConstants as WindowConstants;
 

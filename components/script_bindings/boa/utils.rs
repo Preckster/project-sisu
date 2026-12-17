@@ -47,13 +47,26 @@ use crate::js::{
     JS_SetPendingException,
 };
 
+/// The `this` of a call: `undefined` and `null` are the global object of the current realm, which is the realm of
+/// the function that is running. SpiderMonkey's `generic_call` does the same (`this` of a method that a global
+/// has as its own, called as `alert()`), because a native function is not given the sloppy mode's replacement
+/// that a function of script gets.
+fn this_or_global(cx: &mut JSContext, this: &JsValue) -> JsValue {
+    if this.is_null_or_undefined() {
+        JsValue::from(cx.boa_context().global_object())
+    } else {
+        this.clone()
+    }
+}
+
 /// The `T` that `this` is, or `None` with the `TypeError` pending: the check that `generic_getter` and
 /// `generic_method` of SpiderMonkey do first.
 fn unwrap_this<T: DomObject + HasPrototype>(
     cx: &mut JSContext,
     this: &JsValue,
 ) -> Option<DomRoot<T>> {
-    let unwrapped = unwrap_dom_value::<T>(this);
+    let this = this_or_global(cx, this);
+    let unwrapped = unwrap_dom_value::<T>(&this);
     if unwrapped.is_none() {
         throw_invalid_this(cx, T::PROTOTYPE_ID);
     }
@@ -102,16 +115,16 @@ pub fn generic_setter<T: DomObject + HasPrototype>(
 }
 
 /// The `T` that `this` is, or `None`. As [`unwrap_this`] for an attribute with `[LegacyLenientThis]`, except that
-/// an object that is not a `T` (`null` and `undefined` too, which SpiderMonkey's glue replaces by the callee's
-/// global before it asks) gives `None` and no exception: the attribute is then `undefined` and the setter does
-/// nothing. A `this` that is a primitive is still a `TypeError` (SpiderMonkey's `generic_call` checks that
-/// first).
+/// an object that is not a `T` (`null` and `undefined` too, which are the global object first, as SpiderMonkey's
+/// glue has it) gives `None` and no exception: the attribute is then `undefined` and the setter does nothing. A
+/// `this` that is a primitive is still a `TypeError` (SpiderMonkey's `generic_call` checks that first).
 fn unwrap_this_leniently<T: DomObject + HasPrototype>(
     cx: &mut JSContext,
     this: &JsValue,
 ) -> Option<DomRoot<T>> {
-    let unwrapped = unwrap_dom_value::<T>(this);
-    if unwrapped.is_none() && !this.is_object() && !this.is_null_or_undefined() {
+    let this = this_or_global(cx, this);
+    let unwrapped = unwrap_dom_value::<T>(&this);
+    if unwrapped.is_none() && !this.is_object() {
         throw_invalid_this(cx, T::PROTOTYPE_ID);
     }
     unwrapped
