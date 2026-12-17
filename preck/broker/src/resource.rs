@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use net_traits::request::{Origin, RequestBuilder, RequestMode};
+use net_traits::response::ResponseInit;
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType,
@@ -22,6 +23,7 @@ use servo_base::generic_channel::{GenericCallback, SendError};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Refused;
+use crate::orb::OpaqueResponseBlocking;
 use crate::record::ProcessRecord;
 
 /// The channel's name in the log.
@@ -78,20 +80,34 @@ fn cookies_with_source(
     cookie_source(message, url, source)
 }
 
+/// Every address that a request is for. The network fetches the **last** of a request's address
+/// list (`url_list`), which the content process fills in, and uses the request's `url` only if the
+/// list is empty. So the address that a request names is not the one in `url` alone: a rule that
+/// looked only at `url` was passed by a request whose `url` was its own and whose list held
+/// another's. Every address of both is looked at.
+fn addresses(builder: &RequestBuilder) -> Vec<ServoUrl> {
+    let mut addresses = vec![builder.url.url()];
+    addresses.extend(builder.url_list.iter().map(|url| url.url()));
+    addresses
+}
+
 /// **Check 4, `file:`.** A request for a `file:` address is passed on only for a process that
-/// holds a `file:` page.
+/// holds a `file:` page. Every address of the request counts (see [`addresses`]).
 fn file_request(
     record: &ProcessRecord,
     message: &'static str,
-    url: &ServoUrl,
+    builder: &RequestBuilder,
 ) -> Result<(), Refused> {
-    if url.scheme() != "file" || record.holds_file_page() {
+    if record.holds_file_page() {
         return Ok(());
     }
-    Err(Refused::new(
-        message,
-        format!("it asked for {url}, and it holds no file: page"),
-    ))
+    match addresses(builder).into_iter().find(|url| url.scheme() == "file") {
+        None => Ok(()),
+        Some(url) => Err(Refused::new(
+            message,
+            format!("it asked for {url}, and it holds no file: page"),
+        )),
+    }
 }
 
 /// **Check 7, on whose behalf.** A request is made *for* an origin, which the network uses for the
@@ -149,24 +165,67 @@ fn made_for_a_held_origin(
     Ok(())
 }
 
-/// **Check 8, navigation.** A request that loads a page into the process is for a page that the
-/// first process put there, or that a redirect from one led to ([`observe_navigation`]).
-fn navigation_to_a_held_site(
+/// **Check 8, navigation.** A request that loads a page into the process (mode `Navigate`) is for
+/// an address that the constellation named, when it put a page at that address into the
+/// process, or for one that the network's answer to such a navigation named: the address of the
+/// response and the one that a redirect leads to ([`watch`]). The process's own word for the
+/// address of a navigation is not enough: it would choose a server of its own that redirects
+/// anywhere, and hold the site that the redirect led to (F14 of
+/// `docs/design/process-broker.md`).
+///
+/// Every address of the request counts, the `url` and each one of the list (see [`addresses`]).
+fn navigation_to_a_named_address(
     record: &ProcessRecord,
     message: &'static str,
     builder: &RequestBuilder,
 ) -> Result<(), Refused> {
-    let url = builder.url.url();
-    if builder.mode != RequestMode::Navigate || record.holds_site_of_url(&url) {
+    if builder.mode != RequestMode::Navigate {
         return Ok(());
     }
-    Err(Refused::new(
-        message,
-        format!(
-            "it navigated to {url}, a page that the first process did not put in it (it holds {:?})",
-            record.sites()
-        ),
-    ))
+    match addresses(builder)
+        .into_iter()
+        .find(|url| !record.may_navigate_to(url))
+    {
+        None => Ok(()),
+        Some(url) => Err(Refused::new(
+            message,
+            format!(
+                "it navigated to {url}, a page that the first process did not put in it, \
+                 and that no answer of the network led to (it holds {:?})",
+                record.sites()
+            ),
+        )),
+    }
+}
+
+/// **Check 8, the redirect.** A navigation that the network answered with a redirect is followed
+/// by the process: it sends the answer back (`FetchRedirect`, with the redirect's address in
+/// `ResponseInit::location_url`), and the network fetches what the answer says, with that site's
+/// cookies. The answer is the process's to write, so only a redirect that the network itself
+/// answered a navigation of this process with is followed ([`ProcessRecord::was_answered_with`]),
+/// and only for a navigation.
+fn redirect_that_the_network_answered(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    answer: &ResponseInit,
+) -> Result<(), Refused> {
+    if builder.mode != RequestMode::Navigate {
+        return Err(Refused::new(
+            message,
+            "it followed a redirect for a request that is not a navigation".to_owned(),
+        ));
+    }
+    match &answer.location_url {
+        Some(Ok(location)) if record.was_answered_with(location) => Ok(()),
+        other => Err(Refused::new(
+            message,
+            format!(
+                "it followed a redirect to {other:?}, which no answer of the network led its \
+                 navigations to"
+            ),
+        )),
+    }
 }
 
 /// **Check 9, the mediator.** A service worker's manager tells the network that it answers the
@@ -196,9 +255,9 @@ fn request_rules(
     message: &'static str,
     builder: &RequestBuilder,
 ) -> Result<(), Refused> {
-    file_request(record, message, &builder.url.url())?;
+    file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;
-    navigation_to_a_held_site(record, message, builder)
+    navigation_to_a_named_address(record, message, builder)
 }
 
 /// **Check 6, what is not a content process's to send.** The message is the first process's own.
@@ -216,8 +275,9 @@ pub fn check(record: &ProcessRecord, message: &CoreResourceMsg) -> Result<(), Re
         // to say. A `file:` address is the page's own only when the page is a `file:` page, the
         // origin must be one the process holds, and a navigation must be to one of its pages.
         CoreResourceMsg::Fetch(builder, _) => request_rules(record, "Fetch", builder),
-        CoreResourceMsg::FetchRedirect(builder, ..) => {
-            request_rules(record, "FetchRedirect", builder)
+        CoreResourceMsg::FetchRedirect(builder, answer, _) => {
+            request_rules(record, "FetchRedirect", builder)?;
+            redirect_that_the_network_answered(record, "FetchRedirect", builder, answer)
         },
 
         // Cookies by address.
@@ -335,43 +395,111 @@ pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
     }
 }
 
-/// A navigation that is passed on is watched, for what the network says it led to. A page is
-/// fetched by the process that is to run it, and a redirect can lead to another site: the answer
-/// says where (`final_url`, and for a redirect that the process follows itself, `location_url`),
-/// and the process holds that site from the moment the answer is on its way. The network is where
-/// this is read, not the process: a process that says it was sent somewhere has not been.
-fn observe_navigation(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> CoreResourceMsg {
+/// What the first process does with the answers to one request that it passes on.
+enum Watching {
+    /// A navigation: the address of each answer, and the one that a redirect leads to, are the
+    /// network's word, and are put in the record (check 8).
+    Navigation,
+    /// A `no-cors` request: an opaque answer reaches the process only as far as ORB lets it
+    /// (check 12).
+    NoCors(OpaqueResponseBlocking),
+}
+
+/// The network's answer to a navigation names an address: the one that answered (`final_url`) and,
+/// for a redirect that the process follows itself (`redirect_mode` is `Manual`), the one that it
+/// leads to (`location_url`). The process holds the site of each from the moment the answer is on
+/// its way, and may follow the redirect to the second. The network is where this is read, not the
+/// process: a process that says it was sent somewhere has not been.
+fn note_answer(record: &ProcessRecord, response: &FetchResponseMsg) {
+    if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = response {
+        let metadata = metadata.metadata();
+        record.hold_answer(&metadata.final_url);
+        if let Some(Ok(location)) = &metadata.location_url {
+            record.hold_answer(location);
+        }
+    }
+}
+
+/// Put a callback of the first process between the network and `target`.
+fn watching(
+    record: &Arc<ProcessRecord>,
+    target: GenericCallback<FetchResponseMsg>,
+    mut watching: Watching,
+) -> Result<GenericCallback<FetchResponseMsg>, SendError> {
+    let record = Arc::clone(record);
+    GenericCallback::new(move |received: Result<FetchResponseMsg, SendError>| {
+        let Ok(response) = received else {
+            return;
+        };
+        match &mut watching {
+            Watching::Navigation => {
+                note_answer(&record, &response);
+                let _ = target.send(response);
+            },
+            Watching::NoCors(blocking) => {
+                for out in blocking.feed(response) {
+                    let _ = target.send(out);
+                }
+            },
+        }
+    })
+}
+
+/// A request that is passed on is watched where its answer is read: a navigation, for the
+/// address that it was answered with (check 8), and a `no-cors` request, for what it may be
+/// answered with (check 12).
+///
+/// A navigation whose answer cannot be watched is still passed on: the process then holds no
+/// site that the redirect led to, which costs only the process. A `no-cors` request whose answer
+/// cannot be watched is **not** passed on: the answer would reach the process whole.
+fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match message {
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
             if builder.mode == RequestMode::Navigate =>
         {
-            let record = Arc::clone(record);
-            let target = callback.clone();
-            let observing =
-                GenericCallback::new(move |received: Result<FetchResponseMsg, SendError>| {
-                    let Ok(response) = received else {
-                        return;
-                    };
-                    if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = &response {
-                        let metadata = metadata.metadata();
-                        record.hold_url(&metadata.final_url);
-                        if let Some(Ok(location)) = &metadata.location_url {
-                            record.hold_url(location);
-                        }
-                    }
-                    let _ = target.send(response);
-                })
+            let callback = watching(record, callback.clone(), Watching::Navigation)
                 .unwrap_or(callback);
-            CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(observing))
+            Some(CoreResourceMsg::Fetch(
+                builder,
+                FetchChannels::ResponseMsg(callback),
+            ))
         },
-        other => other,
+        CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
+            let callback = watching(record, callback.clone(), Watching::Navigation)
+                .unwrap_or(callback);
+            Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
+        },
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
+            if builder.mode == RequestMode::NoCors =>
+        {
+            match watching(
+                record,
+                callback.clone(),
+                Watching::NoCors(OpaqueResponseBlocking::default()),
+            ) {
+                Ok(callback) => Some(CoreResourceMsg::Fetch(
+                    builder,
+                    FetchChannels::ResponseMsg(callback),
+                )),
+                Err(error) => {
+                    let reason = format!("its answer could not be checked ({error:?})");
+                    record.refuse(CHANNEL, "Fetch", reason.clone());
+                    answer_refusal(
+                        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
+                        &reason,
+                    );
+                    None
+                },
+            }
+        },
+        other => Some(other),
     }
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check(record, &message) {
-        Ok(()) => Some(observe_navigation(record, message)),
+        Ok(()) => watch(record, message),
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason.clone());
             answer_refusal(message, &refused.reason);

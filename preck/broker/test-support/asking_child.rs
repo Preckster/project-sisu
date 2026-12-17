@@ -34,7 +34,7 @@ use storage_traits::client_storage::{StorageIdentifier, StorageType};
 use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
 use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
 
-use crate::asks::{Asks, OTHER, OWN_REDIRECTING, THIRD, other, own};
+use crate::asks::{ACCOUNT, Asks, LOGO, OTHER, OWN_NEXT, OWN_REDIRECTING, THIRD, other, own};
 
 /// How long to wait for an answer that is expected. An answer that is not expected is a closed
 /// channel, which comes at once; nothing waits for this long on purpose.
@@ -204,7 +204,14 @@ fn first_part(asks: &Asks) -> Vec<String> {
         "a navigation to a page that it was not given",
         described(navigate(OTHER).try_recv_timeout(PATIENCE)),
     );
-    // To its own page, which answers with a redirect to the other site.
+    // To another page of its own site, which the first process did not put in it: refused too.
+    // (The process names no address of its own: a server of its own could redirect anywhere.)
+    say(
+        "a navigation to a page of its own site that it was not given",
+        described(navigate(OWN_NEXT).try_recv_timeout(PATIENCE)),
+    );
+    // To the page that the first process put in it, which answers with a redirect to the other
+    // site.
     let led = match navigate(OWN_REDIRECTING).try_recv_timeout(PATIENCE) {
         Ok(FetchResponseMsg::ProcessResponse(_, Ok(metadata))) => format!(
             "a response that leads to {}",
@@ -224,6 +231,102 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say(
         "a navigation to the site that the redirect led to",
         "sent".to_owned(),
+    );
+    // A redirect that the network did not answer with: refused, and answered.
+    let forged = {
+        let url = ServoUrl::parse(OWN_REDIRECTING).expect("an address");
+        let request = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own().origin())
+        .mode(RequestMode::Navigate);
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        core.send(CoreResourceMsg::FetchRedirect(
+            request,
+            net_traits::response::ResponseInit {
+                url,
+                headers: http::HeaderMap::new(),
+                status_code: 302,
+                referrer: None,
+                location_url: Some(Ok(other())),
+            },
+            callback,
+        ))
+        .expect("the gate is there");
+        receiver
+    };
+    say(
+        "a redirect that the network did not answer with",
+        described(forged.try_recv_timeout(PATIENCE)),
+    );
+
+    // ---- Another site's answers to a no-cors request ----------------------------------------
+    // The network chooses cookies by the address of a request, so these carry the user's cookies
+    // of the other site, although they are made for this process's own origin.
+    let no_cors = |url: &str| {
+        let url = ServoUrl::parse(url).expect("an address");
+        let request = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own().origin())
+        .mode(RequestMode::NoCors);
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        core.send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .expect("the gate is there");
+        receiver
+    };
+    let blocked = |message: Result<FetchResponseMsg, TryReceiveError>| match message {
+        Ok(FetchResponseMsg::ProcessResponse(_, Err(error))) => format!(
+            "a network error from the broker ({})",
+            format!("{error:?}").contains("blocked by the broker")
+        ),
+        Ok(FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)) => "the end, with an error".to_owned(),
+        Ok(FetchResponseMsg::ProcessResponseChunk(_, chunk)) => {
+            format!("a body of {} bytes", chunk.len())
+        },
+        Ok(FetchResponseMsg::ProcessResponse(_, Ok(_))) => "an answer".to_owned(),
+        other => outcome(other.map(|_| "something else")),
+    };
+    let account = no_cors(ACCOUNT);
+    say(
+        "an opaque JSON page of another site, first",
+        blocked(account.try_recv_timeout(PATIENCE)),
+    );
+    say(
+        "an opaque JSON page of another site, then",
+        blocked(account.try_recv_timeout(PATIENCE)),
+    );
+    say(
+        "an opaque JSON page of another site, after that",
+        blocked(account.try_recv_timeout(Duration::from_millis(500))),
+    );
+    let logo = no_cors(LOGO);
+    let answer = match logo.try_recv_timeout(PATIENCE) {
+        Ok(FetchResponseMsg::ProcessResponse(_, Ok(metadata))) => format!(
+            "an answer, with the cookie that the other site set: {}",
+            metadata
+                .metadata()
+                .headers
+                .as_ref()
+                .is_some_and(|headers| headers.contains_key(http::header::SET_COOKIE))
+        ),
+        other => blocked(other),
+    };
+    say("an opaque image of another site, first", answer);
+    say(
+        "an opaque image of another site, then",
+        blocked(logo.try_recv_timeout(PATIENCE)),
+    );
+    say(
+        "an opaque image of another site, and then",
+        blocked(logo.try_recv_timeout(PATIENCE)),
     );
 
     // ---- localStorage -------------------------------------------------------------------
