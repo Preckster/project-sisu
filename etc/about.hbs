@@ -62,6 +62,9 @@
             <!-- if-package mozjs_sys aws-lc-sys mozangle libz-sys zstd-sys fontsan glslopt libsqlite3-sys tikv-jemalloc-sys -->
             <li><a href="#NATIVE">Libraries that are not Rust crates</a></li>
             <!-- end-if -->
+            <!-- if-package preck-shell -->
+            <li><a href="#TOWNS">The list of towns</a></li>
+            <!-- end-if -->
             {{#each overview}}
             <li><a href="#{{id}}">{{name}}</a></li>
             {{/each}}
@@ -1394,6 +1397,37 @@ OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
 ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 --------------------------------------------------------------------------------</pre>
                 <!-- end-if -->
+            </li>
+            <!-- end-if -->
+            <!-- if-package preck-shell -->
+            <li class="license">
+                <h3 id="TOWNS">The list of towns</h3>
+                <p>
+                    The list of towns that a place can be chosen from in Settings is not part of
+                    the browser's program. It is data from GeoNames (https://www.geonames.org/),
+                    which GeoNames offers under the Creative Commons Attribution 4.0
+                    International licence. The licence: https://creativecommons.org/licenses/by/4.0/
+                </p>
+                <p>
+                    GeoNames gathers its data from many sources and names them at
+                    https://www.geonames.org/datasources/
+                </p>
+                <p>
+                    The list has been changed for this browser. Of each place only the name, the
+                    country, the region and the position are kept; some places are left out; and
+                    the file is in another form. The files that the list was made from are at
+                    https://download.geonames.org/export/dump/
+                </p>
+                <p>
+                    GeoNames says of its data: The Data is provided "as is" without warranty or
+                    any representation of accuracy, timeliness or completeness. GeoNames has
+                    nothing to do with this browser and has not approved it.
+                </p>
+                <p>
+                    You may copy the list and pass it on, changed or unchanged, as that licence
+                    allows. The licences of the browser's program do not apply to the list, and
+                    the licence of the list does not apply to the program.
+                </p>
             </li>
             <!-- end-if -->
             {{#each licenses}}

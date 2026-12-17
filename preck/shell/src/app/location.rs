@@ -128,6 +128,8 @@ impl App {
             field_open: field.is_some(),
             field_text: field.map(|field| field.text.clone()).unwrap_or_default(),
             field_line: field.and_then(|field| field.bad.clone()),
+            field_matches: field.map(|field| field.matches.clone()).unwrap_or_default(),
+            field_chosen: field.and_then(|field| field.chosen),
             kept: self.loaded.profile.own.get(place::ID).cloned(),
             in_file: self.loaded.store.as_ref().and_then(|store| {
                 store
