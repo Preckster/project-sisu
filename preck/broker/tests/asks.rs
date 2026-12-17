@@ -33,6 +33,7 @@ use servo_base::generic_channel::channel;
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
+use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
 use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
 use storage_traits::client_storage::{
@@ -91,6 +92,46 @@ impl FirstProcess {
     }
 }
 
+/// The network's answer to a `no-cors` request for another site's page: opaque, the whole body in
+/// the chunks given, and the cookie that the site set in the answer.
+fn opaque_answer(
+    callback: &servo_base::generic_channel::GenericCallback<FetchResponseMsg>,
+    id: net_traits::request::RequestId,
+    url: servo_url::ServoUrl,
+    content_type: &'static str,
+    chunks: &[&[u8]],
+) {
+    let mut metadata = Metadata::default(url);
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static(content_type),
+    );
+    headers.insert(
+        http::header::SET_COOKIE,
+        http::HeaderValue::from_static("session=secret; HttpOnly"),
+    );
+    metadata.headers = Some(hyper_serde::Serde(headers));
+    let _ = callback.send(FetchResponseMsg::ProcessResponse(
+        id,
+        Ok(FetchMetadata::Filtered {
+            filtered: net_traits::FilteredMetadata::Opaque,
+            unsafe_: metadata,
+        }),
+    ));
+    for chunk in chunks {
+        let _ = callback.send(FetchResponseMsg::ProcessResponseChunk(
+            id,
+            chunk.to_vec().into(),
+        ));
+    }
+    let _ = callback.send(FetchResponseMsg::ProcessResponseEOF(
+        id,
+        Ok(()),
+        net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+    ));
+}
+
 fn push(reached: &Arc<Mutex<Vec<String>>>, line: String) {
     reached.lock().expect("the list").push(line);
 }
@@ -136,18 +177,46 @@ fn first_process(
                                 if navigation { " (navigation)" } else { "" }
                             ),
                         );
-                        // A page of the process's own site that redirects to a third site.
-                        if navigation &&
-                            url.path() == "/redirect.html" &&
-                            let FetchChannels::ResponseMsg(callback) = channels
-                        {
-                            let mut metadata = Metadata::default(url);
-                            metadata.location_url = Some(Ok(asks::third()));
-                            let _ = callback.send(FetchResponseMsg::ProcessResponse(
-                                request.id,
-                                Ok(FetchMetadata::Unfiltered(metadata)),
-                            ));
+                        if let FetchChannels::ResponseMsg(callback) = channels {
+                            let id = request.id;
+                            let path = url.path().to_owned();
+                            match path.as_str() {
+                                // A page of the process's own site that redirects to a third
+                                // site.
+                                "/redirect.html" if navigation => {
+                                    let mut metadata = Metadata::default(url);
+                                    metadata.location_url = Some(Ok(asks::third()));
+                                    let _ = callback.send(FetchResponseMsg::ProcessResponse(
+                                        id,
+                                        Ok(FetchMetadata::Unfiltered(metadata)),
+                                    ));
+                                },
+                                // Another site's pages, which the user's cookies open, answered
+                                // to a `no-cors` request as the network does: opaque, with the
+                                // whole body and the cookie that the site set.
+                                "/account.json" => opaque_answer(
+                                    &callback,
+                                    id,
+                                    url,
+                                    "application/json",
+                                    &[br#"{"name":"Ada","balance":100}"#],
+                                ),
+                                "/logo.png" => opaque_answer(
+                                    &callback,
+                                    id,
+                                    url,
+                                    "image/png",
+                                    &[b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", &[0u8; 1100]],
+                                ),
+                                _ => {},
+                            }
                         }
+                    },
+                    CoreResourceMsg::FetchRedirect(request, ..) => {
+                        push(
+                            &reached,
+                            format!("resource: FetchRedirect {}", request.url.url()),
+                        );
                     },
                     CoreResourceMsg::SetCookiesForUrl(url, ..) => {
                         push(&reached, format!("resource: SetCookiesForUrl {url}"));
@@ -312,6 +381,11 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
     let record = ProcessRecord::quiet("a test content process");
     // The constellation puts a page of the process's own site into it, and nothing else.
     record.hold_url(&own());
+    // ... and the page that redirects, which it may navigate to, once, because the constellation
+    // put it there: a page that a link or the address bar led to.
+    let redirecting = ServoUrl::parse(asks::OWN_REDIRECTING).expect("an address");
+    record.hold_url(&redirecting);
+    record.name_page(servo_base::id::TEST_PIPELINE_ID, &redirecting);
     let (first, resource_threads, storage_threads, script_to_embedder_sender) =
         first_process(record.clone());
 
@@ -345,8 +419,20 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "a file: request from an http page, then: the end, with an error",
             "a request for its own site: sent",
             "a navigation to a page that it was not given: a network error that says it was the broker (true)",
+            "a navigation to a page of its own site that it was not given: a network error that says it was the broker (true)",
+            "a navigation to its own page, that the network follows the redirects of: a network error that says it was the broker (true)",
             "a navigation to its own page: a response that leads to www.third.example",
-            "a navigation to the site that the redirect led to: sent",
+            "a second navigation to its own page: a network error that says it was the broker (true)",
+            "a navigation straight to the site that the redirect led to: a network error that says it was the broker (true)",
+            "a redirect that the network did not answer with: a network error that says it was the broker (true)",
+            "the redirect that the network answered with: sent",
+            "the same redirect again: a network error that says it was the broker (true)",
+            "an opaque JSON page of another site, first: a network error from the broker (true)",
+            "an opaque JSON page of another site, then: the end, with an error",
+            "an opaque JSON page of another site, after that: closed",
+            "an opaque image of another site, first: an answer, with the cookie that the other site set: false",
+            "an opaque image of another site, then: a body of 16 bytes",
+            "an opaque image of another site, and then: a body of 1100 bytes",
             r#"localStorage of its own origin: Some("value-of-http://www.own.example")"#,
             "localStorage of another origin: None",
             "IndexedDB of its own origin: Ok([])",
@@ -376,9 +462,11 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "client-storage: ObtainBottleMap http://www.own.example".to_owned(),
             "indexed-db: GetDatabases http://www.own.example".to_owned(),
             "indexed-db: GetDatabases http://www.own.example".to_owned(),
+            "resource: Fetch http://www.other.example/account.json".to_owned(),
+            "resource: Fetch http://www.other.example/logo.png".to_owned(),
             "resource: Fetch http://www.own.example/picture.png".to_owned(),
             "resource: Fetch http://www.own.example/redirect.html (navigation)".to_owned(),
-            "resource: Fetch http://www.third.example/page.html (navigation)".to_owned(),
+            "resource: FetchRedirect http://www.own.example/redirect.html".to_owned(),
             "resource: GetCookieStringForUrl www.own.example".to_owned(),
             "resource: GetCookieStringForUrl www.own.example".to_owned(),
             "resource: SetCookiesForUrl http://www.own.example/page.html".to_owned(),
@@ -407,6 +495,12 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "resource::DeleteCookie".to_owned(),
             "resource::Fetch".to_owned(),
             "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::FetchRedirect".to_owned(),
+            "resource::FetchRedirect".to_owned(),
             "resource::GetCookieStringForUrl".to_owned(),
             "resource::SetCookiesForUrl".to_owned(),
             "web-storage::GetItem".to_owned(),
@@ -437,6 +531,26 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
     assert!(
         !line_for("Fetch", "navigated to http://www.other.example").is_empty(),
         "no refusal names the navigation"
+    );
+    assert!(
+        !line_for("Fetch", "navigated to http://www.own.example/next.html").is_empty(),
+        "no refusal names the navigation to a page of its own site"
+    );
+    assert!(
+        !line_for("FetchRedirect", "which no answer of the network led").is_empty(),
+        "no refusal names the redirect"
+    );
+    assert!(
+        !line_for("Fetch", "redirect mode Follow").is_empty(),
+        "no refusal names the redirect mode"
+    );
+    assert!(
+        !line_for("Fetch", "has fetched already").is_empty(),
+        "no refusal names the second navigation to a named page"
+    );
+    assert!(
+        !line_for("FetchRedirect", "has followed already").is_empty(),
+        "no refusal names the second following of a redirect"
     );
     let clipboard_line = line_for("GetClipboardText", "done nothing");
     assert!(
