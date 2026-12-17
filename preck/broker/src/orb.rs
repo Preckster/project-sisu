@@ -67,7 +67,7 @@
 
 use std::sync::LazyLock;
 
-use http::header::{CONTENT_RANGE, CONTENT_TYPE, HeaderMap, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
+use http::header::{CONTENT_RANGE, HeaderMap, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
 use mime::Mime;
 use net_traits::fetch::headers::extract_mime_type_as_dataurl_mime;
 use net_traits::mime_classifier::{ApacheBugFlag, MimeClassifier, NoSniffFlag};
@@ -563,6 +563,7 @@ fn without_cookies_message(message: FetchResponseMsg) -> FetchResponseMsg {
 mod tests {
     use bytes::Bytes;
     use http::HeaderValue;
+    use http::header::CONTENT_TYPE;
     use servo_url::ServoUrl;
 
     use super::*;
