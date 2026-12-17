@@ -53,6 +53,7 @@ use crate::dom::bindings::codegen::GenericBindings::{
     TestMemberExtrasBinding::TestMemberExtras_Binding::TestMemberExtrasMethods,
     TestNamedBinding::TestNamed_Binding::TestNamedMethods,
     TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding::TestNoInterfaceObjectMethods,
+    TestObservableArrayBinding::TestObservableArray_Binding::TestObservableArrayMethods,
     TestOverloadsBinding::TestOverloads_Binding::TestOverloadsMethods,
     TestOverrideBinding::TestOverride_Binding::TestOverrideMethods,
     TestPromisesBinding::TestPromises_Binding::TestPromisesMethods,
@@ -469,6 +470,37 @@ impl TestMemberExtrasMethods<DomTypeHolder> for TestMemberExtras {
 
 impl TestNoInterfaceObjectMethods<DomTypeHolder> for TestNoInterfaceObject {
     fn Name(&self) -> DOMString {
+        unused()
+    }
+}
+
+impl TestObservableArrayMethods<DomTypeHolder> for TestObservableArray {
+    fn Count(&self) -> u32 {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn OnSetNames(&self, _cx: &mut JSContext, _value: DOMString, _index: u32) -> ErrorResult {
+        unused()
+    }
+    fn OnDeleteNames(&self, _cx: &mut JSContext, _value: DOMString, _index: u32) -> ErrorResult {
+        unused()
+    }
+    fn OnSetTargets(
+        &self,
+        _cx: &mut JSContext,
+        _value: DomRoot<EventTarget>,
+        _index: u32,
+    ) -> ErrorResult {
+        unused()
+    }
+    fn OnDeleteTargets(
+        &self,
+        _cx: &mut JSContext,
+        _value: DomRoot<EventTarget>,
+        _index: u32,
+    ) -> ErrorResult {
         unused()
     }
 }

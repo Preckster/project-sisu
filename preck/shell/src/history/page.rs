@@ -14,6 +14,7 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::clear::{Data, Form, Range, Request};
 use super::model::{Entry, History, site_of};
 use crate::strings::history as words;
 
@@ -26,6 +27,13 @@ pub enum Stop {
     Search,
     /// The button that takes back the last deletion (rule HI6).
     Undo,
+    /// The button that opens and closes the form that clears browsing data (rule CL1).
+    ClearOpen,
+    /// A time of the form, a box of it, and its two buttons.
+    Range(Range),
+    Box(Data),
+    ClearYes,
+    ClearCancel,
     /// The name of a page: pressing it opens the page. The page is named by its kept address.
     Open(String),
     Delete(String),
@@ -57,11 +65,14 @@ pub struct Page {
     pub unreadable: Option<String>,
     /// Whether pages are being added (rule HI3: the setting `history.keep`).
     pub keeping: bool,
+    /// The form that clears browsing data, while it is open (rule CL1).
+    pub form: Option<Form>,
     /// The time the page is drawn for, in seconds since 1 January 1970: what "3 hours ago" is
     /// counted from. The window sets it before it describes the page.
     pub now: u64,
     changed: bool,
     open: Option<String>,
+    clear: Option<Request>,
 }
 
 impl Page {
@@ -74,9 +85,11 @@ impl Page {
             line: None,
             unreadable,
             keeping: true,
+            form: None,
             now: 0,
             changed: false,
             open: None,
+            clear: None,
         }
     }
 
@@ -90,7 +103,22 @@ impl Page {
         self.search.clear();
         self.removed = None;
         self.line = None;
+        self.form = None;
         self.focus = Stop::Search;
+    }
+
+    /// Shows the page with the form that clears browsing data open, the keyboard on its first
+    /// time: what the command and the button of Settings do (rule CL1).
+    pub fn open_clearing(&mut self) {
+        self.open();
+        self.form = Some(Form::default());
+        self.focus = Stop::Range(Range::LastHour);
+    }
+
+    /// What the form asked to clear, once: the window carries out what is not the history
+    /// (rule CL2). The history is cleared by the page itself.
+    pub fn take_clear(&mut self) -> Option<Request> {
+        self.clear.take()
     }
 
     /// The address of the page that was pressed, once.
@@ -149,7 +177,12 @@ impl Page {
 
     /// Every stop of the keyboard, in the order of Tab.
     pub fn stops(&self) -> Vec<Stop> {
-        let mut stops = vec![Stop::Search];
+        let mut stops = vec![Stop::Search, Stop::ClearOpen];
+        stops.extend(self.form_stops());
+        // The form stands in for the list while it is open (rule CL1).
+        if self.form.is_some() {
+            return stops;
+        }
         if self.removed.is_some() {
             stops.push(Stop::Undo);
         }
@@ -161,6 +194,19 @@ impl Page {
             }
         }
         stops
+    }
+
+    /// The stops of the form, if it is open: the times, the boxes and the two buttons.
+    pub fn form_stops(&self) -> Vec<Stop> {
+        if self.form.is_none() {
+            return Vec::new();
+        }
+        Range::ALL
+            .into_iter()
+            .map(Stop::Range)
+            .chain(Data::ALL.into_iter().map(Stop::Box))
+            .chain([Stop::ClearYes, Stop::ClearCancel])
+            .collect()
     }
 
     /// Puts the keyboard on a stop, or on the search field if the stop is not there.
@@ -194,7 +240,10 @@ impl Page {
                 true
             },
             Key::Escape => {
-                if self.focus == Stop::Search && !self.search.is_empty() {
+                if self.form.is_some() && self.focus != Stop::Search {
+                    self.close_form();
+                    true
+                } else if self.focus == Stop::Search && !self.search.is_empty() {
                     self.search.clear();
                     true
                 } else {
@@ -221,6 +270,16 @@ impl Page {
     /// Up and Down move between the names of the pages, and from the search field to the first
     /// of them.
     fn arrow(&mut self, down: bool) {
+        let form = self.form_stops();
+        if let Some(at) = form.iter().position(|stop| *stop == self.focus) {
+            let next = if down {
+                (at + 1).min(form.len() - 1)
+            } else {
+                at.saturating_sub(1)
+            };
+            self.focus = form[next].clone();
+            return;
+        }
         let opens: Vec<Stop> = self
             .stops()
             .into_iter()
@@ -231,7 +290,7 @@ impl Page {
             (Some(at), true) => opens.get(at + 1).cloned(),
             (Some(0), false) => Some(Stop::Search),
             (Some(at), false) => opens.get(at - 1).cloned(),
-            (None, true) if matches!(self.focus, Stop::Search | Stop::Undo) => {
+            (None, true) if matches!(self.focus, Stop::Search | Stop::Undo | Stop::ClearOpen) => {
                 opens.first().cloned()
             },
             _ => None,
@@ -274,6 +333,28 @@ impl Page {
     fn activate(&mut self, stop: Stop) {
         match stop {
             Stop::Search => {},
+            Stop::ClearOpen => {
+                if self.form.is_some() {
+                    self.close_form();
+                } else {
+                    self.form = Some(Form::default());
+                    self.line = None;
+                    self.focus = Stop::Range(Range::LastHour);
+                }
+            },
+            Stop::Range(range) => {
+                if let Some(form) = &mut self.form {
+                    form.range = range;
+                }
+            },
+            Stop::Box(data) => {
+                if let Some(form) = &mut self.form {
+                    form.toggle(data);
+                    self.line = None;
+                }
+            },
+            Stop::ClearYes => self.clear_now(),
+            Stop::ClearCancel => self.close_form(),
             Stop::Open(url) => self.open = Some(url),
             Stop::Delete(url) => {
                 let place = self.rows().iter().position(|entry| entry.url == url);
@@ -309,6 +390,40 @@ impl Page {
                 self.focus = Stop::Search;
             },
         }
+    }
+
+    /// Closes the form with nothing cleared, and the keyboard goes to the button that opened it.
+    fn close_form(&mut self) {
+        self.form = None;
+        self.focus = Stop::ClearOpen;
+    }
+
+    /// "Clear" (rules CL1 and CL2): the history of the time is taken away here, and the rest is
+    /// left for the window in a [`Request`]. With no box ticked nothing is done, and the line
+    /// says so.
+    fn clear_now(&mut self) {
+        let Some(form) = &self.form else {
+            return;
+        };
+        let data = form.chosen();
+        if data.is_empty() {
+            self.line = Some(words::CLEAR_NONE.to_owned());
+            return;
+        }
+        let range = form.range;
+        let since = range.since(self.now);
+        if data.contains(&Data::History) {
+            let before = self.history.clone();
+            self.history.clear_since(since);
+            self.changed |= self.history != before;
+        }
+        let names: Vec<&str> = data.iter().map(|data| data.label()).collect();
+        let pages_keep = data.iter().any(|data| data.held_by_pages());
+        self.line = Some(words::cleared(&names, pages_keep));
+        // What was deleted a moment ago must not come back after this.
+        self.removed = None;
+        self.clear = Some(Request { range, since, data });
+        self.close_form();
     }
 
     /// After a row went, the keyboard goes to the name of the row that took its place, or to the
@@ -457,8 +572,160 @@ mod tests {
         );
         page.press(Key::Tab);
         assert_eq!(page.focus, Stop::Search);
-        // The file's row has two buttons and the others have three.
-        assert_eq!(page.stops().len(), 1 + 2 + 3 * 3);
+        // The file's row has two buttons and the others have three; the search field and the
+        // button that opens the form come first.
+        assert_eq!(page.stops().len(), 2 + 2 + 3 * 3);
+    }
+
+    /// Ticks a box of the form, as a click does.
+    fn tick(page: &mut Page, data: Data) {
+        page.click(Stop::Box(data));
+    }
+
+    #[test]
+    fn the_button_opens_the_form_with_the_last_hour_and_no_box_ticked_and_cancel_closes_it() {
+        let mut page = page();
+        assert!(page.form.is_none());
+        page.click(Stop::ClearOpen);
+        let form = page.form.clone().expect("the form is open");
+        assert_eq!(form.range, Range::LastHour);
+        assert!(form.chosen().is_empty());
+        // The keyboard is on the first time, and Tab goes through the form in order.
+        assert_eq!(page.focus, Stop::Range(Range::LastHour));
+        page.press(Key::Tab);
+        assert_eq!(page.focus, Stop::Range(Range::Last24Hours));
+        // Escape closes the form, and the keyboard goes back to the button.
+        assert!(page.press(Key::Escape));
+        assert!(page.form.is_none());
+        assert_eq!(page.focus, Stop::ClearOpen);
+        // Pressing the button again opens it, and pressing it once more closes it.
+        page.click(Stop::ClearOpen);
+        assert!(page.form.is_some());
+        page.click(Stop::ClearOpen);
+        assert!(page.form.is_none());
+    }
+
+    #[test]
+    fn clear_with_no_box_ticked_changes_nothing_and_says_to_choose() {
+        let mut page = page();
+        page.take_changed();
+        page.click(Stop::ClearOpen);
+        page.click(Stop::ClearYes);
+        assert_eq!(page.line.as_deref(), Some(words::CLEAR_NONE));
+        assert!(page.form.is_some(), "the form stays open");
+        assert_eq!(page.history.len(), 4);
+        assert_eq!(page.take_clear(), None);
+        assert!(!page.take_changed());
+    }
+
+    #[test]
+    fn the_last_hour_of_history_is_cleared_and_the_rest_is_kept() {
+        let mut page = page();
+        page.click(Stop::ClearOpen);
+        tick(&mut page, Data::History);
+        page.click(Stop::ClearYes);
+        // The pages visited 600, 60 and 10 seconds ago go; the one from two hours ago stays.
+        let names: Vec<&str> = page.rows().iter().map(|entry| entry.name()).collect();
+        assert_eq!(names, ["The Rust Book"]);
+        assert!(page.form.is_none());
+        assert_eq!(page.focus, Stop::ClearOpen);
+        assert_eq!(page.line.as_deref(), Some("Cleared: history."));
+        assert!(page.take_changed(), "the file is written");
+        let request = page.take_clear().expect("the window is asked");
+        assert_eq!(request.since, Some(NOW - 3600));
+        assert_eq!(request.data, [Data::History]);
+        assert_eq!(page.take_clear(), None);
+    }
+
+    #[test]
+    fn a_longer_time_takes_the_older_visits_and_everything_takes_all() {
+        let mut page = page();
+        page.click(Stop::ClearOpen);
+        page.click(Stop::Range(Range::Last24Hours));
+        tick(&mut page, Data::History);
+        page.click(Stop::ClearYes);
+        assert!(page.history.is_empty());
+        // Everything, on a list that has a page with an old and a new visit.
+        let mut page = Page::new(History::default(), None);
+        page.now = NOW;
+        page.visit("https://a.test/", Some("A"), NOW - 3 * 86_400);
+        page.visit("https://a.test/", Some("A"), NOW - 60);
+        page.visit("https://b.test/", Some("B"), NOW - 100_000);
+        page.click(Stop::ClearOpen);
+        page.click(Stop::Range(Range::Last24Hours));
+        tick(&mut page, Data::History);
+        page.click(Stop::ClearYes);
+        // The page with an old visit stays with the old visit only, and the other is whole.
+        assert_eq!(page.history.len(), 2);
+        assert_eq!(
+            page.history.get("https://a.test/").unwrap().visits,
+            [NOW - 3 * 86_400]
+        );
+        page.click(Stop::ClearOpen);
+        page.click(Stop::Range(Range::Everything));
+        tick(&mut page, Data::History);
+        page.click(Stop::ClearYes);
+        assert!(page.history.is_empty());
+    }
+
+    #[test]
+    fn what_the_window_must_clear_is_handed_over_and_the_line_says_what_pages_keep() {
+        let mut page = page();
+        page.take_changed();
+        page.click(Stop::ClearOpen);
+        page.click(Stop::Range(Range::Last7Days));
+        tick(&mut page, Data::Cookies);
+        tick(&mut page, Data::Downloads);
+        tick(&mut page, Data::Answers);
+        tick(&mut page, Data::Answers);
+        page.click(Stop::ClearYes);
+        let request = page.take_clear().expect("the window is asked");
+        assert_eq!(request.range, Range::Last7Days);
+        assert_eq!(request.data, [Data::Cookies, Data::Downloads]);
+        assert_eq!(page.history.len(), 4, "the history was not ticked");
+        assert!(!page.take_changed());
+        let line = page.line.clone().unwrap();
+        assert!(line.starts_with("Cleared: cookies and site data, the list of downloads."));
+        assert!(line.ends_with(words::PAGES_KEEP), "{line}");
+    }
+
+    #[test]
+    fn clearing_gives_up_the_undo_of_an_earlier_deletion() {
+        let mut page = page();
+        page.click(Stop::Delete("https://example.org/a".to_owned()));
+        assert!(page.removed.is_some());
+        page.click(Stop::ClearOpen);
+        tick(&mut page, Data::Cache);
+        page.click(Stop::ClearYes);
+        assert!(page.removed.is_none());
+        assert!(!page.stops().contains(&Stop::Undo));
+    }
+
+    #[test]
+    fn opening_the_page_afresh_or_for_clearing_closes_an_old_form() {
+        let mut page = page();
+        page.click(Stop::ClearOpen);
+        tick(&mut page, Data::History);
+        page.open();
+        assert!(page.form.is_none());
+        page.open_clearing();
+        let form = page.form.clone().expect("open");
+        assert!(form.chosen().is_empty(), "no box is ticked on a new form");
+        assert_eq!(page.focus, Stop::Range(Range::LastHour));
+    }
+
+    #[test]
+    fn up_and_down_move_through_the_form_and_stop_at_its_ends() {
+        let mut page = page();
+        page.open_clearing();
+        page.press(Key::Up);
+        assert_eq!(page.focus, Stop::Range(Range::LastHour));
+        page.press(Key::Down);
+        assert_eq!(page.focus, Stop::Range(Range::Last24Hours));
+        for _ in 0..20 {
+            page.press(Key::Down);
+        }
+        assert_eq!(page.focus, Stop::ClearCancel);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use preck_shell::bookmarks::model::Bookmarks;
+use preck_shell::history::clear::{Data, Range};
 use preck_shell::history::describe::{Item, describe};
 use preck_shell::history::page::{Key, Page, Stop};
 use preck_shell::history::store::{FILE, Store};
@@ -272,6 +273,125 @@ fn with_the_setting_off_nothing_is_written_on_a_visit() {
     write_changes(&mut page, Some(&store)).expect("written");
     let (_store, page) = start(folder.path());
     assert!(page.history.is_empty());
+}
+
+/// Presses Tab on the page until the keyboard is on the stop.
+fn tab_to(page: &mut Page, stop: Stop) {
+    for _ in 0..60 {
+        if page.focus == stop {
+            return;
+        }
+        assert!(page.press(Key::Tab));
+    }
+    panic!("Tab never reached {stop:?}: {:?}", page.focus);
+}
+
+/// The last hour is cleared with the keys of the form, the older pages are kept across a restart,
+/// the history and the file are the same for "Everything", and a form with no box ticked changes
+/// nothing (rules CL1 and CL2). What the window clears besides the history is the page test of the
+/// engine (`clear_page`), and `Page::take_clear` is what it is handed.
+#[test]
+fn the_last_hour_is_cleared_with_the_keys_of_the_form_and_the_rest_is_kept_across_a_restart() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (store, mut page) = start(folder.path());
+    visit(&store, &mut page, BOOK, "The Rust Book", NOW - 7200);
+    visit(&store, &mut page, REVIEWS, "Rust book reviews", NOW - 600);
+    visit(
+        &store,
+        &mut page,
+        GUIDE,
+        "Example Domain: the guide",
+        NOW - 60,
+    );
+    assert_eq!(page.history.len(), 3);
+
+    // The form opens with the last hour chosen and nothing ticked; "Clear" does nothing yet.
+    page.open_clearing();
+    assert_eq!(page.focus, Stop::Range(Range::LastHour));
+    let items = describe(&page);
+    let boxes: Vec<(&str, bool)> = items
+        .iter()
+        .filter(|item| item.kind == preck_shell::bookmarks::describe::Kind::Check)
+        .map(|item| (item.name.as_str(), item.checked))
+        .collect();
+    assert_eq!(
+        boxes,
+        [
+            ("History", false),
+            ("Cookies and site data", false),
+            ("Cached files", false),
+            ("The list of downloads", false),
+            ("Your answers to sites", false),
+        ]
+    );
+    tab_to(&mut page, Stop::ClearYes);
+    page.press(Key::Enter);
+    assert_eq!(page.line.as_deref(), Some("Choose what to clear."));
+    assert_eq!(page.history.len(), 3);
+    assert!(page.take_clear().is_none());
+    write_changes(&mut page, Some(&store)).expect("nothing to write");
+
+    // Tick "History" with Space, and press "Clear".
+    tab_to(&mut page, Stop::Box(Data::History));
+    page.press(Key::Space);
+    assert!(
+        describe(&page)
+            .iter()
+            .any(|item| item.name == "History" && item.checked)
+    );
+    tab_to(&mut page, Stop::ClearYes);
+    page.press(Key::Enter);
+    assert_eq!(page.line.as_deref(), Some("Cleared: history."));
+    assert_eq!(page.history.len(), 1);
+    let request = page.take_clear().expect("the window is asked");
+    assert_eq!(request.range, Range::LastHour);
+    assert_eq!(request.since, Some(NOW - 3600));
+    write_changes(&mut page, Some(&store)).expect("written");
+    drop(page);
+
+    // The restart reads what is kept: only the page from two hours ago.
+    let (store, mut page) = start(folder.path());
+    assert_eq!(page.history.len(), 1);
+    assert!(page.history.get(BOOK).is_some());
+
+    // "Everything" takes the rest, and the file with it.
+    page.open_clearing();
+    page.click(Stop::Range(Range::Everything));
+    page.click(Stop::Box(Data::History));
+    page.click(Stop::ClearYes);
+    assert!(page.history.is_empty());
+    write_changes(&mut page, Some(&store)).expect("written");
+    drop(page);
+    let (_store, page) = start(folder.path());
+    assert!(page.history.is_empty());
+}
+
+/// The button "Clear data" of Settings, Privacy and protection is pressed with the keys, and the
+/// window is told which button it was (it opens the form on the history page).
+#[test]
+fn the_button_of_settings_asks_the_window_for_the_form() {
+    let loaded = window::load(None, None, &BTreeSet::new());
+    let mut settings = SettingsPage::open(
+        window::context(),
+        window::keymap(),
+        loaded.profile.clone(),
+        loaded.facts(),
+        OpenAt::Menu,
+    );
+    settings.show_category(Cat::Privacy);
+    let mut presses = 0;
+    while settings.focus != SettingsStop::Thing(window::CLEAR_DATA) {
+        assert!(settings.press(SettingsKey::Tab));
+        presses += 1;
+        assert!(
+            presses < 160,
+            "Tab never reached the button: {:?}",
+            settings.focus
+        );
+    }
+    assert!(settings.take_pressed().is_empty());
+    settings.press(SettingsKey::Enter);
+    assert_eq!(settings.take_pressed(), [window::CLEAR_DATA]);
 }
 
 /// A profile folder that has never had a visit has no history file, and one with no `--profile`

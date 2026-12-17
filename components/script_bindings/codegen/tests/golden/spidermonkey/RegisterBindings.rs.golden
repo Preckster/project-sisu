@@ -66,6 +66,7 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::TestMemberExtrasBinding::TestMemberExtras_Binding::init_statics::<D>();
         GenericBindings::TestNamedBinding::TestNamed_Binding::init_statics::<D>();
         GenericBindings::TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding::init_statics::<D>();
+        GenericBindings::TestObservableArrayBinding::TestObservableArray_Binding::init_statics::<D>();
         GenericBindings::TestOverloadsBinding::TestOverloads_Binding::init_statics::<D>();
         GenericBindings::TestOverrideBinding::TestOverride_Binding::init_statics::<D>();
         GenericBindings::TestPromisesBinding::TestPromises_Binding::init_statics::<D>();

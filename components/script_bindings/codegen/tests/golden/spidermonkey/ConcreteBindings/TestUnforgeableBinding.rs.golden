@@ -26,8 +26,8 @@ impl IDLInterface for TestUnforgeable {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestUnforgeable;
 
-    const PROTO_FIRST: u16 = 28;
-    const PROTO_LAST: u16 = 28;
+    const PROTO_FIRST: u16 = 29;
+    const PROTO_LAST: u16 = 29;
 }
 
 

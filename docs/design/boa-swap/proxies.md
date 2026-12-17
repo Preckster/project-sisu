@@ -6,7 +6,7 @@
 
 # Indexed and named properties on Boa, and what a read costs
 
-- **Status:** done with issue 20 of [milestone 3](milestone-3.md) (#314), except the observable arrays (section 7)
+- **Status:** done with issue 20 of [milestone 3](milestone-3.md) (#314), and the observable arrays in [their own document](observable-arrays.md)
 - **Date:** 16 December 2026
 - **Builds on:** [the wrappers](dom-wrappers.md) (#141), [unforgeable members](unforgeable-members.md) (#310, issue 16), [errors and overloads](milestone-3.md) (#306, issue 12)
 
@@ -71,5 +71,5 @@ SpiderMonkey's `DOMProxyShadows` hook is a hint to its JIT: whether the proxy sh
 
 ## 7. What was left
 
-- **The observable arrays** (`observablearray.rs`, 666 lines; the one `adoptedStyleSheets` attribute of the `DocumentOrShadowRoot` mixin, which `Document` and `ShadowRoot` both have) go to a pull request of their own, as issue 20's size rule says, because this one is over 2,000 lines. The notes `(issue 20)` that remain name the observable arrays and nothing else.
+- **The observable arrays** (`observablearray.rs`, 666 lines; the one `adoptedStyleSheets` attribute of the `DocumentOrShadowRoot` mixin, which `Document` and `ShadowRoot` both have) went to a pull request of their own, as issue 20's size rule says, because this one was over 2,000 lines. They are in [observable-arrays.md](observable-arrays.md).
 - **`Location`** is cross-origin and keeps its note `6e`; so do `Window` and `DissimilarOriginWindow`.

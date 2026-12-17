@@ -56,6 +56,9 @@ pub enum Command {
     /// Open the history page (`about:history`) in this tab (`docs/design/ux/history.md`, rule
     /// HI4).
     ShowHistory,
+    /// Open the history page with the form that clears browsing data open (`docs/design/ux/history.md`,
+    /// rule CL1).
+    ClearBrowsingData,
     /// Open a new tab, after the last, and show it (`docs/design/ux/tabs.md`, rule TB4).
     NewTab,
     /// Close the tab that is shown (rule TB5).
@@ -195,6 +198,9 @@ const SHOW_BOOKMARKS_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('o'))];
 /// Ctrl+H, which opens the history in both Firefox and Chrome (`docs/design/ux/commands.md`,
 /// note 19).
 const SHOW_HISTORY_KEYS: [Shortcut; 1] = [ctrl(Key::Char('h'))];
+/// Ctrl+Shift+Delete, which clears browsing data in both Firefox and Chrome
+/// (`docs/design/ux/commands.md`, note 20).
+const CLEAR_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Delete)];
 // The keys of the tabs are the ones that Firefox and Chrome both list for Windows (and Chrome
 // for Linux): `docs/design/ux/commands.md`, section 2, and the notes there.
 const NEW_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('t'))];
@@ -236,7 +242,7 @@ pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 40] = [
+    pub const ALL: [Command; 41] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -253,6 +259,7 @@ impl Command {
         Command::BookmarkPage,
         Command::ShowBookmarks,
         Command::ShowHistory,
+        Command::ClearBrowsingData,
         Command::NewTab,
         Command::CloseTab,
         Command::NextTab,
@@ -298,6 +305,7 @@ impl Command {
             Command::BookmarkPage => "bookmark.add",
             Command::ShowBookmarks => "bookmark.show",
             Command::ShowHistory => "history.show",
+            Command::ClearBrowsingData => "history.clear",
             Command::NewTab => "tabs.new",
             Command::CloseTab => "tabs.close",
             Command::NextTab => "tabs.next",
@@ -346,6 +354,7 @@ impl Command {
             Command::BookmarkPage => strings::bookmarks::BOOKMARK_PAGE,
             Command::ShowBookmarks => strings::bookmarks::SHOW_BOOKMARKS,
             Command::ShowHistory => strings::history::SHOW_HISTORY,
+            Command::ClearBrowsingData => strings::history::CLEAR_COMMAND,
             Command::NewTab => strings::NEW_TAB_COMMAND,
             Command::CloseTab => strings::CLOSE_TAB_COMMAND,
             Command::NextTab => strings::NEXT_TAB_COMMAND,
@@ -384,6 +393,7 @@ impl Command {
             Command::BookmarkPage => &BOOKMARK_KEYS,
             Command::ShowBookmarks => &SHOW_BOOKMARKS_KEYS,
             Command::ShowHistory => &SHOW_HISTORY_KEYS,
+            Command::ClearBrowsingData => &CLEAR_KEYS,
             Command::NewTab => &NEW_TAB_KEYS,
             Command::CloseTab => &CLOSE_TAB_KEYS,
             Command::NextTab => &NEXT_TAB_KEYS,
@@ -442,6 +452,7 @@ impl Command {
             Command::BookmarkPage |
             Command::ShowBookmarks |
             Command::ShowHistory |
+            Command::ClearBrowsingData |
             Command::NewTab |
             Command::CloseTab |
             Command::NextTab |

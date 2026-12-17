@@ -65,9 +65,14 @@ from codegen import (
     GetConstructorNameForReporting,
     PropertyDefiner,
     convertConstIDLValueToJSVal,
+    fill,
+    getJSToNativeConversionInfo,
     innerContainerType,
+    instantiateJSToNativeConversionTemplate,
     methodLength,
     toBindingNamespace,
+    type_needs_auto_root,
+    wrapForType,
 )
 from configuration import MakeNativeName, MemberIsLegacyUnforgeable, MethodType
 from rust_text import functions, identifiers
@@ -459,7 +464,6 @@ LATER_THAN_ALL = 99
 # What each issue is about, for the note of an interface that still has members waiting for it.
 ISSUE_FEATURES = {
     13: "stringifiers, `toJSON`, static members or the small extended attributes",
-    20: "observable arrays",
     21: "iterable, maplike or setlike",
     22: "globals or namespaces",
     LATER_THAN_ALL: "other origins",
@@ -476,7 +480,9 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
     if allow_undefined and type.isUndefined():
         return None
     if type.isObservableArray():
-        return 20
+        # Since issue 20: the attribute's own entry points (`BoaObservableArrays`) convert each item as the
+        # conversion of the element type does, so the array waits for what its element type waits for.
+        return type_issue(type.inner, provider)
     if type.isSequence() or type.isRecord():
         # Since issue 15: a sequence is read through the iterator protocol and written as an array, a record
         # through the own keys of an object; each waits for what its members wait for.
@@ -576,13 +582,12 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
         issues.append(13)
     if attr.getExtendedAttribute("Replaceable") or attr.getExtendedAttribute("LegacyLenientSetter"):
         issues.append(13)
-    if attr.slotIndices is not None:
+    if attr.slotIndices is not None and not attr.type.isObservableArray():
         # `[Cached]` or `[StoreInSlot]`: the value is kept in a slot of the object, which the getter reads
         # first. None of the 589 files has one whose type step a converts; the set of the tests has
-        # (`TestSequences.names`, a sequence, which is converted since issue 15).
+        # (`TestSequences.names`, a sequence, which is converted since issue 15). An observable array has a slot
+        # in SpiderMonkey too, which is the world's cache of the arrays here (issue 20).
         issues.append(13)
-    if attr.type.isObservableArray():
-        issues.append(20)
     if MemberIsLegacyUnforgeable(attr, descriptor):
         issues.append(unforgeable_issue(descriptor))
     if attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable"):
@@ -908,6 +913,49 @@ class BoaSetterCall(BoaPerSignatureCall):
         return "1"
 
 
+class BoaObservableArraySetter(CGGeneric):
+    """What the setter of an observable array attribute does once its argument is converted into `arg0`, a `Vec`
+    of the element type: each item as the value that script sees, pushed to `values`, which is what the library
+    sets in the array after it has emptied it (`SpiderMonkey`'s `CGObservableArraySetterGenerator` sets each
+    through the proxy itself)."""
+
+    def __init__(self, descriptor: Descriptor, attr: IDLAttribute) -> None:
+        conversion = wrapForType(
+            "val.handle_mut()",
+            result="(&arg0)[i]",
+            successCode="values.push(js::dom::interface::value_of(val.handle()));",
+        )
+        CGGeneric.__init__(
+            self,
+            fill(
+                """
+                rooted!(&in(cx) let mut val = UndefinedValue());
+                for i in 0..arg0.len() {
+                    ${conversion}
+                }
+                """,
+                conversion=conversion,
+            ),
+        )
+
+
+class BoaObservableArraySetterCall(BoaSetterCall):
+    """`BoaSetterCall` for an attribute of an observable array type: the conversion of the argument is the same
+    text, and the part that SpiderMonkey's `CGPerSignatureCall` fills in with `CGObservableArraySetterGenerator`
+    is `BoaObservableArraySetter`. Only issue 1 edits `codegen.py` (decision D2), so the name is pointed at the
+    Boa class while the call is made, and put back after it; the generator runs on one thread."""
+
+    def __init__(self, descriptor: Descriptor, attr: IDLAttribute, native_name: str) -> None:
+        import codegen
+
+        original = codegen.CGObservableArraySetterGenerator
+        setattr(codegen, "CGObservableArraySetterGenerator", BoaObservableArraySetter)
+        try:
+            BoaSetterCall.__init__(self, descriptor, attr, native_name)
+        finally:
+            setattr(codegen, "CGObservableArraySetterGenerator", original)
+
+
 # The signature of every entry point: Boa's `NativeFunctionPointer`, with `js::dom::interface`'s names.
 ENTRY_SIGNATURE = (
     "(\n"
@@ -931,6 +979,17 @@ class CGBoaGetter(CGThing):
     def define(self) -> str:
         descriptor, attr = self.descriptor, self.attr
         name = f"get_{descriptor.internalNameFor(attr.identifier.name)}"
+        if attr.type.isObservableArray():
+            # The array of the object that `this` is, the same one each time (issue 20).
+            return (
+                f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+                f"    crate::observablearray::generic_observable_getter::<{descriptor.concreteType}>(\n"
+                "        this,\n"
+                "        context,\n"
+                f"        BindingTables::<D>::{observable_array_constant(attr)},\n"
+                "    )\n"
+                "}\n"
+            )
         native = CGSpecializedGetter.makeNativeName(descriptor, attr)
         body = BoaPerSignatureCall(
             attr.type, [], [], native, False, descriptor, attr, methodType=MethodType.Getter
@@ -957,6 +1016,22 @@ class CGBoaSetter(CGThing):
         descriptor, attr = self.descriptor, self.attr
         name = f"set_{descriptor.internalNameFor(attr.identifier.name)}"
         native = CGSpecializedSetter.makeNativeName(descriptor, attr)
+        if attr.type.isObservableArray():
+            # The sequence that script assigned, converted, goes to the array (issue 20).
+            body = BoaObservableArraySetterCall(descriptor, attr, native).define()
+            return (
+                f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
+                f"    crate::observablearray::generic_observable_setter::<{descriptor.concreteType}>(\n"
+                "        this,\n"
+                "        args,\n"
+                "        context,\n"
+                f"        BindingTables::<D>::{observable_array_constant(attr)},\n"
+                "        |cx, this, args, values| {\n"
+                f"{CGIndenter(CGGeneric(body), 12).define()}\n"
+                "        },\n"
+                "    )\n"
+                "}\n"
+            )
         body = BoaSetterCall(descriptor, attr, native).define()
         return (
             f"fn {name}<D: DomTypes>{ENTRY_SIGNATURE} {{\n"
@@ -1328,6 +1403,156 @@ class BoaProxy:
         ]
 
 
+def observable_array_constant(attr: IDLAttribute) -> str:
+    """The name of the associated constant of `BindingTables` that holds the table of an observable array
+    attribute: `adoptedStyleSheets` is `OBSERVABLE_ADOPTED_STYLE_SHEETS`."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", MakeNativeName(attr.identifier.name))
+    return f"OBSERVABLE_{words.upper()}"
+
+
+class BoaObservableArrays:
+    """The attributes of an observable array type of an interface (issue 20, decision D6): for each, the two
+    algorithms that WebIDL has the interface give (*set an indexed value*, *delete an indexed value*) as
+    functions over the interface's own `OnSet…` and `OnDelete…` (the conversion of an item and the call are the
+    text that SpiderMonkey's `CGObservableArrayProxyHandler_callback` writes, less what is the engine's: the
+    proxy and its reserved slot), and `BindingTables::<D>::OBSERVABLE_…`, the table of them that
+    `js::dom::observable_array` reads.
+
+    What the array does (the eight traps, the backing list, the length, the order of the steps) is the library's,
+    written once (`preck/js/src/boa/dom/observable_array.rs`)."""
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        self.descriptor = descriptor
+        interface_attrs = [m for m in descriptor.interface.members if m.isAttr() and m.type.isObservableArray()]
+        _, attrs = prototype_members(descriptor)
+        self.attrs = [
+            (interface_attrs.index(a), a)
+            for a in attrs
+            if a.type.isObservableArray() and attribute_issue(descriptor, a) is None
+        ]
+
+    def conversion(self, attr: IDLAttribute, fatal: bool) -> str:
+        """The conversion of the value that the list holds into `decl`, of the element type. In the delete steps
+        a value that does not convert cannot be: the list holds what the set steps made of a value."""
+        element = innerContainerType(attr.type)
+        exception_code = (
+            'debug_assert!(false, "ObservableArray backing list element had the wrong type");\nreturn false;\n'
+            if fatal
+            else None
+        )
+        info = getJSToNativeConversionInfo(
+            element,
+            self.descriptor,
+            sourceDescription="Element in ObservableArray backing list",
+            exceptionCode=exception_code,
+        )
+        return (
+            instantiateJSToNativeConversionTemplate(
+                info.template,
+                {"val": "value"},
+                info.declType,
+                "decl",
+                needsAutoRoot=type_needs_auto_root(element),
+            )
+            .define()
+            .rstrip()
+            + "\n"
+        )
+
+    def call(self, attr: IDLAttribute, kind: str) -> str:
+        """The call of `OnSet…` or `OnDelete…` on the converted item, and the exception that it returns."""
+        native = MakeNativeName(attr.identifier.name)
+        return (
+            f"if let Err(e) = this.On{kind}{native}(cx, decl, index) {{\n"
+            "    let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));\n"
+            "    <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);\n"
+            "    return false;\n"
+            "}\n"
+        )
+
+    def functions(self) -> list[str]:
+        descriptor = self.descriptor
+        concrete = descriptor.concreteType
+        functions: list[str] = []
+        for _, attr in self.attrs:
+            stem = f"observable_{descriptor.internalNameFor(attr.identifier.name)}"
+
+            def indented(text: str, level: int) -> str:
+                return CGIndenter(CGGeneric(text), level).define().rstrip("\n")
+
+            delete_body = self.conversion(attr, True) + self.call(attr, "Delete") + "true\n"
+            functions.append(
+                f"fn {stem}_delete_steps<D: DomTypes>(\n"
+                "    cx: &mut JSContext,\n"
+                f"    this: &{concrete},\n"
+                "    value: HandleValue,\n"
+                "    index: u32,\n"
+                ") -> bool {\n"
+                f"{indented(delete_body, 4)}\n"
+                "}\n"
+            )
+            functions.append(
+                f"fn {stem}_delete<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    owner: &{JS_OBJECT},\n"
+                f"    value: &{JS_VALUE},\n"
+                "    index: u32,\n"
+                f") -> {JS_RESULT}<()> {{\n"
+                f"    crate::observablearray::generic_observable_delete::<{concrete}>(context, owner, value, |cx, this, value| {{\n"
+                f"        {stem}_delete_steps::<D>(cx, this, value, index)\n"
+                "    })\n"
+                "}\n"
+            )
+            set_body = (
+                self.conversion(attr, False) + "if let Some(old) = replaced\n"
+                f"    && !{stem}_delete_steps::<D>(cx, this, old, index)\n"
+                "{\n"
+                "    return false;\n"
+                "}\n"
+                "decl.to_jsval(cx, stored.reborrow());\n" + self.call(attr, "Set") + "true\n"
+            )
+            functions.append(
+                f"fn {stem}_set<D: DomTypes>(\n"
+                f"    context: &mut {CONTEXT},\n"
+                f"    owner: &{JS_OBJECT},\n"
+                f"    value: &{JS_VALUE},\n"
+                "    index: u32,\n"
+                f"    replaced: Option<&{JS_VALUE}>,\n"
+                f") -> {JS_RESULT}<{JS_VALUE}> {{\n"
+                f"    crate::observablearray::generic_observable_set::<{concrete}>(\n"
+                "        context,\n"
+                "        owner,\n"
+                "        value,\n"
+                "        replaced,\n"
+                "        |cx, this, value, replaced, mut stored| {\n"
+                f"{indented(set_body, 12)}\n"
+                "        },\n"
+                "    )\n"
+                "}\n"
+            )
+        return functions
+
+    def tables(self) -> list[str]:
+        """The associated constants of `BindingTables`: one table for each attribute."""
+        descriptor = self.descriptor
+        name = descriptor.interface.identifier.name
+        tables = []
+        for index, attr in self.attrs:
+            stem = f"observable_{descriptor.internalNameFor(attr.identifier.name)}"
+            tables.append(
+                f"    /// The observable array `{attr.identifier.name}` (issue 20): the two algorithms of the attribute and the\n"
+                "    /// key of the world's cache of its arrays.\n"
+                f"    pub const {observable_array_constant(attr)}: &'static js::dom::observable_array::ObservableArrayOperations =\n"
+                "        &js::dom::observable_array::ObservableArrayOperations {\n"
+                f"            prototype_id: PrototypeList::ID::{name} as u16,\n"
+                f"            index: {index},\n"
+                f"            on_set: {stem}_set::<D>,\n"
+                f"            on_delete: {stem}_delete::<D>,\n"
+                "        };\n"
+            )
+        return tables
+
+
 class CGBoaMembers(CGThing):
     """The entry points and the tables of one interface: one `NativeFunctionPointer` for each getter, each setter
     and each operation that step a writes (issue 9); `BindingTables::<D>::MEMBERS`, the table that
@@ -1407,6 +1632,10 @@ class CGBoaMembers(CGThing):
         if proxy is not None:
             # The indexed and named properties (issue 20): the operations as functions, and the traps over them.
             functions.extend(proxy.functions())
+        observables = BoaObservableArrays(descriptor) if has_entry_points(descriptor) else None
+        if observables is not None:
+            # The attributes of an observable array type (issue 20): the two algorithms of each, as functions.
+            functions.extend(observables.functions())
         if has_interface_objects(descriptor):
             constants = [m for m in descriptor.interface.members if m.isConst()]
             for group, members in groupby(constants, key=lambda m: member_condition(descriptor, m)):
@@ -1468,6 +1697,8 @@ class CGBoaMembers(CGThing):
             items.append(conditions.constants())
         if proxy is not None:
             items.extend(proxy.tables())
+        if observables is not None:
+            items.extend(observables.tables())
         if not (functions or has_interface_objects(descriptor)):
             return ""
         table = "pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);\n"

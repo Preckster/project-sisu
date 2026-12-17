@@ -206,6 +206,7 @@ mod tests {
             validator: Some("\"v\"".to_string()),
             referrer: None,
             repeatable: true,
+            started: 0,
         }
     }
 

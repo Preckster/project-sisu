@@ -9,6 +9,7 @@
 //! accessibility tree is made from it (`access.rs`), so that what is drawn and what is said to a
 //! screen reader cannot differ.
 
+use super::clear::{Data, Range};
 use super::page::{Page, Stop};
 use crate::bookmarks::describe::Kind;
 use crate::strings::history as words;
@@ -29,6 +30,8 @@ pub struct Item {
     pub stop: Option<Stop>,
     /// Its place among the rows, counted from one.
     pub place: Option<(usize, usize)>,
+    /// Whether a choice is chosen or a box is ticked (`Kind::Radio`, `Kind::Check`).
+    pub checked: bool,
 }
 
 impl Item {
@@ -43,11 +46,17 @@ impl Item {
             description: Vec::new(),
             stop: None,
             place: None,
+            checked: false,
         }
     }
 
     fn stop(mut self, stop: Stop) -> Item {
         self.stop = Some(stop);
+        self
+    }
+
+    fn checked(mut self, checked: bool) -> Item {
+        self.checked = checked;
         self
     }
 }
@@ -61,6 +70,37 @@ pub fn describe(page: &Page) -> Vec<Item> {
     let mut search = Item::new(1, Kind::Search, words::SEARCH_LABEL).stop(Stop::Search);
     search.value = page.search.clone();
     items.push(search);
+    items.push(Item::new(1, Kind::Button, words::CLEAR_OPEN).stop(Stop::ClearOpen));
+    if let Some(form) = &page.form {
+        items.push(Item::new(1, Kind::Group, words::CLEAR_RANGE));
+        for range in Range::ALL {
+            items.push(
+                Item::new(2, Kind::Radio, range.label())
+                    .stop(Stop::Range(range))
+                    .checked(form.range == range),
+            );
+        }
+        items.push(Item::new(1, Kind::Group, words::CLEAR_WHAT));
+        for data in Data::ALL {
+            items.push(
+                Item::new(2, Kind::Check, data.label())
+                    .stop(Stop::Box(data))
+                    .checked(form.is_ticked(data)),
+            );
+            if let Some(note) = data.note(form.range) {
+                items.push(Item::new(3, Kind::Text, note));
+            }
+        }
+        items.push(Item::new(1, Kind::Text, words::UNTOUCHED));
+        items.push(Item::new(1, Kind::Button, words::CLEAR_YES).stop(Stop::ClearYes));
+        items.push(Item::new(1, Kind::Button, words::CLEAR_CANCEL).stop(Stop::ClearCancel));
+        // The form stands in for the list while it is open, as Chrome's dialog does (rule CL1):
+        // only the line that says what was just done stays, under its buttons.
+        if let Some(line) = &page.line {
+            items.push(Item::new(1, Kind::Status, line.clone()));
+        }
+        return items;
+    }
     if let Some(line) = &page.line {
         items.push(Item::new(1, Kind::Status, line.clone()));
     }
@@ -161,6 +201,55 @@ mod tests {
             items.last().map(|item| item.name.as_str()),
             Some(words::NO_MATCH)
         );
+    }
+
+    #[test]
+    fn the_form_stands_in_for_the_list_while_it_is_open_and_has_its_boxes_as_items() {
+        let mut page = page();
+        page.click(Stop::Delete("file:///tmp/local.html".to_owned()));
+        assert!(page.stops().contains(&Stop::Undo));
+        page.click(Stop::ClearOpen);
+        let items = describe(&page);
+        // No list, no rows and no Undo while the form is open; the keyboard has the form only.
+        assert!(items.iter().all(|item| item.kind != Kind::List));
+        assert!(items.iter().all(|item| item.kind != Kind::Row));
+        assert!(!page.stops().contains(&Stop::Undo));
+        let stops: Vec<Stop> = items.iter().filter_map(|item| item.stop.clone()).collect();
+        assert_eq!(stops, page.stops());
+        assert_eq!(stops.len(), 2 + 5 + 5 + 2);
+        // The choice that is made and the boxes are said as such: one time is chosen, no box.
+        let chosen: Vec<&str> = items
+            .iter()
+            .filter(|item| item.kind == Kind::Radio && item.checked)
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(chosen, ["Last hour"]);
+        assert!(
+            items
+                .iter()
+                .filter(|item| item.kind == Kind::Check)
+                .all(|item| !item.checked)
+        );
+        // A line says what the cookies, cache and answers do about the time, and the downloads
+        // about the files; "Everything" has no such line for the first three.
+        let notes = |page: &Page| -> usize {
+            describe(page)
+                .iter()
+                .filter(|item| item.name == words::WHATEVER_THE_TIME)
+                .count()
+        };
+        assert_eq!(notes(&page), 3);
+        page.click(Stop::Range(Range::Everything));
+        assert_eq!(notes(&page), 0);
+        assert!(
+            describe(&page)
+                .iter()
+                .any(|item| item.name == words::FILES_STAY)
+        );
+        // Closing it brings the list and Undo back.
+        page.click(Stop::ClearCancel);
+        assert!(describe(&page).iter().any(|item| item.kind == Kind::List));
+        assert!(page.stops().contains(&Stop::Undo));
     }
 
     #[test]

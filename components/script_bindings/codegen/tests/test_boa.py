@@ -821,20 +821,138 @@ class ProxyTests(unittest.TestCase):
             with self.subTest(interface=name):
                 self.assertNotIn("proxy handler", self.real[f"Bindings/{name}Binding.rs"])
 
-    def test_no_note_waits_for_proxies_and_the_one_that_waits_for_issue_20_is_an_observable_array(self) -> None:
+    def test_no_note_waits_for_issue_20_any_more(self) -> None:
         for path, text in self.real.items():
             with self.subTest(file=path):
                 self.assertNotIn("proxy handler (issue 20)", text)
                 self.assertNotIn("registration of proxy handlers", text)
                 self.assertNotIn("unforgeable members (issue 20)", text)
+                self.assertNotIn("observable arrays", text)
                 for line in text.splitlines():
-                    if "not yet written" in line and "(issue 20)" in line:
-                        self.assertIn("observable arrays", line)
+                    self.assertFalse("not yet written" in line and "(issue 20)" in line, line)
 
     def test_the_registration_of_handlers_is_a_function_that_does_nothing_and_says_why(self) -> None:
         text = self.real["RegisterBindings.rs"]
         self.assertIn("pub fn RegisterProxyHandlers<D: DomTypes>() {}", text)
         self.assertIn("each interface that has indexed or named properties makes its", text)
+
+
+class ObservableArrayTests(unittest.TestCase):
+    """What the Boa back end writes for an attribute of an observable array type (issue 20, decision D6): the
+    getter and the setter over the library's, the two algorithms of the attribute as functions over the
+    interface's own `OnSet…` and `OnDelete…`, and the table that `js::dom::observable_array` reads."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+        cls.real = generate_real_set("boa")
+        cls.text = cls.small["Bindings/TestObservableArrayBinding.rs"]
+
+    def function(self, name: str, text: str | None = None) -> str:
+        """The text of the function `name`, up to the blank line that ends it."""
+        text = self.text if text is None else text
+        match = re.search(rf"^fn {name}<D: DomTypes>\(.*?\n}}\n", text, re.DOTALL | re.MULTILINE)
+        assert match is not None, name
+        return match.group(0)
+
+    def test_the_getter_is_the_arrays_of_the_library_and_the_setter_converts_the_sequence(self) -> None:
+        getter = self.function("get_names")
+        self.assertIn("crate::observablearray::generic_observable_getter::<D::TestObservableArray>(", getter)
+        self.assertIn("BindingTables::<D>::OBSERVABLE_NAMES,", getter)
+        # What SpiderMonkey's getter does with a reserved slot is not here.
+        for engine in ("get_or_create_proxy_object", "ObjectValue(proxy", "JS_GetReservedSlot", "args.rval()"):
+            self.assertNotIn(engine, getter)
+        setter = self.function("set_names")
+        self.assertIn("crate::observablearray::generic_observable_setter::<D::TestObservableArray>(", setter)
+        # The argument is converted as a sequence of the item type, and each item becomes the value that script sees.
+        self.assertIn("let arg0: Vec<DOMString> = match FromJSValConvertible::from_jsval(", setter)
+        self.assertIn("values.push(js::dom::interface::value_of(val.handle()));", setter)
+        for engine in ("JS_SetElement", "set_length", "get_or_create_proxy_object"):
+            self.assertNotIn(engine, setter)
+
+    def test_an_item_of_an_interface_type_is_converted_as_an_argument_of_that_type_is(self) -> None:
+        setter = self.function("set_targets")
+        self.assertIn("let arg0: Vec<DomRoot<D::EventTarget>> = match FromJSValConvertible::from_jsval(", setter)
+        steps = self.function("observable_targets_set")
+        self.assertIn("root_from_handlevalue(cx, value)", steps)
+        self.assertIn("Element in ObservableArray backing list does not implement interface EventTarget.", steps)
+
+    def test_the_set_steps_convert_then_delete_the_old_item_then_set_and_return_what_the_list_holds(self) -> None:
+        steps = self.function("observable_names_set")
+        self.assertIn("crate::observablearray::generic_observable_set::<D::TestObservableArray>(", steps)
+        convert = steps.index("let decl: DOMString = match FromJSValConvertible::from_jsval(")
+        delete = steps.index("observable_names_delete_steps::<D>(cx, this, old, index)")
+        stored = steps.index("decl.to_jsval(cx, stored.reborrow());")
+        call = steps.index("this.OnSetNames(cx, decl, index)")
+        self.assertLess(convert, delete)
+        self.assertLess(delete, stored)
+        self.assertLess(stored, call)
+        # An error of the step is the exception that the interface gives, and the call is false.
+        self.assertIn("<D as DomHelpers<D>>::throw_dom_exception(cx, global, e);", steps)
+
+    def test_the_delete_steps_convert_the_item_that_the_list_holds_and_cannot_meet_one_that_does_not_convert(
+        self,
+    ) -> None:
+        steps = self.function("observable_names_delete_steps")
+        self.assertIn("this.OnDeleteNames(cx, decl, index)", steps)
+        self.assertIn('debug_assert!(false, "ObservableArray backing list element had the wrong type");', steps)
+        entry = self.function("observable_names_delete")
+        self.assertIn("generic_observable_delete::<D::TestObservableArray>(", entry)
+        self.assertIn("observable_names_delete_steps::<D>(cx, this, value, index)", entry)
+
+    def test_the_table_names_the_interface_and_the_position_of_each_attribute(self) -> None:
+        table = re.findall(
+            r"pub const (OBSERVABLE_\w+): &'static js::dom::observable_array::ObservableArrayOperations =\n"
+            r"        &js::dom::observable_array::ObservableArrayOperations \{\n"
+            r"            prototype_id: PrototypeList::ID::(\w+) as u16,\n"
+            r"            index: (\d+),\n"
+            r"            on_set: (\w+)::<D>,\n"
+            r"            on_delete: (\w+)::<D>,\n",
+            self.text,
+        )
+        self.assertEqual(
+            [
+                ("OBSERVABLE_NAMES", "TestObservableArray", "0", "observable_names_set", "observable_names_delete"),
+                (
+                    "OBSERVABLE_TARGETS",
+                    "TestObservableArray",
+                    "1",
+                    "observable_targets_set",
+                    "observable_targets_delete",
+                ),
+            ],
+            table,
+        )
+        # The attributes are in the table of members like any other, with their entry points.
+        self.assertIn("getter: get_names::<D>,\n                setter: Some(set_names::<D>),", self.text)
+
+    def test_an_interface_without_observable_arrays_has_none_of_it(self) -> None:
+        for name in ("Event", "Node", "TestIndexed", "TestSequences"):
+            with self.subTest(interface=name):
+                text = self.small[f"Bindings/{name}Binding.rs"]
+                for part in ("OBSERVABLE", "observablearray", "observable_array"):
+                    self.assertNotIn(part, text)
+
+    def test_adopted_style_sheets_of_the_real_set_is_written_for_document_and_shadow_root(self) -> None:
+        for name in ("Document", "ShadowRoot"):
+            with self.subTest(interface=name):
+                text = self.real[f"Bindings/{name}Binding.rs"]
+                self.assertIn("fn get_adoptedStyleSheets<D: DomTypes>(", text)
+                self.assertIn("BindingTables::<D>::OBSERVABLE_ADOPTED_STYLE_SHEETS", text)
+                self.assertIn(f"prototype_id: PrototypeList::ID::{name} as u16,", text)
+                self.assertIn("this.OnSetAdoptedStyleSheets(cx, decl, index)", text)
+                self.assertIn("this.OnDeleteAdoptedStyleSheets(cx, decl, index)", text)
+                self.assertIn('name: "adoptedStyleSheets",', text)
+                self.assertNotIn("observable arrays", text)
+        # No other file of the 589 has an observable array.
+        self.assertEqual(
+            {"Document", "ShadowRoot"},
+            {
+                path.split("/")[1][: -len("Binding.rs")]
+                for path, text in self.real.items()
+                if path.startswith("Bindings/") and "ObservableArrayOperations" in text
+            },
+        )
 
 
 def unbalanced(text: str) -> str | None:

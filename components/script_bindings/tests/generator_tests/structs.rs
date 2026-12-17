@@ -40,6 +40,7 @@ pub(crate) mod types {
     pub(crate) use super::testmemberextras::TestMemberExtras;
     pub(crate) use super::testnamed::TestNamed;
     pub(crate) use super::testnointerfaceobject::TestNoInterfaceObject;
+    pub(crate) use super::testobservablearray::TestObservableArray;
     pub(crate) use super::testoverloads::TestOverloads;
     pub(crate) use super::testoverride::TestOverride;
     pub(crate) use super::testpromises::TestPromises;
@@ -139,6 +140,7 @@ interfaces! {
     testmemberextras::TestMemberExtras,
     testnamed::TestNamed,
     testnointerfaceobject::TestNoInterfaceObject,
+    testobservablearray::TestObservableArray,
     testoverloads::TestOverloads,
     testoverride::TestOverride,
     testpromises::TestPromises,

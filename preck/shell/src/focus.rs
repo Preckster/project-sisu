@@ -351,6 +351,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::BookmarkPage |
         Command::ShowBookmarks |
         Command::ShowHistory |
+        Command::ClearBrowsingData |
         Command::NewTab |
         Command::CloseTab |
         Command::NextTab |
@@ -584,6 +585,7 @@ mod tests {
             Command::BookmarkPage,
             Command::ShowBookmarks,
             Command::ShowHistory,
+            Command::ClearBrowsingData,
         ] {
             assert_eq!(after(command, &state), None, "{command:?}");
         }
