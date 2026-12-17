@@ -59,6 +59,12 @@ callable; entering a second realm and leaving it in the order of a stack; `JS_Wr
 `handle_at`, `handle_mut_at`, and the elements are kept by the collector while the vector is. It is what the generated
 call puts its arguments in.
 
+The vector's items are kept as long as the vector is, and the test `an_argument_that_only_the_call_holds_survives_a_collection_before_the_call`
+(`generator_tests/callbacks.rs`, on Boa and under `gc-stress`) is what fails if they are not: the callback interface
+`TestListener` has `describe(sequence<DOMString> items)`, so the argument is a new array that only `argv` holds, written
+by `handle_mut_at` as the last write, and the operation is a getter that collects three times before the call reads it.
+It fails when the vector keeps nothing and when a write through a handle does not keep its item.
+
 ## What the generator changed
 
 - **No stub is left for a callback.** The conversions of callback functions and callback interfaces (arguments,

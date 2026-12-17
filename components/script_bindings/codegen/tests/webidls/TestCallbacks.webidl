@@ -33,6 +33,7 @@ interface TestCallbacks {
   undefined observe(TestObserver observer);
   [Throws] DOMString listen(TestListener listener);
   [Throws] DOMString compute(TestResultCallback callback);
+  [Throws] DOMString describe(TestListener listener);
   [Throws] DOMString fire(DOMString event);
   undefined configure(optional TestCallbackOptions options = {});
   TestCallback? current();

@@ -486,6 +486,8 @@ class EntryPointTests(unittest.TestCase):
         self.assertIn("let isCallable = IsCallable(self.callback());", boa["Bindings/TestObserverBinding.rs"])
         listener = boa["Bindings/TestListenerBinding.rs"]
         self.assertNotIn("isCallable", listener)
+        # An argument that is a sequence is a new array, written by its handle into the vector that holds it.
+        self.assertIn("(items).to_jsval(cx, argv.handle_mut_at(0));", listener)
         self.assertIn('self.parent.get_callable_property(cx, c"start")?', listener)
         self.assertIn('self.parent.get_callable_property(cx, c"finish")?', listener)
 

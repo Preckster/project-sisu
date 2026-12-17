@@ -581,6 +581,38 @@ fn compute<D: DomTypes>(
     })
 }
 
+fn describe<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.describe\".");
+            return false;
+        }
+        let arg0: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>> = if args.get(0).get().is_object() {
+            unsafe { crate::codegen::GenericBindings::TestListenerBinding::TestListener::new(cx, args.get(0).get().to_object()) }
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+        };
+        let result: Result<DOMString, Error> = this.Describe(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
 fn fire<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -808,6 +840,13 @@ impl<D: DomTypes> BindingTables<D> {
             condition: None,
         },
         js::dom::interface::Member {
+            name: "describe",
+            length: 1,
+            function: js::dom::interface::Function::Method(describe::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
             name: "fire",
             length: 1,
             function: js::dom::interface::Function::Method(fire::<D>),
@@ -880,6 +919,7 @@ pub trait TestCallbacksMethods<D: DomTypes> {
     fn Observe(&self, r#cx: &mut JSContext, r#observer: RootedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>>);
     fn Listen(&self, r#cx: &mut JSContext, r#listener: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>>) -> Fallible<DOMString>;
     fn Compute(&self, r#cx: &mut JSContext, r#callback: RootedCallback<TestResultCallback<D>>) -> Fallible<DOMString>;
+    fn Describe(&self, r#cx: &mut JSContext, r#listener: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>>) -> Fallible<DOMString>;
     fn Fire(&self, r#cx: &mut JSContext, r#event: DOMString) -> Fallible<DOMString>;
     fn Configure(&self, r#options: &crate::codegen::GenericBindings::TestCallbacksBinding::TestCallbackOptions<D>);
     fn Current(&self, r#cx: &mut JSContext) -> Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback<D>>>;

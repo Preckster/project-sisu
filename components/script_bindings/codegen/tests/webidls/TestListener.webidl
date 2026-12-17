@@ -11,4 +11,6 @@
 callback interface TestListener {
   undefined start();
   DOMString finish(long code);
+  // A sequence is a new array for each call: only the call's arguments hold it until the call is made.
+  DOMString describe(sequence<DOMString> items);
 };

@@ -373,22 +373,33 @@ impl<D: DomTypes> CallbackInterface<D> {
     /// Returns the property with the given `name`, if it is a callable object,
     /// or an error otherwise.
     pub fn get_callable_property(&self, cx: &mut JSContext, name: &CStr) -> Fallible<JSVal> {
-        rooted!(&in(cx) let mut callable = UndefinedValue());
-        rooted!(&in(cx) let obj = self.callback_holder().get());
-        unsafe {
-            if !JS_GetProperty(cx, obj.handle(), name, callable.handle_mut()) {
-                return Err(Error::JSFailed);
-            }
-
-            if !callable.is_object() || !IsCallable(callable.to_object()) {
-                return Err(Error::Type(cformat!(
-                    "The value of the {} property is not callable",
-                    name.to_string_lossy()
-                )));
-            }
-        }
-        Ok(callable.get())
+        get_callable_property_of(cx, self.callback_holder().get(), name)
     }
+}
+
+/// Returns the property with the given `name` of `callback`, if it is a callable object, or an error otherwise: what
+/// `CallbackInterface::get_callable_property` does, for a callback that is a bare object (the tests of the generated
+/// text have no `D`).
+pub fn get_callable_property_of(
+    cx: &mut JSContext,
+    callback: *mut JSObject,
+    name: &CStr,
+) -> Fallible<JSVal> {
+    rooted!(&in(cx) let mut callable = UndefinedValue());
+    rooted!(&in(cx) let obj = callback);
+    unsafe {
+        if !JS_GetProperty(cx, obj.handle(), name, callable.handle_mut()) {
+            return Err(Error::JSFailed);
+        }
+
+        if !callable.is_object() || !IsCallable(callable.to_object()) {
+            return Err(Error::Type(cformat!(
+                "The value of the {} property is not callable",
+                name.to_string_lossy()
+            )));
+        }
+    }
+    Ok(callable.get())
 }
 
 /// Wraps the reflector for `p` into the realm of `cx`.

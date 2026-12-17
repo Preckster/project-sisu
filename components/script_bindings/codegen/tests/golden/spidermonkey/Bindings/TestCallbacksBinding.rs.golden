@@ -698,6 +698,64 @@ impl<D: DomTypes> BindingTables<D> {
     ),
 };
 }
+unsafe extern "C" fn describe<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestCallbacks);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.describe\".");
+            return false;
+        }
+        let arg0: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>> = crate::codegen::GenericBindings::TestListenerBinding::TestListener::new(cx, HandleValue::from_raw(args.get(0)).get().to_object());
+        let result: Result<DOMString, Error> = this.Describe(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const describe_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(describe::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestCallbacks as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_STRING as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
 unsafe extern "C" fn fire<D: DomTypes>
 (cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
     let mut result = false;
@@ -1220,6 +1278,7 @@ pub trait TestCallbacksMethods<D: DomTypes> {
     fn Observe(&self, r#cx: &mut JSContext, r#observer: RootedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>>);
     fn Listen(&self, r#cx: &mut JSContext, r#listener: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>>) -> Fallible<DOMString>;
     fn Compute(&self, r#cx: &mut JSContext, r#callback: RootedCallback<TestResultCallback<D>>) -> Fallible<DOMString>;
+    fn Describe(&self, r#cx: &mut JSContext, r#listener: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>>) -> Fallible<DOMString>;
     fn Fire(&self, r#cx: &mut JSContext, r#event: DOMString) -> Fallible<DOMString>;
     fn Configure(&self, r#options: &crate::codegen::GenericBindings::TestCallbacksBinding::TestCallbackOptions<D>);
     fn Current(&self, r#cx: &mut JSContext) -> Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback<D>>>;
@@ -1257,6 +1316,13 @@ impl<D: DomTypes> BindingTables<D> {
     JSFunctionSpec {
         name: JSPropertySpec_Name { string_: c"compute".as_ptr() },
         call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::compute_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"describe".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::describe_methodinfo as *const _ as *const JSJitInfo },
         nargs: 1,
         flags: (JSPROP_ENUMERATE) as u16,
         selfHostedName: ptr::null()

@@ -17,7 +17,8 @@
 //!   [`in_callback_realm`], with the report of an exception written as the test needs it ([`report`]): it enters
 //!   the realm that `AutoRealm::new` enters for the callback, which is what `call_setup` does through
 //!   `enter_auto_realm::<D>(cx, GlobalScope::from_object(callback))`, and writes down which world that is.
-//!   `RootedCallback` and `TracedCallback` are the library's own (`from_parts` makes one without a `D`).
+//!   `RootedCallback` and `TracedCallback` are the library's own (`from_parts` makes one without a `D`), and so is
+//!   what `CallbackInterface::get_callable_property` does ([`get_callable_property_of`], which that method calls).
 //! - **The settings stack is not entered:** `run_a_script` and `run_a_callback` ask for the `DomHelpers` of a `D`.
 //!   `settings_stack.rs` is compiled on Boa, and its two functions run in the browser's build.
 //!
@@ -26,13 +27,14 @@
 //! callback TestResultCallback = DOMString (long first, optional DOMString second, any... rest);
 //! [LegacyTreatNonObjectAsNull] callback TestHandlerNonNull = any (DOMString event);
 //! callback interface TestObserver { undefined handle(DOMString message); };
-//! callback interface TestListener { undefined start(); DOMString finish(long code); };
+//! callback interface TestListener { undefined start(); DOMString finish(long code); DOMString describe(sequence<DOMString> items); };
 //!
 //! interface TestCallbacks {
 //!   [Throws] undefined each(TestCallback callback);               // calls it, rethrowing what it throws
 //!   undefined observe(TestObserver observer);                     // calls it, reporting what it throws
 //!   [Throws] DOMString listen(TestListener listener);             // start (reported), then finish(7)
 //!   [Throws] DOMString compute(TestResultCallback callback);      // three calls with different arguments
+//!   [Throws] DOMString describe(TestListener listener);           // describe(["alpha", "beta", "gamma"])
 //!   [Throws] DOMString fire(DOMString event);                     // calls `onhandler`, if it can be called
 //!   TestCallback? current();
 //!   attribute TestCallback? onmessage;                            // kept in a field, traced by the object
@@ -70,7 +72,8 @@ use js::realm::AutoRealm;
 use js::rooted;
 use js::rust::{HandleValue, MutableHandle, MutableHandleValue};
 use script_bindings::callback::{
-    CallbackContainer, ExceptionHandling, RootedCallback, TracedCallback, in_callback_realm,
+    CallbackContainer, ExceptionHandling, RootedCallback, TracedCallback, get_callable_property_of,
+    in_callback_realm,
 };
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::Globals::Globals;
@@ -448,29 +451,6 @@ impl TestHandlerNonNull {
     }
 }
 
-/// What `CallbackInterface::get_callable_property` is: the property `name` of the callback, if it can be called.
-fn get_callable_property(
-    cx: &mut JSContext,
-    callback: *mut JSObject,
-    name: &std::ffi::CStr,
-) -> Fallible<JSVal> {
-    rooted!(&in(cx) let mut callable = UndefinedValue());
-    rooted!(&in(cx) let object = callback);
-    if !JS_GetProperty(cx, object.handle(), name, callable.handle_mut()) {
-        return Err(JSFailed);
-    }
-    if !callable.get().is_object() || unsafe { !IsCallable(callable.get().to_object()) } {
-        return Err(Error::Type(
-            std::ffi::CString::new(format!(
-                "The value of the {} property is not callable",
-                name.to_string_lossy()
-            ))
-            .expect("no nul"),
-        ));
-    }
-    Ok(callable.get())
-}
-
 impl TestObserver {
     fn Handle__(
         &self,
@@ -502,7 +482,7 @@ impl TestObserver {
         if isCallable {
             ObjectValue(self.callback())
         } else {
-            get_callable_property(cx, self.callback(), c"handle")?
+            get_callable_property_of(cx, self.callback(), c"handle")?
         });
         rooted!(&in(cx) let rootedThis = if isCallable { aThisObj.get() } else { ObjectValue(self.callback()) });
         let ok = unsafe {
@@ -537,7 +517,7 @@ impl TestListener {
         rooted!(&in(cx) let mut rval = UndefinedValue());
 
         rooted!(&in(cx) let callable =
-        get_callable_property(cx, self.callback(), c"start")?);
+        get_callable_property_of(cx, self.callback(), c"start")?);
         rooted!(&in(cx) let rootedThis = ObjectValue(self.callback()));
         let ok = unsafe {
             Call(
@@ -585,7 +565,70 @@ impl TestListener {
         (code).to_jsval(cx, argv.handle_mut_at(0));
 
         rooted!(&in(cx) let callable =
-        get_callable_property(cx, self.callback(), c"finish")?);
+        get_callable_property_of(cx, self.callback(), c"finish")?);
+        rooted!(&in(cx) let rootedThis = ObjectValue(self.callback()));
+        let ok = unsafe {
+            Call(
+                cx,
+                rootedThis.handle(),
+                callable.handle(),
+                &HandleValueArray {
+                    length_: argc as usize,
+                    elements_: std::ops::Deref::deref(&argv).as_ptr(),
+                },
+                rval.handle_mut(),
+            )
+        };
+        maybe_resume_unwind();
+        if !ok {
+            return Err(JSFailed);
+        }
+        let retval: DOMString = match FromJSValConvertible::from_jsval(
+            cx,
+            rval.handle(),
+            StringificationBehavior::Default,
+        ) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+                return Err(JSFailed);
+            },
+            _ => {
+                return Err(JSFailed);
+            },
+        };
+        Ok(retval)
+    }
+
+    fn Describe__(
+        &self,
+        cx: &mut JSContext,
+        items: Vec<DOMString>,
+        aExceptionHandling: ExceptionHandling,
+    ) -> Fallible<DOMString> {
+        call_setup(cx, &self.parent, aExceptionHandling, |cx| unsafe {
+            self.Describe(cx, HandleValue::undefined(), items)
+        })
+    }
+
+    unsafe fn Describe(
+        &self,
+        cx: &mut JSContext,
+        aThisObj: HandleValue,
+        items: Vec<DOMString>,
+    ) -> Fallible<DOMString> {
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        rooted!(&in(cx) let mut argv = vec![]);
+        argv.extend((0..1).map(|_| JSVal::default()));
+
+        let argc = 1;
+
+        // The array that this makes is held by `argv` and by nothing else, until the call.
+        (items).to_jsval(cx, argv.handle_mut_at(0));
+
+        // Reading the operation runs script when it is a getter: a collection can happen here.
+        rooted!(&in(cx) let callable =
+        get_callable_property_of(cx, self.callback(), c"describe")?);
         rooted!(&in(cx) let rootedThis = ObjectValue(self.callback()));
         let ok = unsafe {
             Call(
@@ -686,6 +729,17 @@ impl TestCallbacks {
         let dropped = callback.Call__(cx, 6, None, vec![], handling)?;
         let skipped = callback.Call__(cx, 7, None, vec![one.handle()], handling)?;
         Ok(DOMString::from(format!("{all};{dropped};{skipped}")))
+    }
+
+    /// `describe(["alpha", "beta", "gamma"])` of the listener, whose result is the result: the argument is an array
+    /// that the call makes, and that nothing but the call's arguments holds.
+    fn Describe(
+        &self,
+        cx: &mut JSContext,
+        listener: RootedCallback<TestListener>,
+    ) -> Fallible<DOMString> {
+        let items = ["alpha", "beta", "gamma"].map(DOMString::from).to_vec();
+        listener.Describe__(cx, items, ExceptionHandling::Rethrow)
     }
 
     /// Calls the handler of `onhandler` with `event`, if there is one, and gives its result as a string; with no
@@ -847,6 +901,33 @@ fn compute(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
     })
 }
 
+fn describe_listener(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    generic_method::<TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.describe\".");
+            return false;
+        }
+        let arg0: RootedCallback<TestListener> = if args.get(0).get().is_object() {
+            unsafe { TestListener::new(cx, args.get(0).get().to_object()) }
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+        };
+        let result: Result<DOMString, Error> = this.Describe(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                throw_dom_exception(cx, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
 fn fire(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     generic_method::<TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
         let argc = args.argc();
@@ -944,6 +1025,13 @@ fn set_onhandler(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     })
 }
 
+/// Not generated, and not in the WebIDL: `t.collect()` runs a full collection, so that a test can make one happen in
+/// the middle of a call (in a getter that the call reads).
+fn collect(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    js::dom::testing::collect();
+    Ok(JsValue::undefined())
+}
+
 const fn operation(name: &'static str, length: u32, function: NativeFn) -> Member {
     Member {
         name,
@@ -972,10 +1060,12 @@ const MEMBERS: &[Member] = &[
     operation("observe", 1, observe),
     operation("listen", 1, listen),
     operation("compute", 1, compute),
+    operation("describe", 1, describe_listener),
     operation("fire", 1, fire),
     operation("current", 0, current),
     attribute("onmessage", get_onmessage, set_onmessage),
     attribute("onhandler", get_onhandler, set_onhandler),
+    operation("collect", 0, collect),
 ];
 
 // --- The page ------------------------------------------------------------------------------------
@@ -1103,7 +1193,7 @@ fn a_callback_interface_with_one_operation_is_an_object_or_a_function() {
             return log.join() === 'itself';",
         );
         // An object with no such operation, and one whose property cannot be called: the call fails with the error
-        // that `get_callable_property` gives, before anything is called, so there is no exception to report (this
+        // that `get_callable_property_of` gives, before anything is called, so there is no exception to report (this
         // operation ignores the result, as `observe` of the standard does).
         page.check("t.observe({}); t.observe({ handle: 5 }); return true;");
         assert!(take_reported().is_empty());
@@ -1149,10 +1239,61 @@ fn a_callback_interface_with_several_operations_is_asked_for_each_by_name() {
             "t.listen({ start() {} })",
         );
         assert!(take_reported().is_empty());
+        // An operation that is an object and cannot be called is the same error: the property is there, and is not
+        // a function. `start` is reported (it is called, and does nothing), `finish` is rethrown.
+        error_is(
+            page,
+            "TypeError",
+            "The value of the finish property is not callable",
+            "t.listen({ start() {}, finish: {} })",
+        );
+        assert!(take_reported().is_empty());
         // The operations are read when they are called: one that script adds after `listen` began is found.
         page.check(
             "const listener = { start() { this.finish = () => 'late'; } };
             return t.listen(listener) === 'late';",
+        );
+    });
+}
+
+// --- An argument that only the call holds --------------------------------------------------------
+
+/// The arguments of a call are held by the vector that the call makes for them, and by nothing else, between their
+/// conversion and the call: an array that `sequence<DOMString>` is converted to is new, and script has no reference
+/// to it. A collection that runs then (here, in the getter that gives the operation, which the call reads after the
+/// conversion) must not free it, and the item that `handle_mut_at` wrote last is the one that no earlier write keeps.
+#[test]
+fn an_argument_that_only_the_call_holds_survives_a_collection_before_the_call() {
+    with_the_interface(|page| {
+        // The plain case: the array has the strings.
+        page.check(
+            "const listener = { describe(items) { return Array.isArray(items) + ':' + items.join('+'); } };
+            return t.describe(listener) === 'true:alpha+beta+gamma';",
+        );
+        // The operation is a getter: it collects three times, and makes garbage between, so that what was freed is
+        // made again, and then gives the function.
+        page.check(
+            "'use strict';
+            let reads = 0;
+            const listener = {
+                get describe() {
+                    reads++;
+                    for (let round = 0; round < 3; round++) {
+                        for (let i = 0; i < 200; i++) { ({ garbage: [i, 'garbage' + i, new Uint8Array(4)] }); }
+                        t.collect();
+                    }
+                    return function (items) { return Array.isArray(items) + ':' + items.join('+'); };
+                },
+            };
+            return t.describe(listener) === 'true:alpha+beta+gamma' && reads === 1;",
+        );
+        // The result is converted after the call: a number is its string.
+        page.check("return t.describe({ describe: (items) => items.length }) === '3';");
+        error_is(
+            page,
+            "TypeError",
+            "The value of the describe property is not callable",
+            "t.describe({ describe: 5 })",
         );
     });
 }

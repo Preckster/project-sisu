@@ -359,6 +359,10 @@
 </tr>
 
 <tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
   <td>fire()</td>
 </tr>
 
@@ -450,6 +454,10 @@
 
 <tr>
   <td>finish()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>
