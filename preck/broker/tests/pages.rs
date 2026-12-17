@@ -1395,21 +1395,39 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     // may change its history entry to its own address, with another fragment: that is all that the
     // standard lets it do. Not to any other address.
     let blank = pipeline(1, 3);
-    world.record.hold_pipeline(blank, world.webview, &url("about:blank"));
+    world
+        .record
+        .hold_pipeline(blank, world.webview, &url("about:blank"));
     for address in ["about:blank", "about:blank#newhash"] {
         for message in [
             M::PushHistoryState(state, url(address)),
             M::ReplaceHistoryState(state, url(address)),
         ] {
-            assert_eq!(says_for(&world, world.webview, blank, message), Ok(()), "{address}");
+            assert_eq!(
+                says_for(&world, world.webview, blank, message),
+                Ok(()),
+                "{address}"
+            );
         }
     }
     assert!(
-        says_for(&world, world.webview, blank, M::PushHistoryState(state, own())).is_err(),
+        says_for(
+            &world,
+            world.webview,
+            blank,
+            M::PushHistoryState(state, own())
+        )
+        .is_err(),
         "a page at about:blank is not at an address of the web"
     );
     assert!(
-        says_for(&world, world.webview, blank, M::PushHistoryState(state, bank.clone())).is_err()
+        says_for(
+            &world,
+            world.webview,
+            blank,
+            M::PushHistoryState(state, bank.clone())
+        )
+        .is_err()
     );
     // A page that nothing is known of (a number made and not put anywhere) has no address.
     assert!(

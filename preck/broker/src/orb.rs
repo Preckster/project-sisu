@@ -188,7 +188,11 @@ fn partial_from_the_start(headers: Option<&HeaderMap>) -> bool {
     let (Some(range), None) = (ranges.next(), ranges.next()) else {
         return false;
     };
-    let Some(range) = range.to_str().ok().and_then(|text| text.strip_prefix("bytes ")) else {
+    let Some(range) = range
+        .to_str()
+        .ok()
+        .and_then(|text| text.strip_prefix("bytes "))
+    else {
         return false;
     };
     let Some((span, length)) = range.trim().split_once('/') else {
@@ -738,7 +742,11 @@ mod tests {
         );
         assert_eq!(
             judged(
-                &metadata(Some("audio/ogg"), 206, &[("content-range", "bytes 0-13/14")]),
+                &metadata(
+                    Some("audio/ogg"),
+                    206,
+                    &[("content-range", "bytes 0-13/14")]
+                ),
                 ogg
             ),
             Verdict::Allow
@@ -819,7 +827,11 @@ mod tests {
         // An unknown length is a partial answer all the same.
         assert_eq!(
             judged(
-                &metadata(Some("text/plain"), 206, &[("content-range", "bytes 0-1499/*")]),
+                &metadata(
+                    Some("text/plain"),
+                    206,
+                    &[("content-range", "bytes 0-1499/*")]
+                ),
                 gif
             ),
             Verdict::Allow

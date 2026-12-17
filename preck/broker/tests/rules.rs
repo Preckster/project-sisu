@@ -1528,10 +1528,8 @@ fn check_12_a_partial_answer_from_the_middle_of_a_file_reaches_the_process_as_a_
     let record = holding_one_site();
     let id = net_traits::request::RequestId::default();
     let answer = |range: &str, body: &'static [u8]| {
-        let (message, received) = watched_fetch(
-            "https://shop.other.example/notes.txt",
-            RequestMode::NoCors,
-        );
+        let (message, received) =
+            watched_fetch("https://shop.other.example/notes.txt", RequestMode::NoCors);
         let network = network_side(resource::rule(&record, message).expect("passed on"));
         let mut metadata = Metadata::default(url("https://shop.other.example/notes.txt"));
         let mut headers = http::HeaderMap::new();
@@ -1568,7 +1566,10 @@ fn check_12_a_partial_answer_from_the_middle_of_a_file_reaches_the_process_as_a_
     };
 
     // The rest of the file from offset 33, which begins with `GIF89a` (and one with `ID3`).
-    for body in [&b"GIF89aSECRET-NOTES-4711"[..], b"ID3\x03\0\0\0\0\0\0SECRET"] {
+    for body in [
+        &b"GIF89aSECRET-NOTES-4711"[..],
+        b"ID3\x03\0\0\0\0\0\0SECRET",
+    ] {
         let all = answer("bytes 33-1499/1500", body);
         assert_eq!(all.len(), 2, "{all:?}");
         assert!(
