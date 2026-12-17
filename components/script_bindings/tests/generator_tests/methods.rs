@@ -204,17 +204,45 @@ impl TestAttributeExtrasMethods<DomTypeHolder> for TestAttributeExtras {
 impl TestBuffersMethods<DomTypeHolder> for TestBuffers {
     fn Take(
         &self,
+        _cx: &mut JSContext,
         _buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>,
     ) -> RootedTraceableBox<HeapArrayBuffer> {
         unused()
     }
-    fn Fill(&self, _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) {
+    fn Fill(&self, _cx: &NoGC, _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) {
         unused()
     }
     fn Bytes(
         &self,
+        _cx: &mut JSContext,
         _source: CustomAutoRooterGuard<typedarray::Uint8Array>,
     ) -> RootedTraceableBox<HeapUint8Array> {
+        unused()
+    }
+    fn ByteLength(
+        &self,
+        _cx: &NoGC,
+        _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>,
+    ) -> u32 {
+        unused()
+    }
+    fn Transfer(
+        &self,
+        _cx: &mut JSContext,
+        _buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>,
+    ) -> Fallible<RootedTraceableBox<HeapArrayBuffer>> {
+        unused()
+    }
+    fn Keep(&self, _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) {
+        unused()
+    }
+    fn Kept(&self) -> GenericUnionTypes::ArrayBufferViewOrArrayBuffer {
+        unused()
+    }
+    fn Describe(
+        &self,
+        _data: GenericUnionTypes::ArrayBufferViewOrArrayBuffer,
+    ) -> GenericUnionTypes::ArrayBufferViewOrArrayBuffer {
         unused()
     }
     fn Samples(&self) -> RootedTraceableBox<HeapFloat32Array> {

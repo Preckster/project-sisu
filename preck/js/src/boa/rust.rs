@@ -515,6 +515,8 @@ pub mod wrappers2 {
     use boa_engine::property::{PropertyDescriptor as BoaPropertyDescriptor, PropertyKey};
     use boa_engine::{Context, JsError, JsString, JsValue, js_string};
 
+    // The functions on array buffers and views that take the context (milestone 3, issue 19).
+    pub use super::super::buffers::wrappers2::*;
     use super::super::context::JSContext;
     use super::super::gc::{
         HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleValue,

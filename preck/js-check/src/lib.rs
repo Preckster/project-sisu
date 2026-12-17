@@ -100,3 +100,54 @@ pub mod counted {
         unsafe { JS_NewObject(cx, &CLASS) }
     }
 }
+
+/// The rule for the bytes of a buffer source (issue 19), as the compiler holds it, on both engines.
+///
+/// A slice of the bytes of a buffer lives as long as the `&NoGC` that it was asked with, and a `&NoGC` is
+/// borrowed from the context, so every call that takes `&mut JSContext` (and so can run script, which can
+/// detach or resize the buffer) is refused while a slice is in use.
+///
+/// The slice is used and then the context is:
+///
+/// ```
+/// use js::context::JSContext;
+/// use js::rust::wrappers2::JS_NewPlainObject;
+/// use js::typedarray::Uint8Array;
+///
+/// fn sum_then_run_script(cx: &mut JSContext, array: &Uint8Array) -> u32 {
+///     let sum = array
+///         .as_slice_safe(cx.no_gc())
+///         .map_or(0, |bytes| bytes.iter().map(|byte| u32::from(*byte)).sum());
+///     // SAFETY: a live context.
+///     let _ = unsafe { JS_NewPlainObject(cx) };
+///     sum
+/// }
+/// ```
+///
+/// The slice is used after the context was: the same text with the two lines in the other order does not
+/// compile, because the slice still borrows the context:
+///
+/// ```compile_fail,E0502
+/// use js::context::JSContext;
+/// use js::rust::wrappers2::JS_NewPlainObject;
+/// use js::typedarray::Uint8Array;
+///
+/// fn sum_after_script_could_run(cx: &mut JSContext, array: &Uint8Array) -> u32 {
+///     let bytes = array.as_slice_safe(cx.no_gc());
+///     // SAFETY: a live context.
+///     let _ = unsafe { JS_NewPlainObject(cx) };
+///     bytes.map_or(0, |bytes| bytes.iter().map(|byte| u32::from(*byte)).sum())
+/// }
+/// ```
+///
+/// Nor can a slice be kept past the `&NoGC` it came with:
+///
+/// ```compile_fail,E0515
+/// use js::context::JSContext;
+/// use js::typedarray::Uint8Array;
+///
+/// fn keep<'a>(cx: &mut JSContext, array: &Uint8Array) -> Option<&'a [u8]> {
+///     array.as_slice_safe(cx.no_gc())
+/// }
+/// ```
+pub mod borrow_rules {}

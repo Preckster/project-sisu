@@ -32,3 +32,6 @@ typedef (sequence<long> or boolean) TestSequenceOrBoolean;
 // A sequence of unions, and a union in a record.
 typedef sequence<(DOMString or long)> TestSequenceOfUnions;
 typedef (record<DOMString, (DOMString or long)> or boolean) TestRecordOfUnionsOrBoolean;
+// An object that is a view is the view and one that is an array buffer is the buffer; every other value, a
+// `SharedArrayBuffer` and a plain object included, is the string.
+typedef (ArrayBufferView or ArrayBuffer or DOMString) TestBufferOrString;

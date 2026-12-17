@@ -487,6 +487,13 @@ impl Handle<'static, JSVal> {
 }
 
 impl<'a, T> Handle<'a, T> {
+    /// A handle from the handle that `Heap::handle` gives. On SpiderMonkey that is a raw handle of the C++
+    /// interface and this makes the safe one of it; Boa's `Heap::handle` gives this type already, so the
+    /// function is the identity, and the code that calls it is one text for both engines.
+    pub fn from_raw(handle: Handle<'a, T>) -> Self {
+        handle
+    }
+
     /// The value.
     pub fn get(&self) -> T
     where
