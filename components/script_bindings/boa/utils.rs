@@ -17,25 +17,31 @@
 //! | `wrap_panic` around the body | `js::dom::interface::native_call`, which also makes the `JSContext` and turns what is pending into the error that the function returns |
 //! | `generic_method::<D, Policy, true>` and `generic_getter::<D, Policy, true>` (`EXCEPTION_TO_REJECTION`), and the `…_promise_wrapper` of a member that returns a promise | [`generic_promise_method`] and [`generic_promise_getter`]: the same, with a rejected promise as the result in place of every exception, by [`exception_to_promise`] (issue 18) |
 //! | `exception_to_promise(cx, rval)` | [`exception_to_promise`], with a handle of `js::rust` |
+//! | `generic_getter` and `generic_setter` with the policy `LenientThis` (`[LegacyLenientThis]`) | [`generic_lenient_getter`] and [`generic_lenient_setter`]: an object that is not a `T` gives `undefined`, or nothing happens (issue 13) |
+//! | `CGStaticMethod`, `CGStaticGetter` and `CGStaticSetter`'s `extern "C"` functions, which find the global from the callee, and `generic_static_promise_method` | [`generic_static_method`], [`generic_static_getter`], [`generic_static_setter`] and [`generic_static_promise_method`]: no `this`; the body makes the global from the current realm (issue 13) |
 //!
 //! Not matched: `CallPolicy` and the cross-origin security check (`TargetClassMaybeCrossOrigin`,
-//! `CrossOriginCallable`, which are 6e's), `[LegacyLenientThis]` (issue 13), `generic_static_promise_method`
-//! (static members are issue 13's), and the `JSJitInfo` that SpiderMonkey's compiler reads (Boa has none).
+//! `CrossOriginCallable`, which are 6e's), a `this` of `undefined` or `null` that SpiderMonkey replaces by the
+//! callee's global (the global object is issue 22's), and the `JSJitInfo` that SpiderMonkey's compiler reads (Boa
+//! has none).
 
 use std::rc::Rc;
 
 use js::context::JSContext;
 use js::dom::interface::{Arguments, Context, JsResult, JsValue, native_call, value_of};
 use js::dom::{
-    DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
-    reflect_dom_object_with_proto, unwrap_dom_value,
+    ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
+    reflect_dom_object_with_proto, unwrap_dom_value, wrap,
 };
+use js::interop::object_to_pointer;
 use js::jsapi::ExceptionStackBehavior;
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::{HandleObject, MutableHandleValue};
 
+use crate::DomTypes;
 use crate::error::{throw_constructor_without_new, throw_invalid_this};
+use crate::guard::{Condition, is_secure_context};
 use crate::js::{
     CallOriginalPromiseReject, JS_ClearPendingException, JS_GetPendingException,
     JS_SetPendingException,
@@ -93,6 +99,172 @@ pub fn generic_setter<T: DomObject + HasPrototype>(
         body(cx, &this, &args);
     })
     .map(|()| JsValue::undefined())
+}
+
+/// The `T` that `this` is, or `None`. As [`unwrap_this`] for an attribute with `[LegacyLenientThis]`, except that
+/// an object that is not a `T` (`null` and `undefined` too, which SpiderMonkey's glue replaces by the callee's
+/// global before it asks) gives `None` and no exception: the attribute is then `undefined` and the setter does
+/// nothing. A `this` that is a primitive is still a `TypeError` (SpiderMonkey's `generic_call` checks that
+/// first).
+fn unwrap_this_leniently<T: DomObject + HasPrototype>(
+    cx: &mut JSContext,
+    this: &JsValue,
+) -> Option<DomRoot<T>> {
+    let unwrapped = unwrap_dom_value::<T>(this);
+    if unwrapped.is_none() && !this.is_object() && !this.is_null_or_undefined() {
+        throw_invalid_this(cx, T::PROTOTYPE_ID);
+    }
+    unwrapped
+}
+
+/// [`generic_getter`] for an attribute with `[LegacyLenientThis]`: the value is `undefined` when `this` is an
+/// object that is not a `T` (SpiderMonkey's `CallPolicy` `LenientThis`).
+pub fn generic_lenient_getter<T: DomObject + HasPrototype>(
+    this: &JsValue,
+    _args: &[JsValue],
+    context: &mut Context,
+    body: impl FnOnce(&mut JSContext, &T, MutableHandleValue) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        let Some(this) = unwrap_this_leniently::<T>(cx, this) else {
+            return JsValue::undefined();
+        };
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        if body(cx, &this, rval.handle_mut()) {
+            value_of(rval.handle())
+        } else {
+            JsValue::undefined()
+        }
+    })
+}
+
+/// [`generic_setter`] for an attribute with `[LegacyLenientThis]`: nothing happens when `this` is an object that
+/// is not a `T`.
+pub fn generic_lenient_setter<T: DomObject + HasPrototype>(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+    body: impl FnOnce(&mut JSContext, &T, &Arguments) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        let Some(this) = unwrap_this_leniently::<T>(cx, this) else {
+            return;
+        };
+        let Some(args) = Arguments::new(cx, args, 1) else {
+            return;
+        };
+        body(cx, &this, &args);
+    })
+    .map(|()| JsValue::undefined())
+}
+
+/// The generic method of a static operation (SpiderMonkey's `CGStaticMethod`): there is no `this` to unwrap,
+/// so what the body needs of the interface is the global, which it makes from the current realm. `used` is how
+/// many arguments the body reads.
+pub fn generic_static_method(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+    used: usize,
+    body: impl FnOnce(&mut JSContext, &Arguments, MutableHandleValue) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        let Some(args) = Arguments::new(cx, args, used) else {
+            return JsValue::undefined();
+        };
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        if body(cx, &args, rval.handle_mut()) {
+            value_of(rval.handle())
+        } else {
+            JsValue::undefined()
+        }
+    })
+}
+
+/// [`generic_static_method`] for an operation that returns a promise (`generic_static_promise_method` of
+/// SpiderMonkey's `utils.rs`): an error of the method, or an argument that does not convert, is a rejected
+/// promise.
+pub fn generic_static_promise_method(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+    used: usize,
+    body: impl FnOnce(&mut JSContext, &Arguments, MutableHandleValue) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        let Some(args) = Arguments::new(cx, args, used) else {
+            return rejection(cx);
+        };
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        if body(cx, &args, rval.handle_mut()) {
+            value_of(rval.handle())
+        } else {
+            rejection(cx)
+        }
+    })
+}
+
+/// The getter of a static attribute (`CGStaticGetter`): no `this`, no arguments.
+pub fn generic_static_getter(
+    _this: &JsValue,
+    _args: &[JsValue],
+    context: &mut Context,
+    body: impl FnOnce(&mut JSContext, MutableHandleValue) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        if body(cx, rval.handle_mut()) {
+            value_of(rval.handle())
+        } else {
+            JsValue::undefined()
+        }
+    })
+}
+
+/// The setter of a static attribute (`CGStaticSetter`): no `this`; the body reads its one argument and checks
+/// that there is one.
+pub fn generic_static_setter(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+    body: impl FnOnce(&mut JSContext, &Arguments) -> bool,
+) -> JsResult<JsValue> {
+    native_call(context, |cx| {
+        let Some(args) = Arguments::new(cx, args, 1) else {
+            return;
+        };
+        body(cx, &args);
+    })
+    .map(|()| JsValue::undefined())
+}
+
+/// Whether an attribute that `toJSON` collects is exposed where the object is, which SpiderMonkey's
+/// `CollectJSONAttributes` asks of each attribute with the exposure that it has: one of `conditions` (each an
+/// `Exposed`, or `Satisfied`) must hold for the wrapper of `this` in the realm's global.
+pub fn json_attribute_exposed<D: DomTypes, T: DomObject>(
+    cx: &mut JSContext,
+    this: &T,
+    conditions: &[Condition],
+) -> bool {
+    json_attribute_exposed_with(cx, this, conditions, is_secure_context::<D>)
+}
+
+/// [`json_attribute_exposed`] with the answer to `Condition::SecureContext()` given as a function, as
+/// `Condition::is_satisfied_with` has it: a test build that has no `DomTypes` of its own gives one.
+pub fn json_attribute_exposed_with<T: DomObject>(
+    cx: &mut JSContext,
+    this: &T,
+    conditions: &[Condition],
+    secure_context: fn(&mut JSContext) -> bool,
+) -> bool {
+    let object = wrap(this, cx);
+    rooted!(&in(cx) let object = object);
+    let global = cx.boa_context().global_object();
+    let global = object_to_pointer(cx, &global);
+    rooted!(&in(cx) let global = global);
+    conditions.iter().any(|condition| {
+        condition.is_satisfied_with(cx, object.handle(), global.handle(), secure_context)
+    })
 }
 
 /// The generic method of an interface whose DOM struct is `T`. `used` is how many arguments the body reads

@@ -10,5 +10,6 @@ interface URL {
   constructor(USVString url);
   static boolean canParse(USVString url);
   static readonly attribute DOMString scheme;
+  static attribute DOMString lastError;
   readonly attribute USVString href;
 };

@@ -26,8 +26,8 @@ impl IDLInterface for TestOverride {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestOverride;
 
-    const PROTO_FIRST: u16 = 24;
-    const PROTO_LAST: u16 = 24;
+    const PROTO_FIRST: u16 = 27;
+    const PROTO_LAST: u16 = 27;
 }
 
 

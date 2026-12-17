@@ -101,6 +101,8 @@ mod observable_arrays;
 // and the runtime's job executor and rejection hook (`js::jobs`).
 #[cfg(not(feature = "spidermonkey"))]
 mod promises;
+#[cfg(not(feature = "spidermonkey"))]
+mod small_members;
 // Sequences, records, `object` and `any` (issue 15): an interface written by hand in the generated text, over the
 // conversions of the library.
 #[cfg(not(feature = "spidermonkey"))]

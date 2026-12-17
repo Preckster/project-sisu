@@ -410,10 +410,25 @@ impl App {
                 .clone()
                 .filter(|url| tab.content == Content::Web && url != "about:blank");
             let shows_a_page = address.is_some() && tab.page.failure.is_none();
+            // A page that a page of the window's own stands in front of is the same document
+            // (section 3.6 of `docs/design/location.md`, rule PQ9 with LQ3): what it was
+            // allowed "this time" goes on.
+            let kept_address = tab
+                .page
+                .url
+                .clone()
+                .filter(|url| tab.content.leaves_the_page_behind() && url != "about:blank")
+                .or_else(|| address.clone());
             let new_document = std::mem::take(&mut parked.new_document);
             let held = &mut parked.held;
             self.permissions.in_tab(id, |permissions| {
-                held.step_in(permissions, address.as_deref(), new_document, asks, false)
+                held.step_in(
+                    permissions,
+                    kept_address.as_deref(),
+                    new_document,
+                    asks,
+                    false,
+                )
             });
             let before = parked.load;
             parked.load = before.next(loading, shows_a_page);

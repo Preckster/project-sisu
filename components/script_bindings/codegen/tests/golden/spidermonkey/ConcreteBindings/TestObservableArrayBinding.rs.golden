@@ -26,8 +26,8 @@ impl IDLInterface for TestObservableArray {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestObservableArray;
 
-    const PROTO_FIRST: u16 = 22;
-    const PROTO_LAST: u16 = 22;
+    const PROTO_FIRST: u16 = 25;
+    const PROTO_LAST: u16 = 25;
 }
 
 

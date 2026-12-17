@@ -388,6 +388,7 @@ DOMClass {
 }
 
 const unscopable_names: &[&std::ffi::CStr] = &[
+    c"size",
     c"clear"
 ];
 

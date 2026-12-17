@@ -392,14 +392,10 @@ pub fn change(context: &Context, profile: &Profile, id: &str, value: &str) -> Ch
         panic!("{id} has no value {value}");
     }
     // The place is the one setting that is typed: only coordinates that can be read are kept,
-    // as they are shown (`place.rs`), and none is the usual value, which is not kept (rule EN2).
-    if id == place::ID && !value.is_empty() {
-        match place::read(value) {
-            Ok(kept) if kept.text() == value => {},
-            _ => {
-                return nothing(false, vec![crate::strings::location::PLACE_BAD.to_owned()]);
-            },
-        }
+    // as they are shown, or the name of a town of the list as the list shows it (`place.rs`), and
+    // none is the usual value, which is not kept (rule EN2).
+    if id == place::ID && !value.is_empty() && !place::is_kept(value) {
+        return nothing(false, vec![crate::strings::location::PLACE_BAD.to_owned()]);
     }
     let mut after = profile.clone();
     after.own.insert(id.to_owned(), value.to_owned());
