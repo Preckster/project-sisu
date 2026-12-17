@@ -1010,6 +1010,7 @@ impl App {
             Ok(engine) => {
                 app.engine = Some(engine);
                 app.apply_zoom();
+                app.apply_place();
                 app.restore_tabs();
             },
             Err(error) => {
@@ -1055,6 +1056,17 @@ impl App {
         // The page test of downloads (`check_downloads.rs`).
         if self.options.check_downloads &&
             let Err(error) = self.start_downloads_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of the place in Settings (`check_place.rs`).
+        if self.options.check_place &&
+            let Err(error) = self.start_place_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -1348,7 +1360,10 @@ impl App {
             tabs,
             active_tab: self.tabs.active_index(),
             can_go_back: tab.page.can_go_back ||
-                matches!(tab.content, Content::Report | Content::Downloads),
+                matches!(
+                    tab.content,
+                    Content::Report | Content::Downloads | Content::Settings
+                ),
             can_go_forward: tab.page.can_go_forward,
             can_reload: self.engine.is_some() && tab.content == Content::Web,
             address: tab.address.clone(),
@@ -3050,6 +3065,7 @@ impl App {
                 .as_ref()
                 .and_then(Script::tabs_seen)
                 .or_else(|| self.script.as_ref().and_then(Script::downloads_seen))
+                .or_else(|| self.script.as_ref().and_then(Script::place_seen))
                 .map(|seen| format!(" ({seen})"))
                 .unwrap_or_default();
             return self.perform(Action::Finish(Err(format!(
@@ -3077,11 +3093,15 @@ impl App {
         let report = self.report_screen();
         let tab_facts = self.tab_facts();
         let download_facts = self.script.is_some().then(|| self.downloads_facts());
+        let place_facts = self.options.check_place.then(|| self.place_facts());
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
         if let Some(facts) = download_facts {
             script.see_downloads(facts);
+        }
+        if let Some(facts) = place_facts {
+            script.see_place(facts);
         }
         script.see_report(report);
         script.see_tabs(tab_facts, self.tabs.active_index(), self.remembered.clone());
@@ -3154,6 +3174,8 @@ impl App {
                 self.run(Command::FocusAddress)
             },
             Action::Key(shortcut) => self.key(shortcut),
+            Action::OpenSettingsAtPlace => self.open_settings(OpenAt::Place),
+            Action::TypeText(typed) => self.settings_text(&typed),
             // A text for the report's description, put in as an assistive tool does it: the
             // request names the node of the stop that holds the field (`SetValue`).
             Action::ReportDescribe(value) => match self.report_stop_index(ReportStop::Describe) {
@@ -3269,6 +3291,11 @@ impl App {
                 }
                 if self.tabs.active().content == Content::Downloads {
                     return self.close_downloads_page();
+                }
+                // On the page of settings, Back leaves it (rule EL9) for the page the tab was
+                // on, which was there all the time.
+                if self.tabs.active().content == Content::Settings {
+                    return self.close_settings_page();
                 }
                 if let Some(engine) = &self.engine {
                     engine.go_back();
@@ -3546,8 +3573,10 @@ impl App {
         let Some(page) = self.settings.as_mut() else {
             return Task::none();
         };
-        // A space in the search field, or in the field of "Add a site", is a space.
-        let typing = page.focus == SettingsStop::Search || page.adding.is_some();
+        // A space in the search field, in the field of "Add a site" or in the field of the place
+        // is a space.
+        let typing =
+            page.focus == SettingsStop::Search || page.adding.is_some() || page.placing.is_some();
         if key == SettingsKey::Space && typing {
             return self.settings_text(" ");
         }
@@ -3580,6 +3609,10 @@ impl App {
                     let mut text = field.text.clone();
                     text.pop();
                     page.type_site(&text);
+                } else if let Some(field) = &page.placing {
+                    let mut text = field.text.clone();
+                    text.pop();
+                    page.type_place(&text);
                 } else if page.focus == SettingsStop::Search && !page.is_waiting_for_keys() {
                     let mut text = page.text.clone();
                     text.pop();
@@ -3602,6 +3635,9 @@ impl App {
         if let Some(field) = &page.adding {
             let text = format!("{}{typed}", field.text);
             page.type_site(&text);
+        } else if let Some(field) = &page.placing {
+            let text = format!("{}{typed}", field.text);
+            page.type_place(&text);
         } else if page.focus == SettingsStop::Search && page.question.is_none() {
             let text = format!("{}{typed}", page.text);
             page.type_search(&text);
@@ -3715,6 +3751,7 @@ impl App {
         self.apply_history_setting();
         self.apply_blocking();
         self.apply_zoom();
+        self.apply_place();
         self.apply_size();
     }
 
@@ -4367,6 +4404,7 @@ impl App {
 
     /// Looks at the page and at what the engine asked, once for each round of the pump.
     fn permissions_step(&mut self, asks: Vec<PermissionAsk>) {
+        let asks = self.allow_location_for_the_check(asks);
         let address = self
             .tabs
             .active()

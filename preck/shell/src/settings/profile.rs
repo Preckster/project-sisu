@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use super::place;
 use super::tree::{Back, Build, Control, MODE_SETTINGS, Mode, Thing, Usual, thing};
 use crate::strings::settings as words;
 
@@ -78,8 +79,12 @@ impl Context {
             .collect()
     }
 
-    /// The words for a value of a thing.
+    /// The words for a value of a thing. No place has the words of the state, which stand where
+    /// the place's name would.
     pub fn words_of(&self, thing: &Thing, value: &str) -> String {
+        if thing.id == place::ID && value.is_empty() {
+            return crate::strings::location::NO_PLACE_LABEL.to_owned();
+        }
         self.values_of(thing)
             .into_iter()
             .find(|(stored, _)| stored == value)
@@ -386,9 +391,21 @@ pub fn change(context: &Context, profile: &Profile, id: &str, value: &str) -> Ch
     if !target.free && !known.iter().any(|(stored, _)| stored == value) {
         panic!("{id} has no value {value}");
     }
+    // The place is the one setting that is typed: only coordinates that can be read are kept,
+    // as they are shown (`place.rs`), and none is the usual value, which is not kept (rule EN2).
+    if id == place::ID && !value.is_empty() {
+        match place::read(value) {
+            Ok(kept) if kept.text() == value => {},
+            _ => {
+                return nothing(false, vec![crate::strings::location::PLACE_BAD.to_owned()]);
+            },
+        }
+    }
     let mut after = profile.clone();
     after.own.insert(id.to_owned(), value.to_owned());
-    if profile.usual(context, target).as_deref() == Some(value) {
+    if profile.usual(context, target).as_deref() == Some(value) ||
+        (id == place::ID && value.is_empty())
+    {
         // Rule EN2: only what differs from the usual value is kept.
         after.own.remove(id);
     }
