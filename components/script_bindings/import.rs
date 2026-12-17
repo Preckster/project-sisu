@@ -157,10 +157,12 @@ pub(crate) mod base {
     };
     pub(crate) use js::error::throw_type_error;
     pub(crate) use js::gc::RootedVec;
-    pub(crate) use js::jsapi::{Heap, JSObject, Value};
+    pub(crate) use js::jsapi::{HandleValueArray, Heap, IsCallable, JSObject, Value};
     pub(crate) use js::jsval::{JSVal, NullValue, ObjectOrNullValue, ObjectValue, UndefinedValue};
+    pub(crate) use js::panic::maybe_resume_unwind;
     #[allow(unused_imports)]
     pub(crate) use js::realm::{AutoRealm, CurrentRealm};
+    pub(crate) use js::rust::wrappers2::Call;
     pub(crate) use js::rust::{
         CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle, MutableHandleObject,
         MutableHandleValue,
@@ -174,7 +176,8 @@ pub(crate) mod base {
     // The buffer sources are `js::typedarray`'s, as on SpiderMonkey (issue 19).
     pub(crate) use crate::callback::{
         CallbackContainer, CallbackFunction, CallbackInterface, CallbackObject, ExceptionHandling,
-        HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback,
+        HasCallbackHolder, OwnerWindow, RootedCallback, ThisReflector, TracedCallback, call_setup,
+        create_callback_rooted, wrap_call_this_value,
     };
     pub(crate) use crate::codegen::DomTypes::DomTypes;
     pub(crate) use crate::codegen::GenericUnionTypes;
@@ -213,9 +216,11 @@ pub(crate) mod module {
     pub(crate) use crate::inheritance::Castable;
     pub(crate) use crate::interface::{
         CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
-        create_callback_interface_objects, create_interface, create_namespace_interface_objects,
-        create_proxy_handler, create_unforgeable_holder, define_dom_interface,
-        get_per_interface_object_handle, is_exposed_in,
+        create_callback_interface_objects, create_global_object, create_interface,
+        create_namespace_interface_objects, create_proxy_handler, create_unforgeable_holder,
+        define_all_exposed_interfaces, define_dom_interface, define_global_properties,
+        define_legacy_window_aliases, define_unscopables, get_per_interface_object_handle,
+        is_exposed_in, set_global_prototype,
     };
     // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]
@@ -231,7 +236,9 @@ pub(crate) mod module {
     };
     pub(crate) use crate::root::{DomSlice, MaybeUnreflectedDom, Root};
     pub(crate) use crate::utils::{
-        generic_constructor, generic_getter, generic_method, generic_promise_getter,
-        generic_promise_method, generic_setter,
+        generic_constructor, generic_getter, generic_lenient_getter, generic_lenient_setter,
+        generic_method, generic_promise_getter, generic_promise_method, generic_setter,
+        generic_static_getter, generic_static_method, generic_static_promise_method,
+        generic_static_setter, json_attribute_exposed,
     };
 }

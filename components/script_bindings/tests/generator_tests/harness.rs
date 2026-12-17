@@ -222,6 +222,12 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
 }
 
 impl<'a> Page<'a> {
+    /// A page whose script runs in `global`, which the generated `Wrap` of a global made: its realm is the one
+    /// that script runs in (`evaluate_script` enters it), and it is a world that `Wrap` made, not this helper.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn in_global(cx: &'a mut JSContext, global: HandleObject<'a>) -> Page<'a> {
+        Page { cx, global }
+    }
     /// The number of the world that the page's realm is, which is `PAGE_WORLD` for a page made by `with_page`.
     #[cfg(not(feature = "spidermonkey"))]
     pub fn world_number(&mut self) -> Option<u32> {

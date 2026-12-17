@@ -58,15 +58,18 @@ use boa_engine::realm::Realm;
 pub use boa_engine::{Context, JsResult, JsValue};
 use boa_engine::{JsNativeError, JsString, JsSymbol};
 
+use super::reflector::DomObject;
 use super::world::{
     ContextAccess, set_world_interface_object, set_world_prototype, set_world_unforgeable_holder,
 };
+use super::wrap::wrap_object;
 use crate::boa::context::{JSContext, in_native_function};
 use crate::boa::gc::{Handle, HandleObject, HandleValue, Heap};
-use crate::boa::interop::object_to_pointer;
+use crate::boa::interop::{object_to_pointer, pointer_to_object};
+use crate::boa::jsapi::JSObject;
 use crate::boa::jsval::{JSVal, UndefinedValue};
 use crate::boa::panic::{panic_is_pending, pending_panic_message, wrap_panic};
-use crate::boa::value::{from_jsval, to_jsval};
+use crate::boa::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
 
 /// A native function of Boa: what the generator writes for each getter, setter and operation.
 pub type NativeFn = NativeFunctionPointer;
@@ -115,6 +118,14 @@ impl Attributes {
         enumerable: true,
         configurable: false,
         writable: false,
+    };
+
+    /// A plain data property, as `[Replaceable]` makes one and as `toJSON` makes each of its own: `{ writable:
+    /// true, enumerable: true, configurable: true }`.
+    pub const DATA: Attributes = Attributes {
+        enumerable: true,
+        configurable: true,
+        writable: true,
     };
 }
 
@@ -277,6 +288,170 @@ pub fn create_unforgeable_holder(
     define_members(cx, &holder, global, members);
     set_world_unforgeable_holder(cx, prototype_id, &holder);
     holder
+}
+
+// --- The small members (issue 13) -------------------------------------------------------------
+
+/// Defines the data property `name` of `object` with `value` and `attributes`, as `[[DefineOwnProperty]]` of the
+/// object would (so a proxy's trap, or an object that cannot take the property, is an exception). Returns false,
+/// with the exception pending, if it throws.
+fn define_data(
+    cx: &mut JSContext,
+    object: &JsObject,
+    name: &str,
+    value: JsValue,
+    attributes: Attributes,
+) -> bool {
+    let descriptor = PropertyDescriptor::builder()
+        .value(value)
+        .writable(attributes.writable)
+        .enumerable(attributes.enumerable)
+        .configurable(attributes.configurable)
+        .build();
+    match object.define_property_or_throw(
+        PropertyKey::from(JsString::from(name)),
+        descriptor,
+        cx.boa_context(),
+    ) {
+        Ok(_) => true,
+        Err(error) => {
+            set_pending(cx, error);
+            false
+        },
+    }
+}
+
+/// The setter of an attribute with `[PutForwards=forwarded]` (SpiderMonkey's `CGSpecializedForwardingSetter`):
+/// reads `attribute` of the object that `this` is the wrapper of, which must be an object, and sets `forwarded` of
+/// that object to `value`. Returns false, with the exception pending, if reading or setting throws, or if what was
+/// read is not an object (a `TypeError`).
+pub fn forward_put<T: DomObject>(
+    cx: &mut JSContext,
+    this: &T,
+    attribute: &str,
+    forwarded: &str,
+    value: HandleValue<'_>,
+) -> bool {
+    let object = wrap_object(this, cx);
+    let read = object.get(
+        PropertyKey::from(JsString::from(attribute)),
+        cx.boa_context(),
+    );
+    let target = match read {
+        Ok(target) => target,
+        Err(error) => {
+            set_pending(cx, error);
+            return false;
+        },
+    };
+    let Some(target) = target.as_object() else {
+        set_pending_type_error(cx, &format!("Value.{attribute} is not an object."));
+        return false;
+    };
+    let written = target.set(
+        PropertyKey::from(JsString::from(forwarded)),
+        value_of(value),
+        true,
+        cx.boa_context(),
+    );
+    match written {
+        Ok(_) => true,
+        Err(error) => {
+            set_pending(cx, error);
+            false
+        },
+    }
+}
+
+/// The setter of an attribute with `[Replaceable]` (SpiderMonkey's `CGSpecializedReplaceableSetter`): defines
+/// `name` on the wrapper of `this` as a data property that script can write, enumerate and delete, with `value`.
+/// It stands in the place of the accessor of the prototype, which the wrapper's own property hides from then on.
+/// Returns false, with the exception pending, if the wrapper cannot take the property.
+pub fn replace_property<T: DomObject>(
+    cx: &mut JSContext,
+    this: &T,
+    name: &str,
+    value: HandleValue<'_>,
+) -> bool {
+    let object = wrap_object(this, cx);
+    define_data(cx, &object, name, value_of(value), Attributes::DATA)
+}
+
+/// A new object like `{}` in the current realm, for `toJSON` to put the attributes of an interface on. The
+/// pointer keeps nothing alive: root it before anything else can allocate.
+pub fn json_object(cx: &mut JSContext) -> *mut JSObject {
+    let object = JsObject::with_object_proto(cx.boa_context().intrinsics());
+    object_to_pointer(cx, &object)
+}
+
+/// Defines `name` of `result`, the object that `toJSON` makes, as the value of an attribute of the interface:
+/// SpiderMonkey's `JS_DefineProperty(.., ENUMERABLE | WRITABLE | CONFIGURABLE)`. Returns false, with the
+/// exception pending, if it throws.
+pub fn define_json_attribute(
+    cx: &mut JSContext,
+    result: HandleObject<'_>,
+    name: &str,
+    value: HandleValue<'_>,
+) -> bool {
+    let pointer = std::ptr::NonNull::new(result.get()).expect("the result of toJSON is not null");
+    // SAFETY: the handle holds an object that something keeps alive.
+    let result = unsafe { pointer_to_object(pointer) };
+    define_data(cx, &result, name, value_of(value), Attributes::DATA)
+}
+
+/// `Symbol.unscopables` of the prototype object of an interface whose members `names` have `[Unscopable]`
+/// (SpiderMonkey's `create_unscopable_object`): an object with no prototype that has each name as a property
+/// whose value is `true`, which `with` statements ask. The property is not writable and not enumerable, and can
+/// be configured, as WebIDL says. Nothing is done for no names.
+pub fn define_unscopables(cx: &mut JSContext, objects: &InterfaceObjects, names: &[&str]) {
+    if names.is_empty() {
+        return;
+    }
+    let unscopables = JsObject::with_null_proto();
+    for name in names {
+        assert!(
+            define_data(
+                cx,
+                &unscopables,
+                name,
+                JsValue::from(true),
+                Attributes::DATA
+            ),
+            "a name is defined on a new object"
+        );
+    }
+    let descriptor = PropertyDescriptor::builder()
+        .value(unscopables)
+        .writable(false)
+        .enumerable(false)
+        .configurable(true)
+        .build();
+    objects
+        .prototype
+        .define_property_or_throw(
+            PropertyKey::from(JsSymbol::unscopables()),
+            descriptor,
+            cx.boa_context(),
+        )
+        .expect("Symbol.unscopables is defined on a new object");
+}
+
+/// The names of `[LegacyWindowAlias]` (`SVGMatrix` for `DOMMatrix`): each is another property of the global that
+/// has the interface object of the interface. The generated glue calls it for a global that a window is exposed
+/// on only (SpiderMonkey's `create_noncallback_interface_object` asks `is_exposed_in(global, WINDOW)`). Nothing
+/// is done for an interface that has no interface object.
+pub fn define_legacy_window_aliases(
+    cx: &mut JSContext,
+    global: &JsObject,
+    objects: &InterfaceObjects,
+    aliases: &[&str],
+) {
+    let Some(interface) = &objects.interface else {
+        return;
+    };
+    for alias in aliases {
+        define_on_global(cx, global, alias, interface);
+    }
 }
 
 // --- Constants, names and the other properties of the objects of an interface -----------------

@@ -65,6 +65,57 @@ unsafe extern "C" fn get_scheme<D: DomTypes>
     result
 }
 
+unsafe extern "C" fn get_lastError<D: DomTypes>
+(cx: *mut RawJSContext, argc: libc::c_uint, vp: *mut JSVal) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let args = CallArgs::from_vp(vp, argc);
+        let global = D::GlobalScope::from_object(args.callee());
+        let global = DomRoot::downcast::<D::Window>(global).unwrap();
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let args = CallArgs::from_vp(vp, argc);
+        let result: DOMString = <D::URL>::LastError(&global);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+unsafe extern "C" fn set_lastError<D: DomTypes>
+(cx: *mut RawJSContext, argc: libc::c_uint, vp: *mut JSVal) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let args = CallArgs::from_vp(vp, argc);
+        let global = D::GlobalScope::from_object(args.callee());
+        let global = DomRoot::downcast::<D::Window>(global).unwrap();
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let args = CallArgs::from_vp(vp, argc);
+        if argc == 0 {
+            throw_type_error(cx, c"Not enough arguments to lastError setter.");
+            return false;
+        }let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = <D::URL>::SetLastError(&global, arg0);
+
+        true
+    })());
+    result
+}
+
 unsafe extern "C" fn get_href<D: DomTypes>
 (cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: JSJitGetterCallArgs) -> bool{
     let mut result = false;
@@ -149,6 +200,7 @@ DOMClass {
     type_id: crate::codegen::InheritTypes::TopTypeId { alone: () },
     malloc_size_of: malloc_size_of_including_raw_self::<D::URL> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
+    downgrade_weak: None,
 },
     };
     crate::init::init_domjs_class(&CLASS_OPS, js_class_config, &Class, domjs_class_config);
@@ -173,6 +225,8 @@ DOMClass {
 pub trait URLMethods<D: DomTypes> {
     fn CanParse(r#global: &D::Window, r#url: USVString) -> bool;
     fn Scheme(r#global: &D::Window) -> DOMString;
+    fn LastError(r#global: &D::Window) -> DOMString;
+    fn SetLastError(r#global: &D::Window, r#value: DOMString);
     fn Href(&self, ) -> USVString;
     fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>, r#url: USVString) -> DomRoot<D::URL>;
 }
@@ -210,6 +264,22 @@ impl<D: DomTypes> BindingTables<D> {
                             },
                             setter: JSPropertySpec_Accessor {
                                 native: JSNativeWrapper { op: None, info: ptr::null() },
+                            }
+                        }
+                    }
+                }
+,
+    JSPropertySpec {
+                    name: JSPropertySpec_Name { string_: c"lastError".as_ptr() },
+                    attributes_: (JSPROP_ENUMERATE),
+                    kind_: (JSPropertySpec_Kind::NativeAccessor),
+                    u: JSPropertySpec_AccessorsOrValue {
+                        accessors: JSPropertySpec_AccessorsOrValue_Accessors {
+                            getter: JSPropertySpec_Accessor {
+                                native: JSNativeWrapper { op: Some(get_lastError::<D>), info: ptr::null() },
+                            },
+                            setter: JSPropertySpec_Accessor {
+                                native: JSNativeWrapper { op: Some(set_lastError::<D>), info: ptr::null() },
                             }
                         }
                     }

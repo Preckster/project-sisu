@@ -24,8 +24,8 @@
 //! };
 //! ```
 //!
-//! `names` is not here: the back end does not write the getter of an attribute that is kept in a slot yet
-//! (`[Cached]`, issue 13).
+//! `names` is not written by hand here: no test of this file reads it. The back end writes it as an ordinary
+//! attribute (`[Cached]` needs no slot on Boa, issue 13; the golden has it).
 //!
 //! Every test runs on a thread of its own that ends in order and fails if a DOM object is still alive, with or
 //! without `gc-stress`.

@@ -41,6 +41,16 @@ pub(super) type SharedPlace = Rc<RefCell<Option<Place>>>;
 pub(super) struct Tab {
     watches: RefCell<Watches<GeolocationWatchId, PositionWatch>>,
     covered: Cell<bool>,
+    /// The document was told that no position is available because no place was chosen (LP5), by
+    /// a request or by a watch: the window says so beside the site button (rule LQ3).
+    told_none: Cell<bool>,
+}
+
+impl Tab {
+    /// A new document has been told nothing yet.
+    pub(super) fn new_document(&self) {
+        self.told_none.set(false);
+    }
 }
 
 /// The delegate of one page: its own state and the place that is shared.
@@ -72,7 +82,10 @@ impl GeolocationDelegate for LocationGate {
     fn request_position(&self, _webview: WebView, request: PositionRequest) {
         match told(self.place.borrow().as_ref()) {
             Told::Position(position) => request.success(data(position)),
-            Told::Unavailable(why) => request.failure(unavailable(why)),
+            Told::Unavailable(why) => {
+                self.shared.location.told_none.set(true);
+                request.failure(unavailable(why));
+            },
         }
     }
 
@@ -135,10 +148,29 @@ impl Engine {
                 on_screen,
                 |watch, told| match told {
                     Told::Position(position) => watch.update(data(*position)),
-                    Told::Unavailable(why) => watch.error(unavailable(*why)),
+                    Told::Unavailable(why) => {
+                        view.shared.location.told_none.set(true);
+                        watch.error(unavailable(*why));
+                    },
                 },
             );
         }
+    }
+
+    /// Whether a page of the tab in front watches the position (`watchPosition`) and has not
+    /// stopped: it counts as using the location on each day that it does while a place is chosen
+    /// (rule PU3 of `docs/design/ux/permission-prompts.md`), since a place that does not change
+    /// gives a watching page nothing new.
+    pub fn is_watching(&self) -> bool {
+        !self.view().shared.location.watches.borrow().is_empty()
+    }
+
+    /// Whether the page that is in front was told that no position is available because no
+    /// place is chosen, and none is chosen still (rule LQ3): the window says so beside the site
+    /// button, and the person can go to Settings. The label does not wait for a click, and it
+    /// is gone when a place is chosen or when a new document is loaded.
+    pub fn told_no_place(&self) -> bool {
+        self.place.borrow().is_none() && self.view().shared.location.told_none.get()
     }
 
     /// For the self-check: makes the engine's own source answer, with the test position that its

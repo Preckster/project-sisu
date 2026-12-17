@@ -40,7 +40,8 @@
 //! };
 //! ```
 //!
-//! The rule that is not here waits for the members that it names: a callback function (issue 17).
+//! The rule that is not here waits for the members that it names: a callback function (issue 17, which is done:
+//! `callbacks.rs` has the callbacks, and the golden `GenericUnionTypes.rs` has `TestCallbackOrString`).
 //!
 //! Every test runs on a thread of its own that ends in order and fails if a DOM object is still alive, with or
 //! without `gc-stress`.
@@ -349,7 +350,7 @@ fn a_view_is_the_view_a_buffer_is_the_buffer_and_every_other_value_is_the_string
             assert!(HeapBufferSource::<ArrayBufferU8>::new(buffer.handle()).detach_buffer(cx));
         });
         converts! { page,
-            "gone", ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(buffer) => buffer.len() == 0;
+            "gone", ArrayBufferViewOrArrayBufferOrString::ArrayBuffer(buffer) => buffer.is_empty();
         }
         // A union that holds a buffer keeps it alive, and writes it as the same object.
         let union: ArrayBufferViewOrArrayBufferOrString =

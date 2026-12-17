@@ -23,7 +23,7 @@
 # docs/design/accessibility-page-content/results/census-as-it-is.txt.
 Window (no name) focusable
   ScrollView (no name)
-    RootWebArea (no name) <body>
+    RootWebArea (no name)
       Banner (no name) <header id=banner>
         Paragraph (no name) <p id=banner-text>
       Navigation "Navigation of the census" <nav id=nav>

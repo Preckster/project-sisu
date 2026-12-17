@@ -45,7 +45,6 @@ servo = { workspace = true, optional = true, features = [
     "default_web_features",
     "gamepad",
     "geolocation",
-    "harfrust",
     "js_jit",
     "multiprocess",
     "testbinding",

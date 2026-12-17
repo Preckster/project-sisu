@@ -49,9 +49,17 @@
 
 <li><a href="#TestEnums">TestEnums</a></li>
 
+<li><a href="#TestForward">TestForward</a></li>
+
 <li><a href="#TestIndexed">TestIndexed</a></li>
 
+<li><a href="#TestJson">TestJson</a></li>
+
+<li><a href="#TestJsonChild">TestJsonChild</a></li>
+
 <li><a href="#TestLegacyAlias">TestLegacyAlias</a></li>
+
+<li><a href="#TestListener">TestListener</a></li>
 
 <li><a href="#TestMaplike">TestMaplike</a></li>
 
@@ -82,6 +90,8 @@
 <li><a href="#TestUnforgeable">TestUnforgeable</a></li>
 
 <li><a href="#TestUnions">TestUnions</a></li>
+
+<li><a href="#TestWorkerGlobalScope">TestWorkerGlobalScope</a></li>
 
 <li><a href="#UIEvent">UIEvent</a></li>
 
@@ -281,6 +291,14 @@
 </tr>
 
 <tr>
+  <td>target</td>
+</tr>
+
+<tr>
+  <td>maybe</td>
+</tr>
+
+<tr>
   <td>length</td>
 </tr>
 
@@ -349,7 +367,39 @@
 </tr>
 
 <tr>
+  <td>listen()</td>
+</tr>
+
+<tr>
+  <td>compute()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
+  <td>fire()</td>
+</tr>
+
+<tr>
+  <td>configure()</td>
+</tr>
+
+<tr>
+  <td>current()</td>
+</tr>
+
+<tr>
   <td>onmessage</td>
+</tr>
+
+<tr>
+  <td>onhandler</td>
+</tr>
+
+<tr>
+  <td>action</td>
 </tr>
 
 </table>
@@ -382,6 +432,16 @@
 
 </table>
 
+<table id="TestForward">
+<tr>
+<th>TestForward</th>
+</tr>
+<tr>
+  <td>value</td>
+</tr>
+
+</table>
+
 <table id="TestIndexed">
 <tr>
 <th>TestIndexed</th>
@@ -400,12 +460,62 @@
 
 </table>
 
+<table id="TestJson">
+<tr>
+<th>TestJson</th>
+</tr>
+<tr>
+  <td>toJSON()</td>
+</tr>
+
+<tr>
+  <td>kind</td>
+</tr>
+
+<tr>
+  <td>id</td>
+</tr>
+
+</table>
+
+<table id="TestJsonChild">
+<tr>
+<th>TestJsonChild</th>
+</tr>
+<tr>
+  <td>toJSON()</td>
+</tr>
+
+<tr>
+  <td>flag</td>
+</tr>
+
+</table>
+
 <table id="TestLegacyAlias">
 <tr>
 <th>TestLegacyAlias</th>
 </tr>
 <tr>
   <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestListener">
+<tr>
+<th>TestListener</th>
+</tr>
+<tr>
+  <td>start()</td>
+</tr>
+
+<tr>
+  <td>finish()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>
@@ -592,6 +702,10 @@
   <td>measure()</td>
 </tr>
 
+<tr>
+  <td>later()</td>
+</tr>
+
 </table>
 
 <table id="TestSequences">
@@ -732,6 +846,16 @@
 
 </table>
 
+<table id="TestWorkerGlobalScope">
+<tr>
+<th>TestWorkerGlobalScope</th>
+</tr>
+<tr>
+  <td>label</td>
+</tr>
+
+</table>
+
 <table id="UIEvent">
 <tr>
 <th>UIEvent</th>
@@ -759,6 +883,10 @@
 </tr>
 
 <tr>
+  <td>lastError</td>
+</tr>
+
+<tr>
   <td>href</td>
 </tr>
 
@@ -770,6 +898,18 @@
 </tr>
 <tr>
   <td>window</td>
+</tr>
+
+<tr>
+  <td>name</td>
+</tr>
+
+<tr>
+  <td>note()</td>
+</tr>
+
+<tr>
+  <td>ANSWER</td>
 </tr>
 
 </table>

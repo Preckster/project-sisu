@@ -779,6 +779,7 @@ impl WorkletThread {
             upgrade_insecure_navigations_set: global.upgrade_insecure_navigations_set().clone(),
             has_trustworthy_ancestor_origin: global.has_trustworthy_ancestor_origin(),
             network_partition_key: None,
+            top_level_url: None,
         };
 
         // Step 2. If moduleResponsesMap[requestURL] is "fetching", wait in parallel until that entry's value changes, then queue a task on the networking task source to proceed with running the following steps.

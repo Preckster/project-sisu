@@ -6,12 +6,15 @@
 
 """Fails when a file of ours has no licence header.
 
-Usage: python3 etc/ci/check_licence_headers.py [--self-test] [--upstream REF] [root of the checkout]
+Usage: python3 etc/ci/check_licence_headers.py [--self-test] [--upstream REF] [--history GIT_DIR] [root of the checkout]
 
 CONTRIBUTING.md says that every new file of ours carries the header with the Preck.Dev copyright line and the
 Mozilla Public Licence 2.0 notice (docs/licences.md says which files are ours). A file of ours is a file that the
-checkout has and Servo's branch `servo-upstream` has not, by path. A file of Servo's is never looked at: it keeps the
-header it came with. For each file of ours the script exits with 1, naming it, unless one of these holds:
+checkout has and the Servo commit it contains has not, by path. The Servo commit a checkout contains is the
+merge-base of `HEAD` and Servo's branch `servo-upstream`, not the tip of that branch: the tip moves ahead of `dev`
+at the start of every monthly merge, and the files that Servo deleted or moved since would then look like ours. A
+file of Servo's is never looked at: it keeps the header it came with. For each file of ours the script exits with 1,
+naming it, unless one of these holds:
 
 * the first 25 lines hold both the line `Copyright (c) Preck.Dev` and the whole notice of Exhibit A of the licence,
   in any comment style;
@@ -20,12 +23,16 @@ header it came with. For each file of ours the script exits with 1, naming it, u
   for kinds of file and the paths of files that came from other projects, and the reason says which. A line that
   covers no file of ours any more fails too, so that the list shrinks with the tree.
 
-`REF` (default `origin/servo-upstream`) has to be in the repository: the `Style` workflow fetches it, with trees and
-no file contents. The script reads the paths of the checked-out commit (`git ls-tree`) and the files themselves, so a
-change that is not committed yet is judged by the commit; run it after `git add` and `git commit`, or rely on the
-workflow. docs/checks.md says more.
+`REF` (default `origin/servo-upstream`) has to be in the repository, with enough history to find the merge-base: the
+`Style` workflow fetches the whole history of `HEAD` and of `REF`, with trees and no file contents, into a second
+repository of its own and names it with `--history GIT_DIR`, because the checkout itself is a single commit (and
+deepening it would change what Servo's tidy reads from it). Without `--history` the repository of the checkout is
+used, which is what a clone has. If there is no merge-base the script fails, and says so. The script reads the paths
+of the checked-out commit (`git ls-tree`) and the files themselves, so a change that is not committed yet is judged
+by the commit; run it after `git add` and `git commit`, or rely on the workflow. docs/checks.md says more.
 
-`--self-test` checks the script's own reading and matching on made-up input, without a repository.
+`--self-test` checks the script's own reading and matching on made-up input, and the choice of the Servo commit on a
+small repository that it makes in a temporary directory.
 """
 
 import fnmatch
@@ -33,6 +40,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,13 +124,133 @@ def judge(
     return problems
 
 
-def git_paths(root: str, ref: str) -> set[str]:
-    result = subprocess.run(
-        ["git", "-C", root, "ls-tree", "-r", "-z", "--name-only", ref],
-        check=True,
-        capture_output=True,
-    )
+def git_run(root: str, history: str | None, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """Runs git in the repository that holds the history: `history` if there is one, else the checkout."""
+    command = ["git", "--git-dir", history] if history else ["git", "-C", root]
+    return subprocess.run([*command, *args], capture_output=True)
+
+
+def git_paths(root: str, history: str | None, ref: str) -> set[str]:
+    result = git_run(root, history, "ls-tree", "-r", "-z", "--name-only", ref)
+    if result.returncode != 0:
+        raise RuntimeError(f"git ls-tree {ref} failed: {result.stderr.decode(errors='replace').strip()}")
     return {path.decode("utf-8", errors="surrogateescape") for path in result.stdout.split(b"\0") if path}
+
+
+def resolve(root: str, history: str | None, name: str) -> str:
+    result = git_run(root, history, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}")
+    if result.returncode != 0:
+        raise RuntimeError(f"`{name}` is not a commit of the repository: fetch it (docs/checks.md, Licence headers)")
+    return result.stdout.decode().strip()
+
+
+def servo_commit(root: str, history: str | None, head: str, upstream: str) -> str:
+    """The Servo commit that `head` contains: the merge-base of `head` and `upstream`.
+
+    Raises RuntimeError, with a message that says what is wrong, when there is none: either the history is not
+    there (a shallow clone) or the two share nothing.
+    """
+    head_sha = resolve(root, history, head)
+    upstream_sha = resolve(root, history, upstream)
+    result = git_run(root, history, "merge-base", head_sha, upstream_sha)
+    base = result.stdout.decode().strip()
+    if result.returncode != 0 or not base:
+        shallow = git_run(root, history, "rev-parse", "--is-shallow-repository").stdout.decode().strip() == "true"
+        why = (
+            "the repository is shallow, so the history that holds the merge-base is missing: fetch it with "
+            "`git fetch --unshallow --filter=blob:none`, or name a repository that has it with --history"
+            if shallow
+            else f"{head} and {upstream} have no commit in common"
+        )
+        raise RuntimeError(
+            f"cannot find the Servo commit that {head} contains (merge-base of {head} and {upstream}): {why}"
+        )
+    return base
+
+
+def files_of_ours(root: str, history: str | None, head: str, upstream: str) -> tuple[list[str], str]:
+    """The paths that `head` has and the Servo commit it contains has not, and that commit."""
+    base = servo_commit(root, history, head, upstream)
+    return sorted(git_paths(root, history, head) - git_paths(root, history, base)), base
+
+
+def git_in(directory: str, *args: str) -> str:
+    """Runs git for the self-test, without the user's configuration, and gives what it prints."""
+    identity = ["-c", "user.name=Self-test", "-c", "user.email=self-test@example.com", "-c", "commit.gpgsign=false"]
+    result = subprocess.run(["git", "-C", directory, *identity, *args], check=True, capture_output=True)
+    return result.stdout.decode().strip()
+
+
+def commit(directory: str, message: str, add: dict[str, str], remove: tuple[str, ...] = ()) -> None:
+    for path, text in add.items():
+        os.makedirs(os.path.dirname(os.path.join(directory, path)), exist_ok=True)
+        with open(os.path.join(directory, path), "w", encoding="utf-8") as file:
+            file.write(text)
+    for path in remove:
+        os.remove(os.path.join(directory, path))
+    git_in(directory, "add", "-A")
+    git_in(directory, "commit", "-q", "--no-verify", "-m", message)
+
+
+def self_test_servo_commit(expect: Callable[[str, object, object], None], failures: list[str]) -> None:
+    """The choice of the Servo commit, on a small repository in which servo-upstream is ahead of the branch."""
+    with tempfile.TemporaryDirectory() as temporary:
+        repo = os.path.join(temporary, "repo")
+        os.makedirs(repo)
+        git_in(repo, "init", "-q", "-b", "main")
+        commit(repo, "Servo, first", {"servo/kept.rs": "a\n", "servo/deleted.rs": "b\n"})
+        first = git_in(repo, "rev-parse", "HEAD")
+        git_in(repo, "branch", "servo-upstream")
+        git_in(repo, "switch", "-q", "-c", "dev")
+        commit(repo, "Ours", {"ours/new.rs": "c\n"})
+        # Servo moves on: one file deleted, one added. `dev` has not merged it.
+        git_in(repo, "switch", "-q", "servo-upstream")
+        commit(repo, "Servo, second", {"servo/added.rs": "d\n"}, remove=("servo/deleted.rs",))
+        git_in(repo, "switch", "-q", "dev")
+        git_in(repo, "update-ref", "refs/remotes/origin/servo-upstream", "servo-upstream")
+
+        ours, base = files_of_ours(repo, None, "HEAD", "origin/servo-upstream")
+        expect("older branch, servo-upstream ahead: only ours", ours, ["ours/new.rs"])
+        expect("older branch: the Servo commit is the one the branch contains", base, first)
+
+        # The same through a second repository that holds the history, as the workflow does.
+        history = os.path.join(temporary, "history.git")
+        git_in(temporary, "init", "-q", "--bare", history)
+        git_in(
+            repo,
+            "push",
+            "-q",
+            history,
+            "HEAD:refs/heads/head",
+            "origin/servo-upstream:refs/remotes/origin/servo-upstream",
+        )
+        head = git_in(repo, "rev-parse", "HEAD")
+        elsewhere = os.path.join(temporary, "elsewhere")
+        os.makedirs(elsewhere)
+        ours, _ = files_of_ours(elsewhere, history, head, "origin/servo-upstream")
+        expect("history in a second repository: only ours", ours, ["ours/new.rs"])
+
+        # After the merge the branch contains the tip, and what Servo added is not ours.
+        git_in(repo, "merge", "-q", "--no-edit", "servo-upstream")
+        ours, _ = files_of_ours(repo, None, "HEAD", "origin/servo-upstream")
+        expect("a branch that has merged the tip: only ours", ours, ["ours/new.rs"])
+
+        # A branch that shares nothing with Servo's has no Servo commit: an error, not a guess.
+        other = os.path.join(temporary, "other")
+        os.makedirs(other)
+        git_in(other, "init", "-q", "-b", "main")
+        commit(other, "Unrelated", {"x.rs": "x\n"})
+        git_in(other, "fetch", "-q", repo, "servo-upstream:refs/remotes/origin/servo-upstream")
+        try:
+            files_of_ours(other, None, "HEAD", "origin/servo-upstream")
+            failures.append("no common commit: no error")
+        except RuntimeError as error:
+            expect("no common commit: the message says so", "no commit in common" in str(error), True)
+        try:
+            files_of_ours(other, None, "HEAD", "origin/not-there")
+            failures.append("a missing reference: no error")
+        except RuntimeError as error:
+            expect("a missing reference: the message names it", "origin/not-there" in str(error), True)
 
 
 def self_test() -> int:
@@ -176,6 +304,8 @@ def self_test() -> int:
     expect("judge names the unused line", any("`*.zip`" in line for line in got), True)
     expect("judge passes", judge(["a.rs", "d.png", "e.csv"], files.__getitem__, [("*.csv", "data")]), [])
 
+    self_test_servo_commit(expect, failures)
+
     for failure in failures:
         print("self-test failed:", failure, file=sys.stderr)
     if not failures:
@@ -192,11 +322,22 @@ def main(argv: list[str]) -> int:
         index = args.index("--upstream")
         upstream = args[index + 1]
         del args[index : index + 2]
+    history = None
+    if "--history" in args:
+        index = args.index("--history")
+        history = os.path.abspath(args[index + 1])
+        del args[index : index + 2]
     root = args[0] if args else DEFAULT_ROOT
 
     with open(os.path.join(root, EXCEPTIONS), encoding="utf-8") as file:
         exceptions = read_exceptions(file.read())
-    ours = sorted(git_paths(root, "HEAD") - git_paths(root, upstream))
+    try:
+        # HEAD is the checkout's, whatever repository holds the history.
+        head = resolve(root, None, "HEAD")
+        ours, base = files_of_ours(root, history, head, upstream)
+    except RuntimeError as error:
+        print(error)
+        return 1
 
     def read(path: str) -> bytes:
         with open(os.path.join(root, path), "rb") as file:
@@ -213,7 +354,7 @@ def main(argv: list[str]) -> int:
     for problem in problems:
         print(problem)
     print(
-        f"{len(readable)} files of ours read, {len(problems)} problems"
+        f"{len(readable)} files of ours read (judged against Servo's commit {base[:12]}), {len(problems)} problems"
         + (f", {skipped} links or missing files skipped" if skipped else "")
     )
     if problems:

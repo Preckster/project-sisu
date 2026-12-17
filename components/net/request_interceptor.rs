@@ -48,6 +48,10 @@ impl RequestInterceptor {
             // `main_fetch` has set a refused answer (policy, bad port, mixed content, ...)
             // before it asks the embedder.
             is_already_refused: response.is_some(),
+            page_url: request
+                .client
+                .as_ref()
+                .and_then(|client| client.top_level_url.clone()),
         };
 
         self.embedder_proxy

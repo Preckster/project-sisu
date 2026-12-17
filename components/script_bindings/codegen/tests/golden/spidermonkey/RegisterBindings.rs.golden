@@ -59,7 +59,10 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::TestCallbacksBinding::TestCallbacks_Binding::init_statics::<D>();
         GenericBindings::TestDictionariesBinding::TestDictionaries_Binding::init_statics::<D>();
         GenericBindings::TestEnumsBinding::TestEnums_Binding::init_statics::<D>();
+        GenericBindings::TestForwardBinding::TestForward_Binding::init_statics::<D>();
         GenericBindings::TestIndexedBinding::TestIndexed_Binding::init_statics::<D>();
+        GenericBindings::TestJsonBinding::TestJson_Binding::init_statics::<D>();
+        GenericBindings::TestJsonChildBinding::TestJsonChild_Binding::init_statics::<D>();
         GenericBindings::TestLegacyAliasBinding::TestLegacyAlias_Binding::init_statics::<D>();
         GenericBindings::TestMaplikeBinding::TestMaplike_Binding::init_statics::<D>();
         GenericBindings::TestMaplikeBinding::TestMaplikeMaplike_Binding::init_statics::<D>();
@@ -75,6 +78,7 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::TestSetOfNamesBinding::TestSetOfNamesSetlike_Binding::init_statics::<D>();
         GenericBindings::TestUnforgeableBinding::TestUnforgeable_Binding::init_statics::<D>();
         GenericBindings::TestUnionsBinding::TestUnions_Binding::init_statics::<D>();
+        GenericBindings::TestWorkerGlobalScopeBinding::TestWorkerGlobalScope_Binding::init_statics::<D>();
         GenericBindings::UIEventBinding::UIEvent_Binding::init_statics::<D>();
         GenericBindings::URLBinding::URL_Binding::init_statics::<D>();
         GenericBindings::WindowBinding::Window_Binding::init_statics::<D>();

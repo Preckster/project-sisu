@@ -16,7 +16,7 @@ use js::glue::{
     GetProxyHandlerExtra, GetProxyReservedSlot, IsProxyHandlerFamily, IsWrapper, JS_GetReservedSlot,
 };
 use js::jsapi::{Heap, JSObject};
-// not yet ported: issue 22
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{IsWindowProxy, JS_DeprecatedStringHasLatin1Chars};
 use js::jsval::{ObjectValue, StringValue, UndefinedValue};
@@ -619,7 +619,7 @@ pub fn is_array_like<D: crate::DomTypes>(cx: &mut JSContext, value: HandleValue)
     false
 }
 
-// not yet ported: issue 22
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for a WindowProxy accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.

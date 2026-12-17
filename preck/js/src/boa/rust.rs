@@ -517,6 +517,8 @@ pub mod wrappers2 {
 
     // The functions on array buffers and views that take the context (milestone 3, issue 19).
     pub use super::super::buffers::wrappers2::*;
+    // `Call`, `EnterRealm`, `LeaveRealm` and `JS_WrapObject` (milestone 3, issue 17).
+    pub use super::super::callbacks::wrappers2::*;
     use super::super::context::JSContext;
     use super::super::gc::{
         HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleValue,

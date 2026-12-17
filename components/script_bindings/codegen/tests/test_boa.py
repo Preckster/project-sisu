@@ -30,7 +30,7 @@ for path in (
 ):
     sys.path.insert(0, path)
 
-from boa import load_missing_names, stub_conversions  # noqa: E402
+from boa import BoaPerSignatureCall, load_missing_names, stub_conversions  # noqa: E402
 
 STUB_COUNT = os.path.join(SCRIPT_BINDINGS, "..", "..", "docs", "design", "boa-swap", "measure", "stub_count.py")
 # The directories of the crate's own Rust code that `stub_count.py` reads: the crate's files, `boa/`, and the test
@@ -134,15 +134,17 @@ class StubTests(unittest.TestCase):
 
     def test_the_list_of_missing_names_is_names(self) -> None:
         missing = load_missing_names()
-        self.assertGreater(len(missing), 100)
+        self.assertGreater(len(missing), 90)
         for name in (
             "exception_to_promise",
             "RawHandleValue",
-            "IsCallable",
         ):
             self.assertIn(name, missing)
         # `find_enum_value` is on Boa since issue 12, the properties of dictionaries since issue 14.
         on_boa = ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString", "find_enum_value")
+        # The names that a callback calls through are on Boa since issue 17.
+        on_boa += ("IsCallable", "Call", "HandleValueArray", "call_setup", "create_callback_rooted")
+        on_boa += ("wrap_call_this_value",)
         for name in on_boa + ("get_dictionary_property", "set_dictionary_property", "JS_NewObject"):
             self.assertNotIn(name, missing, "a name that is on Boa")
         # Since issue 15: what sequences, records and rows of DOM objects use.
@@ -163,8 +165,10 @@ class SmallSetTests(unittest.TestCase):
         boa = generate_small_set("boa")
         stubs = sum(text.count("js::boa_stub!(") for text in boa.values())
         notes = sum(text.count("// boa: not yet written: ") for text in boa.values())
-        self.assertGreater(stubs, 10)
-        self.assertGreater(notes, 20)
+        # What is left in the small set is what waits for a later milestone, if anything: the glue of every interface
+        # of it is written, the wrapper of the global since issue 22.
+        self.assertGreaterEqual(stubs, 0)
+        self.assertGreater(notes, 10)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
         self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)
@@ -323,10 +327,11 @@ class EntryPointTests(unittest.TestCase):
             "        (retval).to_jsval(cx, rval);",
             text,
         )
-        # The attribute that is kept in a slot (`[Cached]`) waits for the slot, and is the one member not written.
-        self.assertNotIn("fn get_names", text)
-        self.assertIn("the small extended attributes (issue 13)", text)
-        for name in ("sizes", "counts", "describe", "echo", "keep", "continue", "adopt", "gather"):
+        # The attribute that is kept in a slot (`[Cached]`) is an ordinary one on Boa: the getter does not read the
+        # slot (only an observable array does), so it is written (issue 13).
+        self.assertIn("fn get_names<D: DomTypes>(", text)
+        self.assertNotIn("(issue 13)", text)
+        for name in ("sizes", "counts", "describe", "echo", "keep", "continue", "adopt", "gather", "names"):
             self.assertIn(f'name: "{name}",', text)
 
     def test_an_operation_named_with_a_keyword_of_rust_has_an_entry_point_that_is_not(self) -> None:
@@ -389,12 +394,13 @@ class EntryPointTests(unittest.TestCase):
             "StringStringOrLongRecordOrBoolean",
             "NodeOrString<D: DomTypes>",
             "StringOrNode<D: DomTypes>",
+            "TestCallbackOrString<D: DomTypes>",
         ):
             self.assertIn(f"pub enum {name} {{", boa)
         # Every conversion is SpiderMonkey's text: what differs between the files is not in them.
         pattern = re.compile(r"^impl(?:<D: DomTypes>)? (?:\w+ for )?\w+(?:<D>)? \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
         conversions = pattern.findall(boa)
-        self.assertEqual(len(conversions), 3 * 15)
+        self.assertEqual(len(conversions), 3 * 16)
         self.assertEqual(conversions, pattern.findall(spidermonkey))
         # The order of the standard: the members that take an object, inside one test of the value.
         both = boa[boa.index("impl FromJSValConvertible for StringSequenceOrStringStringRecord {") :]
@@ -409,14 +415,12 @@ class EntryPointTests(unittest.TestCase):
         text = (
             "fn to_jsval(&self) { done(); }\n"
             "unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext) { typedarray::HeapArrayBuffer::from(1); }\n"
-            "unsafe fn TryConvertToFunction(cx: &mut JSContext) { if IsCallable(1) { done(); } }\n"
             "unsafe fn TryConvertToWindowProxy(cx: &mut JSContext) { windowproxy_from_handlevalue(1); }\n"
             "unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }\n"
         )
-        missing = frozenset({"IsCallable", "windowproxy_from_handlevalue"})
+        missing = frozenset({"windowproxy_from_handlevalue"})
         stubbed = stub_conversions(text, "union", "X", missing)
-        self.assertIn('"union X: TryConvertToFunction", "issue 17")', stubbed)
-        self.assertIn('"union X: TryConvertToWindowProxy", "issue 22")', stubbed)
+        self.assertIn('"union X: TryConvertToWindowProxy", "6e")', stubbed)
         # Since issue 19 a buffer source is `js::typedarray`'s: the conversion of it is the shared text, and so is
         # `to_jsval` of a union that has one.
         self.assertIn(
@@ -445,6 +449,93 @@ class EntryPointTests(unittest.TestCase):
                 self.assertNotIn("(issue 19)", text)
         printed = run_stub_count({}, SCRIPT_BINDINGS)
         self.assertNotIn("issue 19", printed)
+
+    def test_no_stub_note_or_marker_waits_for_issue_17(self) -> None:
+        # Since issue 17 the callbacks are the shared text, called through `call_setup` and the stand-in's `Call`:
+        # no conversion of one is a stub, no member that takes, gives or holds one is a note, and `callback.rs`,
+        # `settings_stack.rs` and `realms.rs` are in the build with nothing left out.
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 17")', text)
+                self.assertNotIn("(issue 17)", text)
+        printed = run_stub_count({}, SCRIPT_BINDINGS)
+        self.assertNotIn("issue 17", printed)
+
+    def test_a_callback_is_the_text_that_spidermonkey_has(self) -> None:
+        boa, spidermonkey = generate_small_set("boa"), generate_small_set("spidermonkey")
+        for name in ("TestCallbacks", "TestObserver", "TestListener"):
+            file = f"Bindings/{name}Binding.rs"
+            self.assertNotIn("boa_stub", boa[file])
+            # From the first line of the callback's type to the end of its `ToJSValConvertible`, which is the text
+            # that both back ends write for it (`CGCallbackFunction` and `CGCallbackInterface`).
+            callback = "TestCallback" if name == "TestCallbacks" else name
+            at = boa[file].index(f"pub struct {callback}<D: DomTypes> {{")
+            begin = boa[file].rindex("#[derive(JSTraceable", 0, at)
+            end = boa[file].find("\npub use self::", at)
+            shared = boa[file][begin : end if end >= 0 else len(boa[file])]
+            self.assertIn(f"pub struct {callback}<D: DomTypes> {{", shared)
+            self.assertIn(shared, spidermonkey[file])
+        # The call is `Call` of the stand-in, with the arguments in a rooted vector of values, which handles of the
+        # vector write (`handle_mut_at`): `RootedGuard::<Vec<JSVal>>` is the stand-in's.
+        callbacks = boa["Bindings/TestCallbacksBinding.rs"]
+        self.assertIn("rooted!(&in(cx) let mut argv = vec![]);", callbacks)
+        self.assertIn("(message).to_jsval(cx, argv.handle_mut_at(0));", callbacks)
+        self.assertIn("elements_: std::ops::Deref::deref(&argv).as_ptr()", callbacks)
+        # `[LegacyTreatNonObjectAsNull]`: an object that cannot be called is not called, and is not an error.
+        self.assertIn("let ok = !IsCallable(self.callback()) || Call(", callbacks)
+        # A callback interface with one operation can be called itself; one with several is asked for each by name.
+        self.assertIn("let isCallable = IsCallable(self.callback());", boa["Bindings/TestObserverBinding.rs"])
+        listener = boa["Bindings/TestListenerBinding.rs"]
+        self.assertNotIn("isCallable", listener)
+        # An argument that is a sequence is a new array, written by its handle into the vector that holds it.
+        self.assertIn("(items).to_jsval(cx, argv.handle_mut_at(0));", listener)
+        self.assertIn('self.parent.get_callable_property(cx, c"start")?', listener)
+        self.assertIn('self.parent.get_callable_property(cx, c"finish")?', listener)
+
+    def test_a_callback_interface_as_an_argument_is_made_in_an_unsafe_block_and_must_be_an_object(self) -> None:
+        guard = BoaPerSignatureCall.guard_callback_interfaces
+        # A callback interface that is not nullable has no check of the value in SpiderMonkey's text, and the
+        # entry point is not `unsafe`: the Boa text has both.
+        text = "        let arg0: RootedCallback<X<D>> = crate::X::new(cx, args.get(0).get().to_object());\n"
+        self.assertEqual(
+            "        let arg0: RootedCallback<X<D>> = if args.get(0).get().is_object() {\n"
+            "            unsafe { crate::X::new(cx, args.get(0).get().to_object()) }\n"
+            "        } else {\n"
+            '            throw_type_error(cx, c"Value is not an object.");\n'
+            "            return false;\n"
+            "        };\n",
+            guard(text),
+        )
+        # One that is nullable has the check, and only needs the block.
+        nullable = "Some(crate::X::new(cx, args.get(1).get().to_object()))"
+        self.assertEqual("Some(unsafe { crate::X::new(cx, args.get(1).get().to_object()) })", guard(nullable))
+        # A callback function's `new` is in its block already, and is not put in a second.
+        function = "unsafe { X::<D>::new(cx, args.get(0).get().to_object()) }"
+        self.assertEqual(function, guard(function))
+        done = guard(text)
+        self.assertEqual(done, guard(done))
+        observer = generate_small_set("boa")["Bindings/TestCallbacksBinding.rs"]
+        self.assertNotIn("TestObserver::new(cx, args.get(0).get().to_object());", observer)
+        self.assertIn("unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(", observer)
+        # SpiderMonkey's text is as it was.
+        spidermonkey = generate_small_set("spidermonkey")["Bindings/TestCallbacksBinding.rs"]
+        self.assertIn("TestObserver::new(cx, HandleValue::from_raw(args.get(0)).get().to_object());", spidermonkey)
+
+    def test_a_dictionary_and_a_union_with_a_callback_are_written(self) -> None:
+        callbacks = generate_small_set("boa")["Bindings/TestCallbacksBinding.rs"]
+        # A callback function and a callback interface are both traced by the dictionary (it is a heap value), and
+        # the `new` of an interface is in an `unsafe` block.
+        self.assertIn("pub onDone: Option<TracedCallback<TestCallback<D>>>,", callbacks)
+        self.assertIn("pub observer: Option<Option<TracedCallback<", callbacks)
+        self.assertIn(
+            "Some(unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(", callbacks
+        )
+        self.assertIn("value.map(|val| val.map(|val| val.to_traced()))", callbacks)
+        self.assertNotIn("boa_stub", callbacks)
+        unions = generate_small_set("boa")["GenericUnionTypes.rs"]
+        self.assertIn("pub enum TestCallbackOrString<D: DomTypes> {", unions)
+        self.assertIn("if unsafe { IsCallable(value.get().to_object()) } {", unions)
+        self.assertNotIn('boa_stub!("union TestCallbackOrString', unions)
 
     def test_the_entry_points_of_the_buffer_sources_are_written(self) -> None:
         boa = generate_small_set("boa")["Bindings/TestBuffersBinding.rs"]
@@ -559,7 +650,7 @@ class UnforgeableTests(unittest.TestCase):
             with self.subTest(interface=name):
                 text = self.small[f"Bindings/{name}Binding.rs"]
                 self.assertNotIn("UNFORGEABLE_MEMBERS", text)
-                self.assertNotIn("create_unforgeable_holder", text)
+                self.assertNotIn("create_unforgeable_holder(", text)
 
     def test_no_stub_or_note_of_the_real_set_waits_for_issue_16(self) -> None:
         for path, text in self.real.items():
@@ -584,23 +675,21 @@ class UnforgeableTests(unittest.TestCase):
                 names = self.unforgeable_table(self.real[path])
                 self.assertTrue(names)
         # What other origins can reach has no holder, and says so; a global has its own `Wrap`; a proxy's go to
-        # its expando object. `Document` also waits for its forwarding setter, which is issue 13.
+        # its expando object.
         for name in ("Window", "Location", "DissimilarOriginWindow"):
             with self.subTest(interface=name):
                 text = self.real[f"Bindings/{name}Binding.rs"]
-                self.assertNotIn("create_unforgeable_holder", text)
+                self.assertNotIn("create_unforgeable_holder(", text)
                 self.assertIn("(6e)", text)
+        # `Document` and its two descendants have the holder, now that the forwarding setter of `location` is
+        # written (issue 13); `Document` still waits for its callbacks and its WindowProxy (6e).
         for name in ("Document", "HTMLDocument", "XMLDocument"):
             with self.subTest(interface=name):
                 text = self.real[f"Bindings/{name}Binding.rs"]
-                self.assertNotIn("create_unforgeable_holder", text)
+                self.assertIn("create_unforgeable_holder(", text)
                 self.assertNotIn("// boa: not yet written: unforgeable members", text)
-                # The members go in the holder like any other interface's (the target of the proxy has them); what
-                # is left is the forwarding setter of `location`, which issue 13 writes.
-                self.assertRegex(
-                    text,
-                    r"not yet written: entry points and member tables of the members that need .*\(issue (13|22)\)",
-                )
+                self.assertIn('js::dom::interface::forward_put(cx, this, "location", "href", args.get(0))', text)
+                self.assertNotIn("(issue 13)", text)
 
 
 class ProxyTests(unittest.TestCase):
@@ -919,6 +1008,315 @@ def unbalanced(text: str) -> str | None:
             stack.pop()
         i += 1
     return f"{stack[-1][0]} of line {stack[-1][1]} is not closed" if stack else None
+
+
+class SmallMemberTests(unittest.TestCase):
+    """What the Boa back end writes for the small members (issue 13): `[PutForwards]`, `[Replaceable]`,
+    `[LegacyLenientSetter]`, `[LegacyLenientThis]`, stringifiers, the default `toJSON`, `[Unscopable]`,
+    `[LegacyWindowAlias]`, `[LegacyNoInterfaceObject]` and static members, with `[Serializable]` and
+    `[Transferable]`, which need nothing."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+        cls.real = generate_real_set("boa")
+
+    @staticmethod
+    def table(text: str, name: str) -> list[str]:
+        """The names in the table `name` (`MEMBERS`, `STATIC_MEMBERS`), in order."""
+        match = re.search(rf"pub const {name}: .*? = &\[\n(.*?)\n    \];", text, re.DOTALL)
+        assert match is not None, name
+        return re.findall(r'name: "(\w+)"', match.group(1))
+
+    def test_a_forwarding_setter_reads_the_attribute_and_sets_the_one_it_names(self) -> None:
+        text = self.small["Bindings/TestAttributeExtrasBinding.rs"]
+        self.assertIn('js::dom::interface::forward_put(cx, this, "child", "nodeValue", args.get(0))', text)
+        self.assertIn('js::dom::interface::forward_put(cx, this, "target", "value", args.get(0))', text)
+        # A forwarding attribute that is nullable is written the same way: the check that what it holds is an
+        # object is `forward_put`'s, so the getter may answer null.
+        self.assertIn('js::dom::interface::forward_put(cx, this, "maybe", "value", args.get(0))', text)
+        self.assertIn("setter: Some(set_maybe::<D>),", text)
+        self.assertIn("let result: Option<DomRoot<D::TestForward>> = this.GetMaybe();", text)
+        # The setter is in the table, so a read only attribute has one.
+        self.assertIn("setter: Some(set_child::<D>),", text)
+        self.assertIn("setter: Some(set_target::<D>),", text)
+        # A forwarding setter does not convert its argument: the attribute that it forwards to does.
+        self.assertNotIn("this.SetChild(", text)
+
+    def test_a_replaceable_attribute_defines_the_property_and_a_lenient_setter_ignores_the_value(self) -> None:
+        text = self.small["Bindings/TestAttributeExtrasBinding.rs"]
+        self.assertIn('js::dom::interface::replace_property(cx, this, "length", args.get(0))', text)
+        lenient = text[text.index("fn set_lenient<D") : text.index("fn get_lax<D")]
+        self.assertIn(
+            "generic_setter::<D::TestAttributeExtras>(this, args, context, |cx, this, args| {\n        true\n", lenient
+        )
+        self.assertNotIn("this.SetLenient", text)
+
+    def test_a_lenient_this_uses_the_lenient_entry_points_and_nothing_else_does(self) -> None:
+        text = self.small["Bindings/TestAttributeExtrasBinding.rs"]
+        self.assertIn("generic_lenient_getter::<D::TestAttributeExtras>(this, args, context, |cx, this, rval| {", text)
+        self.assertIn("generic_lenient_setter::<D::TestAttributeExtras>(this, args, context, |cx, this, args| {", text)
+        self.assertEqual(text.count("generic_lenient_"), 2)
+        self.assertEqual(self.table(text, "MEMBERS"), ["child", "target", "maybe", "length", "lenient", "lax"])
+
+    def test_the_stringifier_is_the_last_operation_and_is_named_to_string(self) -> None:
+        text = self.small["Bindings/TestMemberExtrasBinding.rs"]
+        self.assertEqual(self.table(text, "MEMBERS"), ["toJSON", "clear", "toString", "value", "size"])
+        self.assertIn(
+            'name: "toString",\n            length: 0,\n'
+            "            function: js::dom::interface::Function::Method(__stringifier::<D>),",
+            text,
+        )
+        # The stringifier is the attribute's getter: it answers `this.Value()`, as SpiderMonkey's does.
+        stringifier = re.search(r"^fn __stringifier<D: DomTypes>\(.*?\n}\n", text, re.DOTALL | re.MULTILINE)
+        assert stringifier is not None
+        stringifier = stringifier.group(0)
+        self.assertIn(
+            "generic_method::<D::TestMemberExtras>(this, args, context, 0, |cx, this, args, rval| {", stringifier
+        )
+        self.assertIn("let result: DOMString = this.Value();", stringifier)
+
+    def test_the_default_to_json_collects_each_attribute_if_it_is_exposed(self) -> None:
+        text = self.small["Bindings/TestMemberExtrasBinding.rs"]
+        self.assertIn("rooted!(&in(cx) let result = js::dom::interface::json_object(cx));", text)
+        self.assertEqual(
+            re.findall(r'define_json_attribute\(cx, result, "(\w+)"', text),
+            ["value", "size"],
+        )
+        self.assertEqual(
+            text.count("json_attribute_exposed::<D, _>(cx, this, &[Condition::Exposed(Globals::WINDOW)])"), 2
+        )
+        self.assertIn("rval.set(ObjectValue(*result));", text)
+
+    def test_the_default_to_json_of_a_descendant_collects_its_ancestors_first(self) -> None:
+        text = self.small["Bindings/TestJsonChildBinding.rs"]
+        parent = text.index(
+            "TestJson_Binding::CollectJSONAttributes::<D>(cx, this.upcast::<D::TestJson>(), result.handle())"
+        )
+        own = text.index("if !CollectJSONAttributes::<D>(cx, this, result.handle())")
+        self.assertLess(parent, own)
+        self.assertEqual(re.findall(r'define_json_attribute\(cx, result, "(\w+)"', text), ["flag"])
+        parent_text = self.small["Bindings/TestJsonBinding.rs"]
+        self.assertEqual(re.findall(r'define_json_attribute\(cx, result, "(\w+)"', parent_text), ["kind", "id"])
+
+    def test_the_order_of_the_attributes_is_the_one_of_the_collecting_method_of_spidermonkey(self) -> None:
+        # `Performance.toJSON` in the real set: `CGCollectJSONAttributesMethod` goes through the attributes in
+        # the order of the interface, and so does this.
+        text = self.real["Bindings/PerformanceBinding.rs"]
+        spidermonkey = generate_real_set("spidermonkey")["Bindings/PerformanceBinding.rs"]
+        names = re.findall(r'define_json_attribute\(cx, result, "(\w+)"', text)
+        self.assertEqual(names, re.findall(r'JS_DefineProperty\(cx, result, c"(\w+)"', spidermonkey))
+        self.assertEqual(names, ["timeOrigin", "timing", "navigation"])
+
+    def test_unscopable_names_are_defined_on_the_prototype_after_the_interface_is_made(self) -> None:
+        text = self.small["Bindings/TestMemberExtrasBinding.rs"]
+        self.assertIn("let objects = create_interface(", text)
+        self.assertIn('define_unscopables(cx, &objects, &["size", "clear"]);', text)
+        # An interface without any makes no call.
+        self.assertNotIn("define_unscopables", self.small["Bindings/TestAttributeExtrasBinding.rs"])
+        # The attribute is in the list as well as the operation, in the order of the members.
+        names = re.search(r"define_unscopables\(cx, &objects, &\[(.*?)\]\);", text)
+        assert names is not None
+        self.assertEqual(re.findall(r'"(\w+)"', names.group(1)), ["size", "clear"])
+        # In the real set `slot` of `Element` and `fullscreen` of `Document` are attributes that have it.
+        for interface, attribute in (("Element", "slot"), ("Document", "fullscreen")):
+            names = re.search(
+                r"define_unscopables\(cx, &objects, &\[(.*?)\]\);", self.real[f"Bindings/{interface}Binding.rs"]
+            )
+            assert names is not None, interface
+            self.assertIn(attribute, re.findall(r'"(\w+)"', names.group(1)), interface)
+        # In the real set the four of `ChildNode` are on `DocumentType` and the others that have them.
+        self.assertIn(
+            'define_unscopables(cx, &objects, &["before", "after", "replaceWith", "remove"]);',
+            self.real["Bindings/DocumentTypeBinding.rs"],
+        )
+
+    def test_a_window_alias_is_defined_on_the_global_if_it_is_a_window(self) -> None:
+        text = self.small["Bindings/TestLegacyAliasBinding.rs"]
+        call = (
+            "    if is_exposed_in(cx, global, Globals::WINDOW) {\n"
+            "        define_legacy_window_aliases(\n"
+            "            cx,\n"
+            "            global,\n"
+            "            &objects,\n"
+            '            &["TestAlias"],\n'
+            "        );\n"
+            "    }\n"
+        )
+        self.assertIn(call, text)
+        aliases = re.search(
+            r"define_legacy_window_aliases\(\s*cx,\s*global,\s*&objects,\s*&\[([^\]]*)\]",
+            self.real["Bindings/DOMMatrixBinding.rs"],
+        )
+        assert aliases is not None
+        self.assertEqual(re.findall(r'"(\w+)"', aliases.group(1)), ["SVGMatrix", "WebKitCSSMatrix"])
+
+    def test_an_interface_without_an_interface_object_says_so_and_has_no_define(self) -> None:
+        text = self.small["Bindings/TestNoInterfaceObjectBinding.rs"]
+        self.assertIn("has_interface_object: false,", text)
+        self.assertNotIn("DefineDOMInterface", text)
+        self.assertNotIn("(issue 13)", text)
+        self.assertIn("fn get_name<D: DomTypes>(", text)
+
+    def test_static_members_are_in_a_table_of_their_own_operations_first(self) -> None:
+        text = self.small["Bindings/URLBinding.rs"]
+        self.assertEqual(self.table(text, "STATIC_MEMBERS"), ["canParse", "scheme", "lastError"])
+        self.assertEqual(self.table(text, "MEMBERS"), ["href"])
+        self.assertIn("static_members: BindingTables::<D>::STATIC_MEMBERS,", text)
+        method = text[text.index("fn canParse<D") : text.index("fn get_scheme<D")]
+        self.assertIn("generic_static_method(this, args, context, 1, |cx, args, rval| {", method)
+        self.assertIn("let global = D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));", method)
+        self.assertIn("let result: bool = <D::URL>::CanParse(global, arg0);", method)
+        self.assertIn("generic_static_getter(this, args, context, |cx, rval| {", text)
+        self.assertIn("generic_static_setter(this, args, context, |cx, args| {", text)
+        self.assertIn("let result: () = <D::URL>::SetLastError(global, arg0);", text)
+
+    def test_a_static_operation_that_returns_a_promise_rejects_instead_of_throwing(self) -> None:
+        text = self.small["Bindings/TestPromisesBinding.rs"]
+        self.assertIn("generic_static_promise_method(this, args, context, 1, |cx, args, rval| {", text)
+        self.assertEqual(self.table(text, "STATIC_MEMBERS"), ["later"])
+        self.assertNotIn("(issue 13)", text)
+
+    def test_the_serializable_and_transferable_markers_need_no_glue_and_are_written_by_the_shared_half(self) -> None:
+        spidermonkey = generate_real_set("spidermonkey")
+        # The marker is a trait of the interface's struct, written by the half of the generator that does not
+        # depend on the engine (`CGStructuredCloneMarker`) into the concrete bindings, in the same text for both
+        # back ends; the Boa file of the interface has nothing for it.
+        marker = re.compile(
+            r"impl(?:<[^>]*>)? (?:script_bindings|crate)::structuredclone::MarkedAs(Serializable|Transferable)InIdl for (\w+)"
+        )
+        interfaces = {
+            path: marker.findall(text)
+            for path, text in self.real.items()
+            if "ConcreteBindings/" in path and marker.search(text)
+        }
+        # 15 `[Serializable]` and 6 `[Transferable]` markers, one interface having both: 20 files, in the concrete
+        # bindings of `script` and of the crate for Web Crypto.
+        self.assertEqual(len(interfaces), 20)
+        for path, found in interfaces.items():
+            with self.subTest(file=path):
+                first, second = marker.search(self.real[path]), marker.search(spidermonkey[path])
+                assert first is not None and second is not None
+                one, other = self.real[path], spidermonkey[path]
+                # The impl of the marker, up to its closing brace.
+                self.assertEqual(
+                    one[first.start() : one.index("\n}\n", first.start())],
+                    other[second.start() : other.index("\n}\n", second.start())],
+                )
+                for kind, name in found:
+                    generic = self.real[f"Bindings/{os.path.basename(path)}"]
+                    self.assertNotIn("structuredclone", generic)
+                    self.assertNotIn(f"MarkedAs{kind}", generic)
+                    self.assertNotIn("(issue 13)", generic)
+        self.assertIn("ConcreteBindings/DOMRectBinding.rs", interfaces)
+        self.assertIn("ConcreteBindings/ReadableStreamBinding.rs", interfaces)
+
+    def test_nothing_of_the_real_set_waits_for_issue_13(self) -> None:
+        for path, text in self.real.items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 13")', text)
+                self.assertNotIn("(issue 13)", text)
+                self.assertNotIn("not yet ported: issue 13", text)
+
+    def test_the_library_has_no_marker_for_issue_13_either(self) -> None:
+        with open(os.path.join(SCRIPT_BINDINGS, "utils.rs")) as utils:
+            self.assertNotIn("not yet ported: issue 13", utils.read())
+
+
+class GlobalTests(unittest.TestCase):
+    """What the Boa back end writes for global interfaces and namespaces (issue 22): the generated `Wrap` of a
+    global, which makes the realm, defines its interface objects and gives the global its own properties, and the
+    entry points and tables of an interface of a global and of a namespace."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+        cls.real = generate_real_set("boa")
+
+    def test_the_wrap_of_a_global_makes_the_realm_then_defines_the_interfaces_the_prototype_and_the_members(
+        self,
+    ) -> None:
+        text = self.small["Bindings/WindowBinding.rs"]
+        order = [
+            "create_global_object(cx, object, Globals::WINDOW, obj.handle_mut())",
+            "define_all_exposed_interfaces::<D>(cx, obj.handle())",
+            "set_global_prototype(cx, obj.handle(), canonical_proto.handle())",
+            "define_global_properties(",
+            "BindingTables::<D>::MEMBERS,",
+            "BindingTables::<D>::CONSTANTS,",
+            "BindingTables::<D>::UNFORGEABLE_MEMBERS,",
+        ]
+        positions = [text.find(item) for item in order]
+        self.assertNotIn(-1, positions, order)
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("boa_stub!", text)
+        self.assertNotIn("issue 22", text)
+
+    def test_a_global_has_its_members_in_tables_and_not_on_its_prototype_object(self) -> None:
+        text = self.small["Bindings/WindowBinding.rs"]
+        self.assertIn("pub const MEMBERS:", text)
+        self.assertIn("pub const UNFORGEABLE_MEMBERS:", text)
+        self.assertIn('name: "note"', text)
+        self.assertIn('name: "window"', text)
+        # The interface's own table of members is empty: they are the global's.
+        self.assertIn("members: &[],", text)
+        # An unforgeable member of a global is on the global, so the holder is not made.
+        self.assertNotIn("create_unforgeable_holder(", text)
+
+    def test_a_worker_global_is_wrapped_the_same_way_with_its_own_exposure(self) -> None:
+        text = self.small["Bindings/TestWorkerGlobalScopeBinding.rs"]
+        self.assertIn("create_global_object(cx, object, Globals::TEST_WORKER_GLOBAL_SCOPE, obj.handle_mut())", text)
+        self.assertIn("is_exposed_in(cx, aObj, Globals::TEST_WORKER_GLOBAL_SCOPE)", text)
+        # It has no unforgeable member and no constant: the tables are empty and nothing is defined from them.
+        self.assertNotIn("create_unforgeable_holder(", text)
+
+    def test_a_namespace_has_entry_points_and_a_table_and_makes_its_object(self) -> None:
+        text = self.small["Bindings/ConsoleBinding.rs"]
+        self.assertIn("pub const STATIC_MEMBERS:", text)
+        self.assertIn("create_namespace_interface_objects(", text)
+        self.assertIn('name: "console"', text)
+        self.assertNotIn("boa_stub!", text)
+        self.assertNotIn("issue 22", text)
+
+    def test_no_stub_note_or_marker_of_the_real_set_waits_for_issue_22(self) -> None:
+        for path, text in self.real.items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 22")', text)
+                self.assertNotIn("(issue 22)", text)
+                self.assertNotIn("not yet ported: issue 22", text)
+
+    def test_the_window_proxy_and_the_cross_origin_window_still_wait_for_6e(self) -> None:
+        for path in (
+            "Bindings/WindowBinding.rs",
+            "Bindings/DissimilarOriginWindowBinding.rs",
+            "Bindings/LocationBinding.rs",
+        ):
+            with self.subTest(file=path):
+                self.assertIn("6e", self.real[path])
+
+    def test_the_window_keeps_its_named_properties_object_as_a_note_for_6e(self) -> None:
+        # `Window` is the one real interface with a named properties object (the names of its frames and of the
+        # named elements of its document): it stays a host object until `WindowProxy` (D11), so the file says so.
+        text = self.real["Bindings/WindowBinding.rs"]
+        self.assertTrue(
+            "// boa: not yet written: named properties object (6e)" in text.splitlines(),
+            "WindowBinding.rs lost its note for the named properties object",
+        )
+        # And nothing else does: no other global or namespace of the real set has one.
+        others = [
+            path
+            for path, other in self.real.items()
+            if path.startswith("Bindings/")
+            and path != "Bindings/WindowBinding.rs"
+            and "// boa: not yet written: named properties object" in other
+        ]
+        self.assertEqual(others, [])
+
+    def test_the_library_has_no_marker_for_issue_22_either(self) -> None:
+        for name in ("utils.rs", "conversions.rs", "tasks.rs", "lib.rs", "interfaces.rs", "reflector.rs", "realms.rs"):
+            with self.subTest(file=name):
+                with open(os.path.join(SCRIPT_BINDINGS, name)) as source:
+                    self.assertNotIn("not yet ported: issue 22", source.read())
 
 
 class RealSetTests(unittest.TestCase):

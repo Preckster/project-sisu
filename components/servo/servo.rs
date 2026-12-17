@@ -6,6 +6,7 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use accesskit::ActionRequest;
@@ -271,6 +272,9 @@ struct ServoInner {
     /// Geolocation watches that have been handed to a GeolocationDelegate grouped by the pipeline
     /// that asked for them.
     geolocation_watches: RefCell<FxHashMap<PipelineId, Vec<GeolocationWatchId>>>,
+    /// This thread needs to be joined when exiting to prevent us initializing the RNG
+    /// during shutdown, which caused aborts.
+    tls_prewarm_thread: Option<JoinHandle<()>>,
 }
 
 impl ServoInner {
@@ -375,6 +379,7 @@ impl ServoInner {
         }
 
         self.paint.borrow_mut().perform_updates();
+        self.run_pending_paint_callbacks();
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();
         self.handle_delegate_errors();
@@ -385,6 +390,14 @@ impl ServoInner {
         }
 
         true
+    }
+
+    /// Calls the callbacks that [`Paint`] queued while it was borrowed.
+    fn run_pending_paint_callbacks(&self) {
+        let pending_paint_callbacks = self.paint.borrow().take_pending_callbacks();
+        for callback in pending_paint_callbacks {
+            callback();
+        }
     }
 
     /// Resend the root accessibility node for any [`WebView`] whose viewport geometry changed
@@ -630,6 +643,11 @@ impl ServoInner {
                     webview.clipboard_delegate().set_text(webview, string);
                 }
             },
+            EmbedderMsg::RegisterCursor(webview_id, cursor_id, image, metadata) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.register_cursor(cursor_id, image, metadata);
+                }
+            },
             EmbedderMsg::SetCursor(webview_id, cursor) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_cursor(cursor);
@@ -638,6 +656,11 @@ impl ServoInner {
             EmbedderMsg::SetFavicon(webview_id, image) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_favicon(image);
+                }
+            },
+            EmbedderMsg::ClearCursors(webview_id, cursor_ids) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.clear_cursors(cursor_ids);
                 }
             },
             EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status) => {
@@ -952,6 +975,9 @@ impl Drop for ServoInner {
         while self.spin_event_loop() {
             std::thread::sleep(Duration::from_micros(500));
         }
+        if let Some(join_handle) = self.tls_prewarm_thread.take() {
+            let _ = join_handle.join();
+        }
     }
 }
 
@@ -1118,7 +1144,7 @@ impl Servo {
             private_storage_threads.clone(),
         );
 
-        net::connector::prewarm_tls();
+        let tls_prewarm_thread = net::connector::prewarm_tls();
 
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
@@ -1156,6 +1182,7 @@ impl Servo {
             pending_handled_input_events: Default::default(),
             event_loop_waker,
             geolocation_watches: Default::default(),
+            tls_prewarm_thread,
         }))
     }
 
@@ -1240,6 +1267,10 @@ impl Servo {
 
     pub(crate) fn paint_mut<'a>(&'a self) -> RefMut<'a, Paint> {
         self.0.paint.borrow_mut()
+    }
+
+    pub(crate) fn run_pending_paint_callbacks(&self) {
+        self.0.run_pending_paint_callbacks();
     }
 
     pub(crate) fn event_loop_waker(&self) -> &dyn EventLoopWaker {
@@ -1520,7 +1551,9 @@ pub fn run_content_process(token: String) {
         UnprivilegedContent::ServiceWorker(content) => {
             // Without the join, this process would end as soon as the manager's thread started.
             content
-                .start::<ServiceWorkerManager>()
+                .start::<ServiceWorkerManager>(Arc::new(ImageCacheFactoryImpl::new(
+                    resources::read_bytes(resources::Resource::BrokenImageIcon),
+                )))
                 .join()
                 .expect("Failed to join on the service worker manager thread.");
             FetchThread::exit();

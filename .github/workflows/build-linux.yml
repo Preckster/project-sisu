@@ -41,12 +41,22 @@ jobs:
       # The version that `./mach bootstrap` installs (python/servo/platform/base.py).
       BINSTALL_VERSION: 1.27.0
       BINSTALL_SHA256: b2e4b70fcddc5bd6fd90c5cf8dc17b4cf0ea54a3db16c65ee0307f42c9bd3187
+      # sccache keeps the compiled crates between runs (docs/checks.md, "The build cache").
+      SCCACHE_VERSION: 0.21.0
+      SCCACHE_SHA256: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
       # Line tables are enough for backtraces. On Windows, full debug
       # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Two things that changed the compiled code on every run and so made the build cache miss for
+      # the engine's own crates (docs/checks.md, "The build cache"): the build script of the
+      # devtools crate writes the time of the build into the program unless it is given this date,
+      # and Python's order of sets, which the binding generator writes its output in, changes with
+      # each start unless the seed is fixed.
+      SOURCE_DATE_EPOCH: "1796083200"
+      PYTHONHASHSEED: "0"
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +68,15 @@ jobs:
       - name: Start measuring memory use
         run: |
           nohup sh -c 'while true; do free -m | awk "/^Mem:/ {print \$3}" >> "$RUNNER_TEMP/memory-used-mib.txt"; sleep 5; done' > /dev/null 2>&1 &
+
+      # The build output (`target`, 73 GB) and the build cache (up to 5 GB) together leave the
+      # runner's 145 GB disk almost full, so the programs that the image carries and the build
+      # does not use are deleted (docs/checks.md, "Disk").
+      - name: Make room on the disk
+        run: |
+          df -h / | tail -n 1
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -n 1
 
       - name: Install uv, cargo-nextest and cargo-binstall
         run: |
@@ -84,6 +103,40 @@ jobs:
           tar -xzf "$tmp/binstall.tgz" -C "$bin" cargo-binstall
 
           echo "$bin" >> "$GITHUB_PATH"
+
+      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate, and each
+      # file of SpiderMonkey, under a hash of its inputs, in a folder; the folder is kept between
+      # runs with GitHub's own `actions/cache`. No secret and no token is given to sccache.
+      - name: Install sccache and switch it on
+        run: |
+          set -euo pipefail
+          bin="$HOME/.local/bin"
+          tmp="$(mktemp -d)"
+          mkdir -p "$bin"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/sccache.tar.gz" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${SCCACHE_SHA256}  $tmp/sccache.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/sccache.tar.gz" -C "$bin" --strip-components=1 "sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache"
+          mkdir -p "$RUNNER_TEMP/sccache"
+          {
+            echo "RUSTC_WRAPPER=sccache"
+            # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
+            echo "CCACHE=sccache"
+            echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
+            echo "SCCACHE_CACHE_SIZE=5G"
+          } >> "$GITHUB_ENV"
+          sccache --version
+
+      # Every run reads the cache. Only a push to dev writes it (the step at the end), so that a
+      # pull request cannot put anything into the cache that dev and its pull requests read.
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-linux-
 
       # Step 6 of docs/building.md, less the lint tools (the Style job has
       # them) and nextest (installed above, at a version and sum we pin).
@@ -201,9 +254,12 @@ jobs:
       # watches the position. Settings is opened at the place in the tab of the page, a latitude
       # beyond 90 is refused, coordinates are kept as three decimals (in the profile, in its file
       # and in the engine), the page, which Settings is in front of, is told nothing meanwhile,
-      # and Back shows the page, which is then told the place. It is not put under `strace`: its
-      # server is a connection to the loopback address (the run of --check-location, which is, is
-      # the proof that answering a position sends nothing).
+      # then the beginning of a town's name is typed, the town is listed and picked from the list
+      # that is in the build (issue #374), and Back shows the page, which is then told the town's
+      # point. It is not put under `strace` here: its
+      # server is a connection to the loopback address (the next steps put it, and
+      # --check-location, under `strace` and read the trace, which is the proof that answering a
+      # position and choosing a town send nothing).
       - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
@@ -313,6 +369,32 @@ jobs:
           fi
           if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
             echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
+            exit 1
+          fi
+
+      # Test LT2 of docs/design/location.md for the list of towns (issue #374): the run of the step
+      # "The place is chosen in Settings and a page that watches is told" (--check-place) types the
+      # beginning of a town's name into the field of Settings and picks the town, and the page that
+      # asks is then told its point. Here the same run is put under `strace`, from the start to the
+      # end, so that the first key typed in the field and every key after it are in the trace. The
+      # trace must hold the loopback server (the page itself) and no other internet address, and no
+      # connection to D-Bus.
+      - name: Choosing a town sends nothing (preck-shell --check-place, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          profile="$RUNNER_TEMP/preck-place-strace-profile"
+          trace="$RUNNER_TEMP/preck-shell-place.strace"
+          xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-place --profile "$profile"
+          echo "place: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the page itself was fetched from the loopback server.
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::choosing a town made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::choosing a town connected to D-Bus"
             exit 1
           fi
 
@@ -500,6 +582,17 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test location_page
 
+      # The page test of the question for the location (issue #375, docs/checks.md): a page asks for
+      # the position after a click, from a server on the loopback address; with no place chosen the
+      # question says so and the page is told that no position is available, with a place chosen
+      # the question names it and "Allow this time" gives the page that place; Settings in front of
+      # the page does not end "Allow this time". It needs no display.
+      - name: The question for the location and what the page is told (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_question_page
+
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
       # and after it was allowed ("Always allow", and again after the window is started again from
@@ -574,6 +667,15 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
 
+      - name: Report the build cache
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          sccache --show-stats
+          du -sh "$SCCACHE_DIR" || true
+          sccache --stop-server || true
+          du -sh "$SCCACHE_DIR" || true
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true
@@ -581,3 +683,19 @@ jobs:
           df -h / | tail -n 1
           du -sh target || true
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+
+      # Only a push to dev saves the cache. A pull request restores it and never writes it. The
+      # build output (73 GB) has filled the runner's disk by now and the archive of the cache
+      # needs room, so `target` is deleted first: nothing after this step needs it.
+      - name: Make room for the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        run: |
+          rm -rf target
+          df -h / | tail -n 1
+
+      - name: Save the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}

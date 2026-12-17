@@ -4,6 +4,7 @@ bitflags::bitflags! {
     #[derive(Clone, Copy)]
     pub struct Globals: u8 {
         const EMPTY = 0;
-        const WINDOW = 1;
+        const TEST_WORKER_GLOBAL_SCOPE = 1;
+        const WINDOW = 2;
     }
 }

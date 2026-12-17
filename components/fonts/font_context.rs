@@ -53,7 +53,8 @@ use style::values::specified::font::VariantAlternates;
 use url::Url;
 use uuid::Uuid;
 use webrender_api::{
-    FontInstanceFlags, FontInstanceKey, FontInstancePlatformOptions, FontKey, FontVariation,
+    FontInstanceFlags, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey,
+    FontVariation,
 };
 
 use crate::font::{
@@ -75,7 +76,7 @@ pub(crate) struct FontParameters {
     pub(crate) font_key: FontKey,
     pub(crate) pt_size: Au,
     pub(crate) variations: Vec<FontVariation>,
-    pub(crate) flags: FontInstanceFlags,
+    pub(crate) font_instance_options: FontInstanceOptions,
     pub(crate) platform_options: FontInstancePlatformOptions,
 }
 
@@ -143,7 +144,7 @@ pub struct FontContext {
     /// resolved [`FontGroup`] which contains information about all fonts that
     /// can be selected with that style.
     #[conditional_malloc_size_of]
-    resolved_font_groups: RwLock<HashMap<FontGroupCacheKey, FontGroupRef>>,
+    resolved_font_groups: RwLock<FxHashMap<FontGroupCacheKey, FontGroupRef>>,
 
     web_fonts: CrossThreadFontStore,
 
@@ -153,7 +154,7 @@ pub struct FontContext {
 
     /// A collection of WebRender [`FontInstanceKey`]s generated for the web fonts that
     /// this [`FontContext`] controls.
-    webrender_font_instance_keys: RwLock<HashMap<FontParameters, FontInstanceKey>>,
+    webrender_font_instance_keys: RwLock<FxHashMap<FontParameters, FontInstanceKey>>,
 
     /// The data for each web font [`FontIdentifier`]. This data might be used by more than one
     /// [`FontTemplate`] as each identifier refers to a URL.
@@ -493,13 +494,14 @@ impl FontContext {
         &self,
         font: &Font,
         painter_id: PainterId,
+        extra_font_instance_flags: FontInstanceFlags,
     ) -> FontInstanceKey {
         let font_template_identifier = font.template.identifier();
         match &*font_template_identifier {
             FontIdentifier::Local(_) => self.system_font_service_proxy.get_system_font_instance(
                 font.template.identifier().to_owned(),
                 font.descriptor.pt_size,
-                font.webrender_font_instance_flags(),
+                font.webrender_font_instance_options(extra_font_instance_flags),
                 font.webrender_font_instance_platform_options(),
                 font.webrender_variations(),
                 painter_id,
@@ -508,7 +510,7 @@ impl FontContext {
                 .create_web_font_instance(
                     font.template.clone(),
                     font.descriptor.pt_size,
-                    font.webrender_font_instance_flags(),
+                    font.webrender_font_instance_options(extra_font_instance_flags),
                     font.webrender_font_instance_platform_options(),
                     font.webrender_variations(),
                     painter_id,
@@ -520,7 +522,7 @@ impl FontContext {
         &self,
         font_template: FontTemplateRef,
         pt_size: Au,
-        flags: FontInstanceFlags,
+        font_instance_options: FontInstanceOptions,
         platform_options: FontInstancePlatformOptions,
         variations: Vec<FontVariation>,
         painter_id: PainterId,
@@ -547,7 +549,7 @@ impl FontContext {
             font_key,
             pt_size,
             variations: variations.clone(),
-            flags,
+            font_instance_options,
             platform_options,
         };
         *self
@@ -562,7 +564,7 @@ impl FontContext {
                     font_instance_key,
                     font_key,
                     pt_size.to_f32_px(),
-                    flags,
+                    font_instance_options,
                     platform_options,
                     variations,
                 );
@@ -610,35 +612,6 @@ impl FontContext {
         }
 
         false
-    }
-
-    fn is_local_or_unknown_url_font(
-        &self,
-        family_name: &LowercaseFontFamilyName,
-        source: &Source,
-    ) -> bool {
-        match source {
-            Source::Url(url) => !url
-                .url
-                .url()
-                .cloned()
-                .map(ServoUrl::from)
-                .map(FontIdentifier::Web)
-                .filter(|font_identifier| self.font_data.read().contains_key(font_identifier))
-                .is_some_and(|font_identifier| {
-                    self.web_fonts
-                        .read()
-                        .families
-                        .get(family_name)
-                        .is_some_and(|templates| {
-                            templates
-                                .templates
-                                .iter()
-                                .any(|template| template.borrow().identifier == font_identifier)
-                        })
-                }),
-            Source::Local(_) => true,
-        }
     }
 
     /// Adds the provided new web font request to the list of pending downloads.
@@ -909,6 +882,10 @@ impl FontContextWebFontMethods for Arc<FontContext> {
             .lock()
             .diff_old_and_new_font_face_rules(stylist, guards);
 
+        // Remove the old rule first, then load the new rule to avoid removing the overriden rule
+        for removed_rule in &difference.removed_font_faces {
+            self.remove_single_font_face_rule(removed_rule, &mut self.web_fonts.write());
+        }
         for added_rule in &difference.added_font_faces {
             self.load_single_font_face_rule(
                 webview_id,
@@ -916,9 +893,6 @@ impl FontContextWebFontMethods for Arc<FontContext> {
                 callback.clone(),
                 document_context,
             );
-        }
-        for removed_rule in &difference.removed_font_faces {
-            self.remove_single_font_face_rule(removed_rule, &mut self.web_fonts.write());
         }
 
         if !difference.removed_font_faces.is_empty() || difference.cascade_index_of_any_rule_changed
@@ -1106,7 +1080,7 @@ impl FontContext {
         data: &[u8],
         descriptors: CSSFontFaceDescriptors,
     ) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
-        let mut bytes = fontsan::process(data)
+        let font_data = FontData::sanitized(data)
             .inspect_err(|error| {
                 debug!(
                     "Sanitiser rejected FontFace font: family={} with {error:?}",
@@ -1114,20 +1088,17 @@ impl FontContext {
                 );
             })
             .ok()?;
-        bytes.shrink_to_fit();
-        self.construct_web_font_from_sanitised_data(bytes, descriptors)
+        self.construct_web_font_from_sanitised_data(font_data, descriptors)
     }
 
-    /// Make a font template from the bytes of a font that the caller has sanitised, and keep the
-    /// bytes in this context. [`Self::construct_web_font_from_data`] is this after the sanitiser.
+    /// Make a font template from the data of a font that the caller has sanitised, and keep the
+    /// data in this context. [`Self::construct_web_font_from_data`] is this after the sanitiser.
     /// It is public for the tests of this crate, whose hand-made fonts the sanitiser rejects.
     pub fn construct_web_font_from_sanitised_data(
         &self,
-        bytes: Vec<u8>,
+        font_data: FontData,
         descriptors: CSSFontFaceDescriptors,
     ) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
-        let font_data = FontData::from_vec(bytes);
-
         let identifier = FontIdentifier::ArrayBuffer(Uuid::new_v4());
         let skrifa_font = self.skrifa_font_cache().get(&identifier, || {
             SkrifaFont::new(Blob::Shared(Arc::new(font_data.clone())), 0)
@@ -1156,15 +1127,6 @@ impl FontContext {
             .iter()
             .rev()
             .filter(Self::is_supported_web_font_source)
-            // A script `FontFace` must load even if the same URL was already loaded for this
-            // family, otherwise the load would fail with no sources left.
-            .filter(|source| {
-                matches!(completion_handler, WebFontLoadInitiator::Script(_)) ||
-                    self.is_local_or_unknown_url_font(
-                        &css_font_face_descriptors.family_name,
-                        source,
-                    )
-            })
             .cloned()
             .collect();
 
@@ -1522,8 +1484,8 @@ impl RemoteWebFontDownloader {
             font_data.len()
         );
 
-        let font_data = match fontsan::process(&font_data) {
-            Ok(bytes) => FontData::from_vec(bytes),
+        let font_data = match FontData::sanitized(&font_data) {
+            Ok(font_data) => font_data,
             Err(error) => {
                 debug!(
                     "Sanitiser rejected web font url={:?} with {error:?}",

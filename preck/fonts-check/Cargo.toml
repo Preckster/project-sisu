@@ -29,7 +29,7 @@ skrifa = { workspace = true }
 
 [dev-dependencies]
 app_units = { workspace = true }
-fonts = { workspace = true, features = ["harfrust"] }
+fonts = { workspace = true }
 uuid = { workspace = true }
 
 [lints]

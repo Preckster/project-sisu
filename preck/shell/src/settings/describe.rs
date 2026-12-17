@@ -35,6 +35,8 @@ pub enum Act {
     Choose(&'static str, String),
     /// A button inside a list of sites, of answers or of commands.
     InList(&'static str, ListButton),
+    /// A town that the field of the place found, by its place among them.
+    Town(usize),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -622,6 +624,15 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                 if let Some(bad) = &field.bad {
                     items.push(Item::new(depth + 1, region, Kind::Status, bad.clone()));
                 }
+                // The towns that begin as the text does, each a button that picks it.
+                for (at, shown) in field.matches.iter().enumerate() {
+                    items.push(
+                        Item::new(depth + 2, region, Kind::Button, shown.clone()).with(|item| {
+                            item.stop = Some(stop);
+                            item.act = Act::Town(at);
+                        }),
+                    );
+                }
             }
             under(
                 page,
@@ -919,6 +930,22 @@ pub fn has_keyboard(page: &Page, item: &Item) -> bool {
         return false;
     };
     if page.focus != stop {
+        return false;
+    }
+    // A town that the field of the place found has the keyboard when the arrow keys are on it,
+    // and the button of the place does not while they are.
+    if let Act::Town(at) = item.act {
+        return page
+            .placing
+            .as_ref()
+            .is_some_and(|field| field.chosen == Some(at));
+    }
+    if item.kind == Kind::Button &&
+        item.inside.is_none() &&
+        page.placing
+            .as_ref()
+            .is_some_and(|field| field.chosen.is_some())
+    {
         return false;
     }
     match item.inside {

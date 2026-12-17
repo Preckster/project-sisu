@@ -16,7 +16,6 @@ test = true
 doctest = false
 
 [features]
-harfrust = ["dep:harfrust", "fonts_traits/harfrust"]
 tracing = ["dep:tracing"]
 
 [dependencies]
@@ -29,7 +28,7 @@ font-types = { workspace = true }
 fonts_traits = { workspace = true }
 fontsan = { workspace = true }
 hashlink = { workspace = true }
-harfrust = { workspace = true, optional = true }
+harfrust = { workspace = true }
 icu_locale_core = { workspace = true }
 icu_properties = { workspace = true, features = ["compiled_data"] }
 itertools = { workspace = true }
@@ -81,7 +80,7 @@ dwrote = { workspace = true }
 winapi = { workspace = true }
 
 [dev-dependencies]
-servo-fonts = { path = ".", features = ["harfrust"] }
+servo-fonts = { path = "." }
 
 [lints]
 workspace = true

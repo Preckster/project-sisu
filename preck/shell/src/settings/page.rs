@@ -12,12 +12,15 @@
 
 use super::fixed::{ChecksView, Updates, checks_view};
 use super::keys::Keymap;
-use super::place;
 use super::profile::{Context, Profile, change, choose_mode};
 use super::reset::plan;
 use super::search::{self, Found};
 use super::tree::{Back, Cat, Control, Kind, MODE_SETTINGS, Mode, Thing, shown_things, thing};
+use super::{place, towns};
 use crate::strings::settings as words;
+
+#[cfg(test)]
+mod tests;
 
 /// A place where Tab stops (rule EO2).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -147,13 +150,20 @@ pub struct AddField {
     pub bad: Option<String>,
 }
 
-/// The field that the button of the place opens (issue #373, rule LP2 of
+/// The field that the button of the place opens (issues #373 and #374, rule LP2 of
 /// `docs/design/location.md`).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PlaceField {
     pub text: String,
-    /// The line under the field when what was typed was refused (`place_bad`, `place_beyond`).
+    /// The line under the field: what was typed was refused (`place_bad`, `place_beyond`), or no
+    /// town of the list begins as it does (`place_none_found`).
     pub bad: Option<String>,
+    /// The towns of the list whose names begin as the text does, the largest first, at most
+    /// [`towns::MOST_SHOWN`], as the list shows them. A name that is typed and not picked
+    /// chooses nothing (rule LP2).
+    pub matches: Vec<String>,
+    /// The one of them that the arrow keys are on, which Enter picks.
+    pub chosen: Option<usize>,
 }
 
 /// A row that waits for new keys (rule EK2).
@@ -557,11 +567,21 @@ impl Page {
         }
     }
 
-    /// The text of the field of the place, which the button of the place opened (rule LP2).
+    /// The text of the field of the place, which the button of the place opened (rule LP2). The
+    /// towns whose names begin as it does are looked for in the list that is in the build, which
+    /// sends nothing anywhere (rule LO2), and when none does and a letter was typed the line says
+    /// so.
     pub fn type_place(&mut self, text: &str) {
         if let Some(field) = &mut self.placing {
             field.text = text.to_owned();
-            field.bad = None;
+            field.matches = towns::list()
+                .find(text, towns::MOST_SHOWN)
+                .into_iter()
+                .map(|town| town.shown().to_owned())
+                .collect();
+            field.chosen = None;
+            field.bad = (field.matches.is_empty() && text.chars().any(char::is_alphabetic))
+                .then(|| crate::strings::location::PLACE_NONE_FOUND.to_owned());
         }
     }
 
@@ -682,6 +702,20 @@ impl Page {
                         (self.inside + 1).min(count - 1)
                     } else {
                         self.inside.saturating_sub(1)
+                    };
+                }
+            },
+            // The towns that the field of the place found: down goes onto the first and then on,
+            // and up goes back, and off the first it leaves them (rule LP2).
+            Stop::Thing(id) if id == place::ID => {
+                if let Some(field) = &mut self.placing {
+                    let count = field.matches.len();
+                    field.chosen = match (field.chosen, down) {
+                        (_, _) if count == 0 => None,
+                        (None, true) => Some(0),
+                        (Some(at), true) => Some((at + 1).min(count - 1)),
+                        (Some(0) | None, false) => None,
+                        (Some(at), false) => Some(at - 1),
                     };
                 }
             },
@@ -1145,27 +1179,71 @@ impl Page {
         self.set_profile(next);
     }
 
-    /// What the field of the place does when it is used (issue #373): coordinates that can be read
-    /// are kept as they are shown (rule LP2), and the line of what is wrong stands under the field
-    /// when they cannot, with what was typed left in it.
+    /// What the field of the place does when it is used (issues #373 and #374): the town that the
+    /// arrow keys are on is picked; otherwise coordinates that can be read are kept as they are
+    /// shown (rule LP2), and what cannot be read is refused whole with its line under the field,
+    /// what was typed left in it. A name that was typed and not picked chooses nothing: with
+    /// towns found, Enter puts the arrow keys on the first of them, and with none found the line
+    /// says so.
     fn keep_place(&mut self) {
         let Some(field) = &mut self.placing else {
             return;
         };
+        if let Some(at) = field.chosen {
+            self.pick_town(at);
+            return;
+        }
         match place::read(&field.text) {
             Ok(kept) => {
                 self.placing = None;
                 let text = kept.text().to_owned();
-                self.change_setting(place::ID, &text, Stop::Thing(place::ID));
-                if self.profile.in_force(&self.context, place::ID) == text {
-                    self.said = vec![words::fill(
-                        crate::strings::location::PLACE_NOW,
-                        &[("place", &text)],
-                    )];
-                }
+                self.keep_place_as(&text);
+            },
+            Err(place::Refusal::NotCoordinates) if !field.matches.is_empty() => {
+                field.chosen = Some(0);
+            },
+            Err(place::Refusal::NotCoordinates) if field.text.chars().any(char::is_alphabetic) => {
+                field.bad = Some(crate::strings::location::PLACE_NONE_FOUND.to_owned());
             },
             Err(refusal) => field.bad = Some(refusal.line().to_owned()),
         }
+    }
+
+    /// The place is kept as `text`, which is a place that `place::is_kept` accepts, and what was
+    /// kept is said without moving the keyboard.
+    fn keep_place_as(&mut self, text: &str) {
+        self.change_setting(place::ID, text, Stop::Thing(place::ID));
+        if self.profile.in_force(&self.context, place::ID) == text {
+            self.said = vec![words::fill(
+                crate::strings::location::PLACE_NOW,
+                &[("place", text)],
+            )];
+        }
+    }
+
+    /// A town of the list that the field found is picked, by Enter or by a click (rule LP2): it
+    /// is kept under the name that the list shows it under.
+    fn pick_town(&mut self, at: usize) {
+        let Some(shown) = self
+            .placing
+            .as_ref()
+            .and_then(|field| field.matches.get(at))
+            .cloned()
+        else {
+            return;
+        };
+        self.placing = None;
+        self.keep_place_as(&shown);
+    }
+
+    /// A click on a town that the field of the place found.
+    pub fn click_town(&mut self, at: usize) {
+        if self.question.is_some() || self.placing.is_none() {
+            return;
+        }
+        self.said.clear();
+        self.set_focus(Stop::Thing(place::ID));
+        self.pick_town(at);
     }
 
     /// What the field of "Add a site" does when Enter is pressed in it (rule EP5): a site name or
@@ -1331,540 +1409,4 @@ pub fn site_name(text: &str) -> Option<String> {
     };
     let site = crate::site::site_key(&address)?;
     site.contains('.').then_some(site)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::settings::fixed::{apply, read_file};
-
-    fn page(profile: Profile, at: OpenAt) -> Page {
-        let context = Context::model();
-        Page::open(context, Keymap::model(), profile, Facts::default(), at)
-    }
-
-    fn fresh() -> Profile {
-        Profile::new(&Context::model())
-    }
-
-    fn keys(page: &mut Page, presses: &[&str]) {
-        for press in presses {
-            if let Some(text) = press.strip_prefix("type:") {
-                page.type_search(text);
-                continue;
-            }
-            let key = match *press {
-                "Tab" => Key::Tab,
-                "Shift+Tab" => Key::ShiftTab,
-                "Up" => Key::Up,
-                "Down" => Key::Down,
-                "Space" => Key::Space,
-                "Enter" => Key::Enter,
-                "Escape" => Key::Escape,
-                other => panic!("no such key: {other}"),
-            };
-            page.press(key);
-        }
-    }
-
-    fn at(mut page: Page, stop: Stop) -> Page {
-        page.set_focus(stop);
-        page
-    }
-
-    fn said(page: &Page, line: &str) -> bool {
-        page.said.iter().any(|said| said == line)
-    }
-
-    fn theme(page: &Page) -> String {
-        page.value("appearance.theme")
-    }
-
-    /// The rows of the table of section 10.3, as runs of keys on the page.
-    #[test]
-    fn row_1_opened_from_the_menu_in_privacy_first() {
-        let mut p = page(fresh().in_mode(Mode::PrivacyFirst), OpenAt::Menu);
-        keys(&mut p, &["Tab", "Tab", "Down", "Tab", "Tab"]);
-        assert_eq!(p.focus, Stop::Thing("protection.mode"));
-        assert_eq!(p.on.as_deref(), Some("privacy-first"));
-        assert_eq!(p.cat, Cat::Privacy);
-        assert_eq!(p.mode(), Mode::PrivacyFirst);
-    }
-
-    #[test]
-    fn rows_2_and_3_an_arrow_moves_to_the_other_mode_and_space_chooses_it() {
-        let mut p = page(fresh().in_mode(Mode::PrivacyFirst), OpenAt::ChangeMode);
-        keys(&mut p, &["Up"]);
-        assert_eq!(p.focus, Stop::Thing("protection.mode"));
-        assert_eq!(p.on.as_deref(), Some("user-friendly"));
-        assert_eq!(p.mode(), Mode::PrivacyFirst);
-        keys(&mut p, &["Space"]);
-        assert_eq!(p.mode(), Mode::UserFriendly);
-        assert_eq!(p.on.as_deref(), Some("user-friendly"));
-        assert!(said(&p, words::MODE_UF_ON));
-        assert!(p.question.is_none());
-    }
-
-    #[test]
-    fn rows_4_5_and_6_a_switch_to_privacy_first_asks_first() {
-        let start = || page(fresh(), OpenAt::ChangeMode);
-        let mut p = start();
-        keys(&mut p, &["Down", "Space"]);
-        assert_eq!(p.focus, Stop::Cancel);
-        assert!(p.question.is_some());
-        assert_eq!(p.mode(), Mode::UserFriendly);
-        assert_eq!(
-            p.question.as_ref().map(|q| q.heading.as_str()),
-            Some("Switch to Privacy first?")
-        );
-        // Escape is "Cancel": nothing changed, and the keyboard is back on the mode that is on.
-        let mut p = start();
-        keys(&mut p, &["Down", "Space", "Escape"]);
-        assert_eq!(p.focus, Stop::Thing("protection.mode"));
-        assert_eq!(p.on.as_deref(), Some("user-friendly"));
-        assert_eq!(p.mode(), Mode::UserFriendly);
-        // The answer that switches.
-        let mut p = start();
-        keys(&mut p, &["Down", "Space", "Tab", "Enter"]);
-        assert_eq!(p.focus, Stop::Thing("protection.mode"));
-        assert_eq!(p.mode(), Mode::PrivacyFirst);
-        assert!(said(&p, words::MODE_PF_ON));
-    }
-
-    #[test]
-    fn rows_7_and_8_a_setting_is_changed_where_the_search_shows_it() {
-        let mut p = page(fresh(), OpenAt::Menu);
-        keys(
-            &mut p,
-            &[
-                "type:dark",
-                "Tab",
-                "Tab",
-                "Tab",
-                "Tab",
-                "Space",
-                "Down",
-                "Down",
-                "Enter",
-            ],
-        );
-        assert_eq!(p.focus, Stop::Thing("appearance.theme"));
-        assert_eq!(p.on.as_deref(), Some("dark"));
-        assert_eq!(theme(&p), "dark");
-        assert_eq!(p.mode(), Mode::UserFriendly);
-        // Escape clears the search, and focus goes to the field (rule EF9).
-        let mut p = page(fresh(), OpenAt::Menu);
-        keys(&mut p, &["type:dark", "Tab", "Tab", "Tab", "Tab", "Escape"]);
-        assert_eq!(p.focus, Stop::Search);
-        assert_eq!(p.text, "");
-        assert_eq!(p.mode(), Mode::UserFriendly);
-    }
-
-    #[test]
-    fn rows_9_to_12_putting_everything_back() {
-        // Nothing has been changed: no question.
-        let mut p = at(page(fresh(), OpenAt::Menu), Stop::PutAllBack);
-        keys(&mut p, &["Enter"]);
-        assert_eq!(p.focus, Stop::PutAllBack);
-        assert!(said(&p, words::RESET_NOTHING));
-        assert!(p.question.is_none());
-        let changed =
-            || fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
-        // A question, with focus on "Cancel".
-        let mut p = at(page(changed(), OpenAt::Menu), Stop::PutAllBack);
-        keys(&mut p, &["Enter"]);
-        assert_eq!(p.focus, Stop::Cancel);
-        assert!(p.question.is_some());
-        assert_eq!(theme(&p), "dark");
-        // Put back; the keyboard is where the question was asked.
-        let mut p = at(page(changed(), OpenAt::Menu), Stop::PutAllBack);
-        keys(&mut p, &["Enter", "Tab", "Enter"]);
-        assert_eq!(p.focus, Stop::PutAllBack);
-        assert_eq!(theme(&p), "system");
-        assert!(said(&p, words::RESET_DONE));
-        // "Undo" is the next stop, and gives back what was there.
-        keys(&mut p, &["Tab", "Enter"]);
-        assert_eq!(p.focus, Stop::PutAllBack);
-        assert_eq!(theme(&p), "dark");
-        assert!(said(&p, words::RESET_UNDONE));
-        assert!(p.undo.is_none());
-    }
-
-    #[test]
-    fn rows_13_and_14_deleting_at_close_turned_on_by_hand_asks_first() {
-        let start = || {
-            at(
-                page(fresh(), OpenAt::ChangeMode),
-                Stop::Thing("site_data.clear_on_close"),
-            )
-        };
-        let mut p = start();
-        keys(&mut p, &["Space", "Down", "Enter"]);
-        assert_eq!(p.focus, Stop::Cancel);
-        assert!(p.question.is_some());
-        assert_eq!(p.mode(), Mode::UserFriendly);
-        assert_eq!(p.value("site_data.clear_on_close"), "off");
-        assert_eq!(
-            p.question.as_ref().map(|q| q.heading.as_str()),
-            Some(words::Q_CLOSE_HEADING)
-        );
-        let mut p = start();
-        keys(&mut p, &["Space", "Down", "Enter", "Tab", "Enter"]);
-        assert_eq!(p.focus, Stop::Thing("site_data.clear_on_close"));
-        assert_eq!(p.on.as_deref(), Some("on"));
-        assert_eq!(p.value("site_data.clear_on_close"), "on");
-        assert_eq!(p.mode(), Mode::UserFriendly);
-        // The setting then carries the mark "Changed by you".
-        assert!(p.is_changed(thing("site_data.clear_on_close")));
-    }
-
-    #[test]
-    fn row_15_a_fixed_switch_takes_the_keyboard_does_not_change_and_says_why() {
-        let context = Context::model();
-        let mut profile = fresh();
-        apply(
-            &mut profile,
-            &read_file(Some(r#"{"blocking.update_lists": "off"}"#), false),
-        );
-        let mut p = Page::open(
-            context,
-            Keymap::model(),
-            profile,
-            Facts::default(),
-            OpenAt::OpenSettings,
-        );
-        assert_eq!(p.focus, Stop::Thing("blocking.enabled"));
-        keys(&mut p, &["Tab", "Tab", "Space"]);
-        assert_eq!(p.focus, Stop::Thing("blocking.update_lists"));
-        assert_eq!(p.value("blocking.update_lists"), "off");
-        assert!(said(&p, words::FIXED_LINE));
-    }
-
-    #[test]
-    fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_to_undo() {
-        let changed =
-            || fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
-        for presses in [["Enter", "Escape"], ["Enter", "Enter"]] {
-            let mut p = at(page(changed(), OpenAt::Menu), Stop::PutAllBack);
-            keys(&mut p, &presses);
-            assert_eq!(p.focus, Stop::PutAllBack);
-            assert_eq!(theme(&p), "dark");
-            assert!(p.undo.is_none());
-        }
-    }
-
-    #[test]
-    fn row_18_a_change_after_putting_back_takes_undo_away() {
-        let changed =
-            fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
-        let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-        // The first General setting that is a switch of this build's tree is the new tab page's:
-        // six stops after "Put all settings back" and "Undo" (default browser and downloads too).
-        keys(
-            &mut p,
-            &[
-                "Enter",
-                "Tab",
-                "Enter",
-                "Tab",
-                "Tab",
-                "Tab",
-                "Tab",
-                "Tab",
-                "Tab",
-                "Space",
-                "Shift+Tab",
-                "Shift+Tab",
-                "Shift+Tab",
-                "Shift+Tab",
-                "Shift+Tab",
-            ],
-        );
-        assert_eq!(p.focus, Stop::PutAllBack);
-        assert_eq!(theme(&p), "system");
-        assert!(p.undo.is_none());
-        assert_eq!(p.value("new_tab.blocked_count"), "off");
-    }
-
-    #[test]
-    fn the_tab_order_of_general_is_that_of_section_10_2() {
-        let p = page(fresh(), OpenAt::Menu);
-        assert_eq!(
-            p.stops(),
-            [
-                Stop::Search,
-                Stop::Filter,
-                Stop::Categories,
-                Stop::PutAllBack,
-                Stop::Thing("startup.open"),
-                Stop::Thing("default browser"),
-                Stop::Thing("downloads.folder"),
-                Stop::Thing("downloads.ask"),
-                Stop::Thing("new_tab.blocked_count"),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_question_holds_the_keyboard_and_tab_goes_round_inside_it() {
-        let mut p = at(
-            page(
-                fresh().with_own(&[("accessibility.zoom", "150")]),
-                OpenAt::Menu,
-            ),
-            Stop::PutAllBack,
-        );
-        keys(&mut p, &["Enter"]);
-        // The question has a box (rule ER6): the box, "Cancel" where focus starts, the answer.
-        assert_eq!(p.stops(), [Stop::Box, Stop::Cancel, Stop::Yes]);
-        assert_eq!(p.focus, Stop::Cancel);
-        keys(&mut p, &["Tab", "Tab"]);
-        assert_eq!(p.focus, Stop::Box);
-        keys(&mut p, &["Space"]);
-        assert!(p.question.as_ref().is_some_and(|q| q.ticked));
-        keys(&mut p, &["Tab", "Tab", "Enter"]);
-        assert_eq!(p.focus, Stop::PutAllBack);
-        assert_eq!(p.value("accessibility.zoom"), "100");
-        assert!(said(&p, words::RESET_DONE));
-    }
-
-    #[test]
-    fn a_setting_that_differs_carries_the_mark_and_a_put_back_button_that_follows_it() {
-        let mut p = page(
-            fresh().with_own(&[("appearance.theme", "dark")]),
-            OpenAt::Menu,
-        );
-        p.show_category(Cat::Appearance);
-        assert!(p.stops().windows(2).any(|pair| pair ==
-            [
-                Stop::Thing("appearance.theme"),
-                Stop::PutBack("appearance.theme")
-            ]));
-        p.click(Stop::PutBack("appearance.theme"));
-        assert_eq!(theme(&p), "system");
-        assert_eq!(p.focus, Stop::Thing("appearance.theme"));
-        assert!(!p.stops().contains(&Stop::PutBack("appearance.theme")));
-    }
-
-    #[test]
-    fn a_fixed_setting_has_neither_the_mark_nor_put_back_and_stays_a_stop() {
-        let mut profile = fresh().with_own(&[("blocking.update_lists", "on")]);
-        apply(
-            &mut profile,
-            &read_file(Some(r#"{"blocking.update_lists": "off"}"#), false),
-        );
-        let p = page(profile, OpenAt::OpenSettings);
-        assert!(p.stops().contains(&Stop::Thing("blocking.update_lists")));
-        assert!(!p.stops().contains(&Stop::PutBack("blocking.update_lists")));
-        assert!(
-            p.lines_of(thing("blocking.update_lists"))
-                .contains(&words::FIXED_LINE.to_owned())
-        );
-    }
-
-    #[test]
-    fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_many() {
-        let mut p = page(fresh(), OpenAt::Menu);
-        p.type_search("ip");
-        assert_eq!(
-            p.said.first().map(String::as_str),
-            Some("4 settings match \"ip\".")
-        );
-        assert_eq!(p.shown().len(), 4);
-        p.type_search("language");
-        assert_eq!(
-            p.said,
-            [
-                "No setting matches \"language\".",
-                "This browser is in English only for now, so it has no language setting."
-            ]
-        );
-    }
-
-    #[test]
-    fn the_button_that_shows_what_can_send_something_shows_eighteen() {
-        let mut p = page(fresh(), OpenAt::Menu);
-        p.set_focus(Stop::Filter);
-        keys(&mut p, &["Enter"]);
-        assert_eq!(p.shown().len(), 18);
-        keys(&mut p, &["Enter"]);
-        assert_ne!(p.shown().len(), 18);
-    }
-
-    #[test]
-    fn a_list_removes_a_row_at_once_and_asks_before_it_removes_all() {
-        let mut profile = fresh();
-        profile.lists.off_sites = vec!["example.net".into(), "example.org".into()];
-        let mut p = at(
-            page(profile, OpenAt::OpenSettings),
-            Stop::Thing("blocking.off_for_sites"),
-        );
-        // Remove, row 1: nothing asked.
-        keys(&mut p, &["Enter"]);
-        assert_eq!(p.profile.lists.off_sites, ["example.org"]);
-        assert!(p.question.is_none());
-        let mut profile = fresh();
-        profile.lists.off_sites = vec!["a.example".into(), "b.example".into()];
-        let mut p = at(
-            page(profile, OpenAt::OpenSettings),
-            Stop::Thing("blocking.off_for_sites"),
-        );
-        // The buttons are "Remove", "Remove", "Remove all": Down twice, then Enter.
-        keys(&mut p, &["Down", "Down", "Enter"]);
-        assert_eq!(p.focus, Stop::Cancel);
-        assert_eq!(
-            p.question
-                .as_ref()
-                .map(|q| q.heading.clone())
-                .unwrap_or_default(),
-            "Remove all 2 sites from \"Sites where blocking is off\"?"
-        );
-        keys(&mut p, &["Tab", "Enter"]);
-        assert!(p.profile.lists.off_sites.is_empty());
-        assert_eq!(p.focus, Stop::Thing("blocking.off_for_sites"));
-    }
-
-    #[test]
-    fn a_site_is_added_by_its_name_or_its_address() {
-        assert_eq!(site_name("example.org").as_deref(), Some("example.org"));
-        assert_eq!(
-            site_name("https://www.example.org/a?b").as_deref(),
-            Some("example.org")
-        );
-        assert_eq!(
-            site_name(" news.example.org "),
-            Some("example.org".to_owned())
-        );
-        for bad in ["", "nonsense", "two words", "http://"] {
-            assert_eq!(site_name(bad), None, "{bad:?}");
-        }
-        let mut p = at(
-            page(fresh(), OpenAt::ChangeMode),
-            Stop::Thing("site_data.keep_for_sites"),
-        );
-        keys(&mut p, &["Enter"]);
-        assert!(p.adding.is_some());
-        p.type_site("not a site");
-        p.add_site();
-        assert_eq!(
-            p.adding.as_ref().and_then(|f| f.bad.clone()).as_deref(),
-            Some("\"not a site\" is not the name of a site.")
-        );
-        p.type_site("https://shop.example.net/cart");
-        p.add_site();
-        assert_eq!(p.profile.lists.keep, ["example.net"]);
-        assert!(p.adding.is_none());
-    }
-
-    #[test]
-    fn a_key_is_changed_by_pressing_it_and_no_other_key_does_anything_meanwhile() {
-        let mut p = at(page(fresh(), OpenAt::Menu), Stop::Thing("keys.changed"));
-        p.cat = Cat::Keyboard;
-        // The first command has "Change" and "Remove" for its key, then "Add a key".
-        keys(&mut p, &["Enter"]);
-        assert!(p.is_waiting_for_keys());
-        keys(&mut p, &["Tab", "Down", "Enter"]);
-        assert!(p.is_waiting_for_keys());
-        p.capture_keys("Ctrl+B");
-        assert!(!p.is_waiting_for_keys());
-        assert_eq!(p.keymap.keys_of(&p.profile, "navigation.back"), ["Ctrl+B"]);
-        assert_eq!(p.profile.keys.len(), 1);
-        // Escape leaves a row that waits.
-        keys(&mut p, &["Enter"]);
-        assert!(p.is_waiting_for_keys());
-        keys(&mut p, &["Escape"]);
-        assert!(!p.is_waiting_for_keys());
-    }
-
-    #[test]
-    fn keys_that_belong_to_another_command_are_taken_only_when_asked() {
-        let mut p = at(page(fresh(), OpenAt::Menu), Stop::Thing("keys.changed"));
-        p.cat = Cat::Keyboard;
-        let new_tab = p
-            .keymap
-            .commands
-            .iter()
-            .position(|c| c.name == "tab.new")
-            .unwrap();
-        p.click_list_button("keys.changed", ListButton::KeyAdd(new_tab));
-        p.capture_keys("Ctrl+L");
-        assert!(p.is_waiting_for_keys());
-        assert_eq!(
-            p.waiting.as_ref().and_then(|w| w.line.clone()).as_deref(),
-            Some("Ctrl+L is used by \"Go to the address\".")
-        );
-        assert_eq!(p.profile.keys.len(), 0);
-        p.click_list_button("keys.changed", ListButton::KeyUse(new_tab));
-        assert!(!p.is_waiting_for_keys());
-        assert_eq!(
-            p.keymap.keys_of(&p.profile, "tab.new"),
-            ["Ctrl+T", "Ctrl+L"]
-        );
-        assert_eq!(p.keymap.keys_of(&p.profile, "address.focus"), ["Alt+D"]);
-    }
-
-    #[test]
-    fn the_two_new_settings_are_shown_once_with_both_switches_off_and_done_ends_the_view() {
-        let context = Context::model();
-        let profile = Profile::new(&context).older();
-        let mut p =
-            Page::open_two_new_settings(context, Keymap::model(), profile, Facts::default());
-        assert_eq!(
-            p.stops(),
-            [
-                Stop::Thing("updates.automatic"),
-                Stop::Thing("blocking.update_lists"),
-                Stop::Done
-            ]
-        );
-        assert_eq!(p.value("updates.automatic"), "off");
-        assert_eq!(p.value("blocking.update_lists"), "off");
-        keys(&mut p, &["Tab", "Tab", "Enter"]);
-        assert!(!p.new_view);
-        assert_eq!(p.cat, Cat::General);
-        assert!(p.profile.made.asked);
-    }
-
-    #[test]
-    fn settings_opened_by_the_site_button_land_on_the_place_of_rule_el7() {
-        let p = page(fresh(), OpenAt::ChangeMode);
-        assert_eq!(
-            (p.cat, p.focus),
-            (Cat::Privacy, Stop::Thing("protection.mode"))
-        );
-        let p = page(fresh(), OpenAt::OpenSettings);
-        assert_eq!(
-            (p.cat, p.focus),
-            (Cat::Privacy, Stop::Thing("blocking.enabled"))
-        );
-        let p = page(fresh(), OpenAt::Menu);
-        assert_eq!((p.cat, p.focus), (Cat::General, Stop::Search));
-    }
-
-    #[test]
-    fn a_build_that_does_not_show_a_thing_has_no_stop_for_it() {
-        let mut context = Context::model();
-        context.build = crate::settings::tree::Build::only(&["appearance.theme", "startup.open"]);
-        let p = Page::open(
-            context,
-            Keymap::model(),
-            fresh(),
-            Facts::default(),
-            OpenAt::Menu,
-        );
-        assert_eq!(
-            p.stops(),
-            [
-                Stop::Search,
-                Stop::Filter,
-                Stop::Categories,
-                Stop::PutAllBack,
-                Stop::Thing("startup.open")
-            ]
-        );
-        // And it is not found.
-        let mut p = p;
-        p.type_search("zoom");
-        assert!(p.shown().is_empty());
-    }
 }

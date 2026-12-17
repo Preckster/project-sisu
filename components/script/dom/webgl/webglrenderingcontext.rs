@@ -246,7 +246,6 @@ impl WebGLRenderingContext {
             ))
             .unwrap();
         let result = receiver.recv().unwrap();
-
         result.map(|ctx_data| {
             let max_combined_texture_image_units = ctx_data.limits.max_combined_texture_image_units;
             let max_vertex_attribs = ctx_data.limits.max_vertex_attribs as usize;
@@ -270,9 +269,7 @@ impl WebGLRenderingContext {
                     vec![VertexAttrib::Float(0f32, 0f32, 0f32, 1f32); max_vertex_attribs].into(),
                 ),
                 current_scissor: Cell::new((0, 0, size.width, size.height)),
-                // FIXME(#21718) The backend is allowed to choose a size smaller than
-                // what was requested
-                size: Cell::new(size),
+                size: Cell::new(ctx_data.size),
                 current_clear_color: Cell::new((0.0, 0.0, 0.0, 0.0)),
                 extension_manager: WebGLExtensions::new(
                     webgl_version,
@@ -861,6 +858,33 @@ impl WebGLRenderingContext {
             TexImageSource::HTMLCanvasElement(canvas) => {
                 if !canvas.origin_is_clean() {
                     return Err(Error::Security(None));
+                }
+
+                let Some(snapshot) = canvas.get_image_data() else {
+                    return Ok(None);
+                };
+
+                let snapshot = snapshot.into_shared();
+                let size = snapshot.size().cast();
+                let format = match snapshot.format() {
+                    SnapshotPixelFormat::RGBA => PixelFormat::RGBA8,
+                    SnapshotPixelFormat::BGRA => PixelFormat::BGRA8,
+                };
+
+                let (alpha_treatment, y_axis_treatment) =
+                    self.get_current_unpack_state(snapshot.alpha_mode().alpha());
+
+                TexPixels::new(
+                    snapshot.shared_memory(),
+                    size,
+                    format,
+                    alpha_treatment,
+                    y_axis_treatment,
+                )
+            },
+            TexImageSource::OffscreenCanvas(canvas) => {
+                if !canvas.origin_is_clean() {
+                    return Err(Error::Security(Some("Source is not origin-clean".into())));
                 }
 
                 let Some(snapshot) = canvas.get_image_data() else {
@@ -2222,16 +2246,22 @@ impl CanvasContext for WebGLRenderingContext {
 
     fn resize(&self) {
         let size = self.size().cast();
+
         let (sender, receiver) = webgl_channel().unwrap();
+        let (size_sender, size_receiver) = generic_channel::channel().unwrap();
         self.droppable
             .webgl_sender
-            .send_resize(size, sender)
+            .send_resize(size, sender, size_sender)
             .unwrap();
-        // FIXME(#21718) The backend is allowed to choose a size smaller than
-        // what was requested
+
+        let size = size_receiver
+            .recv()
+            .expect("Could not receive size from webgl thread");
+        let area = size.cast::<usize>().area();
+
         self.size.set(size);
-        self.reflector_
-            .update_memory_size(self, size.cast::<usize>().area() * 4);
+
+        self.reflector_.update_memory_size(self, area * 4);
 
         if let Err(msg) = receiver.recv().unwrap() {
             error!("Error resizing WebGLContext: {}", msg);
@@ -3859,13 +3889,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 BooleanValue(receiver.recv().unwrap())
             },
             constants::ATTACHED_SHADERS => {
-                // FIXME(nox): This allocates a vector and roots a couple of shaders for nothing.
-                Int32Value(
-                    program
-                        .attached_shaders()
-                        .map(|shaders| shaders.len() as i32)
-                        .unwrap_or(0),
-                )
+                Int32Value(program.attached_shader_count().unwrap_or(0) as i32)
             },
             constants::ACTIVE_ATTRIBUTES => Int32Value(program.active_attribs().len() as i32),
             constants::ACTIVE_UNIFORMS => Int32Value(program.active_uniforms().len() as i32),

@@ -4,25 +4,184 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::Window_Binding::{Wrap, WindowMethods, GetProtoObject, DefineDOMInterface};
+pub use self::Window_Binding::{Wrap, WindowConstants, WindowMethods, GetProtoObject, DefineDOMInterface};
 pub mod Window_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 22)
-// boa: not yet written: global object (issue 22)
+fn note<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::Window>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"Window.note\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.Note(arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn get_name<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::Window>(this, args, context, |cx, this, rval| {
+        let result: DOMString = this.Name();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn set_name<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_setter::<D::Window>(this, args, context, |cx, this, args| {
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.SetName(arg0);
+
+        true
+    })
+}
+
+fn get_window<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::Window>(this, args, context, |cx, this, rval| {
+        let result: DomRoot<D::Window> = this.Window();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "note",
+            length: 1,
+            function: js::dom::interface::Function::Method(note::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "name",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_name::<D>,
+                setter: Some(set_name::<D>),
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+    ];
+
+    /// The `[LegacyUnforgeable]` members: the properties that every wrapper of the interface has as its own,
+    /// not configurable, copied from the holder that each realm makes once
+    /// (`create_unforgeable_holder`), or, on a global, defined on the global object by `Wrap`. The
+    /// attributes, then the operations.
+    pub const UNFORGEABLE_MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "window",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_window::<D>,
+                setter: None,
+            },
+            attributes: js::dom::interface::Attributes::UNFORGEABLE_ATTRIBUTE,
+            condition: None,
+        },
+    ];
+
+    /// The constants, in groups that share a condition, as SpiderMonkey's `sConstants`.
+    pub const CONSTANTS: &'static [js::dom::interface::ConstantGroup] = &[
+        js::dom::interface::ConstantGroup {
+            condition: None,
+            constants: &[
+                js::dom::interface::Constant { name: "ANSWER", value: js::dom::interface::ConstantValue::Int(42) },
+            ],
+        },
+    ];
+}
+
 #[allow(clippy::boxed_local)]
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
 pub fn Wrap<D: DomTypes>(
     cx: &mut JSContext,
     origin: &servo_url::MutableOrigin,
     object: Box<D::Window>,
 ) -> DomRoot<D::Window> {
-    js::boa_stub!("the wrapper of a global object", "issue 22")
+    rooted!(&in(cx) let mut obj = ptr::null_mut::<JSObject>());
+    let root = create_global_object(cx, object, Globals::WINDOW, obj.handle_mut());
+    assert!(!obj.is_null());
+
+    let mut cx = AutoRealm::new_from_handle(cx, obj.handle());
+    let cx = &mut cx;
+
+    define_all_exposed_interfaces::<D>(cx, obj.handle());
+
+    rooted!(&in(cx) let mut canonical_proto = ptr::null_mut::<JSObject>());
+    GetProtoObject::<D>(cx, obj.handle(), canonical_proto.handle_mut());
+    set_global_prototype(cx, obj.handle(), canonical_proto.handle());
+
+    define_global_properties(
+        cx,
+        obj.handle(),
+        BindingTables::<D>::MEMBERS,
+        BindingTables::<D>::CONSTANTS,
+        BindingTables::<D>::UNFORGEABLE_MEMBERS,
+    );
+
+    root
 }
 
+pub mod WindowConstants {
+    pub const ANSWER: u16 = 42;
+} // mod WindowConstants
 pub trait WindowMethods<D: DomTypes> {
     fn Window(&self, ) -> DomRoot<D::Window>;
+    fn Name(&self, ) -> DOMString;
+    fn SetName(&self, r#value: DOMString);
+    fn Note(&self, r#text: DOMString);
 }
 pub fn GetProtoObject<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
@@ -57,7 +216,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             factory_functions: &[],
             members: &[],
             static_members: &[],
-            constants: &[],
+            constants: BindingTables::<D>::CONSTANTS,
         },
     );
 }

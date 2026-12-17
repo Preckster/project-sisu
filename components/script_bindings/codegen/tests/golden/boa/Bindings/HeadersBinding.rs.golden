@@ -24,7 +24,7 @@ fn _constructor<D: DomTypes>(
             CreateInterfaceObjects::<D>,
             |cx: &mut JSContext, global: &D::GlobalScope, desired_proto: HandleObject| {
             let argc = args.argc();
-            let result: DomRoot<D::Headers> = <D::Headers>::Constructor(cx, global.downcast::<D::Window>().unwrap(), Some(desired_proto));
+            let result: DomRoot<D::Headers> = <D::Headers>::Constructor(cx, global, Some(desired_proto));
 
             (result).to_jsval(cx, rval);
             return true;
@@ -50,7 +50,7 @@ pub unsafe fn Wrap<D: DomTypes>(
 }
 
 pub trait HeadersMethods<D: DomTypes> {
-    fn Constructor(r#cx: &mut JSContext, r#global: &D::Window, r#proto: Option<HandleObject>) -> DomRoot<D::Headers>;
+    fn Constructor(r#cx: &mut JSContext, r#global: &D::GlobalScope, r#proto: Option<HandleObject>) -> DomRoot<D::Headers>;
 }
 pub fn GetProtoObject<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
@@ -65,7 +65,7 @@ pub fn DefineDOMInterface<D: DomTypes>
 
 pub fn ConstructorEnabled<D: DomTypes>
 (cx: &mut JSContext, aObj: HandleObject) -> bool{
-    is_exposed_in(cx, aObj, Globals::WINDOW)
+    is_exposed_in(cx, aObj, Globals::TEST_WORKER_GLOBAL_SCOPE | Globals::WINDOW)
 }
 
 fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {

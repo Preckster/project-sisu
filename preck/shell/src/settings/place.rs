@@ -16,11 +16,13 @@
 //! What is kept is the text as it is shown, for example `61.498, 23.761`. It is what the profile
 //! holds under the name `location.place`, what Settings shows, and what the question will show
 //! (LQ1); the point that a page is told is read back from it, so that the three cannot differ. A
-//! town from the list that is in the build (LP2, issue #374) has no form here yet: the list is not
-//! in the build, so the town is not an entry of this file, and what stands for it is for the
-//! change that adds the list.
+//! town from the list that is in the build (LP2, issue #374; `towns.rs`) is kept as the name that
+//! the list shows it under, for example `Tampere, Finland`, which is told from coordinates by not
+//! being two numbers; its point is read back from the list. A name that was typed and not picked
+//! is no place.
 
 use super::profile::{Context, Profile};
+use super::towns;
 use crate::permission::location::{KEPT_DECIMALS, Place};
 use crate::strings::location as words;
 
@@ -249,7 +251,25 @@ pub fn read(typed: &str) -> Result<Kept, Refusal> {
 /// is told that no position is available (LP5): nothing is guessed from it.
 pub fn place_of(profile: &Profile, context: &Context) -> Option<Place> {
     let stored = profile.in_force(context, ID);
-    read(&stored).ok().map(|kept| kept.place())
+    if let Ok(kept) = read(&stored) {
+        return Some(kept.place());
+    }
+    town_of(&stored)
+}
+
+/// The place that a town of the list is: its name as the list shows it, and its point (LP2). A
+/// name that is not exactly one of the list's names is no town.
+pub fn town_of(shown: &str) -> Option<Place> {
+    towns::list()
+        .named(shown)
+        .map(|town| Place::from_list(town.shown(), town.latitude(), town.longitude()))
+}
+
+/// Whether a profile may hold this value for the place: coordinates as they are shown (`read`
+/// gives them back unchanged), or the name of a town as the list shows it. Anything else is not
+/// kept, so that what is shown is what is kept and what a page is told.
+pub fn is_kept(value: &str) -> bool {
+    read(value).is_ok_and(|kept| kept.text() == value) || towns::list().named(value).is_some()
 }
 
 #[cfg(test)]
@@ -684,7 +704,6 @@ mod tests {
         press(&mut page, Key::Enter);
         for (typed, line) in [
             ("61,5", words::PLACE_BAD),
-            ("Tampere", words::PLACE_BAD),
             ("", words::PLACE_BAD),
             ("61.4978,23.7610", words::PLACE_BAD),
             ("90.1, 0", words::PLACE_BEYOND),
@@ -805,5 +824,203 @@ mod tests {
             .expect("a field");
         assert_eq!(field.name, words::PLACE_FIELD);
         assert_eq!(field.value, "61.5, 23.8");
+    }
+
+    // ---------- a town from the list of the build (issue #374, rule LP2) ----------
+
+    fn open_field() -> Page {
+        let mut page = fresh_page();
+        press(&mut page, Key::Enter);
+        page
+    }
+
+    fn town_buttons(page: &Page) -> Vec<(String, crate::settings::describe::Act)> {
+        describe(page)
+            .into_iter()
+            .filter(|item| matches!(item.act, crate::settings::describe::Act::Town(_)))
+            .map(|item| (item.name, item.act))
+            .collect()
+    }
+
+    #[test]
+    fn the_field_is_named_for_a_town_or_coordinates() {
+        let page = open_field();
+        let items = describe(&page);
+        let field = items
+            .iter()
+            .find(|item| item.kind == ItemKind::Field)
+            .expect("a field");
+        assert_eq!(field.name, "Town, or coordinates");
+        assert_eq!(words::PLACE_FIELD, "Town, or coordinates");
+    }
+
+    #[test]
+    fn typing_the_beginning_of_a_name_shows_the_towns_that_begin_so_and_picking_one_keeps_it() {
+        let mut page = open_field();
+        page.type_place("tampe");
+        let field = page.placing.as_ref().expect("the field");
+        assert!(field.matches.contains(&"Tampere, Finland".to_owned()));
+        assert!(field.matches.len() <= crate::settings::towns::MOST_SHOWN);
+        assert_eq!(field.chosen, None);
+        assert_eq!(field.bad, None);
+        // Each town is a button of the page, named as the list shows it.
+        let buttons = town_buttons(&page);
+        assert_eq!(buttons.len(), field.matches.len());
+        assert!(buttons.iter().any(|(name, _)| name == "Tampere, Finland"));
+
+        // Down goes onto the first town, and on, up goes back, and off the first it leaves them.
+        press(&mut page, Key::Down);
+        assert_eq!(page.placing.as_ref().and_then(|f| f.chosen), Some(0));
+        press(&mut page, Key::Down);
+        let last = page.placing.as_ref().map_or(0, |f| f.matches.len() - 1);
+        assert_eq!(
+            page.placing.as_ref().and_then(|f| f.chosen),
+            Some(1.min(last))
+        );
+        press(&mut page, Key::Up);
+        press(&mut page, Key::Up);
+        assert_eq!(page.placing.as_ref().and_then(|f| f.chosen), None);
+
+        // Typing the whole name leaves one town; Down and Enter pick it.
+        page.type_place("Tampere");
+        assert_eq!(
+            page.placing.as_ref().map(|f| f.matches.clone()),
+            Some(vec!["Tampere, Finland".to_owned()])
+        );
+        press(&mut page, Key::Down);
+        press(&mut page, Key::Enter);
+        assert!(page.placing.is_none());
+        assert_eq!(
+            page.profile.own.get(ID).map(String::as_str),
+            Some("Tampere, Finland")
+        );
+        assert_eq!(page.said, ["Your place is now Tampere, Finland."]);
+        assert_eq!(page.focus, Stop::Thing(ID));
+        assert!(texts(&page).contains(&"Your place  Tampere, Finland".to_owned()));
+        // And it is what the engine is given: the point of the list, accurate to 10 km.
+        let place = place_of(&page.profile, &page.context).expect("a place");
+        assert_eq!(place.name(), "Tampere, Finland");
+        assert_eq!(place.accuracy(), 10_000.0);
+        assert!((place.position().latitude - 61.5).abs() < 0.1);
+        assert!((place.position().longitude - 23.8).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_name_that_is_typed_and_not_picked_chooses_nothing() {
+        let mut page = open_field();
+        // Enter on a name puts the arrow keys on the first town and keeps nothing.
+        type_and_press_enter(&mut page, "Tampere");
+        let field = page.placing.as_ref().expect("the field stays open");
+        assert_eq!(field.chosen, Some(0));
+        assert_eq!(field.bad, None);
+        assert!(page.profile.own.is_empty());
+        assert_eq!(page.revision, 0);
+        // The whole name, as the list shows it, is no more a place than the beginning of it.
+        type_and_press_enter(&mut page, "Tampere, Finland");
+        assert!(page.placing.is_some());
+        assert!(page.profile.own.is_empty());
+        assert!(place_of(&page.profile, &page.context).is_none());
+        // Picking is what chooses it.
+        press(&mut page, Key::Enter);
+        assert!(page.placing.is_none());
+        assert_eq!(
+            page.profile.own.get(ID).map(String::as_str),
+            Some("Tampere, Finland")
+        );
+    }
+
+    #[test]
+    fn a_click_on_a_town_picks_it() {
+        let mut page = open_field();
+        page.type_place("Lima, Peru");
+        assert_eq!(town_buttons(&page).len(), 1);
+        page.click_town(0);
+        assert!(page.placing.is_none());
+        assert_eq!(
+            page.profile.own.get(ID).map(String::as_str),
+            Some("Lima, Peru")
+        );
+        // A click on a town that is not there changes nothing.
+        let mut page = open_field();
+        page.type_place("Lima, Peru");
+        page.click_town(3);
+        assert!(page.placing.is_some());
+        assert!(page.profile.own.is_empty());
+    }
+
+    #[test]
+    fn with_no_town_that_begins_so_the_line_says_so_and_nothing_is_kept() {
+        let mut page = open_field();
+        page.type_place("Xqzvk");
+        let field = page.placing.as_ref().expect("the field");
+        assert!(field.matches.is_empty());
+        assert_eq!(field.bad.as_deref(), Some(words::PLACE_NONE_FOUND));
+        let items = describe(&page);
+        assert_eq!(
+            item_of(&items, words::PLACE_NONE_FOUND).kind,
+            ItemKind::Status
+        );
+        assert!(town_buttons(&page).is_empty());
+        press(&mut page, Key::Enter);
+        assert!(page.profile.own.is_empty());
+        assert_eq!(
+            page.placing.as_ref().and_then(|f| f.bad.as_deref()),
+            Some(words::PLACE_NONE_FOUND)
+        );
+        // Typing coordinates takes the line away; numbers never bring it.
+        page.type_place("61.5, 23.8");
+        assert_eq!(page.placing.as_ref().and_then(|f| f.bad.clone()), None);
+        page.type_place("61");
+        assert_eq!(page.placing.as_ref().and_then(|f| f.bad.clone()), None);
+    }
+
+    #[test]
+    fn coordinates_are_still_typed_and_kept_with_the_list_in_the_build() {
+        let mut page = open_field();
+        type_and_press_enter(&mut page, "61.4978, 23.7610");
+        assert_eq!(
+            page.profile.own.get(ID).map(String::as_str),
+            Some("61.498, 23.761")
+        );
+    }
+
+    #[test]
+    fn the_profile_holds_a_town_only_under_its_name_in_the_list() {
+        use crate::settings::profile::change;
+        let context = Context::model();
+        let profile = Profile::new(&context);
+        for refused in [
+            "Tampere",
+            "tampere, finland",
+            "Tampere, Finland ",
+            "Atlantis, Nowhere",
+        ] {
+            assert!(!change(&context, &profile, ID, refused).ok, "{refused:?}");
+        }
+        let kept = change(&context, &profile, ID, "Tampere, Finland");
+        assert!(kept.ok);
+        assert_eq!(
+            place_of(
+                &profile.clone().with_own(&[(ID, "Tampere, Finland")]),
+                &context
+            )
+            .map(|place| place.name().to_owned()),
+            Some("Tampere, Finland".to_owned())
+        );
+        // A name that a file written by hand has and the list does not is no place.
+        assert!(place_of(&profile.clone().with_own(&[(ID, "Tampere")]), &context).is_none());
+        assert!(place_of(&profile.with_own(&[(ID, "Atlantis, Nowhere")]), &context).is_none());
+    }
+
+    #[test]
+    fn a_town_is_put_back_like_coordinates() {
+        let context = Context::model();
+        let profile = Profile::new(&context).with_own(&[(ID, "Tampere, Finland")]);
+        let todo = plan(&context, &profile, false);
+        assert_eq!(
+            todo.rows,
+            ["Your place: \"Tampere, Finland\" becomes \"No place chosen\"."]
+        );
+        assert_eq!(place_of(&todo.after, &context), None);
     }
 }

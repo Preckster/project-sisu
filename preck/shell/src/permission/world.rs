@@ -414,6 +414,8 @@ pub struct World {
     /// kind (rule PG7).
     dismissals: BTreeMap<(bool, String, Kind), u32>,
     tabs: BTreeMap<TabId, Tab>,
+    /// The place that the person chose, as the question shows it (rule LQ1): one for every tab.
+    place: Option<String>,
     /// What the profile holds changed since [`World::take_changed`] was last asked.
     changed: bool,
 }
@@ -433,8 +435,20 @@ impl World {
             once: BTreeSet::new(),
             dismissals: BTreeMap::new(),
             tabs: BTreeMap::new(),
+            place: None,
             changed: false,
         }
+    }
+
+    /// The place that the person chose, as it is shown in the question for the location (rule
+    /// LQ1), or none. The line of a question that is open changes with it.
+    pub fn set_place(&mut self, place: Option<String>) {
+        self.place = place;
+    }
+
+    /// The place as the question shows it.
+    pub fn place(&self) -> Option<&str> {
+        self.place.as_deref()
     }
 
     pub fn today(&self) -> Date {
@@ -798,11 +812,12 @@ impl World {
             kinds
                 .iter()
                 .any(|kind| self.taken_back.contains_key(&(host.clone(), *kind)));
-        Some(Question::new(
+        Some(Question::for_place(
             kinds,
             host,
             tab.page.private,
             taken_back.then_some(self.weeks),
+            self.place.as_deref(),
         ))
     }
 

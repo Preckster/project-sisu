@@ -294,6 +294,12 @@ impl Permissions {
         self.world.set_weeks(weeks);
     }
 
+    /// The place that the person chose, as the question for the location shows it (rule LQ1), or
+    /// none (rule LQ2). A question that is open shows the new place at once.
+    pub fn set_place(&mut self, place: Option<String>) {
+        self.world.set_place(place);
+    }
+
     // ---------- the page ----------
 
     /// The tab shows this page, which is `None` if it is not a page of the web (a page of the
@@ -517,20 +523,52 @@ mod tests {
     }
 
     #[test]
-    fn the_location_has_no_question_in_this_build() {
-        // Rule PQ3 and note 5 of section 17: until it is known and said where a position comes
-        // from, a request for the location is refused without a question.
+    fn the_location_has_a_question_in_this_build_and_the_camera_and_the_microphone_have_none() {
+        // Rule PQ3 and rule LQ4 of the location: the location is offered, with its question,
+        // since issue #375; the camera and the microphone wait for capture and are refused
+        // without one.
         let mut permissions = Permissions::on(day("2026-12-12"));
         permissions.show(Some("https://example.org/"));
         permissions.click_on_page();
         assert_eq!(
             permissions.request(Feature::Geolocation),
+            Outcome::Question(vec![Kind::Location])
+        );
+        assert_eq!(
+            permissions.question().expect("the question").lines.len(),
+            2,
+            "the sentence and the line that says which place"
+        );
+        assert_eq!(permissions.request(Feature::Camera), Outcome::NotOffered);
+        assert_eq!(
+            permissions.request(Feature::Microphone),
             Outcome::NotOffered
         );
-        assert!(matches!(
-            permissions.request(Feature::Notifications),
-            Outcome::Question(_)
-        ));
+    }
+
+    #[test]
+    fn the_question_for_the_location_follows_the_place_while_it_is_open() {
+        // Rule LQ1: the line shows the place as it is at that moment, also when the place is
+        // changed while the question is open, and says so when there is none (LQ2).
+        let mut permissions = Permissions::on(day("2026-12-12"));
+        permissions.show(Some("https://example.org/"));
+        permissions.click_on_page();
+        permissions.request(Feature::Geolocation);
+        assert!(
+            permissions.question().expect("the question").lines[1]
+                .starts_with("You have not chosen a place yet.")
+        );
+        permissions.set_place(Some("Tampere, Finland".to_owned()));
+        assert_eq!(
+            permissions.question().expect("the question").lines[1],
+            "It will be told the place you chose: Tampere, Finland. You can change the place in \
+             Settings."
+        );
+        permissions.set_place(None);
+        assert!(
+            permissions.question().expect("the question").lines[1]
+                .starts_with("You have not chosen a place yet.")
+        );
     }
 
     fn day(text: &str) -> Date {

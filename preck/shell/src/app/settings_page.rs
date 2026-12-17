@@ -1,0 +1,323 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The page of settings: opening it, its keyboard, and what a change in it does to the window.
+
+use super::*;
+
+impl App {
+    /// Whether a tab shows the settings page and the keyboard is on the page.
+    pub(super) fn settings_has_the_keyboard(&self) -> bool {
+        self.settings.is_some() &&
+            self.tabs.active().content == Content::Settings &&
+            self.focus == Focus::Page
+    }
+
+    /// The facts the page states, and the line that says that nothing is blocked where the
+    /// window has no blocker (rule EE10: the switch must not say what the browser does not do).
+    pub(super) fn settings_facts(&self) -> crate::settings::page::Facts {
+        let mut facts = self.loaded.facts();
+        if self.options.lists.is_none() {
+            facts
+                .notices
+                .push(strings::settings::BLOCKER_NOT_STARTED.to_owned());
+        }
+        facts
+    }
+
+    /// Shows the settings page in this tab (rule EL1).
+    pub(super) fn show_settings(&mut self, at: OpenAt) {
+        let page = SettingsPage::open(
+            self.context.clone(),
+            settings_window::keymap(),
+            self.loaded.profile.clone(),
+            self.settings_facts(),
+            at,
+        );
+        let tab = self.tabs.active_mut();
+        tab.content = Content::Settings;
+        tab.address = strings::settings::ADDRESS.to_string();
+        tab.address_edited = false;
+        tab.notice = None;
+        self.settings = Some(page);
+        self.refresh_settings();
+    }
+
+    /// The command "Settings": the page is shown, with the keyboard on it.
+    pub(super) fn open_settings(&mut self, at: OpenAt) -> Task<Message> {
+        self.site.close_panel();
+        // There is one page of settings in a window: a tab that shows it is brought forward.
+        if let Some(place) = self.settings_tab() &&
+            place != self.tabs.active_index()
+        {
+            return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
+        }
+        if self.tabs.active().content != Content::Settings || self.settings.is_none() {
+            self.show_settings(at);
+        }
+        self.set_focus(Focus::Page)
+    }
+
+    /// "Licences and notices" under About: the page that `--licences` opens is opened in this
+    /// tab. It is written to a folder of its own and loaded as a `file:` address, so nothing is
+    /// fetched. If it cannot be written, the settings page stays and a line says so.
+    pub(super) fn open_licences(&mut self) {
+        if self.licences.is_none() {
+            match licences::Shown::write() {
+                Ok(shown) => self.licences = Some(shown),
+                Err(error) => {
+                    eprintln!(
+                        "preck-shell: the licences could not be written for the window: {error}"
+                    );
+                    self.tabs.active_mut().notice =
+                        Some(strings::settings::LICENCES_NOT_OPENED.to_owned());
+                    return;
+                },
+            }
+        }
+        let Some(url) = self.licences.as_ref().and_then(licences::Shown::url) else {
+            self.tabs.active_mut().notice = Some(strings::settings::LICENCES_NOT_OPENED.to_owned());
+            return;
+        };
+        self.tabs.active_mut().address = url.to_string();
+        let _ = self.submit_address();
+    }
+
+    /// Makes the list of what the page shows again, after anything changed.
+    pub(super) fn refresh_settings(&mut self) {
+        // The page is kept while a tab shows it, whether or not that tab is shown.
+        if self.settings_tab().is_none() {
+            self.settings = None;
+        }
+        self.settings_items = self
+            .settings
+            .as_ref()
+            .map(settings_describe::describe)
+            .unwrap_or_default();
+    }
+
+    /// What the accessibility tree is given of the page.
+    pub(super) fn settings_for_tree(&self) -> Option<access::SettingsTree> {
+        let page = self
+            .settings
+            .as_ref()
+            .filter(|_| self.tabs.active().content == Content::Settings)?;
+        Some(access::SettingsTree {
+            items: self.settings_items.clone(),
+            keyboard: self
+                .settings_items
+                .iter()
+                .position(|item| settings_describe::has_keyboard(page, item)),
+        })
+    }
+
+    /// A click, or an assistive tool's press, on something of the page.
+    pub(super) fn settings_act(&mut self, act: SettingsAct) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        match act {
+            SettingsAct::None => {},
+            SettingsAct::Press(stop) => page.click(stop),
+            SettingsAct::Category(cat) => page.show_category(cat),
+            SettingsAct::Choose(id, value) => page.choose(id, &value),
+            SettingsAct::InList(id, button) => page.click_list_button(id, button),
+            SettingsAct::Town(at) => page.click_town(at),
+        }
+        let moved = self.set_focus(Focus::Page);
+        Task::batch([moved, self.settings_changed()])
+    }
+
+    /// What an assistive tool asked of an item of the page: press it, or give it the keyboard.
+    pub(super) fn settings_node_action(&mut self, request: &ActionRequest) -> Task<Message> {
+        let Some(item) = access::settings_item_of(request.target_node)
+            .and_then(|index| self.settings_items.get(index))
+            .cloned()
+        else {
+            return Task::none();
+        };
+        eprintln!(
+            "preck-shell: an assistive tool asked {:?} of {:?} on the settings page",
+            request.action, item.name
+        );
+        match request.action {
+            AccessAction::Click if item.act != SettingsAct::None => self.settings_act(item.act),
+            AccessAction::Focus => {
+                if let (Some(stop), Some(page)) = (item.stop, self.settings.as_mut()) {
+                    page.focus_stop(stop);
+                }
+                let moved = self.set_focus(Focus::Page);
+                Task::batch([moved, self.settings_changed()])
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// A key of the page's own (section 10.1 of its specification).
+    pub(super) fn settings_key(&mut self, key: SettingsKey) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        // A space in the search field, in the field of "Add a site" or in the field of the place
+        // is a space.
+        let typing =
+            page.focus == SettingsStop::Search || page.adding.is_some() || page.placing.is_some();
+        if key == SettingsKey::Space && typing {
+            return self.settings_text(" ");
+        }
+        if key == SettingsKey::Enter && page.adding.is_some() {
+            page.add_site();
+        } else {
+            page.press(key);
+        }
+        self.settings_changed()
+    }
+
+    pub(super) fn settings_input(&mut self, input: SettingsInput) -> Task<Message> {
+        if self.bookmarks_has_the_keyboard() {
+            return self.bookmarks_input(input);
+        }
+        if self.history_has_the_keyboard() {
+            return self.history_input(input);
+        }
+        if !self.settings_has_the_keyboard() {
+            return Task::none();
+        }
+        match input {
+            SettingsInput::Key(key) => self.settings_key(key),
+            SettingsInput::Text(typed) => self.settings_text(&typed),
+            SettingsInput::Backspace => {
+                let Some(page) = self.settings.as_mut() else {
+                    return Task::none();
+                };
+                if let Some(field) = &page.adding {
+                    let mut text = field.text.clone();
+                    text.pop();
+                    page.type_site(&text);
+                } else if let Some(field) = &page.placing {
+                    let mut text = field.text.clone();
+                    text.pop();
+                    page.type_place(&text);
+                } else if page.focus == SettingsStop::Search && !page.is_waiting_for_keys() {
+                    let mut text = page.text.clone();
+                    text.pop();
+                    page.type_search(&text);
+                }
+                self.settings_changed()
+            },
+        }
+    }
+
+    /// Typing, into the field of "Add a site" if it is open, and otherwise into the search field
+    /// when it has the keyboard (rule EF1).
+    pub(super) fn settings_text(&mut self, typed: &str) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        if page.is_waiting_for_keys() {
+            return Task::none();
+        }
+        if let Some(field) = &page.adding {
+            let text = format!("{}{typed}", field.text);
+            page.type_site(&text);
+        } else if let Some(field) = &page.placing {
+            let text = format!("{}{typed}", field.text);
+            page.type_place(&text);
+        } else if page.focus == SettingsStop::Search && page.question.is_none() {
+            let text = format!("{}{typed}", page.text);
+            page.type_search(&text);
+        }
+        self.settings_changed()
+    }
+
+    /// What the page changed: the profile is written (rule EN3) and what the window does with
+    /// each setting is done, at once (rule EE5); then the list of what is shown is made again.
+    pub(super) fn settings_changed(&mut self) -> Task<Message> {
+        let Some(page) = self.settings.as_mut() else {
+            return Task::none();
+        };
+        // The buttons of the page that need the window: "Licences and notices" opens the page of
+        // licences. The others ("Choose a folder", "Check now", "Make this the default
+        // browser") are not on a page of this build (rule EE10).
+        let pressed = page.take_pressed();
+        let profile = page.profile.clone();
+        if profile != self.loaded.profile {
+            self.apply_profile(&profile);
+            let facts = self.settings_facts();
+            if let Some(page) = self.settings.as_mut() {
+                page.facts = facts;
+            }
+        }
+        if pressed.contains(&settings_window::LICENCES) {
+            self.open_licences();
+        }
+        // "Clear data" opens the form on the history page (rule CL1 of the history page).
+        if pressed.contains(&settings_window::CLEAR_DATA) {
+            return self.open_clearing();
+        }
+        self.refresh_settings();
+        // The part that scrolls shows the stop that has the keyboard (rule EO5).
+        let Some(page) = &self.settings else {
+            return Task::none();
+        };
+        let main: Vec<&SettingsItem> = self
+            .settings_items
+            .iter()
+            .filter(|item| item.region == crate::settings::describe::Region::Main)
+            .collect();
+        let at = main
+            .iter()
+            .position(|item| settings_describe::has_keyboard(page, item));
+        match at {
+            Some(at) if main.len() > 1 => operation::snap_to(
+                settings_view::MAIN_ID,
+                iced::widget::scrollable::RelativeOffset {
+                    x: 0.0,
+                    y: at as f32 / (main.len() - 1) as f32,
+                },
+            ),
+            _ => Task::none(),
+        }
+    }
+
+    /// Does what each setting says, with the window and the engine (rule EE5).
+    pub(super) fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
+        let sites: std::collections::BTreeSet<String> =
+            profile.lists.off_sites.iter().cloned().collect();
+        if &sites != self.site.off_sites() {
+            self.site.set_off_sites(sites);
+        }
+        self.loaded.keep(profile);
+        self.apply_permission_settings();
+        // The tabs of last time are kept only while the setting asks for them.
+        if !settings_window::opens_last_tabs(profile, &self.context) {
+            self.loaded.forget_tabs();
+        } else {
+            // Written again at the next change, now that the setting asks for them.
+            self.remembered.clear();
+        }
+        self.text_scale = settings_window::text_scale(profile, &self.context);
+        self.downloads
+            .set_ask(settings_window::asks_where_to_save(profile, &self.context));
+        self.downloads.set_folder(
+            self.options
+                .downloads_folder
+                .clone()
+                .or_else(|| settings_window::downloads_folder(profile, &self.context)),
+        );
+        self.apply_history_setting();
+        self.apply_blocking();
+        self.apply_zoom();
+        self.apply_place();
+        self.apply_size();
+    }
+
+    /// The setting `accessibility.zoom`, for web pages: the zoom that a page has when none was
+    /// set for it (`app/zoom.rs`).
+    pub(super) fn apply_zoom(&mut self) {
+        self.set_default_zoom();
+    }
+}

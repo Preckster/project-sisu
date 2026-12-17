@@ -16,7 +16,10 @@ impl crate::DomTypes for DomTypeHolder {
     type TestCallbacks = crate::dom::testcallbacks::TestCallbacks;
     type TestDictionaries = crate::dom::testdictionaries::TestDictionaries;
     type TestEnums = crate::dom::testenums::TestEnums;
+    type TestForward = crate::dom::testforward::TestForward;
     type TestIndexed = crate::dom::testindexed::TestIndexed;
+    type TestJson = crate::dom::testjson::TestJson;
+    type TestJsonChild = crate::dom::testjsonchild::TestJsonChild;
     type TestLegacyAlias = crate::dom::testlegacyalias::TestLegacyAlias;
     type TestMaplike = crate::dom::testmaplike::TestMaplike;
     type TestMemberExtras = crate::dom::testmemberextras::TestMemberExtras;
@@ -30,6 +33,7 @@ impl crate::DomTypes for DomTypeHolder {
     type TestSetOfNames = crate::dom::testsetofnames::TestSetOfNames;
     type TestUnforgeable = crate::dom::testunforgeable::TestUnforgeable;
     type TestUnions = crate::dom::testunions::TestUnions;
+    type TestWorkerGlobalScope = crate::dom::testworkerglobalscope::TestWorkerGlobalScope;
     type UIEvent = crate::dom::uievent::UIEvent;
     type URL = crate::dom::url::URL;
     type Window = crate::dom::window::Window;

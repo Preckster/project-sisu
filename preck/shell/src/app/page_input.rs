@@ -1,0 +1,105 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The keyboard and the input method as they reach the page, and the page's own pointer.
+
+use super::*;
+
+impl App {
+    /// A click on the page, as the pointer meets it (rules PG1 and PK9): it counts as a click
+    /// for the next request, and it closes the question, unless the question has only just
+    /// appeared. The click reaches the page either way.
+    pub(super) fn page_clicked(&mut self) -> Task<Message> {
+        let Some(question) = self.permissions.question() else {
+            self.permissions.click_on_page();
+            return Task::none();
+        };
+        match self.permissions.click_elsewhere() {
+            Some(closed) => self.question_closed(&closed, None, question.said_closed()),
+            None => Task::none(),
+        }
+    }
+
+    /// Whether key presses go to the page of the web that the engine draws: the keyboard is on
+    /// the page (focus rules of issue #117), and the tab shows that page and not one of the
+    /// window's own, nor the panel of the site button, which keeps Tab to itself.
+    pub(super) fn page_has_keyboard(&self) -> bool {
+        self.engine.is_some() &&
+            self.focus == Focus::Page &&
+            self.tabs.active().content == Content::Web &&
+            self.ours().is_none() &&
+            !self.site.is_open()
+    }
+
+    /// A key was pressed or released. If the keyboard is on the page, and the key is not one that
+    /// the window keeps (the table of commands, and the keys that the person gave a command), the
+    /// page gets it. A press that counts for the permission questions is a click on the page for
+    /// them (rule PG1).
+    pub(super) fn page_key(&mut self, event: &keyboard::Event) {
+        let on_page = self.page_has_keyboard();
+        let tab = self.tabs.active();
+        let owner = Owner {
+            profile: &self.loaded.profile,
+            // Escape puts the address back when the field was edited or a message is shown.
+            escape_has_work: tab.address_edited || tab.notice.is_some(),
+        };
+        let Decision::Deliver { event, activation } = self.page_keys.decide(event, &owner, on_page)
+        else {
+            return;
+        };
+        if let Some(engine) = &self.engine {
+            engine.key(event);
+        }
+        if activation {
+            self.permissions.click_on_page();
+        }
+    }
+
+    /// What the system's input method composed or committed goes to the field of the page that
+    /// takes text, if the keyboard is on the page and a field has asked for an input method.
+    pub(super) fn page_ime(&mut self, event: &input_method::Event) {
+        if !self.page_has_keyboard() {
+            return;
+        }
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        if engine.input_area().is_none() {
+            return;
+        }
+        if let Some(ime) = keys::ime_event(event) {
+            engine.ime(ime);
+        }
+    }
+
+    /// Tells the engine that the page has the keyboard, or has not, when that changed.
+    pub(super) fn tell_page_about_the_keyboard(&mut self) {
+        let has = self.page_has_keyboard();
+        if has != self.page_told {
+            self.page_told = has;
+            if let Some(engine) = &self.engine {
+                engine.set_has_keyboard(has);
+            }
+        }
+    }
+
+    /// Where the system's input method goes: beside the field of the page that takes text, while
+    /// the keyboard is on the page.
+    pub(super) fn page_input_field(&self) -> Option<InputField> {
+        if !self.page_has_keyboard() {
+            return None;
+        }
+        let area = self.engine.as_ref()?.input_area()?;
+        let scale = self.pixel_scale();
+        Some(InputField {
+            area: Rectangle::new(
+                Point::new(area.x / scale, area.y / scale),
+                Size::new(area.width / scale, area.height / scale),
+            ),
+            secret: area.secret,
+        })
+    }
+}

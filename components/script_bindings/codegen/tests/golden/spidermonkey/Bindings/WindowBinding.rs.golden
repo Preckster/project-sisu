@@ -4,7 +4,7 @@
 
 pub(crate) use crate::import::base::*;
 
-pub use self::Window_Binding::{Wrap, WindowMethods, GetProtoObject, DefineDOMInterface};
+pub use self::Window_Binding::{WindowConstants, Wrap, WindowMethods, GetProtoObject, DefineDOMInterface};
 pub mod Window_Binding {
 pub(crate) use crate::import::module::*;
 
@@ -53,6 +53,163 @@ impl<D: DomTypes> BindingTables<D> {
     ),
 };
 }
+unsafe extern "C" fn get_name<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: JSJitGetterCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::Window);
+        let result: DOMString = this.Name();
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+unsafe extern "C" fn set_name<D: DomTypes>
+(cx: *mut RawJSContext, obj: RawHandleObject, this: *mut libc::c_void, args: JSJitSetterCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::Window);
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.SetName(arg0);
+
+        true
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const name_getterinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        getter: Some(get_name::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::Window as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Getter as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_STRING as u8,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+impl<D: DomTypes> BindingTables<D> {
+    const name_setterinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        setter: Some(set_name::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::Window as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Setter as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_UNDEFINED as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn note<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::Window);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"Window.note\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.Note(arg0);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const note_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(note::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::Window as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_UNDEFINED as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
 unsafe extern "C" fn _finalize<D: DomTypes>
 (_cx: *mut GCContext, obj: *mut JSObject){
     wrap_panic(&mut || {
@@ -73,6 +230,9 @@ unsafe extern "C" fn _trace<D: DomTypes>
     })
 }
 
+pub mod WindowConstants {
+    pub const ANSWER: u16 = 42;
+} // mod WindowConstants
 
 static CLASS_OPS: ThreadUnsafeOnceLock<JSClassOps> = ThreadUnsafeOnceLock::new();
 pub static Class: ThreadUnsafeOnceLock<DOMJSClass> = ThreadUnsafeOnceLock::new();
@@ -96,6 +256,7 @@ DOMClass {
     type_id: crate::codegen::InheritTypes::TopTypeId { alone: () },
     malloc_size_of: malloc_size_of_including_raw_self::<D::Window> as unsafe fn(&mut _, _) -> _,
     global: Globals::WINDOW,
+    downgrade_weak: None,
 },
     };
     crate::init::init_domjs_class(&CLASS_OPS, js_class_config, &Class, domjs_class_config);
@@ -132,8 +293,10 @@ DOMClass {
         assert!(immutable);
 
         define_guarded_properties::<D>(cx, obj.handle(), BindingTables::<D>::sAttributes, obj.handle());
+    define_guarded_methods::<D>(cx, obj.handle(), BindingTables::<D>::sMethods, obj.handle());
+    define_guarded_constants::<D>(cx, obj.handle(), BindingTables::<D>::sConstants, obj.handle());
 
-
+        define_guarded_properties::<D>(cx, obj.handle(), BindingTables::<D>::sLegacyUnforgeableAttributes, obj.handle());
 
         DomRoot::from_ref(&*root)
 
@@ -141,21 +304,44 @@ DOMClass {
 
 pub trait WindowMethods<D: DomTypes> {
     fn Window(&self, ) -> DomRoot<D::Window>;
+    fn Name(&self, ) -> DOMString;
+    fn SetName(&self, r#value: DOMString);
+    fn Note(&self, r#text: DOMString);
+}
+
+impl<D: DomTypes> BindingTables<D> {
+    const sMethods_specs: &'static [&'static [JSFunctionSpec]] = &[&[
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"note".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::note_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: ptr::null() },
+        call: JSNativeWrapper { op: None, info: ptr::null() },
+        nargs: 0,
+        flags: 0,
+        selfHostedName: ptr::null()
+    }]
+];
+    const sMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sMethods_specs)[0])];
 }
 
 impl<D: DomTypes> BindingTables<D> {
     const sAttributes_specs: &'static [&'static [JSPropertySpec]] = &[&[
     JSPropertySpec {
-                    name: JSPropertySpec_Name { string_: c"window".as_ptr() },
+                    name: JSPropertySpec_Name { string_: c"name".as_ptr() },
                     attributes_: (JSPROP_ENUMERATE),
                     kind_: (JSPropertySpec_Kind::NativeAccessor),
                     u: JSPropertySpec_AccessorsOrValue {
                         accessors: JSPropertySpec_AccessorsOrValue_Accessors {
                             getter: JSPropertySpec_Accessor {
-                                native: JSNativeWrapper { op: Some(generic_getter::<D, call_policies::Normal, false>), info: Self::window_getterinfo },
+                                native: JSNativeWrapper { op: Some(generic_getter::<D, call_policies::Normal, false>), info: Self::name_getterinfo },
                             },
                             setter: JSPropertySpec_Accessor {
-                                native: JSNativeWrapper { op: None, info: ptr::null() },
+                                native: JSNativeWrapper { op: Some(generic_setter::<D, call_policies::Normal>), info: Self::name_setterinfo },
                             }
                         }
                     }
@@ -182,6 +368,36 @@ impl<D: DomTypes> BindingTables<D> {
 ];
     const sAttributes: &'static [Guard<&'static [JSPropertySpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sAttributes_specs)[0]),
     Guard::new(&[Condition::Satisfied], (Self::sAttributes_specs)[1])];
+}
+
+impl<D: DomTypes> BindingTables<D> {
+    const sLegacyUnforgeableAttributes_specs: &'static [&'static [JSPropertySpec]] = &[&[
+    JSPropertySpec {
+                    name: JSPropertySpec_Name { string_: c"window".as_ptr() },
+                    attributes_: (JSPROP_ENUMERATE | JSPROP_PERMANENT),
+                    kind_: (JSPropertySpec_Kind::NativeAccessor),
+                    u: JSPropertySpec_AccessorsOrValue {
+                        accessors: JSPropertySpec_AccessorsOrValue_Accessors {
+                            getter: JSPropertySpec_Accessor {
+                                native: JSNativeWrapper { op: Some(generic_getter::<D, call_policies::Normal, false>), info: Self::window_getterinfo },
+                            },
+                            setter: JSPropertySpec_Accessor {
+                                native: JSNativeWrapper { op: None, info: ptr::null() },
+                            }
+                        }
+                    }
+                }
+,
+    JSPropertySpec::ZERO]
+];
+    const sLegacyUnforgeableAttributes: &'static [Guard<&'static [JSPropertySpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sLegacyUnforgeableAttributes_specs)[0])];
+}
+
+impl<D: DomTypes> BindingTables<D> {
+    const sConstants_specs: &'static [&'static [ConstantSpec]] = &[&[
+    ConstantSpec { name: c"ANSWER", value: ConstantVal::Int(42) }]
+];
+    const sConstants: &'static [Guard<&'static [ConstantSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sConstants_specs)[0])];
 }
 
 pub fn GetProtoObject<D: DomTypes>
@@ -253,7 +469,7 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
                                         INTERFACE_OBJECT_CLASS.get(),
                                         &[],
                                         &[],
-                                        &[],
+                                        BindingTables::<D>::sConstants,
                                         prototype.handle(),
                                         c"Window",
                                         0,
