@@ -933,8 +933,7 @@ fn check_10_a_shared_worker_of_an_origin_that_the_requester_does_not_hold_is_not
 /// Check 11, the document that asks: `document_that_asks` in `src/embedder.rs`, for a read of the
 /// clipboard that names a page and for a request for a permission.
 #[test]
-fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permission()
- {
+fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permission() {
     let record = holding_one_site();
     // The user did something, so that check 5 is not what refuses.
     record.note_user_action();
@@ -1009,14 +1008,14 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
     assert!(embedder::rule(&record, message).is_none());
     let answer = receiver
         .try_recv_timeout(Duration::from_secs(10))
-        .expect("an answer");
+        .unwrap_or_else(|_| panic!("no answer"));
     assert!(answer.expect_err("an error").contains("broker"));
     let (message, receiver) = ask("https://other.example");
     assert!(embedder::rule(&record, message).is_none());
     assert_eq!(
         receiver
             .try_recv_timeout(Duration::from_secs(10))
-            .expect("an answer"),
+        .unwrap_or_else(|_| panic!("no answer")),
         PermissionAnswer::NotNow
     );
     let refusals = record.refusals();

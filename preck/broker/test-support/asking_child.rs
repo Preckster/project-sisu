@@ -327,7 +327,10 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say("Cache names of another origin", wait(&cache_names(other())));
 
     // ---- The clipboard, with no user action --------------------------------------------
-    say("the clipboard, without a user action", clipboard(asks, ClipboardReader::Person));
+    say(
+        "the clipboard, without a user action",
+        clipboard(asks, ClipboardReader::Person),
+    );
     say(
         "the clipboard as a page of its own site, without a user action",
         clipboard(asks, ClipboardReader::Page(document(&own()))),
@@ -365,7 +368,7 @@ fn clipboard(asks: &Asks, reader: ClipboardReader) -> String {
 /// The document that a process says it is, for the embedder.
 fn document(url: &ServoUrl) -> PermissionSource {
     PermissionSource {
-        origin: url.origin().ascii_serialization(),
+        origin: url.origin().ascii_serialization().into_owned(),
         is_frame: false,
     }
 }
