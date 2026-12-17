@@ -1,0 +1,389 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! How the window starts: its fields, the page it opens with, and the tree of the start page.
+
+use super::*;
+
+impl App {
+    pub(super) fn boot(options: Options) -> (App, Task<Message>) {
+        let (sender, receiver) = mpsc::unbounded();
+        let _ = WAKE_SENDER.set(sender);
+        if let Ok(mut slot) = WAKE_RECEIVER.lock() {
+            *slot = Some(receiver);
+        }
+
+        // The system's contrast theme is read now; whether it is set to light or dark is asked
+        // of Iced below, and the answer arrives as a message.
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let (hook, site, blocker_failed) = start_blocker(&options);
+        let context = settings_window::context();
+        let loaded = settings_window::load(
+            options.profile.as_deref(),
+            settings_window::fixed_file_beside_the_program().as_deref(),
+            site.off_sites(),
+        );
+        let text_scale = settings_window::text_scale(&loaded.profile, &context);
+        let downloads_folder = options
+            .downloads_folder
+            .clone()
+            .or_else(|| settings_window::downloads_folder(&loaded.profile, &context));
+        let downloads_ask = settings_window::asks_where_to_save(&loaded.profile, &context);
+        let bookmarks_store = options.profile.as_deref().map(BookmarkStore::new);
+        let bookmarks = bookmarks::open(bookmarks_store.as_ref());
+        let history_store = options.profile.as_deref().map(HistoryStore::new);
+        let mut history = history::open(history_store.as_ref());
+        history.keeping = settings_window::keeps_history(&loaded.profile, &context);
+        let mut app = App {
+            bookmarks,
+            bookmarks_items: Vec::new(),
+            bookmarks_store,
+            history,
+            history_items: Vec::new(),
+            history_store,
+            suggestions: None,
+            star_picture: None,
+            engine: None,
+            problem: None,
+            tabs: Tabs::default(),
+            pinned: start_page::default_sites(),
+            choices: Choices::default(),
+            demo_panel: false,
+            frame: None,
+            frames: 0,
+            redraws: 0,
+            scale: 1.0,
+            page_size: None,
+            access: Access::default(),
+            site,
+            notice: notice::State::default(),
+            notice_shown: None,
+            report_text: text_editor::Content::new(),
+            load: Load::default(),
+            load_phase: 0.0,
+            loaded_at: None,
+            less_motion: appearance::reduced_motion(),
+            blocker_failed,
+            shape: None,
+            panel_closed_by_page: false,
+            focus: Focus::default(),
+            system,
+            paint: Paint::new(look::Colours::new(
+                look::variant(options.colours, &system),
+                &system,
+            )),
+            script: None,
+            screenshot_path: None,
+            bench: None,
+            started: Instant::now(),
+            stats: Stats::default(),
+            stats_printed: false,
+            _pages: None,
+            settings: None,
+            settings_items: Vec::new(),
+            loaded,
+            context,
+            text_scale,
+            licences: None,
+            permissions: Permissions::new(),
+            held: Held::default(),
+            notifications: Notifications::new(),
+            new_document: false,
+            question_from: Focus::Page,
+            page_keys: PageKeys::default(),
+            // The engine starts with the keyboard on its page.
+            page_told: true,
+            parked: HashMap::new(),
+            tabs_pointer: None,
+            drag: None,
+            tab_scroll: 0.0,
+            restore: Vec::new(),
+            remembered: Vec::new(),
+            find: find::FindState::default(),
+            zoom: zoom::ZoomState::open(options.profile.as_deref()),
+            downloads: Downloads::new(
+                options.profile.as_deref(),
+                downloads_folder,
+                downloads_ask,
+                Arc::new(wake),
+            ),
+            downloads_open: false,
+            downloads_said: None,
+            options,
+        };
+        app.apply_permission_settings();
+        app.apply_blocking();
+
+        let start = app.choose_start_page();
+        let size = PhysicalSize::new(
+            app.options.size.0,
+            app.options
+                .size
+                .1
+                .saturating_sub(look::CHROME_HEIGHT)
+                .max(1),
+        );
+        match Engine::with_blocker(wake, size, 1.0, start, hook) {
+            Ok(engine) => {
+                app.engine = Some(engine);
+                app.apply_zoom();
+                app.apply_place();
+                app.restore_tabs();
+            },
+            Err(error) => {
+                eprintln!("preck-shell: {error}");
+                app.problem = Some(error.to_string());
+                if app.script.is_some() {
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                    return (app, exit());
+                }
+            },
+        }
+        // The new tab page opens with the cursor in the address field (section 5.5). The welcome
+        // page does not take the keyboard: the first Tab goes to its first choice.
+        let focus = match app.tabs.active().content {
+            Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
+            Content::Settings => app.set_focus(Focus::Page),
+            Content::Bookmarks => app.set_focus(Focus::Page),
+            Content::History => app.set_focus(Focus::Page),
+            // The report page has the keyboard on its first stop (rule NK2).
+            Content::Report => app.set_focus(Focus::Stop(0)),
+            Content::Downloads => app.set_focus(Focus::Page),
+            _ => Task::none(),
+        };
+        (
+            app,
+            Task::batch([focus, system::theme().map(Message::SystemMode)]),
+        )
+    }
+
+    /// Decides which page to open, and sets up the script if there is one.
+    pub(super) fn choose_start_page(&mut self) -> Url {
+        // The page test of the tabs, or its second half (`check_tabs.rs`).
+        if (self.options.check_tabs || self.options.check_tabs_again) &&
+            let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of downloads (`check_downloads.rs`).
+        if self.options.check_downloads &&
+            let Err(error) = self.start_downloads_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of the place in Settings (`check_place.rs`).
+        if self.options.check_place &&
+            let Err(error) = self.start_place_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        if self.options.check {
+            match write_test_pages() {
+                Ok((directory, one, two)) => {
+                    self.script = Some(Script::check(
+                        one.to_string(),
+                        two.to_string(),
+                        self.options.screenshot.clone(),
+                    ));
+                    self._pages = Some(directory);
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Web;
+                    tab.address = one.to_string();
+                    return one;
+                },
+                Err(error) => {
+                    self.problem = Some(format!("the test pages could not be written: {error}"));
+                    eprintln!(
+                        "preck-shell: {}",
+                        self.problem.as_deref().unwrap_or_default()
+                    );
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                },
+            }
+        }
+
+        // The engine always has a page, and its own blank one stands behind the window's pages.
+        // The window's pages ask it for nothing (`start_page::open`).
+        let blank = Url::parse("about:blank").expect("a fixed address");
+        if self.options.address.as_deref().is_some_and(|typed| {
+            typed
+                .trim()
+                .eq_ignore_ascii_case(strings::settings::ADDRESS)
+        }) {
+            self.show_settings(OpenAt::Menu);
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        // The address of the page of downloads, given at the start: the page is shown, with the
+        // new tab page behind it. Nothing is asked of the engine (rule DL7).
+        if self.options.address.as_deref().is_some_and(|typed| {
+            typed
+                .trim()
+                .eq_ignore_ascii_case(strings::downloads::ADDRESS)
+        }) {
+            let tab = self.tabs.active_mut();
+            tab.return_to = Content::Start(StartPage::NewTab);
+            tab.content = Content::Downloads;
+            tab.address = strings::downloads::ADDRESS.to_string();
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        if self.options.address.as_deref().is_some_and(|typed| {
+            typed
+                .trim()
+                .eq_ignore_ascii_case(strings::bookmarks::ADDRESS)
+        }) {
+            self.show_bookmarks(BookmarkOpenAt::Top);
+            if let Some(path) = self.options.screenshot.clone() {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        if self
+            .options
+            .address
+            .as_deref()
+            .is_some_and(|typed| typed.trim().eq_ignore_ascii_case(strings::history::ADDRESS))
+        {
+            self.show_history();
+            if let Some(path) = self.options.screenshot.clone() {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        // The tabs of last time, when the person asked for them (the setting `startup.open`): the
+        // first is this window's first tab, the others are opened after it (rule TB11).
+        if self.options.address.is_none() &&
+            !self.options.welcome &&
+            !self.options.check_start_pages &&
+            settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
+            let Some(store) = &self.loaded.store
+        {
+            let mut last = store.last_tabs().into_iter();
+            if let Some(first) = last.next() {
+                self.options.address = Some(first);
+                self.restore = last.collect();
+            }
+        }
+        let Some(typed) = self.options.address.clone() else {
+            let page = if self.options.welcome || self.options.check_start_pages {
+                StartPage::Welcome
+            } else {
+                StartPage::NewTab
+            };
+            let opened = start_page::open(page);
+            let tab = self.tabs.active_mut();
+            tab.content = Content::Start(page);
+            tab.address = opened.address;
+            if self.options.check_start_pages {
+                self.script = Some(Script::start_pages(self.options.screenshot.clone()));
+            } else if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return opened.load.unwrap_or(blank);
+        };
+        // The address of the report page, given at the start: a report about the browser (rule
+        // NR1), with the new tab page behind it. Nothing is asked of the engine.
+        if typed.trim().eq_ignore_ascii_case(REPORT_ADDRESS) {
+            let facts = self.report_facts(report_rules::Kind::Browser);
+            let tab = self.tabs.active_mut();
+            tab.return_to = Content::Start(StartPage::NewTab);
+            tab.content = Content::Report;
+            tab.report = Some(ReportPage::new(facts));
+            tab.address = REPORT_ADDRESS.to_owned();
+            self.refresh_report_text();
+            if let Some(path) = self.options.screenshot.clone() &&
+                self.script.is_none()
+            {
+                self.script = Some(Script::screenshot_only(path));
+            }
+            return blank;
+        }
+        match parse_address(&typed) {
+            Ok(url) => {
+                let tab = self.tabs.active_mut();
+                tab.content = Content::Web;
+                tab.address = url.to_string();
+                if let Some(path) = self.options.screenshot.clone() &&
+                    self.script.is_none()
+                {
+                    let script = Script::screenshot_only(path);
+                    self.script = Some(if self.options.after_notification {
+                        script.after_notification()
+                    } else {
+                        script
+                    });
+                }
+                url
+            },
+            Err(error) => {
+                eprintln!("preck-shell: {typed:?}: {error}");
+                if let AddressError::CannotOpen(_) = error {
+                    // NM8: an address of a kind that the browser cannot open, given to a tab
+                    // that had no page. The tab shows the new tab page, and the line says so.
+                    let opened = start_page::open(StartPage::NewTab);
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Start(StartPage::NewTab);
+                    tab.address = opened.address;
+                    self.notice.sent_to(typed);
+                    if let Some(path) = self.options.screenshot.clone() &&
+                        self.script.is_none()
+                    {
+                        self.script = Some(Script::screenshot_only(path));
+                    }
+                    return blank;
+                }
+                let tab = self.tabs.active_mut();
+                tab.address = typed;
+                tab.notice = Some(error.to_string());
+                blank
+            },
+        }
+    }
+
+    /// An assistive tool has asked for the window's tree: the engine is asked to build the tree
+    /// of the page too, which it does not do until now, and the window's tree is made again with
+    /// the node the page's hangs from. Nothing of the page is handed over before that node is.
+    pub(super) fn start_page_tree(&mut self) {
+        if self.access.page_tree.is_none() &&
+            let Some(engine) = &self.engine
+        {
+            self.access.page_tree = engine.start_page_tree();
+            match self.access.page_tree {
+                Some(_) => eprintln!("preck-shell: the engine is asked to build the page's tree"),
+                None => eprintln!("preck-shell: the engine would not build the page's tree"),
+            }
+        }
+    }
+}

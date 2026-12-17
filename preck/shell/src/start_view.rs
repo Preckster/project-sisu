@@ -39,7 +39,7 @@ fn heading<'a, M: 'a>(words: &'static str) -> Element<'a, M> {
     text(words).size(look::HEADING).font(BOLD).into()
 }
 
-/// A stop of the keyboard. It is drawn as the controls of the window are (`app.rs`, `ring`): a
+/// A stop of the keyboard. It is drawn as the controls of the window are (`app/view.rs`, `ring`): a
 /// ring of the colour that `palette.toml` gives the ring, 2 pixels wide. The ring is there,
 /// transparent, when the stop has no focus, so that nothing moves when the focus does. Colour is
 /// not the only sign of it: the ring is also a shape that is not there otherwise.
