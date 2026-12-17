@@ -45,11 +45,14 @@ use crate::dom::bindings::codegen::GenericBindings::{
     TestCallbacksBinding::TestCallbacks_Binding::TestCallbacksMethods,
     TestDictionariesBinding::TestDictionaries_Binding::TestDictionariesMethods,
     TestEnumsBinding::TestEnums_Binding::TestEnumsMethods,
+    TestIndexedBinding::TestIndexed_Binding::TestIndexedMethods,
     TestLegacyAliasBinding::TestLegacyAlias_Binding::TestLegacyAliasMethods,
     TestMaplikeBinding::TestMaplike_Binding::TestMaplikeMethods,
     TestMemberExtrasBinding::TestMemberExtras_Binding::TestMemberExtrasMethods,
+    TestNamedBinding::TestNamed_Binding::TestNamedMethods,
     TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding::TestNoInterfaceObjectMethods,
     TestOverloadsBinding::TestOverloads_Binding::TestOverloadsMethods,
+    TestOverrideBinding::TestOverride_Binding::TestOverrideMethods,
     TestPromisesBinding::TestPromises_Binding::TestPromisesMethods,
     TestSequencesBinding::TestSequences_Binding::TestSequencesMethods,
     TestSetOfNamesBinding::TestSetOfNames_Binding::TestSetOfNamesMethods,
@@ -332,6 +335,63 @@ impl TestEnumsMethods<DomTypeHolder> for TestEnums {
         unused()
     }
     fn Resolve(&self, _hint: TestDirection) -> TestDirection {
+        unused()
+    }
+}
+
+impl TestIndexedMethods<DomTypeHolder> for TestIndexed {
+    fn Length(&self) -> u32 {
+        unused()
+    }
+    fn Item(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn IndexedGetter(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+    fn IndexedSetter(&self, _index: u32, _value: DOMString) {
+        unused()
+    }
+}
+
+impl TestNamedMethods<DomTypeHolder> for TestNamed {
+    fn NamedItem(&self, _name: DOMString) -> Option<DOMString> {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn SupportedPropertyNames(&self, _no_gc: &NoGC) -> Vec<DOMString> {
+        unused()
+    }
+    fn NamedGetter(&self, _name: DOMString) -> Option<DOMString> {
+        unused()
+    }
+    fn NamedSetter(&self, _name: DOMString, _value: DOMString) {
+        unused()
+    }
+    fn NamedDeleter(&self, _name: DOMString) {
+        unused()
+    }
+}
+
+impl TestOverrideMethods<DomTypeHolder> for TestOverride {
+    fn Length(&self) -> u32 {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn IndexedGetter(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+    fn SupportedPropertyNames(&self, _no_gc: &NoGC) -> Vec<DOMString> {
+        unused()
+    }
+    fn NamedGetter(&self, _name: DOMString) -> Option<DOMString> {
         unused()
     }
 }

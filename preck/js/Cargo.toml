@@ -88,5 +88,12 @@ required-features = ["boa"]
 name = "weak_refs"
 required-features = ["boa"]
 
+# The cost of a read through a DOM proxy (issue 20 of milestone 3, decision D6): a million `list[i]` reads of an
+# object with an indexed getter against a million reads of a plain object. Run it with `--release`.
+[[example]]
+name = "proxy_reads"
+path = "../../docs/design/boa-swap/measure/proxy_reads.rs"
+required-features = ["boa"]
+
 [lints]
 workspace = true

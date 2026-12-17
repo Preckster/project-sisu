@@ -7,6 +7,12 @@ pub(crate) mod proxy_handlers {
         std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
     pub(crate) static Storage: std::sync::atomic::AtomicPtr<libc::c_void> =
         std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    pub(crate) static TestIndexed: std::sync::atomic::AtomicPtr<libc::c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    pub(crate) static TestNamed: std::sync::atomic::AtomicPtr<libc::c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    pub(crate) static TestOverride: std::sync::atomic::AtomicPtr<libc::c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 }
 
 /// Create the global vtables used by the generated DOM bindings to implement JS proxies.
@@ -19,6 +25,18 @@ pub fn RegisterProxyHandlers<D: DomTypes>
     );
     proxy_handlers::Storage.store(
         GenericBindings::StorageBinding::Storage_Binding::DefineProxyHandler::<D>() as *mut _,
+        std::sync::atomic::Ordering::Release,
+    );
+    proxy_handlers::TestIndexed.store(
+        GenericBindings::TestIndexedBinding::TestIndexed_Binding::DefineProxyHandler::<D>() as *mut _,
+        std::sync::atomic::Ordering::Release,
+    );
+    proxy_handlers::TestNamed.store(
+        GenericBindings::TestNamedBinding::TestNamed_Binding::DefineProxyHandler::<D>() as *mut _,
+        std::sync::atomic::Ordering::Release,
+    );
+    proxy_handlers::TestOverride.store(
+        GenericBindings::TestOverrideBinding::TestOverride_Binding::DefineProxyHandler::<D>() as *mut _,
         std::sync::atomic::Ordering::Release,
     );
     }
@@ -41,12 +59,15 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::TestCallbacksBinding::TestCallbacks_Binding::init_statics::<D>();
         GenericBindings::TestDictionariesBinding::TestDictionaries_Binding::init_statics::<D>();
         GenericBindings::TestEnumsBinding::TestEnums_Binding::init_statics::<D>();
+        GenericBindings::TestIndexedBinding::TestIndexed_Binding::init_statics::<D>();
         GenericBindings::TestLegacyAliasBinding::TestLegacyAlias_Binding::init_statics::<D>();
         GenericBindings::TestMaplikeBinding::TestMaplike_Binding::init_statics::<D>();
         GenericBindings::TestMaplikeBinding::TestMaplikeMaplike_Binding::init_statics::<D>();
         GenericBindings::TestMemberExtrasBinding::TestMemberExtras_Binding::init_statics::<D>();
+        GenericBindings::TestNamedBinding::TestNamed_Binding::init_statics::<D>();
         GenericBindings::TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding::init_statics::<D>();
         GenericBindings::TestOverloadsBinding::TestOverloads_Binding::init_statics::<D>();
+        GenericBindings::TestOverrideBinding::TestOverride_Binding::init_statics::<D>();
         GenericBindings::TestPromisesBinding::TestPromises_Binding::init_statics::<D>();
         GenericBindings::TestSequencesBinding::TestSequences_Binding::init_statics::<D>();
         GenericBindings::TestSetOfNamesBinding::TestSetOfNames_Binding::init_statics::<D>();

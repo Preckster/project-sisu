@@ -25,7 +25,7 @@ The entry points of the members (`get_isTrusted` and the rest) are written by th
 
 **The holder is the one of the object's own interface**, by its prototype id, and not of the prototype that a constructor was given (`class A extends Event {}`). SpiderMonkey takes the canonical prototype's, too.
 
-**What was left, and says so in the files.** The three that wait: `Document` and its two descendants are proxies (the expando object is issue 20's), and the `location` of `Document` also needs its forwarding setter (issue 13). `Window`, `Location` and `DissimilarOriginWindow` have members that other origins can reach, and carry the marker `6e` with no holder. The 134 notes of the files that said `(issue 16)` are gone: the stub count fell from 1,146 to 1,036.
+**What was left, and says so in the files.** The three that wait: `Document` and its two descendants are proxies, which issue 20 has written since ([proxies.md](proxies.md): the target of the proxy is the wrapper that this document describes, so the holder's members are its own properties and the proxy's traps never see them), and the `location` of `Document` also needs its forwarding setter (issue 13). `Window`, `Location` and `DissimilarOriginWindow` have members that other origins can reach, and carry the marker `6e` with no holder. The 133 notes of the files that said `(issue 16)` are gone: the stub count fell from 788 to 663 (on the head that #309 had made; 1,146 to 1,036 before it).
 
 ## 2. The bytes that the properties cost
 
@@ -44,7 +44,7 @@ Five processes for each row, in the team's build container with the lock held (t
 | `eager`, a wrapped node, before this change | 18.77 [17.63 to 21.35] | 525.2 [525.0 to 525.9] | 538.1 | 424 | 3.00 | 74 |
 | `events`, before | 5.23 [5.09 to 5.85] | 440.3 [440.1 to 440.6] | 449.8 | 368 | 3.00 | 40 |
 | `events-unforgeable`, before | 8.82 [8.55 to 9.41] | 761.2 [760.8 to 761.6] | 769.8 | 368 | 3.00 | 82 |
-| `eager`, a wrapped node, after | 11.04 [9.86 to 12.48] | 380.8 [380.6 to 381.6] | 382.2 | 328 | 2.00 | 49 |
+| `eager`, a wrapped node, after (on the head as it was merged: 394.2 B, 2 allocations, see below) | 11.04 [9.86 to 12.48] | 380.8 [380.6 to 381.6] | 382.2 | 328 | 2.00 | 49 |
 | `events`, after | 3.89 [3.58 to 4.77] | 320.1 [319.9 to 320.4] | 334.6 | 272 | 2.00 | 35 |
 | `events-unforgeable`, after | 4.54 [4.40 to 5.76] | 369.0 [368.6 to 370.4] | 382.6 | 272 | 2.00 | 60 |
 
@@ -52,7 +52,7 @@ Five processes for each row, in the team's build container with the lock held (t
 
 **What it cost before: 320.9 bytes for each event.** The first measurement, with the wrapper made as `JsObject::from_proto_and_data` makes it, gave this: almost two thirds of the 525 bytes of a wrapped node. Boa makes each such object with a shape of its own (`PropertyMap::from_prototype_unique_shape`), and the first property that is defined on it gives that shape a table of keys, about 320 bytes that nothing shares. The wrapper is now made with `ObjectInitializer::with_native_data_and_proto`, which uses the shared shape of an ordinary object with that prototype (`from_prototype_with_shared_shape`): the table of keys is the shape's and every wrapper that has the same properties in the same order shares it, and what a wrapper holds is the slots of its properties. Nothing in Boa changed: the function is public.
 
-**The same change makes every wrapper smaller.** The wrapper of a node does not need a shape of its own either: `eager` falls from 525.2 to 380.8 bytes for each node (−144, −27.5%), from 3 allocations to 2, and the pause of one collection of 100,000 nodes from 18.77 to 11.04 ms (−41%). So the 525.6 bytes of section 11 of the check of milestone 2 are 381 now, and the cost of D4 (a wrapper on every node) against none, +305 bytes in that section, is about +160. A property that script puts on a wrapper (the `expando` that `eager` puts on one node in ten, an `isTrusted` on every event) now costs its slots, and shares the keys with every other wrapper that has the same ones.
+**The same change makes every wrapper smaller.** The wrapper of a node does not need a shape of its own either: `eager` falls from 525.2 to 380.8 bytes for each node (−144, −27.5%), from 3 allocations to 2, and the pause of one collection of 100,000 nodes from 18.77 to 11.04 ms (−41%). So the 525.6 bytes of section 11 of the check of milestone 2 are 381 now (394.2 on the merged head, which also holds what #309 and the later steps added to a wrapper; the reviewer's three runs of the program gave 394.2 B for `eager`, 320.8 for `events` and 369.0 for `events-unforgeable`, so the property costs 48.2 B, and the 48.9 above is this run's), and the cost of D4 (a wrapper on every node) against none, +305 bytes in that section, is about +160. A property that script puts on a wrapper (the `expando` that `eager` puts on one node in ten, an `isTrusted` on every event) now costs its slots, and shares the keys with every other wrapper that has the same ones.
 
 Every run of every mode ended with no DOM object and no wrapper alive and a clean shutdown of the thread (`teardown_clean=true`, `live_after=0`, `wrappers_after=0`, `allocations_left=0`).
 

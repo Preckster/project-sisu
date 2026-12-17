@@ -224,7 +224,7 @@ pub fn JS_SetProperty(cx: &mut JSContext, obj: HandleObject, name: &CStr, v: Han
     unsafe { js::rust::wrappers2::JS_SetProperty(cx, obj, name.as_ptr(), v) }
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (the prototype of an object, which its traps ask for); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetPrototype`].
 #[allow(non_snake_case)]

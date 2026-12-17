@@ -37,6 +37,7 @@ use boa_engine::object::JsObject;
 use boa_gc::{Finalize, GcRefCell, Trace};
 
 use super::handle::{Dom, DomRoot};
+use super::proxy::Reflect;
 use super::reflector::{DomObject, ReflectorBase};
 use crate::boa::context::JSContext;
 use crate::boa::realm::{AutoRealm, CurrentRealm};
@@ -95,6 +96,11 @@ pub(super) struct WorldData {
     /// such members, made once for the realm. Every wrapper of that interface in this world gets its own
     /// properties from the one holder (issue 16 of `docs/design/boa-swap/milestone-3.md`).
     holders: GcRefCell<Vec<Prototype>>,
+    /// The handlers of the proxies of interfaces that have indexed or named properties, by prototype id: one object
+    /// for each such interface, made once for the realm (issue 20), and the functions of `Reflect` that its traps
+    /// hand ordinary work to.
+    handlers: GcRefCell<Vec<Prototype>>,
+    reflect: GcRefCell<Option<Reflect>>,
     #[unsafe_ignore_trace]
     exposure: std::cell::Cell<u32>,
     document: GcRefCell<Option<Dom<ReflectorBase>>>,
@@ -118,6 +124,20 @@ impl WorldData {
             .find(|row| row.id == proto_id)
             .map(|row| row.object.clone())
     }
+
+    /// The handler of the proxies of the interface `proto_id`, if it has indexed or named properties.
+    pub(super) fn proxy_handler(&self, proto_id: u16) -> Option<JsObject> {
+        self.handlers
+            .borrow()
+            .iter()
+            .find(|row| row.id == proto_id)
+            .map(|row| row.object.clone())
+    }
+
+    /// The functions of `Reflect` that the traps use, once a handler has been made.
+    pub(super) fn reflect(&self) -> Option<Reflect> {
+        self.reflect.borrow().clone()
+    }
 }
 
 /// Makes the current realm a world, with number `number`.
@@ -131,6 +151,8 @@ pub fn install_world(cx: &mut impl ContextAccess, number: u32) {
         prototypes: GcRefCell::new(Vec::new()),
         interfaces: GcRefCell::new(Vec::new()),
         holders: GcRefCell::new(Vec::new()),
+        handlers: GcRefCell::new(Vec::new()),
+        reflect: GcRefCell::new(None),
         exposure: std::cell::Cell::new(0),
         document: GcRefCell::new(None),
     });
@@ -203,6 +225,47 @@ pub fn world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16) -> O
     let ctx = cx.boa_context();
     let host = ctx.realm().host_defined();
     host.get::<WorldData>()?.unforgeable_holder(proto_id)
+}
+
+/// Sets the handler of the proxies of the interface `proto_id` in the current world (what `create_proxy_handler`
+/// calls), and keeps `reflect` for the traps if the world has none yet. A wrapper of that interface that is made in
+/// this world after the call is a proxy with this handler (`wrap`); one that was made before it is not.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub(super) fn set_world_proxy_handler(
+    cx: &mut impl ContextAccess,
+    proto_id: u16,
+    handler: &JsObject,
+    reflect: Reflect,
+) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    {
+        let mut slot = world.reflect.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(reflect);
+        }
+    }
+    let mut rows = world.handlers.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == proto_id) {
+        Some(row) => row.object = handler.clone(),
+        None => rows.push(Prototype {
+            id: proto_id,
+            object: handler.clone(),
+        }),
+    }
+}
+
+/// The handler of the proxies of the interface `proto_id` in the current world, if the interface has indexed or
+/// named properties and its objects have been made.
+pub fn world_proxy_handler(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()?.proxy_handler(proto_id)
 }
 
 /// Sets the interface object (or the object of a callback interface or a namespace) with the constructor id
